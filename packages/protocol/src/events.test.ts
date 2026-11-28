@@ -113,33 +113,40 @@ describe("protocol JSON event schemas", () => {
     },
   ];
 
-  it("round-trips every client->server event through JSON", () => {
-    for (const event of validClientEvents) {
+  it.each(validClientEvents)(
+    "round-trips client->$type through JSON",
+    (event) => {
       const parsed = ClientJsonEventSchema.safeParse(jsonRoundTrip(event));
       expect(parsed.success).toBe(true);
       if (parsed.success) {
         expect(parsed.data).toEqual(event);
       }
-    }
-  });
+    },
+  );
 
-  it("round-trips every server->client event through JSON", () => {
-    for (const event of validServerEvents) {
+  it.each(validServerEvents)(
+    "round-trips server->$type through JSON",
+    (event) => {
       const parsed = ServerJsonEventSchema.safeParse(jsonRoundTrip(event));
       expect(parsed.success).toBe(true);
       if (parsed.success) {
         expect(parsed.data).toEqual(event);
       }
-    }
-  });
+    },
+  );
 
-  it("covers enum variants for state, audio_start.kind, tool_status.phase, turn_metrics nullables, and end_reason", () => {
-    for (const state of SessionStateSchema.options) {
+  it.each(SessionStateSchema.options)(
+    "accepts state enum variant %s",
+    (state) => {
       expect(
         ServerJsonEventSchema.safeParse({ type: "state", state }).success,
       ).toBe(true);
-    }
-    for (const kind of ["ack", "reply", "clip"] as const) {
+    },
+  );
+
+  it.each(["ack", "reply", "clip"] as const)(
+    "accepts audio_start.kind variant %s",
+    (kind) => {
       expect(
         ServerJsonEventSchema.safeParse({
           type: "audio_start",
@@ -148,8 +155,12 @@ describe("protocol JSON event schemas", () => {
           seq: 0,
         }).success,
       ).toBe(true);
-    }
-    for (const phase of ["started", "succeeded", "failed"] as const) {
+    },
+  );
+
+  it.each(["started", "succeeded", "failed"] as const)(
+    "accepts tool_status.phase variant %s",
+    (phase) => {
       expect(
         ServerJsonEventSchema.safeParse({
           type: "tool_status",
@@ -158,13 +169,19 @@ describe("protocol JSON event schemas", () => {
           phase,
         }).success,
       ).toBe(true);
-    }
-    for (const reason of EndReasonSchema.options) {
+    },
+  );
+
+  it.each(EndReasonSchema.options)(
+    "accepts call_ended.reason variant %s",
+    (reason) => {
       expect(
         ServerJsonEventSchema.safeParse({ type: "call_ended", reason }).success,
       ).toBe(true);
-    }
+    },
+  );
 
+  it("accepts nullable stage fields on failed turn_metrics", () => {
     const failedTurnMetrics: ServerJsonEvent = {
       type: "turn_metrics",
       turn_id: 4,
@@ -302,12 +319,17 @@ describe("protocol JSON event schemas", () => {
     ).toBe(false);
   });
 
-  it("rejects every server-only event in ClientJsonEventSchema and vice versa", () => {
-    for (const serverEvent of validServerEvents) {
+  it.each(validServerEvents)(
+    "rejects server-only event $type in ClientJsonEventSchema",
+    (serverEvent) => {
       expect(ClientJsonEventSchema.safeParse(serverEvent).success).toBe(false);
-    }
-    for (const clientEvent of validClientEvents) {
+    },
+  );
+
+  it.each(validClientEvents)(
+    "rejects client-only event $type in ServerJsonEventSchema",
+    (clientEvent) => {
       expect(ServerJsonEventSchema.safeParse(clientEvent).success).toBe(false);
-    }
-  });
+    },
+  );
 });

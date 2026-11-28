@@ -104,51 +104,25 @@ describe("protocol binary codec", () => {
     expect(() => pcm16LeToFloat32(new Uint8Array(3))).toThrow();
   });
 
-  it("validates encodeAgentAudioFrame inputs (non-int/out-of-u32 turn_id/seq and odd PCM)", () => {
-    const validPcm = new Uint8Array(4);
-    expect(() =>
-      encodeAgentAudioFrame(
-        { kind: 1, version: 1, turn_id: -1, seq: 0 },
-        validPcm,
-      ),
-    ).toThrow();
-    expect(() =>
-      encodeAgentAudioFrame(
-        { kind: 1, version: 1, turn_id: 1.5, seq: 0 },
-        validPcm,
-      ),
-    ).toThrow();
-    expect(() =>
-      encodeAgentAudioFrame(
-        { kind: 1, version: 1, turn_id: 0x1_0000_0000, seq: 0 },
-        validPcm,
-      ),
-    ).toThrow();
-    expect(() =>
-      encodeAgentAudioFrame(
-        { kind: 1, version: 1, turn_id: 1, seq: -1 },
-        validPcm,
-      ),
-    ).toThrow();
-    expect(() =>
-      encodeAgentAudioFrame(
-        { kind: 1, version: 1, turn_id: 1, seq: 2.25 },
-        validPcm,
-      ),
-    ).toThrow();
-    expect(() =>
-      encodeAgentAudioFrame(
-        { kind: 1, version: 1, turn_id: 1, seq: 0x1_0000_0000 },
-        validPcm,
-      ),
-    ).toThrow();
-    expect(() =>
-      encodeAgentAudioFrame(
-        { kind: 1, version: 1, turn_id: 1, seq: 0 },
-        new Uint8Array(3),
-      ),
-    ).toThrow();
-  });
+  it.each([
+    { label: "negative turn_id", turn_id: -1, seq: 0, pcmBytes: 4 },
+    { label: "non-int turn_id", turn_id: 1.5, seq: 0, pcmBytes: 4 },
+    { label: "out-of-u32 turn_id", turn_id: 0x1_0000_0000, seq: 0, pcmBytes: 4 },
+    { label: "negative seq", turn_id: 1, seq: -1, pcmBytes: 4 },
+    { label: "non-int seq", turn_id: 1, seq: 2.25, pcmBytes: 4 },
+    { label: "out-of-u32 seq", turn_id: 1, seq: 0x1_0000_0000, pcmBytes: 4 },
+    { label: "odd PCM byteLength", turn_id: 1, seq: 0, pcmBytes: 3 },
+  ])(
+    "rejects invalid encodeAgentAudioFrame input ($label)",
+    ({ turn_id, seq, pcmBytes }) => {
+      expect(() =>
+        encodeAgentAudioFrame(
+          { kind: 1, version: 1, turn_id, seq },
+          new Uint8Array(pcmBytes),
+        ),
+      ).toThrow();
+    },
+  );
 
   it("rejects frames shorter than 10 B or with kind !== 1, while returning version for client inspection", () => {
     expect(() => decodeAgentAudioFrame(new Uint8Array(0))).toThrow();
