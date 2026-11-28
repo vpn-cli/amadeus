@@ -357,7 +357,6 @@ export type Effect =
       readonly turnId: number;
       readonly reqGen: number;
       readonly modelIndex: number;
-      readonly isFollowUp: boolean;
     }
   | {
       readonly type: "stream_llm_tokens";
@@ -374,6 +373,12 @@ export type Effect =
       readonly turnId: number;
       readonly reqGen: number;
       readonly calls: readonly ToolCallRef[];
+    }
+  | {
+      readonly type: "fail_pending_tools";
+      readonly turnId: number;
+      readonly callIds: readonly string[];
+      readonly error: string;
     }
   | {
       readonly type: "record_vad_end";
