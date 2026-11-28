@@ -14,9 +14,52 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    // DESIGN.md §11 adapter boundary: vendor SDKs and provider URLs are
+    // restricted to apps/server/src/adapters/<kind>/<vendor>.ts.
+    files: ["apps/server/src/**/*.ts"],
+    ignores: ["apps/server/src/adapters/*/**"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: [
+                "@deepgram/*",
+                "groq-sdk",
+                "openai",
+                "@google/genai",
+                "@google/generative-ai",
+                "undici",
+                "onnxruntime-node",
+              ],
+              message:
+                "Vendor SDKs are restricted to apps/server/src/adapters/<kind>/<vendor>.ts.",
+            },
+          ],
+        },
+      ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "Literal[value=/deepgram\\.com|groq\\.com|generativelanguage\\.googleapis\\.com/]",
+          message:
+            "Provider URLs are restricted to apps/server/src/adapters/<kind>/<vendor>.ts.",
+        },
+        {
+          selector:
+            "TemplateElement[value.raw=/deepgram\\.com|groq\\.com|generativelanguage\\.googleapis\\.com/]",
+          message:
+            "Provider URLs are restricted to apps/server/src/adapters/<kind>/<vendor>.ts.",
+        },
+      ],
+    },
+  },
+  {
     // DESIGN.md §11 adapter boundary: session/, pipeline/, and vad/ in apps/server
-    // may import adapter interfaces from adapters/types.ts only, never vendor SDKs,
-    // concrete vendor adapters, or adapters/factory.ts.
+    // may import adapter interfaces from adapters/types.ts only, never concrete
+    // vendor adapters or adapters/factory.ts.
     files: [
       "apps/server/src/session/**/*.ts",
       "apps/server/src/pipeline/**/*.ts",
@@ -47,9 +90,11 @@ export default tseslint.config(
               group: [
                 "@deepgram/*",
                 "groq-sdk",
+                "openai",
                 "@google/genai",
                 "@google/generative-ai",
-                "openai",
+                "undici",
+                "onnxruntime-node",
               ],
               message:
                 "Vendor SDKs are restricted to apps/server/src/adapters/<kind>/<vendor>.ts.",
