@@ -234,6 +234,151 @@ describe("server config and /ws/voice echo integration", () => {
     expect(closed.code).toBe(1000);
   });
 
+  it("ignores duplicate session_start without extra session_ready or state events and keeps echoing", async () => {
+    const { baseUrl, wsUrl } = await startTestApp();
+    const sessionId = await createSession(baseUrl);
+    const { ws, rec } = await openWs(
+      `${wsUrl}/ws/voice?session_id=${encodeURIComponent(sessionId)}`,
+    );
+    sockets.push(ws);
+
+    ws.send(
+      JSON.stringify({
+        type: "session_start",
+        timezone: "Asia/Kolkata",
+        protocol_version: 1,
+      }),
+    );
+    await rec.waitForJsonCount(2);
+
+    ws.send(
+      JSON.stringify({
+        type: "session_start",
+        timezone: "UTC",
+        protocol_version: 1,
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    expect(rec.jsonEvents).toHaveLength(2);
+
+    for (let i = 0; i < 5; i += 1) {
+      ws.send(makeMicFrame(i), { binary: true });
+    }
+    await rec.waitForJsonCount(3);
+    await rec.waitForBinaryCount(5);
+
+    expect(rec.jsonEvents.map((e) => e.type)).toEqual([
+      "session_ready",
+      "state",
+      "audio_start",
+    ]);
+    expect(rec.binaryFrames).toHaveLength(5);
+
+    ws.send(JSON.stringify({ type: "end_call" }));
+    const closed = await rec.closePromise;
+    expect(closed.code).toBe(1000);
+  });
+
+  it("cleans up session after abnormal close (terminate mid-echo) and fatal 1002", async () => {
+    const { baseUrl, wsUrl } = await startTestApp();
+
+    // Case 1: ws.terminate() mid-echo
+    const s1 = await createSession(baseUrl);
+    const url1 = `${wsUrl}/ws/voice?session_id=${encodeURIComponent(s1)}`;
+    const c1 = await openWs(url1);
+    sockets.push(c1.ws);
+    c1.ws.send(
+      JSON.stringify({
+        type: "session_start",
+        timezone: "UTC",
+        protocol_version: 1,
+      }),
+    );
+    await c1.rec.waitForJsonCount(2);
+    for (let i = 0; i < 3; i += 1) {
+      c1.ws.send(makeMicFrame(i), { binary: true });
+    }
+    await c1.rec.waitForBinaryCount(3);
+    c1.ws.terminate();
+    const termClosed = await c1.rec.closePromise;
+    expect(termClosed.code).toBe(1006);
+
+    const r1 = await openWs(url1);
+    sockets.push(r1.ws);
+    const r1Closed = await r1.rec.closePromise;
+    expect(r1Closed.code).toBe(1008);
+    expect(r1.rec.jsonEvents[0]).toMatchObject({
+      type: "error",
+      code: "unknown_session",
+      recoverable: false,
+    });
+
+    // Case 2: fatal 1002 (639 B frame)
+    const s2 = await createSession(baseUrl);
+    const url2 = `${wsUrl}/ws/voice?session_id=${encodeURIComponent(s2)}`;
+    const c2 = await openWs(url2);
+    sockets.push(c2.ws);
+    c2.ws.send(
+      JSON.stringify({
+        type: "session_start",
+        timezone: "UTC",
+        protocol_version: 1,
+      }),
+    );
+    await c2.rec.waitForJsonCount(2);
+    c2.ws.send(new Uint8Array(639), { binary: true });
+    const fatalClosed = await c2.rec.closePromise;
+    expect(fatalClosed.code).toBe(1002);
+    expect(c2.rec.jsonEvents[2]).toMatchObject({
+      type: "error",
+      code: "bad_frame_size",
+      recoverable: false,
+    });
+
+    const r2 = await openWs(url2);
+    sockets.push(r2.ws);
+    const r2Closed = await r2.rec.closePromise;
+    expect(r2Closed.code).toBe(1008);
+    expect(r2.rec.jsonEvents[0]).toMatchObject({
+      type: "error",
+      code: "unknown_session",
+      recoverable: false,
+    });
+  });
+
+  it("clears connect TTL on connection so a connected session survives past SESSION_CONNECT_TTL_MS", async () => {
+    const { baseUrl, wsUrl } = await startTestApp(40);
+    const sessionId = await createSession(baseUrl);
+    const { ws, rec } = await openWs(
+      `${wsUrl}/ws/voice?session_id=${encodeURIComponent(sessionId)}`,
+    );
+    sockets.push(ws);
+
+    ws.send(
+      JSON.stringify({
+        type: "session_start",
+        timezone: "UTC",
+        protocol_version: 1,
+      }),
+    );
+    await rec.waitForJsonCount(2);
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+
+    for (let i = 0; i < 5; i += 1) {
+      ws.send(makeMicFrame(i), { binary: true });
+    }
+    await rec.waitForJsonCount(3);
+    await rec.waitForBinaryCount(5);
+    expect(rec.binaryFrames).toHaveLength(5);
+
+    ws.send(JSON.stringify({ type: "end_call" }));
+    const closed = await rec.closePromise;
+    expect(closed.code).toBe(1000);
+  });
+
   it("rejects missing and unknown session_id with unknown_session and close 1008", async () => {
     const { wsUrl } = await startTestApp();
 
@@ -317,22 +462,45 @@ describe("server config and /ws/voice echo integration", () => {
     });
   });
 
-  it("rejects malformed JSON and schema-invalid messages with bad_message and close 1002", async () => {
-    const { baseUrl, wsUrl } = await startTestApp();
-
-    for (const payload of [
-      "{not-valid-json",
-      JSON.stringify({
+  it.each<{ label: string; payload: string }>([
+    {
+      label: "non-JSON text",
+      payload: "{not-valid-json",
+    },
+    {
+      label: "JSON missing required timezone field",
+      payload: JSON.stringify({
+        type: "session_start",
+        protocol_version: 1,
+      }),
+    },
+    {
+      label: "server-to-client event sent by client",
+      payload: JSON.stringify({
+        type: "session_ready",
+        session_id: "sess-1",
+        protocol_version: 1,
+        timezone: "UTC",
+      }),
+    },
+    {
+      label: "invalid IANA timezone Mars/Olympus",
+      payload: JSON.stringify({
         type: "session_start",
         timezone: "Mars/Olympus",
         protocol_version: 1,
       }),
-    ]) {
+    },
+  ])(
+    "rejects $label with bad_message and close 1002",
+    async ({ payload }) => {
+      const { baseUrl, wsUrl } = await startTestApp();
       const sessionId = await createSession(baseUrl);
       const { ws, rec } = await openWs(
         `${wsUrl}/ws/voice?session_id=${encodeURIComponent(sessionId)}`,
       );
       sockets.push(ws);
+
       ws.send(payload);
       const closed = await rec.closePromise;
       expect(closed.code).toBe(1002);
@@ -341,8 +509,8 @@ describe("server config and /ws/voice echo integration", () => {
         code: "bad_message",
         recoverable: false,
       });
-    }
-  });
+    },
+  );
 
   it("rejects session_start with protocol_version !== 1 with protocol_mismatch and close 1002", async () => {
     const { baseUrl, wsUrl } = await startTestApp();
