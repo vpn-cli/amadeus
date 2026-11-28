@@ -1,0 +1,445 @@
+import type {
+  AudioStartKind,
+  EndReason,
+  PipelineStage,
+  SessionState,
+  TurnOutcome,
+} from "@amadeus/protocol";
+
+export type {
+  AudioStartKind,
+  EndReason,
+  PipelineStage,
+  SessionState,
+  TurnOutcome,
+};
+
+export type TimeoutKey =
+  | "stt_final"
+  | "llm_first_token"
+  | "llm_budget"
+  | "tool"
+  | "tts_first_audio"
+  | "tts_stall"
+  | "ack_end"
+  | "goodbye_close"
+  | "silence"
+  | "max_call";
+
+export type ClipKind = "ack" | "fallback" | "goodbye";
+
+export interface SessionConfig {
+  readonly sttFinalMs: number;
+  readonly llmFirstTokenMs: number;
+  readonly llmBudgetMs: number;
+  readonly toolMs: number;
+  readonly ttsFirstAudioMs: number;
+  readonly ttsStallMs: number;
+  readonly ackEndGraceMs: number;
+  readonly goodbyeCloseGraceMs: number;
+  readonly silenceMs: number;
+  readonly maxCallMs: number;
+  readonly micStallMs: number;
+  readonly llmModels: readonly string[];
+  readonly clips: {
+    readonly ack: { readonly bytes: number };
+    readonly fallback: { readonly bytes: number };
+    readonly goodbye: { readonly bytes: number };
+  };
+  readonly msPerChar: number;
+  readonly wsRttCapMs: number;
+}
+
+export interface SentenceRecord {
+  readonly idx: number;
+  readonly text: string;
+}
+
+export interface ToolCallRef {
+  readonly callId: string;
+  readonly name: string;
+}
+
+export interface SessionContext {
+  readonly state: SessionState;
+  readonly sessionId: string;
+  readonly timezone: string;
+  readonly prewarming: boolean;
+  readonly activeTurnId: number | null;
+  readonly activeTurnKind: "reply" | "clip" | null;
+  readonly captureTurnId: number | null;
+  readonly captureOrigin: "listening" | "playback" | null;
+  readonly finalizeAt: number | null;
+  readonly nextTurnId: number;
+  readonly turnUserText: string;
+  readonly heldFinalText: string;
+  readonly lastInterimText: string;
+  readonly bufferedPartials: readonly string[];
+  readonly lastMicAt: number | null;
+  readonly micSeq: number;
+  readonly speechInProgress: boolean;
+  readonly sttTurnOpen: boolean;
+  readonly echoSuspect: boolean;
+  readonly timerGen: Readonly<Record<TimeoutKey, number>>;
+  readonly reqGen: number;
+  readonly llmModelIndex: number;
+  readonly llmPhaseStartedAt: number | null;
+  readonly toolUseRetried: boolean;
+  readonly pendingToolCallIds: readonly string[];
+  readonly ackSentForTurn: boolean;
+  readonly ackPlaying: boolean;
+  readonly speakableChars: number;
+  readonly sentences: readonly SentenceRecord[];
+  readonly sentence1AudioMs: number | null;
+  readonly replyAudioMsTotal: number | null;
+  readonly goodbyeTurnId: number | null;
+  readonly goodbyeEndReason: EndReason | null;
+}
+
+export type ReducerEvent =
+  | {
+      readonly type: "SESSION_START";
+      readonly at: number;
+      readonly timezone: string;
+      readonly protocolVersion: number;
+    }
+  | { readonly type: "PREWARM_DONE"; readonly at: number }
+  | {
+      readonly type: "PREWARM_FAILED";
+      readonly at: number;
+      readonly stage: PipelineStage;
+      readonly code: string;
+      readonly message: string;
+    }
+  | { readonly type: "MIC_FRAME"; readonly at: number; readonly byteLength: number }
+  | { readonly type: "VAD_SPEECH_CONFIRM"; readonly at: number; readonly turnId?: number }
+  | {
+      readonly type: "VOICED_AFTER_REF";
+      readonly at: number;
+      readonly captureTurnId: number;
+      readonly voicedAfterMs: number;
+    }
+  | {
+      readonly type: "VAD_END";
+      readonly at: number;
+      readonly turnId: number;
+      readonly t0Seq: number;
+      readonly vadEndMs: number;
+      readonly voicedAfterMs?: number;
+    }
+  | {
+      readonly type: "STT_PARTIAL";
+      readonly at: number;
+      readonly turnId: number;
+      readonly text: string;
+    }
+  | {
+      readonly type: "STT_FINAL";
+      readonly at: number;
+      readonly turnId: number;
+      readonly text: string;
+    }
+  | {
+      readonly type: "LLM_FIRST_TOKEN";
+      readonly at: number;
+      readonly turnId: number;
+      readonly reqGen: number;
+    }
+  | {
+      readonly type: "AGENT_SENTENCE";
+      readonly at: number;
+      readonly turnId: number;
+      readonly reqGen: number;
+      readonly idx: number;
+      readonly text: string;
+    }
+  | {
+      readonly type: "LLM_TOOL_CALL";
+      readonly at: number;
+      readonly turnId: number;
+      readonly reqGen: number;
+      readonly calls: readonly ToolCallRef[];
+    }
+  | {
+      readonly type: "TOOL_RESULT";
+      readonly at: number;
+      readonly turnId: number;
+      readonly reqGen: number;
+      readonly callId: string;
+      readonly name: string;
+      readonly ok: boolean;
+      readonly durationMs: number;
+    }
+  | {
+      readonly type: "TTS_FIRST_FLUSH";
+      readonly at: number;
+      readonly turnId: number;
+      readonly reqGen: number;
+    }
+  | {
+      readonly type: "TTS_FLUSHED";
+      readonly at: number;
+      readonly turnId: number;
+      readonly reqGen: number;
+      readonly sentenceIdx: 0;
+      readonly audioMs: number;
+    }
+  | {
+      readonly type: "LLM_DONE";
+      readonly at: number;
+      readonly turnId: number;
+      readonly reqGen: number;
+      readonly speakableChars: number;
+      readonly hasToolCall: boolean;
+    }
+  | {
+      readonly type: "FIRST_AUDIO";
+      readonly at: number;
+      readonly turnId: number;
+      readonly reqGen: number;
+    }
+  | {
+      readonly type: "TTS_AUDIO_CHUNK";
+      readonly at: number;
+      readonly turnId: number;
+      readonly reqGen: number;
+    }
+  | {
+      readonly type: "TTS_DONE";
+      readonly at: number;
+      readonly turnId: number;
+      readonly reqGen: number;
+      readonly totalBytes: number;
+    }
+  | {
+      readonly type: "PLAYBACK_DONE";
+      readonly at: number;
+      readonly turnId: number;
+      readonly playedMs: number;
+      readonly wsRttMs: number;
+    }
+  | {
+      readonly type: "INTERRUPT";
+      readonly at: number;
+      readonly turnId: number;
+      readonly playedMs: number;
+      readonly detectToStopMs: number;
+    }
+  | {
+      readonly type: "TIMEOUT";
+      readonly at: number;
+      readonly key: TimeoutKey;
+      readonly turnId?: number;
+      readonly gen: number;
+    }
+  | {
+      readonly type: "STAGE_ERROR";
+      readonly at: number;
+      readonly turnId?: number;
+      readonly reqGen?: number;
+      readonly stage: PipelineStage;
+      readonly code: string;
+      readonly message: string;
+      readonly recoverable: boolean;
+      readonly preFirstToken?: boolean;
+    }
+  | {
+      readonly type: "STT_DROP";
+      readonly at: number;
+      readonly code: string;
+      readonly message: string;
+    }
+  | {
+      readonly type: "TTS_DROP";
+      readonly at: number;
+      readonly code: string;
+      readonly message: string;
+    }
+  | { readonly type: "TTS_FLUSH_WARNING"; readonly at: number }
+  | { readonly type: "END_CALL"; readonly at: number }
+  | { readonly type: "WS_CLOSE"; readonly at: number };
+
+export type Effect =
+  | { readonly type: "start_prewarm" }
+  | { readonly type: "close_providers" }
+  | { readonly type: "close_ws"; readonly code: 1000 | 1002 | 1008 | 1011 }
+  | {
+      readonly type: "send_session_ready";
+      readonly sessionId: string;
+      readonly timezone: string;
+    }
+  | { readonly type: "send_state"; readonly state: SessionState }
+  | {
+      readonly type: "send_transcript_partial";
+      readonly turnId: number;
+      readonly text: string;
+    }
+  | {
+      readonly type: "send_transcript_final";
+      readonly turnId: number;
+      readonly text: string;
+    }
+  | {
+      readonly type: "send_agent_text";
+      readonly turnId: number;
+      readonly idx: number;
+      readonly text: string;
+    }
+  | {
+      readonly type: "send_tool_status";
+      readonly turnId: number;
+      readonly name: string;
+      readonly phase: "started" | "succeeded" | "failed";
+    }
+  | {
+      readonly type: "send_audio_start";
+      readonly turnId: number;
+      readonly kind: AudioStartKind;
+    }
+  | {
+      readonly type: "send_clip";
+      readonly turnId: number;
+      readonly clip: ClipKind;
+    }
+  | {
+      readonly type: "send_agent_audio_end";
+      readonly turnId: number;
+    }
+  | {
+      readonly type: "send_turn_metrics";
+      readonly turnId: number;
+      readonly outcome: TurnOutcome;
+      readonly interrupted: boolean;
+    }
+  | {
+      readonly type: "send_error";
+      readonly code: string;
+      readonly stage: PipelineStage;
+      readonly message: string;
+      readonly recoverable: boolean;
+    }
+  | { readonly type: "send_call_ended"; readonly reason: EndReason }
+  | {
+      readonly type: "schedule_timeout";
+      readonly key: TimeoutKey;
+      readonly delayMs: number;
+      readonly gen: number;
+      readonly turnId?: number;
+    }
+  | {
+      readonly type: "cancel_timeout";
+      readonly key: TimeoutKey;
+      readonly gen: number;
+      readonly turnId?: number;
+    }
+  | {
+      readonly type: "create_turn_abort";
+      readonly turnId: number;
+      readonly reqGen: number;
+    }
+  | {
+      readonly type: "abort_turn";
+      readonly turnId: number;
+      readonly reqGen: number;
+      readonly clearTts: boolean;
+    }
+  | { readonly type: "feed_vad"; readonly micSeq: number; readonly at: number }
+  | { readonly type: "feed_stt"; readonly micSeq: number }
+  | { readonly type: "burst_stt_preroll"; readonly turnId: number }
+  | { readonly type: "stt_finalize"; readonly turnId: number }
+  | {
+      readonly type: "set_echo_reference";
+      readonly turnId: number;
+      readonly refAt: number;
+    }
+  | {
+      readonly type: "start_llm";
+      readonly turnId: number;
+      readonly reqGen: number;
+      readonly modelIndex: number;
+      readonly isFollowUp: boolean;
+    }
+  | {
+      readonly type: "stream_llm_tokens";
+      readonly turnId: number;
+      readonly reqGen: number;
+    }
+  | {
+      readonly type: "flush_chunker";
+      readonly turnId: number;
+      readonly reqGen: number;
+    }
+  | {
+      readonly type: "run_tools";
+      readonly turnId: number;
+      readonly reqGen: number;
+      readonly calls: readonly ToolCallRef[];
+    }
+  | {
+      readonly type: "record_vad_end";
+      readonly turnId: number;
+      readonly t0Seq: number;
+      readonly vadEndMs: number;
+    }
+  | {
+      readonly type: "upsert_user_turn";
+      readonly turnId: number;
+      readonly text: string;
+    }
+  | {
+      readonly type: "commit_agent_turn";
+      readonly turnId: number;
+      readonly text: string;
+      readonly playedMs: number;
+      readonly interrupted: boolean;
+      readonly heardEstimated: boolean;
+    }
+  | {
+      readonly type: "store_clip_turn";
+      readonly turnId: number;
+      readonly clip: "fallback" | "goodbye";
+    }
+  | {
+      readonly type: "enqueue_tool_call";
+      readonly turnId: number;
+      readonly callId: string;
+      readonly name: string;
+      readonly ok: boolean;
+      readonly durationMs: number;
+      readonly error?: string;
+    }
+  | {
+      readonly type: "flush_turn_metrics";
+      readonly turnId: number;
+      readonly outcome: TurnOutcome;
+      readonly interrupted: boolean;
+      readonly excludeFromHistory?: boolean;
+      readonly nullT0Seq?: boolean;
+    }
+  | {
+      readonly type: "persist_error";
+      readonly turnId: number | null;
+      readonly stage: PipelineStage;
+      readonly code: string;
+      readonly message: string;
+      readonly recoverable: boolean;
+      readonly at: number;
+    }
+  | {
+      readonly type: "persist_session_end";
+      readonly reason: EndReason;
+      readonly at: number;
+    }
+  | {
+      readonly type: "log";
+      readonly level: "debug" | "info" | "warn" | "error";
+      readonly event: string;
+      readonly turnId?: number;
+      readonly details?: Readonly<Record<string, unknown>>;
+    };
+
+export interface ReduceResult {
+  readonly state: SessionContext;
+  readonly effects: readonly Effect[];
+  readonly silentEnd?: true;
+}
