@@ -6,8 +6,13 @@ export const OUTPUT_FRAME_BYTES = OUTPUT_SAMPLES_PER_FRAME * 2; // 960 bytes
 
 /**
  * Stateful 16 kHz -> 24 kHz linear interpolator for 20 ms PCM16LE mono frames.
- * Maps every 2 input samples (at 2/3-sample output spacing) to 3 output samples,
- * carrying the trailing input sample across frame boundaries.
+ *
+ * Output grid: evaluates at t = (2m - 1) / 3 input samples (shifted by -1/3 input
+ * sample = -0.5 output sample = 20.833 us relative to t = 2m/3), mapping each
+ * pair (x[2j], x[2j+1]) to 3 output samples ending directly on x[2j+1]. Thus the
+ * end of each 320-sample frame needs no lookahead sample from the next frame,
+ * while `#prevSample` carries x[319] across frame boundaries. Only output sample
+ * m = 0 clamps `prev = x[0]` because x[-1] does not exist.
  */
 export class EchoUpsampler16kTo24k {
   #prevSample: number | null = null;

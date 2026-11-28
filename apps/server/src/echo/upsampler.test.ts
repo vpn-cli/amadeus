@@ -93,4 +93,98 @@ describe("EchoUpsampler16kTo24k", () => {
     const afterReset = readInt16Samples(upsampler.upsample(makeConstFrame(-100)));
     expect(afterReset.every((s) => s === -100)).toBe(true);
   });
+
+  it("matches a single-pass stateless reference on the (2m-1)/3 grid across 50 seeded PRNG frames", () => {
+    const framesCount = 50;
+    const samplesPerFrame = MIC_FRAME_BYTES / 2; // 320
+    const totalInputSamples = framesCount * samplesPerFrame; // 16,000
+
+    // Deterministic LCG PRNG (Numerical Recipes constants) for 16,000 Int16 samples.
+    let seed = 0x1234_5678;
+    const nextInt16 = (): number => {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      return ((seed >>> 16) & 0xffff) - 32768;
+    };
+
+    const allInput = new Int16Array(totalInputSamples);
+    for (let i = 0; i < totalInputSamples; i += 1) {
+      allInput[i] = nextInt16();
+    }
+
+    // Stream 50 frames one at a time through EchoUpsampler16kTo24k.
+    const upsampler = new EchoUpsampler16kTo24k();
+    const streamedOut: number[] = [];
+    for (let f = 0; f < framesCount; f += 1) {
+      const frame = new Uint8Array(MIC_FRAME_BYTES);
+      const view = new DataView(frame.buffer);
+      const base = f * samplesPerFrame;
+      for (let i = 0; i < samplesPerFrame; i += 1) {
+        view.setInt16(i * 2, allInput[base + i]!, true);
+      }
+      streamedOut.push(...readInt16Samples(upsampler.upsample(frame)));
+    }
+
+    // Stateless single-pass reference over all 16,000 samples on the (2m-1)/3 grid.
+    const refOut: number[] = [];
+    for (let i = 0; i < totalInputSamples; i += 2) {
+      const prev = i === 0 ? allInput[0]! : allInput[i - 1]!;
+      const curr = allInput[i]!;
+      const next = allInput[i + 1]!;
+      refOut.push(Math.round((prev + 2 * curr) / 3) || 0);
+      refOut.push(Math.round((2 * curr + next) / 3) || 0);
+      refOut.push(next);
+    }
+
+    expect(streamedOut).toHaveLength(24_000);
+    expect(refOut).toHaveLength(24_000);
+    // m = 0 equals the first-sample clamp x[0].
+    expect(streamedOut[0]).toBe(allInput[0]);
+    expect(refOut[0]).toBe(allInput[0]);
+    // Bit-exact for every m >= 1 (and m = 0 under the same clamp).
+    for (let m = 1; m < streamedOut.length; m += 1) {
+      expect(streamedOut[m]).toBe(refOut[m]);
+    }
+    expect(streamedOut).toEqual(refOut);
+  });
+
+  it("achieves >= 30 dB SNR on a 1 kHz sine across 50 frames (skipping frame 0, aligned at (m-0.5)/24000)", () => {
+    const framesCount = 50;
+    const samplesPerFrame = MIC_FRAME_BYTES / 2; // 320
+    const outSamplesPerFrame = OUTPUT_FRAME_BYTES / 2; // 480
+    const amplitude = 16_000;
+    const freqHz = 1_000;
+    const inRate = 16_000;
+    const outRate = 24_000;
+
+    const upsampler = new EchoUpsampler16kTo24k();
+    const outSamples: number[] = [];
+
+    for (let f = 0; f < framesCount; f += 1) {
+      const frame = new Uint8Array(MIC_FRAME_BYTES);
+      const view = new DataView(frame.buffer);
+      const base = f * samplesPerFrame;
+      for (let i = 0; i < samplesPerFrame; i += 1) {
+        const n = base + i;
+        const val = Math.round(
+          amplitude * Math.sin((2 * Math.PI * freqHz * n) / inRate),
+        );
+        view.setInt16(i * 2, val, true);
+      }
+      outSamples.push(...readInt16Samples(upsampler.upsample(frame)));
+    }
+
+    let signalPower = 0;
+    let errorPower = 0;
+    for (let m = outSamplesPerFrame; m < outSamples.length; m += 1) {
+      const ideal =
+        amplitude * Math.sin((2 * Math.PI * freqHz * (m - 0.5)) / outRate);
+      const err = outSamples[m]! - ideal;
+      signalPower += ideal * ideal;
+      errorPower += err * err;
+    }
+
+    const snrDb = 10 * Math.log10(signalPower / errorPower);
+    console.info(`upsampler 1 kHz sine SNR (frames 1..49): ${snrDb.toFixed(2)} dB`);
+    expect(snrDb).toBeGreaterThanOrEqual(30);
+  });
 });
