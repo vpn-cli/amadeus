@@ -610,4 +610,28 @@ describe("server config and /ws/voice echo integration", () => {
       recoverable: false,
     });
   });
+
+  it("closes with 1009 and no error event when a 70 KiB binary frame exceeds the 64 KiB maxPayload", async () => {
+    const { baseUrl, wsUrl } = await startTestApp();
+    const sessionId = await createSession(baseUrl);
+    const { ws, rec } = await openWs(
+      `${wsUrl}/ws/voice?session_id=${encodeURIComponent(sessionId)}`,
+    );
+    sockets.push(ws);
+
+    ws.send(
+      JSON.stringify({
+        type: "session_start",
+        timezone: "UTC",
+        protocol_version: 1,
+      }),
+    );
+    await rec.waitForJsonCount(2);
+
+    ws.send(new Uint8Array(70 * 1024), { binary: true });
+
+    const closed = await rec.closePromise;
+    expect(closed.code).toBe(1009);
+    expect(rec.jsonEvents).toHaveLength(2);
+  });
 });

@@ -4,6 +4,8 @@ import { loadConfig, type ServerConfig } from "./config.js";
 import { handleEchoVoiceConnection } from "./echo/handler.js";
 import { SessionStore } from "./session-store.js";
 
+const MAX_WS_PAYLOAD_BYTES = 64 * 1024; // 64 KiB
+
 export interface BuildAppOptions {
   readonly config?: Partial<ServerConfig>;
   readonly logger?: boolean;
@@ -31,7 +33,20 @@ export async function buildApp(
           },
   });
 
-  await app.register(websocket);
+  await app.register(websocket, {
+    options: {
+      maxPayload: MAX_WS_PAYLOAD_BYTES,
+    },
+    errorHandler(error, socket, request) {
+      request.log.warn({ err: error }, "WebSocket error");
+      // When ws Receiver rejects a frame (e.g., maxPayload -> 1009), it queues
+      // socket.close(code) before emitting 'error'. Only terminate if still OPEN
+      // so the close frame can flush to the client instead of surfacing as 1006.
+      if (socket.readyState === socket.OPEN) {
+        socket.terminate();
+      }
+    },
+  });
 
   app.addHook("onClose", async () => {
     sessions.clear();
