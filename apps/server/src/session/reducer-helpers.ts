@@ -1,3 +1,4 @@
+import { computeHeardPrefix } from "./heard.js";
 import type {
   Effect,
   EndReason,
@@ -289,4 +290,102 @@ export function startGoodbyeClip(
       goodbyeTimer.effect,
     ],
   };
+}
+
+/**
+ * Shared post-interrupt capture promotion / continuation ([DECIDED R4, R12]).
+ */
+export function promoteOrContinueCapture(
+  state: SessionContext,
+  at: number,
+  config: SessionConfig,
+  preEffects: readonly Effect[],
+): ReduceResult {
+  if (state.captureOrigin === "playback" && state.captureTurnId !== null) {
+    if (state.heldFinalText !== "") {
+      return startTurn(state, state.heldFinalText, at, config, preEffects);
+    }
+    if (!state.speechInProgress && state.finalizeAt !== null) {
+      const delayMs = Math.max(0, config.sttFinalMs - (at - state.finalizeAt));
+      const timer = scheduleTimeout(
+        state,
+        "stt_final",
+        delayMs,
+        state.captureTurnId,
+      );
+      return {
+        state: {
+          ...timer.state,
+          state: "LISTENING",
+          echoSuspect: false,
+        },
+        effects: [...preEffects, timer.effect],
+      };
+    }
+    const partialEffects: Effect[] = state.bufferedPartials.map((text) => ({
+      type: "send_transcript_partial",
+      turnId: state.captureTurnId!,
+      text,
+    }));
+    return {
+      state: {
+        ...state,
+        state: "LISTENING",
+        echoSuspect: false,
+        bufferedPartials: [],
+      },
+      effects: [...preEffects, ...partialEffects],
+    };
+  }
+
+  const silenceTimer = scheduleTimeout(state, "silence", config.silenceMs);
+  return {
+    state: {
+      ...silenceTimer.state,
+      state: "LISTENING",
+    },
+    effects: [...preEffects, silenceTimer.effect],
+  };
+}
+
+/**
+ * Computes and emits turn commit + metrics effects for an interrupted SPEAKING reply turn.
+ */
+export function buildSpeakingInterruptEffects(
+  state: SessionContext,
+  playedMs: number,
+  config: SessionConfig,
+): readonly Effect[] {
+  const turnId = state.activeTurnId!;
+  const heard = computeHeardPrefix({
+    sentences: state.sentences,
+    sentence1AudioMs: state.sentence1AudioMs,
+    replyAudioMsTotal: state.replyAudioMsTotal,
+    playedMs,
+    ackSentForTurn: state.ackSentForTurn,
+    ackClipBytes: config.clips.ack.bytes,
+    msPerChar: config.msPerChar,
+  });
+  return [
+    {
+      type: "commit_agent_turn",
+      turnId,
+      text: heard.text,
+      playedMs: heard.replyPlayedMs,
+      interrupted: true,
+      heardEstimated: heard.heardEstimated,
+    },
+    {
+      type: "flush_turn_metrics",
+      turnId,
+      outcome: "interrupted",
+      interrupted: true,
+    },
+    {
+      type: "send_turn_metrics",
+      turnId,
+      outcome: "interrupted",
+      interrupted: true,
+    },
+  ];
 }
