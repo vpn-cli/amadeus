@@ -1,4 +1,5 @@
 import {
+  buildEndedCleanup,
   buildSpeakingInterruptEffects,
   cancelThinkingTimers,
   cancelTimeoutEffect,
@@ -10,6 +11,7 @@ import {
   promoteOrContinueCapture,
   scheduleTimeout,
   stale,
+  startGoodbyeClip,
   startTurn,
 } from "./reducer-helpers.js";
 import type {
@@ -346,76 +348,9 @@ function handleMicFrame(
   }
 
   if (event.byteLength !== 640) {
-    const effects: Effect[] = [];
-    let nextReqGen = state.reqGen;
-
-    if (state.state === "THINKING" && state.activeTurnId !== null) {
-      nextReqGen += 1;
-      effects.push({
-        type: "abort_turn",
-        turnId: state.activeTurnId,
-        reqGen: nextReqGen,
-        clearTts: false,
-      });
-      effects.push(...cancelThinkingTimers(state, state.activeTurnId));
-      if (state.activeTurnKind === "reply") {
-        effects.push({
-          type: "flush_turn_metrics",
-          turnId: state.activeTurnId,
-          outcome: "aborted",
-          interrupted: false,
-        });
-      }
-    } else if (state.state === "SPEAKING" && state.activeTurnId !== null) {
-      nextReqGen += 1;
-      const isReply = state.activeTurnKind === "reply";
-      effects.push({
-        type: "abort_turn",
-        turnId: state.activeTurnId,
-        reqGen: nextReqGen,
-        clearTts: isReply,
-      });
-      if (isReply) {
-        effects.push(
-          cancelTimeoutEffect(state, "tts_stall", state.activeTurnId),
-        );
-        effects.push({
-          type: "flush_turn_metrics",
-          turnId: state.activeTurnId,
-          outcome: "aborted",
-          interrupted: false,
-        });
-      } else if (state.goodbyeTurnId !== null) {
-        effects.push(cancelTimeoutEffect(state, "goodbye_close"));
-      }
-    } else if (state.state === "LISTENING") {
-      if (isListeningIdle(state)) {
-        effects.push(cancelTimeoutEffect(state, "silence"));
-      }
-      if (
-        state.captureTurnId !== null &&
-        state.finalizeAt !== null &&
-        !state.speechInProgress
-      ) {
-        effects.push(
-          cancelTimeoutEffect(state, "stt_final", state.captureTurnId),
-        );
-      }
-      if (state.captureTurnId !== null && state.turnUserText.trim() !== "") {
-        effects.push({
-          type: "flush_turn_metrics",
-          turnId: state.captureTurnId,
-          outcome: "aborted",
-          interrupted: false,
-        });
-      }
-    }
-
-    if (state.goodbyeTurnId === null) {
-      effects.push(cancelTimeoutEffect(state, "max_call"));
-    }
-
-    effects.push(
+    const cleanup = buildEndedCleanup(state);
+    const effects: Effect[] = [
+      ...cleanup.effects,
       {
         type: "log",
         level: "warn",
@@ -445,17 +380,10 @@ function handleMicFrame(
       },
       { type: "close_providers" },
       { type: "close_ws", code: 1002 },
-    );
+    ];
 
-    const cleared = clearActiveTurnFields(clearCaptureFields(state));
     return {
-      state: {
-        ...cleared,
-        state: "ENDED",
-        reqGen: nextReqGen,
-        goodbyeTurnId: null,
-        goodbyeEndReason: null,
-      },
+      state: cleanup.state,
       silentEnd: true,
       effects,
     };
@@ -1419,6 +1347,902 @@ function handleInterrupt(
   return ignored(state);
 }
 
+function handleTimeout(
+  state: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "TIMEOUT" }>,
+  config: SessionConfig,
+): ReduceResult {
+  if (state.state === "IDLE") {
+    return ignored(state);
+  }
+
+  switch (event.key) {
+    case "stt_final": {
+      if (state.state !== "LISTENING") {
+        return ignored(state);
+      }
+      const combined = `${state.turnUserText} ${state.lastInterimText}`.trim();
+      if (state.lastInterimText.trim() !== "") {
+        return startTurn(state, combined, event.at, config);
+      }
+      if (state.turnUserText.trim() !== "") {
+        return startTurn(state, state.turnUserText.trim(), event.at, config);
+      }
+      const oldCaptureTurnId = state.captureTurnId!;
+      const cleared: SessionContext = {
+        ...clearCaptureFields(state),
+        turnUserText: "",
+      };
+      return enterFallbackClip(
+        cleared,
+        "stt_timeout",
+        oldCaptureTurnId,
+        "fallback",
+      );
+    }
+
+    case "llm_first_token": {
+      if (state.state !== "THINKING") {
+        return ignored(state);
+      }
+      const turnId = state.activeTurnId!;
+      if (state.llmModelIndex + 1 < config.llmModels.length) {
+        const nextModelIndex = state.llmModelIndex + 1;
+        const nextReqGen = state.reqGen + 1;
+        const updated: SessionContext = {
+          ...state,
+          llmModelIndex: nextModelIndex,
+          reqGen: nextReqGen,
+        };
+        const timer = scheduleTimeout(
+          updated,
+          "llm_first_token",
+          config.llmFirstTokenMs,
+          turnId,
+        );
+        return {
+          state: timer.state,
+          effects: [
+            {
+              type: "start_llm",
+              turnId,
+              reqGen: nextReqGen,
+              modelIndex: nextModelIndex,
+            },
+            timer.effect,
+          ],
+        };
+      }
+      const nextReqGen = state.reqGen + 1;
+      const preEffects: Effect[] = [
+        { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: false },
+        ...cancelThinkingTimers(state, turnId),
+      ];
+      const cleared: SessionContext = {
+        ...clearActiveTurnFields(state),
+        reqGen: nextReqGen,
+      };
+      return enterFallbackClip(
+        cleared,
+        "llm_timeout",
+        turnId,
+        "fallback",
+        preEffects,
+      );
+    }
+
+    case "llm_budget": {
+      if (state.state !== "THINKING") {
+        return ignored(state);
+      }
+      const turnId = state.activeTurnId!;
+      const nextReqGen = state.reqGen + 1;
+      const preEffects: Effect[] = [
+        { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: false },
+        ...cancelThinkingTimers(state, turnId),
+      ];
+      const cleared: SessionContext = {
+        ...clearActiveTurnFields(state),
+        reqGen: nextReqGen,
+      };
+      return enterFallbackClip(
+        cleared,
+        "llm_timeout",
+        turnId,
+        "fallback",
+        preEffects,
+      );
+    }
+
+    case "tool": {
+      if (state.state !== "THINKING") {
+        return ignored(state);
+      }
+      const turnId = state.activeTurnId!;
+      const nextReqGen = state.reqGen + 1;
+      const callIds = state.pendingToolCallIds;
+      let nextState: SessionContext = {
+        ...state,
+        pendingToolCallIds: [],
+        reqGen: nextReqGen,
+        llmModelIndex: 0,
+        toolUseRetried: false,
+        llmPhaseStartedAt: event.at,
+      };
+      const firstTokenTimer = scheduleTimeout(
+        nextState,
+        "llm_first_token",
+        config.llmFirstTokenMs,
+        turnId,
+      );
+      nextState = firstTokenTimer.state;
+      const budgetTimer = scheduleTimeout(
+        nextState,
+        "llm_budget",
+        config.llmBudgetMs,
+        turnId,
+      );
+      nextState = budgetTimer.state;
+      return {
+        state: nextState,
+        effects: [
+          {
+            type: "fail_pending_tools",
+            turnId,
+            callIds,
+            error: "tool_timeout",
+          },
+          {
+            type: "log",
+            level: "warn",
+            event: "tool_timeout",
+            turnId,
+            details: { callIds },
+          },
+          { type: "start_llm", turnId, reqGen: nextReqGen, modelIndex: 0 },
+          firstTokenTimer.effect,
+          budgetTimer.effect,
+        ],
+      };
+    }
+
+    case "tts_first_audio": {
+      if (state.state !== "THINKING") {
+        return ignored(state);
+      }
+      const turnId = state.activeTurnId!;
+      const nextReqGen = state.reqGen + 1;
+      const preEffects: Effect[] = [
+        { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: false },
+        ...cancelThinkingTimers(state, turnId),
+      ];
+      const cleared: SessionContext = {
+        ...clearActiveTurnFields(state),
+        reqGen: nextReqGen,
+      };
+      return enterFallbackClip(
+        cleared,
+        "tts_timeout",
+        turnId,
+        "fallback",
+        preEffects,
+      );
+    }
+
+    case "tts_stall": {
+      if (state.state !== "SPEAKING") {
+        return ignored(state);
+      }
+      const turnId = state.activeTurnId!;
+      const nextReqGen = state.reqGen + 1;
+      const isReply = state.activeTurnKind === "reply";
+      const preEffects: Effect[] = [
+        { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: isReply },
+      ];
+      const cleared: SessionContext = {
+        ...clearActiveTurnFields(state),
+        reqGen: nextReqGen,
+      };
+      return enterFallbackClip(
+        cleared,
+        "tts_stall",
+        isReply ? turnId : null,
+        "fallback",
+        preEffects,
+      );
+    }
+
+    case "goodbye_close": {
+      if (state.state !== "SPEAKING" || state.goodbyeTurnId === null) {
+        return ignored(state);
+      }
+      const reason = state.goodbyeEndReason ?? "user_end_call";
+      const effects: Effect[] = [];
+      if (reason !== "max_duration") {
+        effects.push(cancelTimeoutEffect(state, "max_call"));
+      }
+      effects.push(
+        { type: "persist_session_end", reason, at: event.at },
+        { type: "close_providers" },
+        { type: "send_call_ended", reason },
+        { type: "close_ws", code: 1000 },
+      );
+      return {
+        state: {
+          ...clearActiveTurnFields(state),
+          state: "ENDED",
+          goodbyeTurnId: null,
+          goodbyeEndReason: null,
+        },
+        effects,
+      };
+    }
+
+    case "silence": {
+      if (state.state !== "LISTENING") {
+        return ignored(state);
+      }
+      if (state.goodbyeTurnId !== null) {
+        return {
+          state,
+          effects: [
+            {
+              type: "log",
+              level: "debug",
+              event: "goodbye_ignored",
+              details: { eventType: "TIMEOUT", key: "silence" },
+            },
+          ],
+        };
+      }
+      return startGoodbyeClip(state, "silence_timeout", config);
+    }
+
+    case "max_call": {
+      if (state.goodbyeTurnId !== null) {
+        return {
+          state,
+          effects: [
+            {
+              type: "log",
+              level: "debug",
+              event: "goodbye_ignored",
+              details: { eventType: "TIMEOUT", key: "max_call" },
+            },
+          ],
+        };
+      }
+      if (state.state === "LISTENING") {
+        const effects: Effect[] = [];
+        if (isListeningIdle(state)) {
+          effects.push(cancelTimeoutEffect(state, "silence"));
+        }
+        if (
+          state.captureTurnId !== null &&
+          state.finalizeAt !== null &&
+          !state.speechInProgress
+        ) {
+          effects.push(
+            cancelTimeoutEffect(state, "stt_final", state.captureTurnId),
+          );
+        }
+        // [DECIDED G6]
+        if (state.captureTurnId !== null && state.turnUserText.trim() !== "") {
+          effects.push({
+            type: "flush_turn_metrics",
+            turnId: state.captureTurnId,
+            outcome: "aborted",
+            interrupted: false,
+          });
+        }
+        const cleared: SessionContext = {
+          ...clearCaptureFields(state),
+          turnUserText: "",
+        };
+        return startGoodbyeClip(cleared, "max_duration", config, effects);
+      }
+
+      if (state.state === "THINKING") {
+        const turnId = state.activeTurnId!;
+        const nextReqGen = state.reqGen + 1;
+        const effects: Effect[] = [
+          { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: false },
+          ...cancelThinkingTimers(state, turnId),
+        ];
+        if (state.activeTurnKind === "reply") {
+          effects.push({
+            type: "flush_turn_metrics",
+            turnId,
+            outcome: "aborted",
+            interrupted: false,
+          });
+        }
+        const cleared: SessionContext = {
+          ...clearActiveTurnFields(clearCaptureFields(state)),
+          reqGen: nextReqGen,
+        };
+        return startGoodbyeClip(cleared, "max_duration", config, effects);
+      }
+
+      // SPEAKING
+      const turnId = state.activeTurnId!;
+      const nextReqGen = state.reqGen + 1;
+      const isReply = state.activeTurnKind === "reply";
+      const effects: Effect[] = [
+        { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: isReply },
+      ];
+      if (isReply) {
+        effects.push(cancelTimeoutEffect(state, "tts_stall", turnId));
+        effects.push({
+          type: "flush_turn_metrics",
+          turnId,
+          outcome: "aborted",
+          interrupted: false,
+        });
+      }
+      const cleared: SessionContext = {
+        ...clearActiveTurnFields(clearCaptureFields(state)),
+        reqGen: nextReqGen,
+      };
+      return startGoodbyeClip(cleared, "max_duration", config, effects);
+    }
+
+    case "ack_end": {
+      if (state.state !== "THINKING") {
+        return ignored(state);
+      }
+      let nextState: SessionContext = {
+        ...state,
+        ackPlaying: false,
+      };
+      if (
+        nextState.captureOrigin === "playback" &&
+        nextState.captureTurnId !== null
+      ) {
+        if (nextState.speechInProgress) {
+          nextState = {
+            ...nextState,
+            echoSuspect: true,
+          };
+          return {
+            state: nextState,
+            effects: [
+              {
+                type: "set_echo_reference",
+                turnId: nextState.captureTurnId!,
+                refAt: event.at,
+              },
+            ],
+          };
+        }
+        const effects: Effect[] = [];
+        if (nextState.heldFinalText !== "") {
+          effects.push({
+            type: "log",
+            level: "debug",
+            event: "held_final_discarded",
+            turnId: nextState.captureTurnId,
+          });
+        }
+        return {
+          state: clearCaptureFields(nextState),
+          effects,
+        };
+      }
+      return { state: nextState, effects: [] };
+    }
+  }
+}
+
+function handleStageError(
+  state: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "STAGE_ERROR" }>,
+  config: SessionConfig,
+): ReduceResult {
+  if (!event.recoverable) {
+    const cleanup = buildEndedCleanup(state);
+    const turnIdForErr = state.activeTurnId ?? state.captureTurnId;
+    return {
+      state: cleanup.state,
+      effects: [
+        ...cleanup.effects,
+        {
+          type: "log",
+          level: "error",
+          event: "stage_error",
+          ...(turnIdForErr !== null ? { turnId: turnIdForErr } : {}),
+          details: { stage: event.stage, code: event.code },
+        },
+        {
+          type: "send_error",
+          code: event.code,
+          stage: event.stage,
+          message: event.message,
+          recoverable: false,
+        },
+        {
+          type: "persist_error",
+          turnId: turnIdForErr,
+          stage: event.stage,
+          code: event.code,
+          message: event.message,
+          recoverable: false,
+          at: event.at,
+        },
+        {
+          type: "persist_session_end",
+          reason: "internal_error",
+          at: event.at,
+        },
+        { type: "close_providers" },
+        { type: "send_call_ended", reason: "internal_error" },
+        { type: "close_ws", code: 1011 },
+      ],
+    };
+  }
+
+  // recoverable: true
+  if (state.state === "IDLE") {
+    return {
+      state,
+      effects: [
+        {
+          type: "log",
+          level: "warn",
+          event: "stage_error",
+          details: { stage: event.stage, code: event.code },
+        },
+      ],
+    };
+  }
+
+  if (state.state === "LISTENING") {
+    const effects: Effect[] = [
+      {
+        type: "log",
+        level: "warn",
+        event: "stage_error",
+        ...(state.captureTurnId !== null ? { turnId: state.captureTurnId } : {}),
+        details: { stage: event.stage, code: event.code },
+      },
+      {
+        type: "send_error",
+        code: event.code,
+        stage: event.stage,
+        message: event.message,
+        recoverable: true,
+      },
+      {
+        type: "persist_error",
+        turnId: state.captureTurnId,
+        stage: event.stage,
+        code: event.code,
+        message: event.message,
+        recoverable: true,
+        at: event.at,
+      },
+    ];
+    if (
+      state.sttTurnOpen ||
+      state.speechInProgress ||
+      state.captureTurnId !== null
+    ) {
+      if (
+        state.captureTurnId !== null &&
+        state.finalizeAt !== null &&
+        !state.speechInProgress
+      ) {
+        effects.push(
+          cancelTimeoutEffect(state, "stt_final", state.captureTurnId),
+        );
+      }
+      const failedTurnId = state.captureTurnId;
+      const nullT0Seq = state.finalizeAt === null;
+      const cleared: SessionContext = {
+        ...clearCaptureFields(state),
+        turnUserText: "",
+      };
+      return enterFallbackClip(
+        cleared,
+        "stage_error",
+        failedTurnId,
+        "failed",
+        effects,
+        { nullT0Seq, skipLog: true },
+      );
+    }
+    return { state, effects };
+  }
+
+  if (state.state === "THINKING") {
+    const turnId = state.activeTurnId!;
+    if (
+      event.preFirstToken &&
+      state.llmModelIndex + 1 < config.llmModels.length
+    ) {
+      const nextModelIndex = state.llmModelIndex + 1;
+      const nextReqGen = state.reqGen + 1;
+      const cancelPrev = cancelTimeoutEffect(state, "llm_first_token", turnId);
+      const updated: SessionContext = {
+        ...state,
+        llmModelIndex: nextModelIndex,
+        reqGen: nextReqGen,
+      };
+      const timer = scheduleTimeout(
+        updated,
+        "llm_first_token",
+        config.llmFirstTokenMs,
+        turnId,
+      );
+      return {
+        state: timer.state,
+        effects: [
+          cancelPrev,
+          {
+            type: "start_llm",
+            turnId,
+            reqGen: nextReqGen,
+            modelIndex: nextModelIndex,
+          },
+          timer.effect,
+        ],
+      };
+    }
+
+    if (event.code === "tool_use_failed" && !state.toolUseRetried) {
+      const nextReqGen = state.reqGen + 1;
+      const cancelPrev = cancelTimeoutEffect(state, "llm_first_token", turnId);
+      const updated: SessionContext = {
+        ...state,
+        toolUseRetried: true,
+        reqGen: nextReqGen,
+      };
+      const timer = scheduleTimeout(
+        updated,
+        "llm_first_token",
+        config.llmFirstTokenMs,
+        turnId,
+      );
+      return {
+        state: timer.state,
+        effects: [
+          cancelPrev,
+          {
+            type: "start_llm",
+            turnId,
+            reqGen: nextReqGen,
+            modelIndex: state.llmModelIndex,
+          },
+          timer.effect,
+        ],
+      };
+    }
+
+    const nextReqGen = state.reqGen + 1;
+    const preEffects: Effect[] = [
+      { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: false },
+      ...cancelThinkingTimers(state, turnId),
+      {
+        type: "log",
+        level: "warn",
+        event: "stage_error",
+        turnId,
+        details: { stage: event.stage, code: event.code },
+      },
+      {
+        type: "send_error",
+        code: event.code,
+        stage: event.stage,
+        message: event.message,
+        recoverable: true,
+      },
+      {
+        type: "persist_error",
+        turnId,
+        stage: event.stage,
+        code: event.code,
+        message: event.message,
+        recoverable: true,
+        at: event.at,
+      },
+    ];
+    const cleared: SessionContext = {
+      ...clearActiveTurnFields(state),
+      reqGen: nextReqGen,
+    };
+    return enterFallbackClip(cleared, "stage_error", turnId, "failed", preEffects, {
+      skipLog: true,
+    });
+  }
+
+  // SPEAKING
+  if (state.goodbyeTurnId !== null) {
+    return {
+      state,
+      effects: [
+        {
+          type: "log",
+          level: "debug",
+          event: "goodbye_ignored",
+          details: { eventType: "STAGE_ERROR" },
+        },
+      ],
+    };
+  }
+  const turnId = state.activeTurnId!;
+  if (state.activeTurnKind === "clip") {
+    return {
+      state,
+      effects: [
+        {
+          type: "log",
+          level: "warn",
+          event: "stage_error",
+          turnId,
+          details: { stage: event.stage, code: event.code },
+        },
+        {
+          type: "send_error",
+          code: event.code,
+          stage: event.stage,
+          message: event.message,
+          recoverable: true,
+        },
+        {
+          type: "persist_error",
+          turnId,
+          stage: event.stage,
+          code: event.code,
+          message: event.message,
+          recoverable: true,
+          at: event.at,
+        },
+      ],
+    };
+  }
+  const nextReqGen = state.reqGen + 1;
+  const preEffects: Effect[] = [
+    { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: true },
+    cancelTimeoutEffect(state, "tts_stall", turnId),
+    {
+      type: "log",
+      level: "warn",
+      event: "stage_error",
+      turnId,
+      details: { stage: event.stage, code: event.code },
+    },
+    {
+      type: "send_error",
+      code: event.code,
+      stage: event.stage,
+      message: event.message,
+      recoverable: true,
+    },
+    {
+      type: "persist_error",
+      turnId,
+      stage: event.stage,
+      code: event.code,
+      message: event.message,
+      recoverable: true,
+      at: event.at,
+    },
+  ];
+  const cleared: SessionContext = {
+    ...clearActiveTurnFields(state),
+    reqGen: nextReqGen,
+  };
+  return enterFallbackClip(cleared, "stage_error", turnId, "failed", preEffects, {
+    skipLog: true,
+  });
+}
+
+function handleSttDrop(
+  state: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "STT_DROP" }>,
+): ReduceResult {
+  if (state.state === "IDLE") {
+    return ignored(state);
+  }
+  if (state.goodbyeTurnId !== null) {
+    return {
+      state,
+      effects: [
+        {
+          type: "log",
+          level: "debug",
+          event: "goodbye_ignored",
+          details: { eventType: "STT_DROP" },
+        },
+      ],
+    };
+  }
+  if (state.state === "LISTENING") {
+    const effects: Effect[] = [
+      {
+        type: "log",
+        level: "warn",
+        event: "stt_drop",
+        ...(state.captureTurnId !== null ? { turnId: state.captureTurnId } : {}),
+        details: { code: event.code },
+      },
+      {
+        type: "send_error",
+        code: event.code,
+        stage: "stt",
+        message: event.message,
+        recoverable: true,
+      },
+      {
+        type: "persist_error",
+        turnId: state.captureTurnId,
+        stage: "stt",
+        code: event.code,
+        message: event.message,
+        recoverable: true,
+        at: event.at,
+      },
+    ];
+    if (state.sttTurnOpen || state.speechInProgress) {
+      if (
+        state.captureTurnId !== null &&
+        state.finalizeAt !== null &&
+        !state.speechInProgress
+      ) {
+        effects.push(
+          cancelTimeoutEffect(state, "stt_final", state.captureTurnId),
+        );
+      }
+      const failedTurnId = state.captureTurnId;
+      const nullT0Seq = state.finalizeAt === null;
+      const cleared: SessionContext = {
+        ...clearCaptureFields(state),
+        turnUserText: "",
+      };
+      return enterFallbackClip(
+        cleared,
+        "stt_drop",
+        failedTurnId,
+        "failed",
+        effects,
+        { nullT0Seq, skipLog: true },
+      );
+    }
+    return { state, effects };
+  }
+  return {
+    state,
+    effects: [
+      {
+        type: "log",
+        level: "warn",
+        event: "stt_drop",
+        details: { code: event.code },
+      },
+    ],
+  };
+}
+
+function handleTtsDrop(
+  state: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "TTS_DROP" }>,
+): ReduceResult {
+  if (state.state === "IDLE") {
+    return ignored(state);
+  }
+  if (state.goodbyeTurnId !== null) {
+    return {
+      state,
+      effects: [
+        {
+          type: "log",
+          level: "debug",
+          event: "goodbye_ignored",
+          details: { eventType: "TTS_DROP" },
+        },
+      ],
+    };
+  }
+  if (state.state === "LISTENING") {
+    return {
+      state,
+      effects: [
+        {
+          type: "log",
+          level: "warn",
+          event: "tts_drop",
+          details: { code: event.code },
+        },
+      ],
+    };
+  }
+  if (state.state === "THINKING") {
+    const turnId = state.activeTurnId!;
+    const nextReqGen = state.reqGen + 1;
+    const preEffects: Effect[] = [
+      { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: false },
+      ...cancelThinkingTimers(state, turnId),
+    ];
+    const cleared: SessionContext = {
+      ...clearActiveTurnFields(state),
+      reqGen: nextReqGen,
+    };
+    return enterFallbackClip(cleared, "tts_drop", turnId, "failed", preEffects, {
+      logDetails: { code: event.code },
+    });
+  }
+  // SPEAKING
+  if (state.activeTurnKind === "clip") {
+    return {
+      state,
+      effects: [
+        {
+          type: "log",
+          level: "warn",
+          event: "tts_drop",
+          details: { code: event.code },
+        },
+      ],
+    };
+  }
+  const turnId = state.activeTurnId!;
+  const nextReqGen = state.reqGen + 1;
+  const preEffects: Effect[] = [
+    { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: true },
+    cancelTimeoutEffect(state, "tts_stall", turnId),
+  ];
+  const cleared: SessionContext = {
+    ...clearActiveTurnFields(state),
+    reqGen: nextReqGen,
+  };
+  return enterFallbackClip(cleared, "tts_drop", turnId, "failed", preEffects, {
+    logDetails: { code: event.code },
+  });
+}
+
+function handleTtsFlushWarning(state: SessionContext): ReduceResult {
+  if (state.state === "IDLE") {
+    return ignored(state);
+  }
+  return {
+    state,
+    effects: [{ type: "log", level: "warn", event: "tts_flush_limited" }],
+  };
+}
+
+function handleEndCall(
+  state: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "END_CALL" }>,
+): ReduceResult {
+  const cleanup = buildEndedCleanup(state);
+  return {
+    state: cleanup.state,
+    effects: [
+      ...cleanup.effects,
+      { type: "persist_session_end", reason: "user_end_call", at: event.at },
+      { type: "close_providers" },
+      { type: "send_call_ended", reason: "user_end_call" },
+      { type: "close_ws", code: 1000 },
+    ],
+  };
+}
+
+function handleWsClose(
+  state: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "WS_CLOSE" }>,
+): ReduceResult {
+  const cleanup = buildEndedCleanup(state);
+  return {
+    state: cleanup.state,
+    silentEnd: true,
+    effects: [
+      ...cleanup.effects,
+      { type: "close_providers" },
+      { type: "persist_session_end", reason: "ws_drop", at: event.at },
+    ],
+  };
+}
+
 /**
  * Pure session state reducer implementing DESIGN.md §3.3.
  */
@@ -1479,7 +2303,19 @@ export function reduce(
       return handlePlaybackDone(state, event, config);
     case "INTERRUPT":
       return handleInterrupt(state, event, config);
-    default:
-      return ignored(state);
+    case "TIMEOUT":
+      return handleTimeout(state, event, config);
+    case "STAGE_ERROR":
+      return handleStageError(state, event, config);
+    case "STT_DROP":
+      return handleSttDrop(state, event);
+    case "TTS_DROP":
+      return handleTtsDrop(state, event);
+    case "TTS_FLUSH_WARNING":
+      return handleTtsFlushWarning(state);
+    case "END_CALL":
+      return handleEndCall(state, event);
+    case "WS_CLOSE":
+      return handleWsClose(state, event);
   }
 }

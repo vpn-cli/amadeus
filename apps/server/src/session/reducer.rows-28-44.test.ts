@@ -1,0 +1,841 @@
+import { describe, expect, it } from "vitest";
+import { ev, makeContext } from "./__test__/builders.js";
+import { DEFAULT_SESSION_CONFIG } from "./config.js";
+import { reduceWithState } from "./emit-state.js";
+import type { SessionContext, SessionState, TimeoutKey } from "./types.js";
+
+describe("session reducer — rows 28–44 and N8", () => {
+  // Row 28: TIMEOUT(stt_final)
+  it("#28 TIMEOUT(stt_final) LISTENING promotes combined lastInterimText -> THINKING", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 2,
+      captureOrigin: "listening",
+      finalizeAt: 2000,
+      turnUserText: "check",
+      lastInterimText: "order 1042",
+      sttTurnOpen: true,
+      reqGen: 2,
+      timerGen: { stt_final: 1, llm_first_token: 1, llm_budget: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "stt_final", turnId: 2, gen: 1, at: 3000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("THINKING");
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.state.turnUserText).toBe("check order 1042");
+    expect(res.effects).toEqual([
+      { type: "send_transcript_final", turnId: 2, text: "check order 1042" },
+      { type: "upsert_user_turn", turnId: 2, text: "check order 1042" },
+      { type: "create_turn_abort", turnId: 2, reqGen: 3 },
+      { type: "start_llm", turnId: 2, reqGen: 3, modelIndex: 0 },
+      { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 2 },
+      { type: "schedule_timeout", key: "llm_budget", delayMs: 3500, gen: 2, turnId: 2 },
+      { type: "send_state", state: "THINKING" },
+    ]);
+  });
+
+  it("#28 TIMEOUT(stt_final) LISTENING promotes carried turnUserText when lastInterimText is empty", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 2,
+      captureOrigin: "listening",
+      finalizeAt: 2000,
+      turnUserText: "carried text",
+      lastInterimText: "",
+      timerGen: { stt_final: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "stt_final", turnId: 2, gen: 1, at: 3000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("THINKING");
+    expect(res.state.turnUserText).toBe("carried text");
+    expect(res.effects[0]).toEqual({
+      type: "send_transcript_final",
+      turnId: 2,
+      text: "carried text",
+    });
+  });
+
+  it("#28 TIMEOUT(stt_final) LISTENING with no interim/carried text -> SPEAKING fallback clip", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 1,
+      captureOrigin: "listening",
+      nextTurnId: 2,
+      finalizeAt: 2000,
+      timerGen: { stt_final: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "stt_final", turnId: 1, gen: 1, at: 3000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.state.activeTurnKind).toBe("clip");
+    expect(res.state.captureTurnId).toBeNull();
+    expect(res.effects).toEqual([
+      { type: "log", level: "warn", event: "stt_timeout", turnId: 1 },
+      { type: "flush_turn_metrics", turnId: 1, outcome: "fallback", interrupted: false },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "send_audio_start", turnId: 2, kind: "clip" },
+      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_agent_audio_end", turnId: 2 },
+      { type: "send_state", state: "SPEAKING" },
+    ]);
+  });
+
+  // Row 29: TIMEOUT(llm_first_token)
+  it("#29 TIMEOUT(llm_first_token) THINKING fails over to next model while chain remains", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      llmModelIndex: 0,
+      timerGen: { llm_first_token: 1, llm_budget: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "llm_first_token", turnId: 1, gen: 1, at: 4000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("THINKING");
+    expect(res.state.llmModelIndex).toBe(1);
+    expect(res.state.reqGen).toBe(2);
+    expect(res.effects).toEqual([
+      { type: "start_llm", turnId: 1, reqGen: 2, modelIndex: 1 },
+      { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 1 },
+    ]);
+  });
+
+  it("#29 TIMEOUT(llm_first_token) THINKING exhausted chain -> SPEAKING fallback clip", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      nextTurnId: 2,
+      reqGen: 3,
+      llmModelIndex: 2,
+      turnUserText: "hello",
+      ackPlaying: true,
+      timerGen: { llm_first_token: 3, llm_budget: 1, ack_end: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "llm_first_token", turnId: 1, gen: 3, at: 5000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.state.turnUserText).toBe("");
+    expect(res.state.ackPlaying).toBe(false);
+    expect(res.effects).toEqual([
+      { type: "abort_turn", turnId: 1, reqGen: 4, clearTts: false },
+      { type: "cancel_timeout", key: "llm_first_token", gen: 3, turnId: 1 },
+      { type: "cancel_timeout", key: "llm_budget", gen: 1, turnId: 1 },
+      { type: "cancel_timeout", key: "tool", gen: 0, turnId: 1 },
+      { type: "cancel_timeout", key: "tts_first_audio", gen: 0, turnId: 1 },
+      { type: "cancel_timeout", key: "ack_end", gen: 1, turnId: 1 },
+      { type: "log", level: "warn", event: "llm_timeout", turnId: 1 },
+      { type: "flush_turn_metrics", turnId: 1, outcome: "fallback", interrupted: false },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "send_audio_start", turnId: 2, kind: "clip" },
+      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_agent_audio_end", turnId: 2 },
+      { type: "send_state", state: "SPEAKING" },
+    ]);
+  });
+
+  // Row 30: TIMEOUT(llm_budget)
+  it("#30 TIMEOUT(llm_budget) THINKING -> SPEAKING fallback clip", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      nextTurnId: 2,
+      reqGen: 2,
+      timerGen: { llm_first_token: 2, llm_budget: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "llm_budget", turnId: 1, gen: 1, at: 5500 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.effects.some((e) => e.type === "send_clip" && e.clip === "fallback")).toBe(true);
+    expect(res.effects.at(-1)).toEqual({ type: "send_state", state: "SPEAKING" });
+  });
+
+  // Row 31: TIMEOUT(tool)
+  it("#31 TIMEOUT(tool) THINKING fails pending tools and starts follow-up LLM with fresh budget", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      llmModelIndex: 1,
+      toolUseRetried: true,
+      pendingToolCallIds: ["c1", "c2"],
+      timerGen: { tool: 1, llm_first_token: 1, llm_budget: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "tool", turnId: 1, gen: 1, at: 6000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toEqual({
+      ...ctx,
+      pendingToolCallIds: [],
+      reqGen: 2,
+      llmModelIndex: 0,
+      toolUseRetried: false,
+      llmPhaseStartedAt: 6000,
+      timerGen: { ...ctx.timerGen, llm_first_token: 2, llm_budget: 2 },
+    });
+    expect(res.effects).toEqual([
+      {
+        type: "fail_pending_tools",
+        turnId: 1,
+        callIds: ["c1", "c2"],
+        error: "tool_timeout",
+      },
+      {
+        type: "log",
+        level: "warn",
+        event: "tool_timeout",
+        turnId: 1,
+        details: { callIds: ["c1", "c2"] },
+      },
+      { type: "start_llm", turnId: 1, reqGen: 2, modelIndex: 0 },
+      { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 1 },
+      { type: "schedule_timeout", key: "llm_budget", delayMs: 3500, gen: 2, turnId: 1 },
+    ]);
+  });
+
+  // Row 32: TIMEOUT(tts_first_audio)
+  it("#32 TIMEOUT(tts_first_audio) THINKING -> SPEAKING fallback clip", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      nextTurnId: 2,
+      reqGen: 1,
+      timerGen: { tts_first_audio: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "tts_first_audio", turnId: 1, gen: 1, at: 6500 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.effects.find((e) => e.type === "log")).toEqual({
+      type: "log",
+      level: "warn",
+      event: "tts_timeout",
+      turnId: 1,
+    });
+  });
+
+  // Row 33: TIMEOUT(tts_stall)
+  it("#33 TIMEOUT(tts_stall) SPEAKING aborts stalled reply and plays fallback clip", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      nextTurnId: 2,
+      reqGen: 1,
+      replyAudioMsTotal: 1000,
+      timerGen: { tts_stall: 2 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "tts_stall", turnId: 1, gen: 2, at: 7000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.state.activeTurnKind).toBe("clip");
+    expect(res.state.replyAudioMsTotal).toBeNull();
+    expect(res.effects).toEqual([
+      { type: "abort_turn", turnId: 1, reqGen: 2, clearTts: true },
+      { type: "log", level: "warn", event: "tts_stall", turnId: 1 },
+      { type: "flush_turn_metrics", turnId: 1, outcome: "fallback", interrupted: false },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "send_audio_start", turnId: 2, kind: "clip" },
+      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_agent_audio_end", turnId: 2 },
+    ]);
+  });
+
+  // Row 34: TIMEOUT(goodbye_close)
+  it("#34 TIMEOUT(goodbye_close) SPEAKING -> ENDED persists end, closes providers, emits state -> call_ended -> close 1000", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 3,
+      activeTurnKind: "clip",
+      goodbyeTurnId: 3,
+      goodbyeEndReason: "max_duration",
+      timerGen: { goodbye_close: 1, max_call: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "goodbye_close", gen: 1, at: 8000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("ENDED");
+    expect(res.effects).toEqual([
+      { type: "persist_session_end", reason: "max_duration", at: 8000 },
+      { type: "close_providers" },
+      { type: "send_state", state: "ENDED" },
+      { type: "send_call_ended", reason: "max_duration" },
+      { type: "close_ws", code: 1000 },
+    ]);
+  });
+
+  // Row 35: TIMEOUT(silence)
+  it("#35 TIMEOUT(silence) LISTENING -> SPEAKING plays goodbye clip and schedules goodbye_close", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      nextTurnId: 1,
+      timerGen: { silence: 1, max_call: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "silence", gen: 1, at: 120_000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.activeTurnId).toBe(1);
+    expect(res.state.goodbyeTurnId).toBe(1);
+    expect(res.state.goodbyeEndReason).toBe("silence_timeout");
+    expect(res.effects).toEqual([
+      { type: "store_clip_turn", turnId: 1, clip: "goodbye" },
+      { type: "send_audio_start", turnId: 1, kind: "clip" },
+      { type: "send_clip", turnId: 1, clip: "goodbye" },
+      { type: "send_agent_audio_end", turnId: 1 },
+      { type: "schedule_timeout", key: "goodbye_close", delayMs: 2500, gen: 1 },
+      { type: "send_state", state: "SPEAKING" },
+    ]);
+  });
+
+  // Row 36: TIMEOUT(max_call)
+  it("#36 TIMEOUT(max_call) LISTENING (carried turnUserText) flushes aborted (G6) and plays goodbye", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 2,
+      captureOrigin: "listening",
+      nextTurnId: 3,
+      turnUserText: "carried text",
+      speechInProgress: true,
+      timerGen: { max_call: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "max_call", gen: 1, at: 600_000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.goodbyeTurnId).toBe(3);
+    expect(res.state.goodbyeEndReason).toBe("max_duration");
+    expect(res.state.turnUserText).toBe("");
+    expect(res.effects).toEqual([
+      { type: "flush_turn_metrics", turnId: 2, outcome: "aborted", interrupted: false },
+      { type: "store_clip_turn", turnId: 3, clip: "goodbye" },
+      { type: "send_audio_start", turnId: 3, kind: "clip" },
+      { type: "send_clip", turnId: 3, clip: "goodbye" },
+      { type: "send_agent_audio_end", turnId: 3 },
+      { type: "schedule_timeout", key: "goodbye_close", delayMs: 2500, gen: 1 },
+      { type: "send_state", state: "SPEAKING" },
+    ]);
+  });
+
+  it("#36 TIMEOUT(max_call) THINKING aborts turn, flushes aborted, plays goodbye", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      nextTurnId: 2,
+      reqGen: 1,
+      timerGen: { llm_first_token: 1, llm_budget: 1, max_call: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "max_call", gen: 1, at: 600_000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.goodbyeTurnId).toBe(2);
+    expect(res.effects).toEqual([
+      { type: "abort_turn", turnId: 1, reqGen: 2, clearTts: false },
+      { type: "cancel_timeout", key: "llm_first_token", gen: 1, turnId: 1 },
+      { type: "cancel_timeout", key: "llm_budget", gen: 1, turnId: 1 },
+      { type: "cancel_timeout", key: "tool", gen: 0, turnId: 1 },
+      { type: "cancel_timeout", key: "tts_first_audio", gen: 0, turnId: 1 },
+      { type: "cancel_timeout", key: "ack_end", gen: 0, turnId: 1 },
+      { type: "flush_turn_metrics", turnId: 1, outcome: "aborted", interrupted: false },
+      { type: "store_clip_turn", turnId: 2, clip: "goodbye" },
+      { type: "send_audio_start", turnId: 2, kind: "clip" },
+      { type: "send_clip", turnId: 2, clip: "goodbye" },
+      { type: "send_agent_audio_end", turnId: 2 },
+      { type: "schedule_timeout", key: "goodbye_close", delayMs: 2500, gen: 1 },
+      { type: "send_state", state: "SPEAKING" },
+    ]);
+  });
+
+  it("#36 TIMEOUT(max_call) SPEAKING reply aborts with clearTts=true, flushes aborted, plays goodbye", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      nextTurnId: 2,
+      reqGen: 1,
+      timerGen: { tts_stall: 1, max_call: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "max_call", gen: 1, at: 600_000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.goodbyeTurnId).toBe(2);
+    expect(res.effects[0]).toEqual({ type: "abort_turn", turnId: 1, reqGen: 2, clearTts: true });
+    expect(res.effects[1]).toEqual({ type: "cancel_timeout", key: "tts_stall", gen: 1, turnId: 1 });
+    expect(res.effects[2]).toEqual({ type: "flush_turn_metrics", turnId: 1, outcome: "aborted", interrupted: false });
+  });
+
+  it("#36 TIMEOUT(max_call) SPEAKING (goodbyeTurnId!=null) logs goodbye_ignored", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 2,
+      activeTurnKind: "clip",
+      goodbyeTurnId: 2,
+      goodbyeEndReason: "silence_timeout",
+      timerGen: { max_call: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "max_call", gen: 1, at: 600_000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([
+      {
+        type: "log",
+        level: "debug",
+        event: "goodbye_ignored",
+        details: { eventType: "TIMEOUT", key: "max_call" },
+      },
+    ]);
+  });
+
+  // Row 37: STAGE_ERROR (recoverable: true)
+  it("#37 STAGE_ERROR (recoverable) IDLE logs only", () => {
+    const ctx = makeContext({ state: "IDLE" });
+    const res = reduceWithState(
+      ctx,
+      ev.stageError({ stage: "stt", code: "warn", recoverable: true, at: 100 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([
+      { type: "log", level: "warn", event: "stage_error", details: { stage: "stt", code: "warn" } },
+    ]);
+  });
+
+  it("#37 STAGE_ERROR (recoverable) LISTENING idle logs/sends/persists error and stays LISTENING", () => {
+    const ctx = makeContext({ state: "LISTENING" });
+    const res = reduceWithState(
+      ctx,
+      ev.stageError({ stage: "stt", code: "blip", recoverable: true, at: 200 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([
+      { type: "log", level: "warn", event: "stage_error", details: { stage: "stt", code: "blip" } },
+      { type: "send_error", code: "blip", stage: "stt", message: "blip", recoverable: true },
+      { type: "persist_error", turnId: null, stage: "stt", code: "blip", message: "blip", recoverable: true, at: 200 },
+    ]);
+  });
+
+  it("#37 STAGE_ERROR (recoverable) LISTENING mid-capture (pre-VAD_END) flushes failed with nullT0Seq and plays fallback", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 1,
+      captureOrigin: "listening",
+      nextTurnId: 2,
+      speechInProgress: true,
+      sttTurnOpen: true,
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.stageError({ stage: "stt", code: "stt_error", recoverable: true, turnId: 1, at: 300 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.effects).toEqual([
+      { type: "log", level: "warn", event: "stage_error", turnId: 1, details: { stage: "stt", code: "stt_error" } },
+      { type: "send_error", code: "stt_error", stage: "stt", message: "stt_error", recoverable: true },
+      { type: "persist_error", turnId: 1, stage: "stt", code: "stt_error", message: "stt_error", recoverable: true, at: 300 },
+      { type: "flush_turn_metrics", turnId: 1, outcome: "failed", interrupted: false, nullT0Seq: true },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "send_audio_start", turnId: 2, kind: "clip" },
+      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_agent_audio_end", turnId: 2 },
+      { type: "send_state", state: "SPEAKING" },
+    ]);
+  });
+
+  it("#37 STAGE_ERROR (recoverable, preFirstToken) THINKING fails over to next model within llm_budget", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      llmModelIndex: 0,
+      timerGen: { llm_first_token: 1, llm_budget: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.stageError({
+        stage: "llm",
+        code: "llm_rate_limit",
+        recoverable: true,
+        turnId: 1,
+        reqGen: 1,
+        preFirstToken: true,
+        at: 400,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("THINKING");
+    expect(res.state.llmModelIndex).toBe(1);
+    expect(res.state.reqGen).toBe(2);
+    expect(res.effects).toEqual([
+      { type: "cancel_timeout", key: "llm_first_token", gen: 1, turnId: 1 },
+      { type: "start_llm", turnId: 1, reqGen: 2, modelIndex: 1 },
+      { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 1 },
+    ]);
+  });
+
+  it("#37 STAGE_ERROR (tool_use_failed) THINKING retries once on same model then falls back", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      nextTurnId: 2,
+      reqGen: 1,
+      llmModelIndex: 0,
+      toolUseRetried: false,
+      timerGen: { llm_first_token: 1, llm_budget: 1 },
+    });
+    const r1 = reduceWithState(
+      ctx,
+      ev.stageError({ stage: "llm", code: "tool_use_failed", recoverable: true, turnId: 1, reqGen: 1, at: 400 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(r1.state.toolUseRetried).toBe(true);
+    expect(r1.state.llmModelIndex).toBe(0);
+    expect(r1.state.reqGen).toBe(2);
+    expect(r1.effects).toEqual([
+      { type: "cancel_timeout", key: "llm_first_token", gen: 1, turnId: 1 },
+      { type: "start_llm", turnId: 1, reqGen: 2, modelIndex: 0 },
+      { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 1 },
+    ]);
+
+    const r2 = reduceWithState(
+      r1.state,
+      ev.stageError({ stage: "llm", code: "tool_use_failed", recoverable: true, turnId: 1, reqGen: 2, at: 500 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(r2.state.state).toBe("SPEAKING");
+    expect(r2.state.activeTurnId).toBe(2);
+    expect(r2.effects.some((e) => e.type === "flush_turn_metrics" && e.outcome === "failed")).toBe(true);
+  });
+
+  it("#37 STAGE_ERROR (recoverable) SPEAKING reply aborts with clearTts=true and plays fallback", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      nextTurnId: 2,
+      reqGen: 1,
+      timerGen: { tts_stall: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.stageError({ stage: "llm", code: "llm_stream_aborted", recoverable: true, turnId: 1, reqGen: 1, at: 600 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.effects[0]).toEqual({ type: "abort_turn", turnId: 1, reqGen: 2, clearTts: true });
+    expect(res.effects[5]).toEqual({ type: "flush_turn_metrics", turnId: 1, outcome: "failed", interrupted: false });
+  });
+
+  it("#37 STAGE_ERROR (recoverable) SPEAKING clip logs/sends/persists without replacing clip", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 2,
+      activeTurnKind: "clip",
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.stageError({ stage: "tts", code: "warn", recoverable: true, at: 600 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects.map((e) => e.type)).toEqual(["log", "send_error", "persist_error"]);
+  });
+
+  // Row 38: STAGE_ERROR (recoverable: false) across all non-ENDED states
+  it.each<SessionState>(["IDLE", "LISTENING", "THINKING", "SPEAKING"])(
+    "#38 STAGE_ERROR (fatal) %s -> ENDED (error -> state(ENDED) -> call_ended -> close 1011)",
+    (st) => {
+      const ctx = makeContext({
+        state: st,
+        activeTurnId: st === "THINKING" || st === "SPEAKING" ? 1 : null,
+        activeTurnKind: st === "THINKING" || st === "SPEAKING" ? "reply" : null,
+        reqGen: 1,
+        timerGen: { silence: 1, max_call: 1, llm_first_token: 1, llm_budget: 1, tts_stall: 1 },
+      });
+      const res = reduceWithState(
+        ctx,
+        ev.stageError({ stage: "llm", code: "fatal_auth", recoverable: false, at: 700 }),
+        DEFAULT_SESSION_CONFIG,
+      );
+      expect(res.state.state).toBe("ENDED");
+      expect(res.silentEnd).toBeUndefined();
+      const types = res.effects.map((e) => e.type);
+      const errIdx = types.indexOf("send_error");
+      const stateIdx = types.indexOf("send_state");
+      const endIdx = types.indexOf("send_call_ended");
+      const closeIdx = types.indexOf("close_ws");
+      expect(errIdx).toBeGreaterThan(-1);
+      expect(errIdx).toBeLessThan(stateIdx);
+      expect(stateIdx).toBeLessThan(endIdx);
+      expect(endIdx).toBeLessThan(closeIdx);
+      expect(res.effects[closeIdx]).toEqual({ type: "close_ws", code: 1011 });
+      if (st === "THINKING" || st === "SPEAKING") {
+        expect(res.effects.some((e) => e.type === "flush_turn_metrics" && e.outcome === "aborted")).toBe(true);
+      }
+    },
+  );
+
+  // Row 39: STT_DROP
+  it("#39 STT_DROP LISTENING mid-speech sends error, flushes failed, plays fallback", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 1,
+      captureOrigin: "listening",
+      nextTurnId: 2,
+      sttTurnOpen: true,
+      speechInProgress: true,
+    });
+    const res = reduceWithState(ctx, ev.sttDrop({ at: 800 }), DEFAULT_SESSION_CONFIG);
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.effects[1]).toMatchObject({ type: "send_error", code: "stt_drop", stage: "stt", recoverable: true });
+    expect(res.effects[3]).toMatchObject({ type: "flush_turn_metrics", turnId: 1, outcome: "failed", nullT0Seq: true });
+  });
+
+  it.each<SessionState>(["THINKING", "SPEAKING"])(
+    "#39 STT_DROP %s logs stt_drop only",
+    (st) => {
+      const ctx = makeContext({ state: st, activeTurnId: 1, activeTurnKind: "reply" });
+      const res = reduceWithState(ctx, ev.sttDrop({ at: 800 }), DEFAULT_SESSION_CONFIG);
+      expect(res.state).toBe(ctx);
+      expect(res.effects).toEqual([
+        { type: "log", level: "warn", event: "stt_drop", details: { code: "stt_drop" } },
+      ]);
+    },
+  );
+
+  // Row 40: TTS_DROP
+  it("#40 TTS_DROP THINKING aborts turn, flushes failed, plays fallback", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      nextTurnId: 2,
+      reqGen: 1,
+      timerGen: { llm_first_token: 1, llm_budget: 1 },
+    });
+    const res = reduceWithState(ctx, ev.ttsDrop({ at: 900 }), DEFAULT_SESSION_CONFIG);
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.effects.some((e) => e.type === "flush_turn_metrics" && e.outcome === "failed")).toBe(true);
+    expect(res.effects.some((e) => e.type === "send_clip" && e.clip === "fallback")).toBe(true);
+  });
+
+  it("#40 TTS_DROP SPEAKING reply aborts with clearTts=true, flushes failed, plays fallback", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      nextTurnId: 2,
+      reqGen: 1,
+      timerGen: { tts_stall: 1 },
+    });
+    const res = reduceWithState(ctx, ev.ttsDrop({ at: 900 }), DEFAULT_SESSION_CONFIG);
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.effects[0]).toEqual({ type: "abort_turn", turnId: 1, reqGen: 2, clearTts: true });
+    expect(res.effects.some((e) => e.type === "flush_turn_metrics" && e.outcome === "failed")).toBe(true);
+  });
+
+  // Row 41: TTS_FLUSH_WARNING
+  it.each<SessionState>(["LISTENING", "THINKING", "SPEAKING"])(
+    "#41 TTS_FLUSH_WARNING %s logs tts_flush_limited",
+    (st) => {
+      const ctx = makeContext({ state: st });
+      const res = reduceWithState(ctx, ev.ttsFlushWarning(950), DEFAULT_SESSION_CONFIG);
+      expect(res.state).toBe(ctx);
+      expect(res.effects).toEqual([{ type: "log", level: "warn", event: "tts_flush_limited" }]);
+    },
+  );
+
+  // Row 42: END_CALL
+  it.each<SessionState>(["IDLE", "LISTENING", "THINKING", "SPEAKING"])(
+    "#42 END_CALL %s -> ENDED (state(ENDED) -> call_ended(user_end_call) -> close 1000)",
+    (st) => {
+      const ctx = makeContext({
+        state: st,
+        activeTurnId: st === "THINKING" || st === "SPEAKING" ? 1 : null,
+        activeTurnKind: st === "THINKING" || st === "SPEAKING" ? "reply" : null,
+        captureTurnId: st === "LISTENING" ? 1 : null,
+        turnUserText: st === "LISTENING" ? "partial carried" : "",
+        reqGen: 1,
+        timerGen: { silence: 1, max_call: 1, llm_first_token: 1, tts_stall: 1 },
+      });
+      const res = reduceWithState(ctx, ev.endCall(1000), DEFAULT_SESSION_CONFIG);
+      expect(res.state.state).toBe("ENDED");
+      expect(res.silentEnd).toBeUndefined();
+      expect(res.effects.slice(-3)).toEqual([
+        { type: "send_state", state: "ENDED" },
+        { type: "send_call_ended", reason: "user_end_call" },
+        { type: "close_ws", code: 1000 },
+      ]);
+      if (st !== "IDLE") {
+        expect(res.effects.some((e) => e.type === "flush_turn_metrics" && e.outcome === "aborted")).toBe(true);
+      }
+    },
+  );
+
+  // Row 43: WS_CLOSE
+  it.each<SessionState>(["IDLE", "LISTENING", "THINKING", "SPEAKING"])(
+    "#43 WS_CLOSE %s -> ENDED (silentEnd, zero client emits, ws_drop)",
+    (st) => {
+      const ctx = makeContext({
+        state: st,
+        activeTurnId: st === "THINKING" || st === "SPEAKING" ? 1 : null,
+        activeTurnKind: st === "THINKING" || st === "SPEAKING" ? "reply" : null,
+        reqGen: 1,
+      });
+      const res = reduceWithState(ctx, ev.wsClose(1100), DEFAULT_SESSION_CONFIG);
+      expect(res.state.state).toBe("ENDED");
+      expect(res.silentEnd).toBe(true);
+      expect(res.effects.some((e) => e.type.startsWith("send_"))).toBe(false);
+      expect(res.effects.some((e) => e.type === "close_ws")).toBe(false);
+      expect(res.effects.slice(-2)).toEqual([
+        { type: "close_providers" },
+        { type: "persist_session_end", reason: "ws_drop", at: 1100 },
+      ]);
+    },
+  );
+
+  // Row 44: TIMEOUT(ack_end)
+  it("#44 TIMEOUT(ack_end) THINKING (playback capture, speechInProgress) sets echoSuspect and ref", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      ackSentForTurn: true,
+      ackPlaying: true,
+      captureTurnId: 2,
+      captureOrigin: "playback",
+      speechInProgress: true,
+      timerGen: { ack_end: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "ack_end", turnId: 1, gen: 1, at: 2600 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.ackPlaying).toBe(false);
+    expect(res.state.echoSuspect).toBe(true);
+    expect(res.effects).toEqual([{ type: "set_echo_reference", turnId: 2, refAt: 2600 }]);
+  });
+
+  it("#44 TIMEOUT(ack_end) THINKING (playback capture, !speechInProgress, heldFinalText) discards capture and logs held_final_discarded", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      ackSentForTurn: true,
+      ackPlaying: true,
+      captureTurnId: 2,
+      captureOrigin: "playback",
+      speechInProgress: false,
+      heldFinalText: "echo text",
+      timerGen: { ack_end: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "ack_end", turnId: 1, gen: 1, at: 2600 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.ackPlaying).toBe(false);
+    expect(res.state.captureTurnId).toBeNull();
+    expect(res.state.heldFinalText).toBe("");
+    expect(res.effects).toEqual([
+      { type: "log", level: "debug", event: "held_final_discarded", turnId: 2 },
+    ]);
+  });
+
+  it("#44 TIMEOUT(ack_end) THINKING (no playback capture) clears ackPlaying only", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      ackSentForTurn: true,
+      ackPlaying: true,
+      timerGen: { ack_end: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "ack_end", turnId: 1, gen: 1, at: 2600 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.ackPlaying).toBe(false);
+    expect(res.effects).toEqual([]);
+  });
+
+  it.each<{ readonly ctx: SessionContext; readonly key: TimeoutKey }>([
+    { ctx: makeContext({ state: "ENDED" }), key: "stt_final" },
+    { ctx: makeContext({ state: "ENDED" }), key: "llm_first_token" },
+    { ctx: makeContext({ state: "ENDED" }), key: "llm_budget" },
+    { ctx: makeContext({ state: "ENDED" }), key: "tool" },
+    { ctx: makeContext({ state: "ENDED" }), key: "tts_first_audio" },
+    { ctx: makeContext({ state: "ENDED" }), key: "tts_stall" },
+    { ctx: makeContext({ state: "ENDED" }), key: "goodbye_close" },
+    { ctx: makeContext({ state: "ENDED" }), key: "silence" },
+    { ctx: makeContext({ state: "ENDED" }), key: "max_call" },
+    { ctx: makeContext({ state: "ENDED" }), key: "ack_end" },
+  ])("#28-36/#44 TIMEOUT($key) ignored in ENDED", ({ ctx, key }) => {
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key, gen: 1, turnId: 1, at: 9999 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([]);
+  });
+});

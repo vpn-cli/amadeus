@@ -212,6 +212,7 @@ export function enterFallbackClip(
   opts: {
     readonly nullT0Seq?: boolean;
     readonly logDetails?: Readonly<Record<string, unknown>>;
+    readonly skipLog?: boolean;
   } = {},
 ): ReduceResult {
   const clipTurnId = state.nextTurnId;
@@ -223,16 +224,16 @@ export function enterFallbackClip(
     nextTurnId: clipTurnId + 1,
   };
 
-  const effects: Effect[] = [
-    ...preEffects,
-    {
+  const effects: Effect[] = [...preEffects];
+  if (!opts.skipLog) {
+    effects.push({
       type: "log",
       level: "warn",
       event: logEvent,
       ...(failedTurnId !== null ? { turnId: failedTurnId } : {}),
       ...(opts.logDetails !== undefined ? { details: opts.logDetails } : {}),
-    },
-  ];
+    });
+  }
 
   if (failedTurnId !== null) {
     effects.push({
@@ -252,6 +253,96 @@ export function enterFallbackClip(
   );
 
   return { state: nextState, effects };
+}
+
+/**
+ * Shared N8 turn/capture abort + timer cancellation for any transition into ENDED.
+ */
+export function buildEndedCleanup(state: SessionContext): {
+  readonly state: SessionContext;
+  readonly effects: readonly Effect[];
+} {
+  const effects: Effect[] = [];
+  let nextReqGen = state.reqGen;
+
+  if (state.state === "THINKING" && state.activeTurnId !== null) {
+    nextReqGen += 1;
+    effects.push({
+      type: "abort_turn",
+      turnId: state.activeTurnId,
+      reqGen: nextReqGen,
+      clearTts: false,
+    });
+    effects.push(...cancelThinkingTimers(state, state.activeTurnId));
+    if (state.activeTurnKind === "reply") {
+      effects.push({
+        type: "flush_turn_metrics",
+        turnId: state.activeTurnId,
+        outcome: "aborted",
+        interrupted: false,
+      });
+    }
+  } else if (state.state === "SPEAKING" && state.activeTurnId !== null) {
+    nextReqGen += 1;
+    const isReply = state.activeTurnKind === "reply";
+    effects.push({
+      type: "abort_turn",
+      turnId: state.activeTurnId,
+      reqGen: nextReqGen,
+      clearTts: isReply,
+    });
+    if (isReply) {
+      effects.push(
+        cancelTimeoutEffect(state, "tts_stall", state.activeTurnId),
+      );
+      effects.push({
+        type: "flush_turn_metrics",
+        turnId: state.activeTurnId,
+        outcome: "aborted",
+        interrupted: false,
+      });
+    } else if (state.goodbyeTurnId !== null) {
+      effects.push(cancelTimeoutEffect(state, "goodbye_close"));
+    }
+  } else if (state.state === "LISTENING") {
+    if (isListeningIdle(state)) {
+      effects.push(cancelTimeoutEffect(state, "silence"));
+    }
+    if (
+      state.captureTurnId !== null &&
+      state.finalizeAt !== null &&
+      !state.speechInProgress
+    ) {
+      effects.push(
+        cancelTimeoutEffect(state, "stt_final", state.captureTurnId),
+      );
+    }
+    if (state.captureTurnId !== null && state.turnUserText.trim() !== "") {
+      effects.push({
+        type: "flush_turn_metrics",
+        turnId: state.captureTurnId,
+        outcome: "aborted",
+        interrupted: false,
+      });
+    }
+  }
+
+  if (state.state !== "IDLE" && state.goodbyeTurnId === null) {
+    effects.push(cancelTimeoutEffect(state, "max_call"));
+  }
+
+  const cleared = clearActiveTurnFields(clearCaptureFields(state));
+  return {
+    state: {
+      ...cleared,
+      state: "ENDED",
+      prewarming: false,
+      reqGen: nextReqGen,
+      goodbyeTurnId: null,
+      goodbyeEndReason: null,
+    },
+    effects,
+  };
 }
 
 /**
