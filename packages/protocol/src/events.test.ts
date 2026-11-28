@@ -2,13 +2,18 @@ import { describe, expect, it } from "vitest";
 import {
   ClientJsonEventSchema,
   EndReasonSchema,
+  GetSessionResponseSchema,
   ProtocolVersionSchema,
   ServerJsonEventSchema,
   SessionReadyEventSchema,
   SessionStartEventSchema,
   SessionStateSchema,
+  TranscriptItemSchema,
+  TurnOutcomeSchema,
   type ClientJsonEvent,
+  type GetSessionResponse,
   type ServerJsonEvent,
+  type TranscriptItem,
 } from "./index.js";
 
 function jsonRoundTrip(value: unknown): unknown {
@@ -332,4 +337,166 @@ describe("protocol JSON event schemas", () => {
       expect(ServerJsonEventSchema.safeParse(clientEvent).success).toBe(false);
     },
   );
+
+  it.each(TurnOutcomeSchema.options)(
+    "accepts turn_metrics.outcome variant %s (including aborted)",
+    (outcome) => {
+      expect(
+        ServerJsonEventSchema.safeParse({
+          type: "turn_metrics",
+          turn_id: 1,
+          t0_seq: null,
+          vad_end_ms: null,
+          stt_final_ms: null,
+          llm_first_token_ms: null,
+          first_sentence_ms: null,
+          tool_ms: null,
+          ack_audio_ms: null,
+          tts_first_audio_ms: null,
+          total_ms: null,
+          total_client_ms: null,
+          client_latency_source: null,
+          llm_provider: null,
+          outcome,
+          interrupted: false,
+        }).success,
+      ).toBe(true);
+    },
+  );
+
+  it.each([
+    {
+      name: "valid transcript item with heard_estimated: false",
+      item: {
+        turn_id: 1,
+        role: "agent",
+        kind: "reply",
+        text: "Your order 1042 has shipped.",
+        spoken_text: "Your order 1 0 4 2 has shipped.",
+        played_ms: 1200,
+        interrupted: false,
+        heard_estimated: false,
+        tool_calls: [
+          {
+            name: "get_order_status",
+            args: { order_id: "1042" },
+            result: { status: "shipped" },
+            ok: true,
+            duration_ms: 2.5,
+          },
+        ],
+        created_at: 1700000000000,
+      } satisfies TranscriptItem,
+      expected: true,
+    },
+    {
+      name: "valid interrupted transcript item with heard_estimated: true",
+      item: {
+        turn_id: 2,
+        role: "agent",
+        kind: "reply",
+        text: "Your...",
+        spoken_text: "Your...",
+        played_ms: 500,
+        interrupted: true,
+        heard_estimated: true,
+        tool_calls: [],
+        created_at: 1700000001000,
+      } satisfies TranscriptItem,
+      expected: true,
+    },
+    {
+      name: "missing heard_estimated is rejected",
+      item: {
+        turn_id: 3,
+        role: "user",
+        kind: "reply",
+        text: "Hello",
+        spoken_text: null,
+        played_ms: null,
+        interrupted: false,
+        tool_calls: [],
+        created_at: 1700000002000,
+      },
+      expected: false,
+    },
+    {
+      name: "non-boolean heard_estimated is rejected",
+      item: {
+        turn_id: 4,
+        role: "agent",
+        kind: "clip",
+        text: "Goodbye.",
+        spoken_text: null,
+        played_ms: null,
+        interrupted: false,
+        heard_estimated: 0,
+        tool_calls: [],
+        created_at: 1700000003000,
+      },
+      expected: false,
+    },
+  ])("TranscriptItemSchema: $name", ({ item, expected }) => {
+    expect(TranscriptItemSchema.safeParse(item).success).toBe(expected);
+  });
+
+  it("round-trips GetSessionResponseSchema with aborted metric and transcript", () => {
+    const response: GetSessionResponse = {
+      session: {
+        id: "sess-123",
+        started_at: 1700000000000,
+        ended_at: 1700000010000,
+        end_reason: "user_end_call",
+        timezone: "Asia/Kolkata",
+        config: { sttFinalMs: 1000 },
+      },
+      transcript: [
+        {
+          turn_id: 1,
+          role: "user",
+          kind: "reply",
+          text: "Where is my order?",
+          spoken_text: null,
+          played_ms: null,
+          interrupted: false,
+          heard_estimated: false,
+          tool_calls: [],
+          created_at: 1700000001000,
+        },
+      ],
+      metrics: [
+        {
+          turn_id: 1,
+          t0_seq: 10,
+          vad_end_ms: 576,
+          stt_final_ms: 80,
+          llm_first_token_ms: null,
+          first_sentence_ms: null,
+          tool_ms: null,
+          ack_audio_ms: null,
+          tts_first_audio_ms: null,
+          total_ms: null,
+          total_client_ms: null,
+          client_latency_source: null,
+          llm_provider: null,
+          outcome: "aborted",
+        },
+      ],
+      errors: [
+        {
+          turn_id: null,
+          stage: "protocol",
+          code: "mic_stall",
+          message: "gap",
+          recoverable: true,
+          at: 1700000005000,
+        },
+      ],
+    };
+    const parsed = GetSessionResponseSchema.safeParse(jsonRoundTrip(response));
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data).toEqual(response);
+    }
+  });
 });

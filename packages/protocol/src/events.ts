@@ -130,6 +130,7 @@ export const TurnOutcomeSchema = z.enum([
   "interrupted",
   "fallback",
   "failed",
+  "aborted",
 ]);
 
 export const TurnMetricsEventSchema = z.object({
@@ -180,6 +181,53 @@ export const ServerJsonEventSchema = z.discriminatedUnion("type", [
   CallEndedEventSchema,
 ]);
 
+// --- HTTP GET /sessions/:id Response ---
+export const TranscriptToolCallSchema = z.object({
+  name: z.string().min(1),
+  args: z.unknown(),
+  result: z.unknown(),
+  ok: z.boolean(),
+  duration_ms: z.number().nonnegative(),
+});
+
+export const TranscriptItemSchema = z.object({
+  turn_id: z.number().int().positive(),
+  role: z.enum(["user", "agent"]),
+  kind: z.enum(["reply", "clip"]),
+  text: z.string(),
+  spoken_text: z.string().nullable(),
+  played_ms: z.number().nonnegative().nullable(),
+  interrupted: z.boolean(),
+  heard_estimated: z.boolean(),
+  tool_calls: z.array(TranscriptToolCallSchema),
+  created_at: z.number().nonnegative(),
+});
+
+export const GetSessionResponseSchema = z.object({
+  session: z.object({
+    id: z.string().min(1),
+    started_at: z.number().nonnegative(),
+    ended_at: z.number().nonnegative().nullable(),
+    end_reason: z.string().nullable(),
+    timezone: z.string().min(1),
+    config: z.record(z.string(), z.unknown()),
+  }),
+  transcript: z.array(TranscriptItemSchema),
+  metrics: z.array(
+    TurnMetricsEventSchema.omit({ type: true, interrupted: true }),
+  ),
+  errors: z.array(
+    z.object({
+      turn_id: z.number().int().positive().nullable(),
+      stage: z.string(),
+      code: z.string().min(1),
+      message: z.string().min(1),
+      recoverable: z.boolean(),
+      at: z.number().nonnegative(),
+    }),
+  ),
+});
+
 // --- Inferred Types ---
 export type ProtocolVersion = z.infer<typeof ProtocolVersionSchema>;
 export type SessionState = z.infer<typeof SessionStateSchema>;
@@ -206,3 +254,6 @@ export type TurnMetricsEvent = z.infer<typeof TurnMetricsEventSchema>;
 export type ErrorEvent = z.infer<typeof ErrorEventSchema>;
 export type CallEndedEvent = z.infer<typeof CallEndedEventSchema>;
 export type ServerJsonEvent = z.infer<typeof ServerJsonEventSchema>;
+export type TranscriptToolCall = z.infer<typeof TranscriptToolCallSchema>;
+export type TranscriptItem = z.infer<typeof TranscriptItemSchema>;
+export type GetSessionResponse = z.infer<typeof GetSessionResponseSchema>;
