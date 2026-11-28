@@ -1,0 +1,313 @@
+import { describe, expect, it } from "vitest";
+import {
+  ClientJsonEventSchema,
+  EndReasonSchema,
+  ProtocolVersionSchema,
+  ServerJsonEventSchema,
+  SessionReadyEventSchema,
+  SessionStartEventSchema,
+  SessionStateSchema,
+  type ClientJsonEvent,
+  type ServerJsonEvent,
+} from "./index.js";
+
+function jsonRoundTrip(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value));
+}
+
+describe("protocol JSON event schemas", () => {
+  const validClientEvents: readonly ClientJsonEvent[] = [
+    {
+      type: "session_start",
+      timezone: "Asia/Kolkata",
+      protocol_version: 1,
+    },
+    {
+      type: "interrupt",
+      turn_id: 1,
+      played_ms: 420.5,
+      detect_to_stop_ms: 45.2,
+    },
+    {
+      type: "playback_done",
+      turn_id: 2,
+      played_ms: 1250,
+    },
+    {
+      type: "end_call",
+    },
+  ];
+
+  const validServerEvents: readonly ServerJsonEvent[] = [
+    {
+      type: "session_ready",
+      session_id: "sess-123",
+      protocol_version: 1,
+      timezone: "UTC",
+    },
+    {
+      type: "state",
+      state: "LISTENING",
+    },
+    {
+      type: "transcript_partial",
+      text: "hello wor",
+      turn_id: 1,
+    },
+    {
+      type: "transcript_final",
+      text: "hello world",
+      turn_id: 1,
+    },
+    {
+      type: "agent_text",
+      text: "Hi there!",
+      turn_id: 1,
+      sentence_idx: 0,
+    },
+    {
+      type: "tool_status",
+      turn_id: 1,
+      name: "get_order_status",
+      phase: "started",
+    },
+    {
+      type: "audio_start",
+      turn_id: 1,
+      kind: "ack",
+      seq: 0,
+    },
+    {
+      type: "agent_audio_end",
+      turn_id: 1,
+      total_bytes: 9600,
+    },
+    {
+      type: "turn_metrics",
+      turn_id: 1,
+      t0_seq: 42,
+      vad_end_ms: 576,
+      stt_final_ms: 80,
+      llm_first_token_ms: 447,
+      first_sentence_ms: 24,
+      tool_ms: null,
+      ack_audio_ms: null,
+      tts_first_audio_ms: 107,
+      total_ms: 1234,
+      total_client_ms: 1280,
+      client_latency_source: "outputLatency",
+      llm_provider: "openai/gpt-oss-120b",
+      outcome: "ok",
+      interrupted: false,
+    },
+    {
+      type: "error",
+      code: "stt_timeout",
+      stage: "stt",
+      message: "STT finalize timed out",
+      recoverable: true,
+    },
+    {
+      type: "call_ended",
+      reason: "user_end_call",
+    },
+  ];
+
+  it("round-trips every client->server event through JSON", () => {
+    for (const event of validClientEvents) {
+      const parsed = ClientJsonEventSchema.safeParse(jsonRoundTrip(event));
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data).toEqual(event);
+      }
+    }
+  });
+
+  it("round-trips every server->client event through JSON", () => {
+    for (const event of validServerEvents) {
+      const parsed = ServerJsonEventSchema.safeParse(jsonRoundTrip(event));
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data).toEqual(event);
+      }
+    }
+  });
+
+  it("covers enum variants for state, audio_start.kind, tool_status.phase, turn_metrics nullables, and end_reason", () => {
+    for (const state of SessionStateSchema.options) {
+      expect(
+        ServerJsonEventSchema.safeParse({ type: "state", state }).success,
+      ).toBe(true);
+    }
+    for (const kind of ["ack", "reply", "clip"] as const) {
+      expect(
+        ServerJsonEventSchema.safeParse({
+          type: "audio_start",
+          turn_id: 3,
+          kind,
+          seq: 0,
+        }).success,
+      ).toBe(true);
+    }
+    for (const phase of ["started", "succeeded", "failed"] as const) {
+      expect(
+        ServerJsonEventSchema.safeParse({
+          type: "tool_status",
+          turn_id: 3,
+          name: "get_current_time",
+          phase,
+        }).success,
+      ).toBe(true);
+    }
+    for (const reason of EndReasonSchema.options) {
+      expect(
+        ServerJsonEventSchema.safeParse({ type: "call_ended", reason }).success,
+      ).toBe(true);
+    }
+
+    const failedTurnMetrics: ServerJsonEvent = {
+      type: "turn_metrics",
+      turn_id: 4,
+      t0_seq: null,
+      vad_end_ms: null,
+      stt_final_ms: null,
+      llm_first_token_ms: null,
+      first_sentence_ms: null,
+      tool_ms: null,
+      ack_audio_ms: null,
+      tts_first_audio_ms: null,
+      total_ms: null,
+      total_client_ms: null,
+      client_latency_source: null,
+      llm_provider: null,
+      outcome: "failed",
+      interrupted: false,
+    };
+    expect(ServerJsonEventSchema.safeParse(failedTurnMetrics).success).toBe(
+      true,
+    );
+  });
+
+  it("rejects invalid payloads (wrong type, missing field, bad timezone, protocol_version 2)", () => {
+    // Wrong field types
+    expect(
+      ClientJsonEventSchema.safeParse({
+        type: "interrupt",
+        turn_id: "1",
+        played_ms: 100,
+        detect_to_stop_ms: 20,
+      }).success,
+    ).toBe(false);
+    expect(
+      ServerJsonEventSchema.safeParse({
+        type: "error",
+        code: "bad_sequence",
+        stage: "protocol",
+        message: "unexpected audio",
+        recoverable: "false",
+      }).success,
+    ).toBe(false);
+
+    // Missing required fields
+    expect(
+      ClientJsonEventSchema.safeParse({
+        type: "session_start",
+        protocol_version: 1,
+      }).success,
+    ).toBe(false);
+    expect(
+      ServerJsonEventSchema.safeParse({
+        type: "agent_audio_end",
+        turn_id: 1,
+      }).success,
+    ).toBe(false);
+    expect(
+      ServerJsonEventSchema.safeParse({
+        type: "audio_start",
+        turn_id: 1,
+        kind: "reply",
+      }).success,
+    ).toBe(false);
+
+    // Bad timezones
+    expect(
+      SessionStartEventSchema.safeParse({
+        type: "session_start",
+        timezone: "Mars/Olympus",
+        protocol_version: 1,
+      }).success,
+    ).toBe(false);
+    expect(
+      SessionStartEventSchema.safeParse({
+        type: "session_start",
+        timezone: "",
+        protocol_version: 1,
+      }).success,
+    ).toBe(false);
+
+    // protocol_version 2: SessionReadyEventSchema / ProtocolVersionSchema reject it,
+    // while SessionStartEventSchema accepts positive ints so server can emit protocol_mismatch.
+    expect(ProtocolVersionSchema.safeParse(2).success).toBe(false);
+    expect(
+      SessionReadyEventSchema.safeParse({
+        type: "session_ready",
+        session_id: "sess-1",
+        protocol_version: 2,
+        timezone: "UTC",
+      }).success,
+    ).toBe(false);
+    expect(
+      ServerJsonEventSchema.safeParse({
+        type: "session_ready",
+        session_id: "sess-1",
+        protocol_version: 2,
+        timezone: "UTC",
+      }).success,
+    ).toBe(false);
+    expect(
+      SessionStartEventSchema.safeParse({
+        type: "session_start",
+        timezone: "UTC",
+        protocol_version: 2,
+      }).success,
+    ).toBe(true);
+    expect(
+      SessionStartEventSchema.safeParse({
+        type: "session_start",
+        timezone: "UTC",
+        protocol_version: 0,
+      }).success,
+    ).toBe(false);
+
+    // Invalid numeric bounds / unknown enums
+    expect(
+      ClientJsonEventSchema.safeParse({
+        type: "playback_done",
+        turn_id: 0,
+        played_ms: 10,
+      }).success,
+    ).toBe(false);
+    expect(
+      ServerJsonEventSchema.safeParse({
+        type: "agent_audio_end",
+        turn_id: 1,
+        total_bytes: -1,
+      }).success,
+    ).toBe(false);
+    expect(
+      ServerJsonEventSchema.safeParse({
+        type: "state",
+        state: "PAUSED",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects every server-only event in ClientJsonEventSchema and vice versa", () => {
+    for (const serverEvent of validServerEvents) {
+      expect(ClientJsonEventSchema.safeParse(serverEvent).success).toBe(false);
+    }
+    for (const clientEvent of validClientEvents) {
+      expect(ServerJsonEventSchema.safeParse(clientEvent).success).toBe(false);
+    }
+  });
+});
