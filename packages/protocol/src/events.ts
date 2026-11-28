@@ -1,0 +1,208 @@
+import { z } from "zod";
+
+export const ProtocolVersionSchema = z.literal(1);
+
+export const SessionStateSchema = z.enum([
+  "IDLE",
+  "LISTENING",
+  "THINKING",
+  "SPEAKING",
+  "ENDED",
+]);
+
+export const PipelineStageSchema = z.enum([
+  "protocol",
+  "vad",
+  "stt",
+  "llm",
+  "tool",
+  "tts",
+  "ws",
+  "session",
+]);
+
+export const EndReasonSchema = z.enum([
+  "user_end_call",
+  "silence_timeout",
+  "max_duration",
+  "ws_drop",
+  "protocol_error",
+  "internal_error",
+]);
+
+// --- Client -> Server ---
+export const SessionStartEventSchema = z.object({
+  type: z.literal("session_start"),
+  timezone: z
+    .string()
+    .min(1)
+    .refine((tz) => {
+      try {
+        Intl.DateTimeFormat(undefined, { timeZone: tz });
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Invalid IANA timezone"),
+  protocol_version: z.number().int().positive(),
+});
+
+export const InterruptEventSchema = z.object({
+  type: z.literal("interrupt"),
+  turn_id: z.number().int().positive(),
+  played_ms: z.number().nonnegative(),
+  detect_to_stop_ms: z.number().nonnegative(),
+});
+
+export const PlaybackDoneEventSchema = z.object({
+  type: z.literal("playback_done"),
+  turn_id: z.number().int().positive(),
+  played_ms: z.number().nonnegative(),
+});
+
+export const EndCallEventSchema = z.object({
+  type: z.literal("end_call"),
+});
+
+export const ClientJsonEventSchema = z.discriminatedUnion("type", [
+  SessionStartEventSchema,
+  InterruptEventSchema,
+  PlaybackDoneEventSchema,
+  EndCallEventSchema,
+]);
+
+// --- Server -> Client ---
+export const SessionReadyEventSchema = z.object({
+  type: z.literal("session_ready"),
+  session_id: z.string().min(1),
+  protocol_version: ProtocolVersionSchema,
+  timezone: z.string().min(1),
+});
+
+export const StateEventSchema = z.object({
+  type: z.literal("state"),
+  state: SessionStateSchema,
+});
+
+export const TranscriptPartialEventSchema = z.object({
+  type: z.literal("transcript_partial"),
+  text: z.string(),
+  turn_id: z.number().int().positive(),
+});
+
+export const TranscriptFinalEventSchema = z.object({
+  type: z.literal("transcript_final"),
+  text: z.string(),
+  turn_id: z.number().int().positive(),
+});
+
+export const AgentTextEventSchema = z.object({
+  type: z.literal("agent_text"),
+  text: z.string(),
+  turn_id: z.number().int().positive(),
+  sentence_idx: z.number().int().nonnegative(),
+});
+
+export const ToolStatusEventSchema = z.object({
+  type: z.literal("tool_status"),
+  turn_id: z.number().int().positive(),
+  name: z.string().min(1),
+  phase: z.enum(["started", "succeeded", "failed"]),
+});
+
+export const AudioStartKindSchema = z.enum(["ack", "reply", "clip"]);
+
+export const AudioStartEventSchema = z.object({
+  type: z.literal("audio_start"),
+  turn_id: z.number().int().positive(),
+  kind: AudioStartKindSchema,
+  seq: z.number().int().nonnegative(),
+});
+
+export const AgentAudioEndEventSchema = z.object({
+  type: z.literal("agent_audio_end"),
+  turn_id: z.number().int().positive(),
+  total_bytes: z.number().int().nonnegative(),
+});
+
+export const TurnOutcomeSchema = z.enum([
+  "ok",
+  "interrupted",
+  "fallback",
+  "failed",
+]);
+
+export const TurnMetricsEventSchema = z.object({
+  type: z.literal("turn_metrics"),
+  turn_id: z.number().int().positive(),
+  t0_seq: z.number().int().nonnegative().nullable(),
+  vad_end_ms: z.number().nonnegative().nullable(),
+  stt_final_ms: z.number().nonnegative().nullable(),
+  llm_first_token_ms: z.number().nonnegative().nullable(),
+  first_sentence_ms: z.number().nonnegative().nullable(),
+  tool_ms: z.number().nonnegative().nullable(),
+  ack_audio_ms: z.number().nonnegative().nullable(),
+  tts_first_audio_ms: z.number().nonnegative().nullable(),
+  total_ms: z.number().nonnegative().nullable(),
+  total_client_ms: z.number().nonnegative().nullable(),
+  client_latency_source: z
+    .enum(["outputLatency", "baseLatency", "none"])
+    .nullable(),
+  llm_provider: z.string().min(1).nullable(),
+  outcome: TurnOutcomeSchema,
+  interrupted: z.boolean(),
+});
+
+export const ErrorEventSchema = z.object({
+  type: z.literal("error"),
+  code: z.string().min(1),
+  stage: PipelineStageSchema,
+  message: z.string().min(1),
+  recoverable: z.boolean(),
+});
+
+export const CallEndedEventSchema = z.object({
+  type: z.literal("call_ended"),
+  reason: EndReasonSchema,
+});
+
+export const ServerJsonEventSchema = z.discriminatedUnion("type", [
+  SessionReadyEventSchema,
+  StateEventSchema,
+  TranscriptPartialEventSchema,
+  TranscriptFinalEventSchema,
+  AgentTextEventSchema,
+  ToolStatusEventSchema,
+  AudioStartEventSchema,
+  AgentAudioEndEventSchema,
+  TurnMetricsEventSchema,
+  ErrorEventSchema,
+  CallEndedEventSchema,
+]);
+
+// --- Inferred Types ---
+export type ProtocolVersion = z.infer<typeof ProtocolVersionSchema>;
+export type SessionState = z.infer<typeof SessionStateSchema>;
+export type PipelineStage = z.infer<typeof PipelineStageSchema>;
+export type EndReason = z.infer<typeof EndReasonSchema>;
+
+export type SessionStartEvent = z.infer<typeof SessionStartEventSchema>;
+export type InterruptEvent = z.infer<typeof InterruptEventSchema>;
+export type PlaybackDoneEvent = z.infer<typeof PlaybackDoneEventSchema>;
+export type EndCallEvent = z.infer<typeof EndCallEventSchema>;
+export type ClientJsonEvent = z.infer<typeof ClientJsonEventSchema>;
+
+export type SessionReadyEvent = z.infer<typeof SessionReadyEventSchema>;
+export type StateEvent = z.infer<typeof StateEventSchema>;
+export type TranscriptPartialEvent = z.infer<typeof TranscriptPartialEventSchema>;
+export type TranscriptFinalEvent = z.infer<typeof TranscriptFinalEventSchema>;
+export type AgentTextEvent = z.infer<typeof AgentTextEventSchema>;
+export type ToolStatusEvent = z.infer<typeof ToolStatusEventSchema>;
+export type AudioStartKind = z.infer<typeof AudioStartKindSchema>;
+export type AudioStartEvent = z.infer<typeof AudioStartEventSchema>;
+export type AgentAudioEndEvent = z.infer<typeof AgentAudioEndEventSchema>;
+export type TurnOutcome = z.infer<typeof TurnOutcomeSchema>;
+export type TurnMetricsEvent = z.infer<typeof TurnMetricsEventSchema>;
+export type ErrorEvent = z.infer<typeof ErrorEventSchema>;
+export type CallEndedEvent = z.infer<typeof CallEndedEventSchema>;
+export type ServerJsonEvent = z.infer<typeof ServerJsonEventSchema>;
