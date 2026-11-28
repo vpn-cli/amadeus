@@ -1,5 +1,8 @@
 import websocket from "@fastify/websocket";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, {
+  type FastifyInstance,
+  type FastifyServerOptions,
+} from "fastify";
 import { loadConfig, type ServerConfig } from "./config.js";
 import { handleEchoVoiceConnection } from "./echo/handler.js";
 import { SessionStore } from "./session-store.js";
@@ -8,7 +11,7 @@ const MAX_WS_PAYLOAD_BYTES = 64 * 1024; // 64 KiB
 
 export interface BuildAppOptions {
   readonly config?: Partial<ServerConfig>;
-  readonly logger?: boolean;
+  readonly logger?: FastifyServerOptions["logger"];
 }
 
 /**
@@ -26,11 +29,11 @@ export async function buildApp(
 
   const app = Fastify({
     logger:
-      options.logger === false
-        ? false
-        : {
+      options.logger === undefined
+        ? {
             level: config.logLevel,
-          },
+          }
+        : options.logger,
   });
 
   await app.register(websocket, {
@@ -38,7 +41,11 @@ export async function buildApp(
       maxPayload: MAX_WS_PAYLOAD_BYTES,
     },
     errorHandler(error, socket, request) {
-      request.log.warn({ err: error }, "WebSocket error");
+      const code =
+        "code" in error && typeof error.code === "string"
+          ? error.code
+          : undefined;
+      request.log.warn({ err: error, code }, "WebSocket error");
       // When ws Receiver rejects a frame (e.g., maxPayload -> 1009), it queues
       // socket.close(code) before emitting 'error'. Only terminate if still OPEN
       // so the close frame can flush to the client instead of surfacing as 1006.

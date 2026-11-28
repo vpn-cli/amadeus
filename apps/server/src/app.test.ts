@@ -7,7 +7,7 @@ import {
   decodeAgentAudioFrame,
   type ServerJsonEvent,
 } from "@amadeus/protocol";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyServerOptions } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, type RawData } from "ws";
 import { buildApp } from "./app.js";
@@ -117,9 +117,10 @@ describe("server config and /ws/voice echo integration", () => {
 
   async function startTestApp(
     sessionConnectTtlMs?: number,
+    logger: FastifyServerOptions["logger"] = false,
   ): Promise<{ baseUrl: string; wsUrl: string }> {
     const app = await buildApp({
-      logger: false,
+      logger,
       ...(sessionConnectTtlMs !== undefined
         ? { config: { sessionConnectTtlMs } }
         : {}),
@@ -612,7 +613,15 @@ describe("server config and /ws/voice echo integration", () => {
   });
 
   it("closes with 1009 and no error event when a 70 KiB binary frame exceeds the 64 KiB maxPayload", async () => {
-    const { baseUrl, wsUrl } = await startTestApp();
+    const logEntries: Array<Record<string, unknown>> = [];
+    const { baseUrl, wsUrl } = await startTestApp(undefined, {
+      level: "warn",
+      stream: {
+        write(chunk: string) {
+          logEntries.push(JSON.parse(chunk) as Record<string, unknown>);
+        },
+      },
+    });
     const sessionId = await createSession(baseUrl);
     const { ws, rec } = await openWs(
       `${wsUrl}/ws/voice?session_id=${encodeURIComponent(sessionId)}`,
@@ -633,5 +642,12 @@ describe("server config and /ws/voice echo integration", () => {
     const closed = await rec.closePromise;
     expect(closed.code).toBe(1009);
     expect(rec.jsonEvents).toHaveLength(2);
+    expect(
+      logEntries.some(
+        (entry) =>
+          entry.msg === "WebSocket error" &&
+          entry.code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH",
+      ),
+    ).toBe(true);
   });
 });
