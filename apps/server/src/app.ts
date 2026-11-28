@@ -1,5 +1,7 @@
+import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
 import { loadConfig, type ServerConfig } from "./config.js";
+import { handleEchoVoiceConnection } from "./echo/handler.js";
 import { SessionStore } from "./session-store.js";
 
 export interface BuildAppOptions {
@@ -7,14 +9,8 @@ export interface BuildAppOptions {
   readonly logger?: boolean;
 }
 
-export interface ServerAppContext {
-  readonly app: FastifyInstance;
-  readonly config: ServerConfig;
-  readonly sessions: SessionStore;
-}
-
 /**
- * Constructs a configured Fastify server with health and session endpoints.
+ * Constructs a configured Fastify server with health, session, and WS voice endpoints.
  */
 export async function buildApp(
   options: BuildAppOptions = {},
@@ -35,6 +31,8 @@ export async function buildApp(
           },
   });
 
+  await app.register(websocket);
+
   app.addHook("onClose", async () => {
     sessions.clear();
   });
@@ -47,6 +45,19 @@ export async function buildApp(
     const session = sessions.create();
     return reply.code(201).send({ session_id: session.id });
   });
+
+  app.get<{ Querystring: { session_id?: string } }>(
+    "/ws/voice",
+    { websocket: true },
+    (socket, request) => {
+      const rawSessionId = request.query?.session_id;
+      const sessionId =
+        typeof rawSessionId === "string" && rawSessionId.length > 0
+          ? rawSessionId
+          : undefined;
+      handleEchoVoiceConnection(socket, sessionId, sessions, app.log);
+    },
+  );
 
   return app;
 }

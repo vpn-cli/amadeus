@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
+    "smoke:echo": "tsx src/echo/smoke.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
