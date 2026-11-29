@@ -1,4 +1,58 @@
-import type { SessionConfig, SessionContext } from "./types.js";
+import { z } from "zod";
+import type { LlmModelEntry, SessionConfig, SessionContext } from "./types.js";
+
+export const LlmProviderSchema = z.enum(["groq", "gemini"]);
+
+export const LlmReasoningFormatSchema = z.enum(["parsed", "hidden"]);
+
+export const LlmModelEntrySchema = z.object({
+  provider: LlmProviderSchema,
+  model: z.string().trim().min(1),
+  reasoningEffort: z.string().trim().min(1),
+  reasoningFormat: LlmReasoningFormatSchema.optional(),
+});
+
+export const LlmModelsSchema = z.array(LlmModelEntrySchema).min(1);
+
+/**
+ * Validates and parses an ordered LLM failover chain configuration.
+ */
+export function parseLlmModels(input: unknown): readonly LlmModelEntry[] {
+  return LlmModelsSchema.parse(input).map((entry) => ({
+    provider: entry.provider,
+    model: entry.model,
+    reasoningEffort: entry.reasoningEffort,
+    ...(entry.reasoningFormat !== undefined
+      ? { reasoningFormat: entry.reasoningFormat }
+      : {}),
+  }));
+}
+
+export const DEFAULT_LLM_MODELS: readonly LlmModelEntry[] = parseLlmModels([
+  {
+    provider: "groq",
+    model: "qwen/qwen3.8-27b",
+    reasoningEffort: "low",
+    reasoningFormat: "parsed",
+  },
+  {
+    provider: "groq",
+    model: "openai/gpt-oss-120b",
+    reasoningEffort: "low",
+    reasoningFormat: "parsed",
+  },
+  {
+    provider: "groq",
+    model: "openai/gpt-oss-20b",
+    reasoningEffort: "low",
+    reasoningFormat: "parsed",
+  },
+  {
+    provider: "gemini",
+    model: "models/gemini-3.5-flash-lite",
+    reasoningEffort: "minimal",
+  },
+]);
 
 export const DEFAULT_SESSION_CONFIG: SessionConfig = {
   sttFinalMs: 1000,
@@ -12,11 +66,7 @@ export const DEFAULT_SESSION_CONFIG: SessionConfig = {
   silenceMs: 120_000,
   maxCallMs: 600_000,
   micStallMs: 500,
-  llmModels: [
-    "openai/gpt-oss-120b",
-    "openai/gpt-oss-20b",
-    "models/gemini-3.5-flash-lite",
-  ],
+  llmModels: DEFAULT_LLM_MODELS,
   clips: {
     ack: { bytes: 28_800 },
     fallback: { bytes: 96_000 },

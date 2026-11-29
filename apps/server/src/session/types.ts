@@ -28,6 +28,17 @@ export type TimeoutKey =
 
 export type ClipKind = "ack" | "fallback" | "goodbye";
 
+export type LlmProvider = "groq" | "gemini";
+
+export type LlmReasoningFormat = "parsed" | "hidden";
+
+export interface LlmModelEntry {
+  readonly provider: LlmProvider;
+  readonly model: string;
+  readonly reasoningEffort: string;
+  readonly reasoningFormat?: LlmReasoningFormat;
+}
+
 export interface SessionConfig {
   readonly sttFinalMs: number;
   readonly llmFirstTokenMs: number;
@@ -40,7 +51,7 @@ export interface SessionConfig {
   readonly silenceMs: number;
   readonly maxCallMs: number;
   readonly micStallMs: number;
-  readonly llmModels: readonly string[];
+  readonly llmModels: readonly LlmModelEntry[];
   readonly clips: {
     readonly ack: { readonly bytes: number };
     readonly fallback: { readonly bytes: number };

@@ -190,7 +190,7 @@ describe("session reducer — rows 28–44 and N8", () => {
       activeTurnKind: "reply",
       nextTurnId: 2,
       reqGen: 3,
-      llmModelIndex: 2,
+      llmModelIndex: DEFAULT_SESSION_CONFIG.llmModels.length - 1,
       turnUserText: "hello",
       ackPlaying: true,
       timerGen: { llm_first_token: 3, llm_budget: 1, ack_end: 1 },
