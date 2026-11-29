@@ -1,0 +1,4 @@
+1.619057	3.950159	What's the status of order 1042?
+5.433588	6.628808	What time is it right now?
+7.849458	9.180306	Can you check my order again?
+10.375526	11.146909	Thanks, that's all.

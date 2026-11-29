@@ -1,0 +1,1 @@
+# Aura clip played two times from a Chrome tab through laptop speakers, AEC on. No audible playback. Silero detects 10.59-11.65 s. Open item (2026-11-29).

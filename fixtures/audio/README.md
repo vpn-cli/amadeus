@@ -32,3 +32,14 @@ pnpm vad:all
 ```
 
 This runs Silero VAD across every `fixtures/audio/*.wav` paired with its `<name>.labels.txt`, prints a combined summary table, and prints each file's per-segment error table.
+
+## Recorded set (2026-11-29)
+
+- **Capture path:** `spikes/browser-capture` at `?processing=on` in Chrome with a laptop mic (labeled in Audacity).
+- **VAD parameters:** all detected segments use `onsetConfirmMs = 256` and `vadEndMs = 576`.
+- **Expected `vad:all` results:**
+  - `speech-normal.wav`: `4` segments, `0` splits, `0` false positives, `0` missed labels (`4 MATCH`; start delta `−9` to `+13 ms`, end delta `−60` to `+114 ms`).
+  - `mid-pause.wav`: `3` segments, `0` splits, `0` false positives, `0` missed labels (`3 MATCH`; short hesitation stays in one segment, `1 s` pause splits the line; start delta `+26` to `+35 ms`, end delta `+4` to `+406 ms` — `+406 ms` on `"My order number is"`, likely a trailing breath).
+  - `cough.wav`: `0` segments, `0` splits, `0` false positives, `0` missed labels.
+  - `noise-only.wav`: `1` segment (`6592–7008 ms`, throat clear), `0` splits, `1` false positive, `0` missed labels (accepted false positive; handled by STT empty-final path).
+  - `echo-speakers.wav`: `1` segment (`10592–11648 ms`, two speaker playbacks of `spikes/deepgram-tts/out/long-20w-in-ws.wav` with no audible playback), `0` splits, `1` false positive, `0` missed labels (open item: possible AEC residual at second playback start).
