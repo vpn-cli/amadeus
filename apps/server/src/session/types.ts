@@ -32,6 +32,8 @@ export type AckSource = "clip" | "model";
 
 export type TtsSegment = "ack" | "reply";
 
+export type FallbackDeferredSource = "stage_error" | "stt_drop";
+
 export type LlmProvider = "groq" | "gemini";
 
 export type LlmReasoningFormat = "parsed" | "hidden";
@@ -110,6 +112,8 @@ export interface SessionContext {
   readonly modelAckText: string | null;
   readonly ackAudioMs: number | null;
   readonly firstAckByteAt: number | null;
+  readonly fallbackPending: boolean;
+  readonly fallbackDeferredSource: FallbackDeferredSource | null;
   readonly speakableChars: number;
   readonly sentences: readonly SentenceRecord[];
   readonly sentence1AudioMs: number | null;

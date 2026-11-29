@@ -202,6 +202,27 @@ function runSequenceWithInvariants(
       expect(res1.state.speechInProgress).toBe(false);
     }
 
+    // #13 In LISTENING, the fallback clip never starts while speechInProgress is true
+    if (
+      prevState.state === "LISTENING" &&
+      prevState.speechInProgress &&
+      event.type !== "VAD_END"
+    ) {
+      expect(
+        res1.effects.some((e) => e.type === "send_clip" && e.clip === "fallback"),
+      ).toBe(false);
+    }
+
+    // #14 fallbackPending is true only in LISTENING
+    if (res1.state.fallbackPending) {
+      expect(res1.state.state).toBe("LISTENING");
+    }
+
+    // #15 In THINKING, speechInProgress implies captureOrigin === "playback"
+    if (res1.state.state === "THINKING" && res1.state.speechInProgress) {
+      expect(res1.state.captureOrigin).toBe("playback");
+    }
+
     state = res1.state;
     history.push(state);
   }
@@ -245,7 +266,7 @@ describe("session reducer — regressions (G7–G9)", () => {
             at: 1500,
           });
         case 7:
-          // Original step 5: recoverable STAGE_ERROR in LISTENING
+          // Original step 5: recoverable STAGE_ERROR in LISTENING (deferred until VAD_END under G11)
           return ev.stageError({
             stage: "stt",
             code: "stt_error",
@@ -254,6 +275,12 @@ describe("session reducer — regressions (G7–G9)", () => {
             at: 1600,
           });
         case 8:
+          // VAD_END releases the deferred fallback clip
+          return ev.vadEnd({
+            turnId: s.captureTurnId!,
+            at: 1650,
+          });
+        case 9:
           // Original step 6: PLAYBACK_DONE
           return ev.playbackDone({
             turnId: s.activeTurnId!,
@@ -266,6 +293,7 @@ describe("session reducer — regressions (G7–G9)", () => {
       }
     });
 
+    expect(result.states[7]!.fallbackPending).toBe(true);
     expect(result.state.state).toBe("LISTENING");
     expect(isListeningIdle(result.state)).toBe(true);
     expect(result.liveTimers.has("silence")).toBe(true);
@@ -337,7 +365,7 @@ describe("session reducer — regressions (G7–G9)", () => {
             at: 1700,
           });
         case 9:
-          // Follow through with recoverable STAGE_ERROR + PLAYBACK_DONE like steps 5-6 of counterexample
+          // Recoverable STAGE_ERROR in LISTENING (deferred until VAD_END under G11)
           return ev.stageError({
             stage: "stt",
             code: "stt_error",
@@ -346,6 +374,11 @@ describe("session reducer — regressions (G7–G9)", () => {
             at: 1800,
           });
         case 10:
+          return ev.vadEnd({
+            turnId: s.captureTurnId!,
+            at: 1850,
+          });
+        case 11:
           return ev.playbackDone({
             turnId: s.activeTurnId!,
             playedMs: 900,
@@ -363,8 +396,9 @@ describe("session reducer — regressions (G7–G9)", () => {
     expect(afterInterrupt.speechInProgress).toBe(true);
     expect(afterInterrupt.captureTurnId).toBe(2);
     expect(isListeningIdle(afterInterrupt)).toBe(false);
+    expect(result.states[9]!.fallbackPending).toBe(true);
 
-    // After step 10 (PLAYBACK_DONE): LISTENING idle with silence timer armed
+    // After step 11 (PLAYBACK_DONE): LISTENING idle with silence timer armed
     expect(result.state.state).toBe("LISTENING");
     expect(isListeningIdle(result.state)).toBe(true);
     expect(result.liveTimers.has("silence")).toBe(true);

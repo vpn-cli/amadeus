@@ -880,6 +880,61 @@ describe("session reducer — rows 1–13", () => {
     ]);
   });
 
+  it("#10 VAD_END LISTENING (fallbackPending=true) records vad_end, skips stt_finalize/stt_final, flushes failed and plays fallback", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 1,
+      captureOrigin: "listening",
+      nextTurnId: 2,
+      speechInProgress: true,
+      sttTurnOpen: false,
+      fallbackPending: true,
+      fallbackDeferredSource: "stage_error",
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.vadEnd({ turnId: 1, t0Seq: 15, vadEndMs: 576, at: 3400 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.state.activeTurnKind).toBe("clip");
+    expect(res.state.fallbackPending).toBe(false);
+    expect(res.state.fallbackDeferredSource).toBeNull();
+    expect(res.effects).toEqual([
+      { type: "record_vad_end", turnId: 1, t0Seq: 15, vadEndMs: 576 },
+      { type: "flush_turn_metrics", turnId: 1, outcome: "failed", interrupted: false },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "send_audio_start", turnId: 2, kind: "clip" },
+      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_agent_audio_end", turnId: 2 },
+      { type: "send_state", state: "SPEAKING" },
+    ]);
+  });
+
+  it("#10 VAD_END LISTENING (fallbackPending=true, echoSuspect=true) checks fallbackPending before echoSuspect (A15)", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 2,
+      captureOrigin: "listening",
+      nextTurnId: 3,
+      speechInProgress: true,
+      echoSuspect: true,
+      fallbackPending: true,
+      fallbackDeferredSource: "stt_drop",
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.vadEnd({ turnId: 2, t0Seq: 18, vadEndMs: 400, voicedAfterMs: 10, at: 3450 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.echoSuspect).toBe(false);
+    expect(res.state.fallbackPending).toBe(false);
+    expect(res.effects.some((e) => e.type === "send_clip" && e.clip === "fallback")).toBe(true);
+    expect(res.effects.some((e) => e.type === "log" && e.event === "echo_discarded")).toBe(false);
+  });
+
   it("#10 VAD_END (repeat when !speechInProgress && finalizeAt!==null) LISTENING ignores duplicate and logs debug duplicate_trigger", () => {
     const ctx = makeContext({
       state: "LISTENING",
@@ -1175,6 +1230,35 @@ describe("session reducer — rows 1–13", () => {
         sttTurnOpen: false,
       });
       expect(res.effects).toEqual([]);
+    },
+  );
+
+  it.each<boolean>([false, true])(
+    "#12/#13 STT_FINAL (fromFinalize=%s) LISTENING with fallbackPending=true ignores text and logs fallback_pending_stt_final",
+    (fromFinalize) => {
+      const ctx = makeContext({
+        state: "LISTENING",
+        captureTurnId: 2,
+        captureOrigin: "listening",
+        speechInProgress: true,
+        fallbackPending: true,
+        fallbackDeferredSource: "stage_error",
+      });
+      const res = reduceWithState(
+        ctx,
+        ev.sttFinal({ turnId: 2, text: "hello", fromFinalize, at: 3900 }),
+        DEFAULT_SESSION_CONFIG,
+      );
+      expect(res.state).toBe(ctx);
+      expect(res.effects).toEqual([
+        {
+          type: "log",
+          level: "debug",
+          event: "fallback_pending_stt_final",
+          turnId: 2,
+          details: { fromFinalize },
+        },
+      ]);
     },
   );
 

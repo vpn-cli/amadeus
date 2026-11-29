@@ -13,6 +13,7 @@ import {
   clearActiveTurnFields,
   clearCaptureFields,
   enterFallbackClip,
+  gateListeningFallback,
   ignored,
   isListeningIdle,
   isReplyPlaybackOpen,
@@ -659,6 +660,30 @@ function handleVadEnd(
   const captureTurnId = state.captureTurnId!;
 
   if (state.state === "LISTENING") {
+    if (state.fallbackPending) {
+      const deferredSource = state.fallbackDeferredSource ?? "stage_error";
+      const recordVadEnd: Effect = {
+        type: "record_vad_end",
+        turnId: captureTurnId,
+        t0Seq: event.t0Seq,
+        vadEndMs: event.vadEndMs,
+      };
+      const cleared: SessionContext = {
+        ...clearCaptureFields(state),
+        fallbackPending: false,
+        fallbackDeferredSource: null,
+        turnUserText: "",
+      };
+      return enterFallbackClip(
+        cleared,
+        deferredSource,
+        captureTurnId,
+        "failed",
+        [recordVadEnd],
+        { skipLog: true },
+      );
+    }
+
     if (state.echoSuspect) {
       return {
         state: clearCaptureFields(state),
@@ -851,6 +876,21 @@ function handleSttFinal(
 
   if (state.state === "THINKING" && state.captureOrigin !== "playback") {
     return ignored(state);
+  }
+
+  if (state.state === "LISTENING" && state.fallbackPending) {
+    return {
+      state,
+      effects: [
+        {
+          type: "log",
+          level: "debug",
+          event: "fallback_pending_stt_final",
+          turnId: state.captureTurnId!,
+          details: { fromFinalize: event.fromFinalize },
+        },
+      ],
+    };
   }
 
   if (!event.fromFinalize) {
@@ -1650,17 +1690,7 @@ function handleTimeout(
       if (state.turnUserText.trim() !== "") {
         return startTurn(state, state.turnUserText.trim(), event.at, config);
       }
-      const oldCaptureTurnId = state.captureTurnId!;
-      const cleared: SessionContext = {
-        ...clearCaptureFields(state),
-        turnUserText: "",
-      };
-      return enterFallbackClip(
-        cleared,
-        "stt_timeout",
-        oldCaptureTurnId,
-        "fallback",
-      );
+      return gateListeningFallback(state, "stt_timeout", []);
     }
 
     case "llm_first_token": {
@@ -2139,21 +2169,9 @@ function handleStageError(
       state.speechInProgress ||
       state.captureTurnId !== null
     ) {
-      effects.push(...cancelCaptureTimers(state));
-      const failedTurnId = state.captureTurnId;
-      const nullT0Seq = state.finalizeAt === null;
-      const cleared: SessionContext = {
-        ...clearCaptureFields(state),
-        turnUserText: "",
-      };
-      return enterFallbackClip(
-        cleared,
-        "stage_error",
-        failedTurnId,
-        "failed",
-        effects,
-        { nullT0Seq, skipLog: true },
-      );
+      return gateListeningFallback(state, "stage_error", effects, {
+        nullT0Seq: state.finalizeAt === null,
+      });
     }
     return { state, effects };
   }
@@ -2388,21 +2406,9 @@ function handleSttDrop(
       },
     ];
     if (state.sttTurnOpen || state.speechInProgress) {
-      effects.push(...cancelCaptureTimers(state));
-      const failedTurnId = state.captureTurnId;
-      const nullT0Seq = state.finalizeAt === null;
-      const cleared: SessionContext = {
-        ...clearCaptureFields(state),
-        turnUserText: "",
-      };
-      return enterFallbackClip(
-        cleared,
-        "stt_drop",
-        failedTurnId,
-        "failed",
-        effects,
-        { nullT0Seq, skipLog: true },
-      );
+      return gateListeningFallback(state, "stt_drop", effects, {
+        nullT0Seq: state.finalizeAt === null,
+      });
     }
     return { state, effects };
   }

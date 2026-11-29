@@ -2,6 +2,7 @@ import { computeHeardPrefix } from "./heard.js";
 import type {
   Effect,
   EndReason,
+  FallbackDeferredSource,
   PipelineStage,
   ReduceResult,
   SessionConfig,
@@ -47,6 +48,7 @@ export function isListeningIdle(state: SessionContext): boolean {
     state.state === "LISTENING" &&
     state.captureTurnId === null &&
     !state.speechInProgress &&
+    !state.fallbackPending &&
     state.goodbyeTurnId === null
   );
 }
@@ -236,6 +238,8 @@ export function clearCaptureFields(state: SessionContext): SessionContext {
     speechInProgress: false,
     sttTurnOpen: false,
     echoSuspect: false,
+    fallbackPending: false,
+    fallbackDeferredSource: null,
   };
 }
 
@@ -293,6 +297,8 @@ export function startTurn(
     bufferedPartials: [],
     sttTurnOpen: false,
     echoSuspect: false,
+    fallbackPending: false,
+    fallbackDeferredSource: null,
     reqGen: nextReqGen,
     llmModelIndex: 0,
     llmPhaseStartedAt: at,
@@ -475,6 +481,51 @@ export function buildEndedCleanup(state: SessionContext): {
   };
 }
 
+export function gateListeningFallback(
+  state: SessionContext,
+  source: FallbackDeferredSource | "stt_timeout",
+  preEffects: readonly Effect[],
+  opts: {
+    readonly nullT0Seq?: boolean;
+  } = {},
+): ReduceResult {
+  const captureTimers =
+    source === "stt_timeout" ? [] : cancelCaptureTimers(state);
+  const immediateEffects: Effect[] = [...preEffects, ...captureTimers];
+
+  if (state.speechInProgress && source !== "stt_timeout") {
+    const nextState: SessionContext = state.fallbackPending
+      ? state
+      : {
+          ...state,
+          fallbackPending: true,
+          fallbackDeferredSource: source,
+        };
+    return {
+      state: nextState,
+      effects: immediateEffects,
+    };
+  }
+
+  const failedTurnId = state.captureTurnId;
+  const cleared: SessionContext = {
+    ...clearCaptureFields(state),
+    turnUserText: "",
+  };
+  const outcome = source === "stt_timeout" ? "fallback" : "failed";
+  return enterFallbackClip(
+    cleared,
+    source,
+    failedTurnId,
+    outcome,
+    immediateEffects,
+    {
+      ...(opts.nullT0Seq ? { nullT0Seq: true } : {}),
+      skipLog: source !== "stt_timeout",
+    },
+  );
+}
+
 /**
  * Starts the pre-rendered goodbye clip and schedules goodbye_close ([DECIDED R12, N2]).
  */
@@ -491,6 +542,8 @@ export function startGoodbyeClip(
     activeTurnId: clipTurnId,
     activeTurnKind: "clip",
     nextTurnId: clipTurnId + 1,
+    fallbackPending: false,
+    fallbackDeferredSource: null,
     goodbyeTurnId: clipTurnId,
     goodbyeEndReason: reason,
   };

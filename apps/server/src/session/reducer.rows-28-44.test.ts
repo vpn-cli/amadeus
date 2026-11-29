@@ -547,13 +547,98 @@ describe("session reducer — rows 28–44 and N8", () => {
     ]);
   });
 
-  it("#37 STAGE_ERROR (recoverable) LISTENING mid-capture (pre-VAD_END) flushes failed with nullT0Seq and plays fallback", () => {
+  it("#37 STAGE_ERROR (recoverable) LISTENING mid-speech defers fallback clip and flush until VAD_END (G11/A6)", () => {
     const ctx = makeContext({
       state: "LISTENING",
       captureTurnId: 1,
       captureOrigin: "listening",
       nextTurnId: 2,
       speechInProgress: true,
+      sttTurnOpen: true,
+    });
+    const res1 = reduceWithState(
+      ctx,
+      ev.stageError({ stage: "stt", code: "stt_error", recoverable: true, turnId: 1, at: 300 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res1.state.state).toBe("LISTENING");
+    expect(res1.state.fallbackPending).toBe(true);
+    expect(res1.state.fallbackDeferredSource).toBe("stage_error");
+    expect(res1.effects).toEqual([
+      { type: "log", level: "warn", event: "stage_error", turnId: 1, details: { stage: "stt", code: "stt_error" } },
+      { type: "send_error", code: "stt_error", stage: "stt", message: "stt_error", recoverable: true },
+      { type: "persist_error", turnId: 1, stage: "stt", code: "stt_error", message: "stt_error", recoverable: true, at: 300 },
+    ]);
+
+    const res2 = reduceWithState(
+      res1.state,
+      ev.vadEnd({ turnId: 1, t0Seq: 10, vadEndMs: 400, at: 500 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res2.state.state).toBe("SPEAKING");
+    expect(res2.state.activeTurnId).toBe(2);
+    expect(res2.state.fallbackPending).toBe(false);
+    expect(res2.state.fallbackDeferredSource).toBeNull();
+    expect(res2.effects).toEqual([
+      { type: "record_vad_end", turnId: 1, t0Seq: 10, vadEndMs: 400 },
+      { type: "flush_turn_metrics", turnId: 1, outcome: "failed", interrupted: false },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "send_audio_start", turnId: 2, kind: "clip" },
+      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_agent_audio_end", turnId: 2 },
+      { type: "send_state", state: "SPEAKING" },
+    ]);
+  });
+
+  it("#37 STAGE_ERROR (recoverable) LISTENING with speechInProgress=true and sttTurnOpen=false defers fallback until VAD_END", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 1,
+      captureOrigin: "listening",
+      nextTurnId: 2,
+      speechInProgress: true,
+      sttTurnOpen: false,
+    });
+    const res1 = reduceWithState(
+      ctx,
+      ev.stageError({ stage: "stt", code: "stt_error", recoverable: true, turnId: 1, at: 300 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res1.state.state).toBe("LISTENING");
+    expect(res1.state.fallbackPending).toBe(true);
+    expect(res1.state.fallbackDeferredSource).toBe("stage_error");
+    expect(res1.effects).toEqual([
+      { type: "log", level: "warn", event: "stage_error", turnId: 1, details: { stage: "stt", code: "stt_error" } },
+      { type: "send_error", code: "stt_error", stage: "stt", message: "stt_error", recoverable: true },
+      { type: "persist_error", turnId: 1, stage: "stt", code: "stt_error", message: "stt_error", recoverable: true, at: 300 },
+    ]);
+
+    const res2 = reduceWithState(
+      res1.state,
+      ev.vadEnd({ turnId: 1, t0Seq: 12, vadEndMs: 300, at: 500 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res2.state.state).toBe("SPEAKING");
+    expect(res2.state.activeTurnId).toBe(2);
+    expect(res2.state.activeTurnKind).toBe("clip");
+    expect(res2.effects).toEqual([
+      { type: "record_vad_end", turnId: 1, t0Seq: 12, vadEndMs: 300 },
+      { type: "flush_turn_metrics", turnId: 1, outcome: "failed", interrupted: false },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "send_audio_start", turnId: 2, kind: "clip" },
+      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_agent_audio_end", turnId: 2 },
+      { type: "send_state", state: "SPEAKING" },
+    ]);
+  });
+
+  it("#37 STAGE_ERROR (recoverable) LISTENING with speechInProgress=false and sttTurnOpen=true flushes failed with nullT0Seq and plays fallback immediately", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 1,
+      captureOrigin: "listening",
+      nextTurnId: 2,
+      speechInProgress: false,
       sttTurnOpen: true,
     });
     const res = reduceWithState(
@@ -576,34 +661,72 @@ describe("session reducer — rows 28–44 and N8", () => {
     ]);
   });
 
-  it("#37 STAGE_ERROR (recoverable) LISTENING with speechInProgress=true and sttTurnOpen=false flushes failed with nullT0Seq and plays fallback", () => {
+  it("#37 STAGE_ERROR (recoverable) LISTENING while fallbackPending=true logs/persists error without overwriting fallbackDeferredSource (A5)", () => {
     const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 1,
+      captureOrigin: "listening",
+      speechInProgress: true,
+      fallbackPending: true,
+      fallbackDeferredSource: "stt_drop",
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.stageError({ stage: "stt", code: "stt_error_2", recoverable: true, turnId: 1, at: 350 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("LISTENING");
+    expect(res.state.fallbackPending).toBe(true);
+    expect(res.state.fallbackDeferredSource).toBe("stt_drop");
+    expect(res.effects).toEqual([
+      { type: "log", level: "warn", event: "stage_error", turnId: 1, details: { stage: "stt", code: "stt_error_2" } },
+      { type: "send_error", code: "stt_error_2", stage: "stt", message: "stt_error_2", recoverable: true },
+      { type: "persist_error", turnId: 1, stage: "stt", code: "stt_error_2", message: "stt_error_2", recoverable: true, at: 350 },
+    ]);
+  });
+
+  it("#37/#42/#43 goodbye, ENDED, and WS_CLOSE clear fallbackPending with no fallback clip (A5)", () => {
+    const pending = makeContext({
       state: "LISTENING",
       captureTurnId: 1,
       captureOrigin: "listening",
       nextTurnId: 2,
       speechInProgress: true,
-      sttTurnOpen: false,
+      fallbackPending: true,
+      fallbackDeferredSource: "stage_error",
+      timerGen: { max_call: 1 },
     });
-    const res = reduceWithState(
-      ctx,
-      ev.stageError({ stage: "stt", code: "stt_error", recoverable: true, turnId: 1, at: 300 }),
+
+    const maxCallRes = reduceWithState(
+      pending,
+      ev.timeout({ key: "max_call", gen: 1, at: 5000 }),
       DEFAULT_SESSION_CONFIG,
     );
-    expect(res.state.state).toBe("SPEAKING");
-    expect(res.state.activeTurnId).toBe(2);
-    expect(res.state.activeTurnKind).toBe("clip");
-    expect(res.effects).toEqual([
-      { type: "log", level: "warn", event: "stage_error", turnId: 1, details: { stage: "stt", code: "stt_error" } },
-      { type: "send_error", code: "stt_error", stage: "stt", message: "stt_error", recoverable: true },
-      { type: "persist_error", turnId: 1, stage: "stt", code: "stt_error", message: "stt_error", recoverable: true, at: 300 },
-      { type: "flush_turn_metrics", turnId: 1, outcome: "failed", interrupted: false, nullT0Seq: true },
-      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
-      { type: "send_audio_start", turnId: 2, kind: "clip" },
-      { type: "send_clip", turnId: 2, clip: "fallback" },
-      { type: "send_agent_audio_end", turnId: 2 },
-      { type: "send_state", state: "SPEAKING" },
-    ]);
+    expect(maxCallRes.state.state).toBe("SPEAKING");
+    expect(maxCallRes.state.fallbackPending).toBe(false);
+    expect(maxCallRes.state.fallbackDeferredSource).toBeNull();
+    expect(maxCallRes.effects.some((e) => e.type === "send_clip" && e.clip === "goodbye")).toBe(true);
+    expect(maxCallRes.effects.some((e) => e.type === "send_clip" && e.clip === "fallback")).toBe(false);
+
+    const endCallRes = reduceWithState(pending, ev.endCall(5000), DEFAULT_SESSION_CONFIG);
+    expect(endCallRes.state.state).toBe("ENDED");
+    expect(endCallRes.state.fallbackPending).toBe(false);
+    expect(endCallRes.state.fallbackDeferredSource).toBeNull();
+    expect(endCallRes.effects.some((e) => e.type === "send_clip" && e.clip === "fallback")).toBe(false);
+
+    const fatalRes = reduceWithState(
+      pending,
+      ev.stageError({ stage: "stt", code: "fatal_err", recoverable: false, turnId: 1, at: 5000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(fatalRes.state.state).toBe("ENDED");
+    expect(fatalRes.state.fallbackPending).toBe(false);
+    expect(fatalRes.state.fallbackDeferredSource).toBeNull();
+
+    const wsCloseRes = reduceWithState(pending, ev.wsClose(5000), DEFAULT_SESSION_CONFIG);
+    expect(wsCloseRes.state.state).toBe("ENDED");
+    expect(wsCloseRes.state.fallbackPending).toBe(false);
+    expect(wsCloseRes.state.fallbackDeferredSource).toBeNull();
   });
 
   it("#37 STAGE_ERROR (recoverable, preFirstToken) THINKING fails over to next model within llm_budget", () => {
@@ -1046,7 +1169,7 @@ describe("session reducer — rows 28–44 and N8", () => {
   );
 
   // Row 39: STT_DROP
-  it("#39 STT_DROP LISTENING mid-speech sends error, flushes failed, plays fallback", () => {
+  it("#39 STT_DROP LISTENING mid-speech sends error and defers flush + fallback until VAD_END (G11/A6)", () => {
     const ctx = makeContext({
       state: "LISTENING",
       captureTurnId: 1,
@@ -1055,11 +1178,61 @@ describe("session reducer — rows 28–44 and N8", () => {
       sttTurnOpen: true,
       speechInProgress: true,
     });
+    const res1 = reduceWithState(ctx, ev.sttDrop({ at: 800 }), DEFAULT_SESSION_CONFIG);
+    expect(res1.state.state).toBe("LISTENING");
+    expect(res1.state.fallbackPending).toBe(true);
+    expect(res1.state.fallbackDeferredSource).toBe("stt_drop");
+    expect(res1.effects).toEqual([
+      { type: "log", level: "warn", event: "stt_drop", turnId: 1, details: { code: "stt_drop" } },
+      { type: "send_error", code: "stt_drop", stage: "stt", message: "stt socket closed", recoverable: true },
+      { type: "persist_error", turnId: 1, stage: "stt", code: "stt_drop", message: "stt socket closed", recoverable: true, at: 800 },
+    ]);
+
+    const res2 = reduceWithState(
+      res1.state,
+      ev.vadEnd({ turnId: 1, at: 900 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res2.state.state).toBe("SPEAKING");
+    expect(res2.state.activeTurnId).toBe(2);
+    expect(res2.effects.some((e) => e.type === "flush_turn_metrics" && e.turnId === 1 && e.outcome === "failed")).toBe(true);
+    expect(res2.effects.some((e) => e.type === "send_clip" && e.clip === "fallback")).toBe(true);
+  });
+
+  it("#39 STT_DROP LISTENING (!speechInProgress, sttTurnOpen=true) sends error, flushes failed with nullT0Seq, plays fallback immediately", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 1,
+      captureOrigin: "listening",
+      nextTurnId: 2,
+      sttTurnOpen: true,
+      speechInProgress: false,
+    });
     const res = reduceWithState(ctx, ev.sttDrop({ at: 800 }), DEFAULT_SESSION_CONFIG);
     expect(res.state.state).toBe("SPEAKING");
     expect(res.state.activeTurnId).toBe(2);
     expect(res.effects[1]).toMatchObject({ type: "send_error", code: "stt_drop", stage: "stt", recoverable: true });
     expect(res.effects[3]).toMatchObject({ type: "flush_turn_metrics", turnId: 1, outcome: "failed", nullT0Seq: true });
+  });
+
+  it("#39 STT_DROP LISTENING while fallbackPending=true runs error effects without queueing a second clip (A5)", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 1,
+      captureOrigin: "listening",
+      speechInProgress: true,
+      fallbackPending: true,
+      fallbackDeferredSource: "stage_error",
+    });
+    const res = reduceWithState(ctx, ev.sttDrop({ at: 800 }), DEFAULT_SESSION_CONFIG);
+    expect(res.state.state).toBe("LISTENING");
+    expect(res.state.fallbackPending).toBe(true);
+    expect(res.state.fallbackDeferredSource).toBe("stage_error");
+    expect(res.effects).toEqual([
+      { type: "log", level: "warn", event: "stt_drop", turnId: 1, details: { code: "stt_drop" } },
+      { type: "send_error", code: "stt_drop", stage: "stt", message: "stt socket closed", recoverable: true },
+      { type: "persist_error", turnId: 1, stage: "stt", code: "stt_drop", message: "stt socket closed", recoverable: true, at: 800 },
+    ]);
   });
 
   it.each<SessionState>(["THINKING", "SPEAKING"])(

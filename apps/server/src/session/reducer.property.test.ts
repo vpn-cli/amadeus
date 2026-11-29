@@ -949,7 +949,7 @@ describe("session reducer — property invariants (G9)", () => {
     );
   });
 
-  it("holds all 11 reducer invariants across state-aware random runs", () => {
+  it("holds all 15 reducer invariants across state-aware random runs", () => {
     fc.assert(
       fc.property(
         fc.array(stepSpecArb, { minLength: 20, maxLength: 60 }),
@@ -1143,6 +1143,32 @@ describe("session reducer — property invariants (G9)", () => {
                 seenTurnAcks += 1;
                 expect(seenTurnAcks).toBe(1);
               }
+            }
+
+            // Invariant 13: In LISTENING, the fallback clip never starts while speechInProgress is true
+            if (
+              prevState.state === "LISTENING" &&
+              prevState.speechInProgress &&
+              event.type !== "VAD_END"
+            ) {
+              expect(
+                res1.effects.some(
+                  (e) => e.type === "send_clip" && e.clip === "fallback",
+                ),
+              ).toBe(false);
+            }
+
+            // Invariant 14: fallbackPending is true only in LISTENING
+            if (res1.state.fallbackPending) {
+              expect(res1.state.state).toBe("LISTENING");
+            }
+
+            // Invariant 15: In THINKING, speechInProgress implies captureOrigin === "playback"
+            if (
+              res1.state.state === "THINKING" &&
+              res1.state.speechInProgress
+            ) {
+              expect(res1.state.captureOrigin).toBe("playback");
             }
 
             state = res1.state;
