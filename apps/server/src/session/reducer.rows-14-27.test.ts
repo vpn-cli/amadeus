@@ -568,7 +568,13 @@ describe("session reducer — rows 14–27", () => {
         level: "warn",
         event: "out_of_order_event",
         turnId: 1,
-        details: { eventType: "FIRST_AUDIO", turnId: 1, reqGen: 2 },
+        details: {
+          eventType: "FIRST_AUDIO",
+          turnId: 1,
+          reqGen: 2,
+          activeTurnId: 1,
+          activeReqGen: 2,
+        },
       },
       { type: "send_audio_start", turnId: 1, kind: "reply" },
       { type: "schedule_timeout", key: "tts_stall", delayMs: 2000, gen: 1, turnId: 1 },
@@ -655,7 +661,13 @@ describe("session reducer — rows 14–27", () => {
         level: "warn",
         event: "out_of_order_event",
         turnId: 1,
-        details: { eventType: "TTS_AUDIO_CHUNK", turnId: 1, reqGen: 1 },
+        details: {
+          eventType: "TTS_AUDIO_CHUNK",
+          turnId: 1,
+          reqGen: 1,
+          activeTurnId: 1,
+          activeReqGen: 1,
+        },
       },
     ]);
 

@@ -1181,8 +1181,29 @@ function handleLlmDone(
   return enterFallbackClip(cleared, "llm_empty", turnId, "fallback", preEffects);
 }
 
+function outOfOrderLog(
+  state: SessionContext,
+  eventType: "FIRST_AUDIO" | "TTS_AUDIO_CHUNK",
+  event: { readonly turnId: number; readonly reqGen: number },
+): Effect {
+  return {
+    type: "log",
+    level: "warn",
+    event: "out_of_order_event",
+    turnId: state.activeTurnId!,
+    details: {
+      eventType,
+      turnId: event.turnId,
+      reqGen: event.reqGen,
+      activeTurnId: state.activeTurnId,
+      activeReqGen: state.reqGen,
+    },
+  };
+}
+
 function handleFirstAudio(
   state: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "FIRST_AUDIO" }>,
   config: SessionConfig,
 ): ReduceResult {
   if (state.state !== "THINKING") {
@@ -1191,13 +1212,7 @@ function handleFirstAudio(
   const turnId = state.activeTurnId!;
   const effects: Effect[] = [...cancelThinkingTimers(state, turnId)];
   if (state.llmFirstTokenLive) {
-    effects.push({
-      type: "log",
-      level: "warn",
-      event: "out_of_order_event",
-      turnId,
-      details: { eventType: "FIRST_AUDIO", turnId, reqGen: state.reqGen },
-    });
+    effects.push(outOfOrderLog(state, "FIRST_AUDIO", event));
   }
   const preCleared: SessionContext = {
     ...state,
@@ -1226,6 +1241,7 @@ function handleFirstAudio(
 
 function handleTtsAudioChunk(
   state: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "TTS_AUDIO_CHUNK" }>,
   config: SessionConfig,
 ): ReduceResult {
   if (state.state !== "SPEAKING" || state.activeTurnKind !== "reply") {
@@ -1235,19 +1251,7 @@ function handleTtsAudioChunk(
   if (!isReplyPlaybackOpen(state)) {
     return {
       state,
-      effects: [
-        {
-          type: "log",
-          level: "warn",
-          event: "out_of_order_event",
-          turnId,
-          details: {
-            eventType: "TTS_AUDIO_CHUNK",
-            turnId,
-            reqGen: state.reqGen,
-          },
-        },
-      ],
+      effects: [outOfOrderLog(state, "TTS_AUDIO_CHUNK", event)],
     };
   }
   const cancelPrev = cancelReplyPlaybackTimers(state, turnId);
@@ -2469,9 +2473,9 @@ function reduceCore(
     case "LLM_DONE":
       return handleLlmDone(state, event);
     case "FIRST_AUDIO":
-      return handleFirstAudio(state, config);
+      return handleFirstAudio(state, event, config);
     case "TTS_AUDIO_CHUNK":
-      return handleTtsAudioChunk(state, config);
+      return handleTtsAudioChunk(state, event, config);
     case "TTS_DONE":
       return handleTtsDone(state, event);
     case "PLAYBACK_DONE":
