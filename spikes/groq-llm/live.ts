@@ -39,6 +39,7 @@ import {
   loadTask3dEnvConfig,
   parseDotEnv,
   parseGeminiKeyAlias,
+  parseGeminiThinkingLevel,
   parseGroqKeyAlias,
   parseRequiredGeminiLimits,
   parseTask3dModelFilter,
@@ -84,6 +85,7 @@ import {
 import {
   GROQ_TPD_LIMIT,
   appendUsageLedgerEntry,
+  computeTurnSleepMs,
   estimateMedianTokensForModel,
   evaluateGeminiBudget,
   evaluateGroqTokenBudgets,
@@ -354,6 +356,16 @@ class PerModelRatePacer {
 
   recordRequests(model: string, requestCount: number, pacingMs: number): void {
     this.nextAllowedAt.set(model, performance.now() + requestCount * pacingMs);
+  }
+
+  recordTurn(
+    model: string,
+    requestsSent: number,
+    pacingMs: number,
+    turnDurationMs: number,
+  ): void {
+    const sleepMs = computeTurnSleepMs(requestsSent, pacingMs, turnDurationMs);
+    this.nextAllowedAt.set(model, performance.now() + sleepMs);
   }
 }
 
@@ -2828,6 +2840,8 @@ async function probeGroqServiceTiers(
 function checkGeminiBudgetBlock(params: {
   readonly keyAlias: string;
   readonly model: string;
+  readonly plannedLoopRequests: number;
+  readonly probeRequests: number;
   readonly plannedRequests: number;
   readonly rpdLimit: number;
   readonly rpmLimit: number;
@@ -2860,13 +2874,23 @@ function checkGeminiBudgetBlock(params: {
       );
     }
   }
+  const estSourceDetail =
+    evaluation.estimatedTokensSource === "ledger_median"
+      ? `median=${evaluation.medianTokensPerRequest} tok/req from ${evaluation.ledgerSamples} ledger samples`
+      : `default=${evaluation.medianTokensPerRequest} tok/req (no ledger data)`;
   console.log(
-    `  [${evaluation.keyAlias}] ${evaluation.model}: planned=${evaluation.plannedRequests} reqs | ` +
+    `  [${evaluation.keyAlias}] ${evaluation.model}: planned=${evaluation.plannedRequests} reqs (loop=${params.plannedLoopRequests}, probe=${params.probeRequests}) | ` +
       `used_24h=${evaluation.usedRequests24h} reqs (${evaluation.usedTokens24h} tok) | ` +
       `remaining_rpd=${evaluation.remainingRpd}/${evaluation.rpdLimit} | ` +
-      `pacing=${evaluation.pacingMs} ms/req -> ${evaluation.withinRpdLimit ? "OK" : "STOP"}`,
+      `est_tpm=${evaluation.estimatedTokensPerMinute}/${evaluation.tpmLimit} tok/min (${estSourceDetail}) | ` +
+      `pacing=${evaluation.pacingMs} ms/req -> ${evaluation.withinRpdLimit && evaluation.withinTpmLimit ? "OK" : "STOP"}`,
   );
 
+  if (!evaluation.withinTpmLimit) {
+    throw new Error(
+      `Stopping before live run: [${evaluation.keyAlias}] ${evaluation.model} estimated TPM=${evaluation.estimatedTokensPerMinute} exceeds --gemini-tpm=${evaluation.tpmLimit}`,
+    );
+  }
   if (!evaluation.withinRpdLimit) {
     throw new Error(
       `Stopping before live run (refusing to lower N silently): [${evaluation.keyAlias}] ${evaluation.model} planned=${evaluation.plannedRequests} exceeds remaining RPD=${evaluation.remainingRpd} (limit=${evaluation.rpdLimit}, used_24h=${evaluation.usedRequests24h})`,
@@ -2883,6 +2907,7 @@ async function runTask3dExperiment(): Promise<void> {
   const selectedIds = parseTask3dModelFilter(argv);
   const groqAlias = parseGroqKeyAlias(argv);
   const geminiAlias = parseGeminiKeyAlias(argv);
+  const geminiThinking = parseGeminiThinkingLevel(argv);
   const runQwenNone = selectedIds.includes("qwen_none");
   const runQwenLow = selectedIds.includes("qwen_low");
   const runQwen = runQwenNone || runQwenLow;
@@ -2913,6 +2938,8 @@ async function runTask3dExperiment(): Promise<void> {
   const qwenPlannedMax = qwenNonePlanned + qwenLowPlanned;
   const reliableMatrixPlannedMax = run120b ? 7 * nTask3d : 0;
   const geminiPlannedMax = runGemini ? 7 * nTask3d : 0;
+  const geminiProbeEst = runGemini ? 1 : 0;
+  const geminiTotalPlanned = geminiPlannedMax + geminiProbeEst;
 
   const tokenPlans: PlannedModelRequests[] = [];
   if (runQwen) {
@@ -2940,7 +2967,9 @@ async function runTask3dExperiment(): Promise<void> {
       ? checkGeminiBudgetBlock({
           keyAlias: cfg.geminiKeyAlias,
           model: geminiModel,
-          plannedRequests: geminiPlannedMax,
+          plannedLoopRequests: geminiPlannedMax,
+          probeRequests: geminiProbeEst,
+          plannedRequests: geminiTotalPlanned,
           rpdLimit: geminiLimits.rpd,
           rpmLimit: geminiLimits.rpm,
           tpmLimit: geminiLimits.tpm,
@@ -2949,8 +2978,9 @@ async function runTask3dExperiment(): Promise<void> {
       : null;
 
   console.log("\n=== Task 3d Planned Request Count (before probes and loops) ===");
+  const thinkingHdr = runGemini ? `, gemini_thinking=${geminiThinking}` : "";
   console.log(
-    `  Matrix (voice-v2, tool_choice=auto, warm H2, N=${nTask3d}/cell, selected=${selectedIds.join(",")} x 5 prompts):`,
+    `  Matrix (voice-v2, tool_choice=auto, N=${nTask3d}/cell, selected=${selectedIds.join(",")}${thinkingHdr} x 5 prompts):`,
   );
   if (runQwen) {
     const labelParts = [runQwenNone ? "none" : null, runQwenLow ? "low" : null]
@@ -2964,17 +2994,18 @@ async function runTask3dExperiment(): Promise<void> {
     );
   }
   if (runGemini) {
-    const gemEffort = cfg.geminiReasoningEffort ?? "minimal";
     console.log(
-      `    - [${cfg.geminiKeyAlias}] ${geminiModel} (thinking=${gemEffort}): max ${geminiPlannedMax} reqs`,
+      `    - [${cfg.geminiKeyAlias}] ${geminiModel} (thinking=${geminiThinking}): loop=${geminiPlannedMax}, probe=${geminiProbeEst}, total=${geminiTotalPlanned} reqs`,
     );
   }
   console.log(
-    `  Total planned loop requests: ${qwenPlannedMax + reliableMatrixPlannedMax + geminiPlannedMax} max`,
+    `  Total planned loop requests: ${qwenPlannedMax + reliableMatrixPlannedMax + geminiPlannedMax} max` +
+      (runGemini ? ` (with Gemini probe: ${qwenPlannedMax + reliableMatrixPlannedMax + geminiTotalPlanned})` : ""),
   );
 
   if (dryRun) {
     console.log("\n=== Task 3d Dry Run ===");
+    console.log("  protocol: not measured");
     if (needGroq) {
       console.log(`  Groq [${cfg.groqKeyAlias}]: probe skipped`);
     }
@@ -3017,6 +3048,16 @@ async function runTask3dExperiment(): Promise<void> {
         cfg.groqReliableReasoningEffort ?? "low",
         true,
         cfg.groqKeyAlias,
+      )
+    : null;
+  const geminiProbe = runGemini
+    ? await probeReasoningSettings(
+        GEMINI_BASE_URL,
+        geminiApiKey,
+        geminiModel,
+        geminiThinking,
+        false,
+        cfg.geminiKeyAlias,
       )
     : null;
 
@@ -3158,22 +3199,16 @@ async function runTask3dExperiment(): Promise<void> {
       pacingMs: 3200,
     });
   }
-  if (runGemini && geminiBudget !== null) {
-    const gemEffort = cfg.geminiReasoningEffort ?? "minimal";
+  if (runGemini && geminiBudget !== null && geminiProbe !== null) {
     modelSpecs.push({
       id: "gemini_flash_lite",
       provider: "gemini",
       keyAlias: cfg.geminiKeyAlias,
       apiKey: geminiApiKey,
       baseUrl: GEMINI_BASE_URL,
-      label: `${geminiModel} (thinking=${gemEffort})`,
+      label: `${geminiModel} (thinking=${geminiThinking})`,
       model: geminiModel,
-      probe: {
-        model: geminiModel,
-        isReasoningModel: gemEffort !== "none",
-        reasoningEffort: gemEffort,
-        reasoningFormat: "default",
-      },
+      probe: geminiProbe.probe,
       pacingMs: geminiBudget.pacingMs,
     });
   }
@@ -3236,6 +3271,7 @@ async function runTask3dExperiment(): Promise<void> {
 
   let warmGroqConnSetup: RequestConnectionMetrics | null = null;
   let warmGeminiConnSetup: RequestConnectionMetrics | null = null;
+  const measuredProtocols: Partial<Record<"groq" | "gemini", HttpProtocol>> = {};
 
   const buildSnapshotData = () => {
     const cellSummaries = modelSpecs.flatMap((m) =>
@@ -3300,12 +3336,16 @@ async function runTask3dExperiment(): Promise<void> {
         systemPrompt: SYSTEM_PROMPT_V2,
         tools: VOICE_TOOLS_V3,
         nTask3d,
+        geminiThinking: runGemini ? geminiThinking : null,
+        measuredProtocols,
         plannedRequestCounts: {
           qwenPlannedMax,
           reliableMatrixPlannedMax,
           serviceTierPlannedReqs,
           reliableTotalPlannedMax,
           geminiPlannedMax,
+          geminiProbeEst,
+          geminiTotalPlanned,
           grandTotalPlannedMax,
         },
         tokenBudget,
@@ -3372,6 +3412,7 @@ async function runTask3dExperiment(): Promise<void> {
         for (const m of modelSpecs) {
           const pacerKey = `${m.provider}:${m.model}`;
           await pacer.waitForModel(pacerKey);
+          const turnStartMs = performance.now();
           const key = `${m.id}:${p.id}`;
           const reasoningEffort =
             m.probe.reasoningEffort === "not_applicable" ? undefined : m.probe.reasoningEffort;
@@ -3394,6 +3435,9 @@ async function runTask3dExperiment(): Promise<void> {
                   sessionTimezone: cfg.sessionTimezone,
                 },
               );
+              if (measuredProtocols[m.provider] === undefined) {
+                measuredProtocols[m.provider] = toolSample.protocol;
+              }
               const classified = classifyTask3dToolResult({
                 req1Content: toolSample.req1Content,
                 req1ToolCalls: toolSample.req1ToolCalls,
@@ -3435,7 +3479,13 @@ async function runTask3dExperiment(): Promise<void> {
                 req2: toolSample.req2Metrics,
               });
               writeTask3dSnapshot(null);
-              pacer.recordRequests(pacerKey, toolSample.connectionReq2 ? 2 : 1, m.pacingMs);
+              const requestsSent = toolSample.connectionReq2 !== null ? 2 : 1;
+              pacer.recordTurn(
+                pacerKey,
+                requestsSent,
+                m.pacingMs,
+                performance.now() - turnStartMs,
+              );
             } else {
               const res = await runStreamingChat({
                 baseUrl: m.baseUrl,
@@ -3450,6 +3500,9 @@ async function runTask3dExperiment(): Promise<void> {
                 reasoningFormat: m.probe.reasoningFormat,
                 instr: warmH2Instr,
               });
+              if (measuredProtocols[m.provider] === undefined) {
+                measuredProtocols[m.provider] = res.connection.protocol;
+              }
               if (m.provider === "groq") {
                 assertWarmConnection(`3d:${key}[${i}]`, res.connection);
               }
@@ -3488,7 +3541,7 @@ async function runTask3dExperiment(): Promise<void> {
                 req2: null,
               });
               writeTask3dSnapshot(null);
-              pacer.recordRequests(pacerKey, 1, m.pacingMs);
+              pacer.recordTurn(pacerKey, 1, m.pacingMs, performance.now() - turnStartMs);
             }
           } catch (err) {
             if (err instanceof DailyQuotaError) {
@@ -3526,7 +3579,7 @@ async function runTask3dExperiment(): Promise<void> {
               req2: null,
             });
             writeTask3dSnapshot(null);
-            pacer.recordRequests(pacerKey, 1, m.pacingMs);
+            pacer.recordTurn(pacerKey, 1, m.pacingMs, performance.now() - turnStartMs);
           }
         }
       }
@@ -3586,8 +3639,16 @@ async function runTask3dExperiment(): Promise<void> {
     writeTask3dSnapshot("complete");
   }
 
+  const protoParts: string[] = [];
+  if (needGroq) {
+    protoParts.push(`groq=${measuredProtocols.groq ?? "unknown"}`);
+  }
+  if (runGemini) {
+    protoParts.push(`gemini=${measuredProtocols.gemini ?? "unknown"}`);
+  }
+  const protoSummary = protoParts.join(", ") || "unknown";
   console.log(
-    `\n=== Task 3d Matrix Results (prompt=${PROMPT_VERSION_V2}, toolSchema=${TOOL_SCHEMA_VERSION_V3}, tool_choice=auto, warm H2, N=${nTask3d}, models=${selectedIds.join(",")}) ===`,
+    `\n=== Task 3d Matrix Results (prompt=${PROMPT_VERSION_V2}, toolSchema=${TOOL_SCHEMA_VERSION_V3}, tool_choice=auto, protocol: ${protoSummary}${thinkingHdr}, N=${nTask3d}, models=${selectedIds.join(",")}) ===`,
   );
   const { cellSummaries, queueTime120b, serviceTierSummaries } = buildSnapshotData();
   for (const m of modelSpecs) {
@@ -3604,7 +3665,7 @@ async function runTask3dExperiment(): Promise<void> {
     console.log("\n=== Gemini Connection & Server-Side Timing Note ===");
     if (warmGeminiConnSetup) {
       console.log(
-        `  Warm H2 setup: proto=${warmGeminiConnSetup.protocol} dns=${formatMs(warmGeminiConnSetup.dnsMs)} tcp=${formatMs(warmGeminiConnSetup.tcpMs)} tls=${formatMs(warmGeminiConnSetup.tlsMs)} total=${formatMs(warmGeminiConnSetup.totalConnectMs)}`,
+        `  Connection setup: proto=${warmGeminiConnSetup.protocol} dns=${formatMs(warmGeminiConnSetup.dnsMs)} tcp=${formatMs(warmGeminiConnSetup.tcpMs)} tls=${formatMs(warmGeminiConnSetup.tlsMs)} total=${formatMs(warmGeminiConnSetup.totalConnectMs)}`,
       );
     }
     console.log(

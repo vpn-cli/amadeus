@@ -28,6 +28,7 @@ import {
   loadTask3dEnvConfig,
   parseDotEnv,
   parseGeminiKeyAlias,
+  parseGeminiThinkingLevel,
   parseGroqKeyAlias,
   parseRequiredGeminiLimits,
   parseTask3dModelFilter,
@@ -328,5 +329,15 @@ describe("config", () => {
     );
     expect(gemOnly.geminiApiKey).toBe("AIza_2");
     expect(gemOnly.geminiKeyAlias).toBe("gemini:2");
+  });
+
+  it("parses --gemini-thinking=<minimal|low> with default minimal", () => {
+    expect(parseGeminiThinkingLevel(["--task3d"])).toBe("minimal");
+    expect(parseGeminiThinkingLevel(["--gemini-thinking=minimal"])).toBe("minimal");
+    expect(parseGeminiThinkingLevel(["--gemini-thinking=low"])).toBe("low");
+    expect(parseGeminiThinkingLevel(["--gemini-thinking", "low"])).toBe("low");
+    expect(() => parseGeminiThinkingLevel(["--gemini-thinking=high"])).toThrow(
+      /Invalid --gemini-thinking/,
+    );
   });
 });

@@ -3,6 +3,7 @@ import {
   DEFAULT_TOKENS_PER_REQUEST,
   GROQ_TPD_LIMIT,
   computeModelTokenBudget,
+  computeTurnSleepMs,
   computeUsageLast24hForAliasModel,
   estimateMedianTokensForModel,
   evaluateGeminiBudget,
@@ -326,5 +327,57 @@ describe("usage-ledger", () => {
     });
     expect(stopEval.remainingRpd).toBe(100);
     expect(stopEval.withinRpdLimit).toBe(false);
+  });
+
+  it("computes inter-turn pacing sleep for tool turns (k = 2) and no-tool turns (k = 1)", () => {
+    // Tool turn (k = 2) with 6100 ms/req interval and 1450 ms turn duration -> 2 * 6100 - 1450 = 10750 ms
+    expect(computeTurnSleepMs(2, 6100, 1450)).toBe(10_750);
+    // Tool turn taking longer than 2 * interval clamps to 0
+    expect(computeTurnSleepMs(2, 6100, 13_000)).toBe(0);
+
+    // No-tool turn (k = 1) with 6100 ms/req interval and 850 ms turn duration -> 6100 - 850 = 5250 ms
+    expect(computeTurnSleepMs(1, 6100, 850)).toBe(5_250);
+    // No-tool turn taking longer than interval clamps to 0
+    expect(computeTurnSleepMs(1, 6100, 6_500)).toBe(0);
+  });
+
+  it("stops Gemini when estimated tokens per minute exceed --gemini-tpm", () => {
+    const nowMs = Date.parse("2026-11-28T14:00:00.000Z");
+    const entries: UsageLedgerEntry[] = [
+      {
+        ts: "2026-11-28T10:00:00.000Z",
+        keyAlias: "gemini:2",
+        model: "models/gemini-3.5-flash-lite",
+        prompt_tokens: 400,
+        completion_tokens: 100,
+        total_tokens: 500,
+      },
+    ];
+
+    // median=500 tok/req, rpm=10 -> est_tpm=5000 <= 250000 -> OK
+    const okEval = evaluateGeminiBudget(entries, {
+      keyAlias: "gemini:2",
+      model: "models/gemini-3.5-flash-lite",
+      plannedRequests: 211,
+      rpdLimit: 500,
+      rpmLimit: 10,
+      tpmLimit: 250_000,
+      nowMs,
+    });
+    expect(okEval.estimatedTokensPerMinute).toBe(5_000);
+    expect(okEval.withinTpmLimit).toBe(true);
+
+    // median=500 tok/req, rpm=10 -> est_tpm=5000 > 4000 -> STOP
+    const tpmStop = evaluateGeminiBudget(entries, {
+      keyAlias: "gemini:2",
+      model: "models/gemini-3.5-flash-lite",
+      plannedRequests: 211,
+      rpdLimit: 500,
+      rpmLimit: 10,
+      tpmLimit: 4_000,
+      nowMs,
+    });
+    expect(tpmStop.estimatedTokensPerMinute).toBe(5_000);
+    expect(tpmStop.withinTpmLimit).toBe(false);
   });
 });

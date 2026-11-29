@@ -489,6 +489,36 @@ export function loadSpikeConfig(
   };
 }
 
+export const GEMINI_THINKING_LEVELS = ["minimal", "low"] as const;
+export type GeminiThinkingLevel = (typeof GEMINI_THINKING_LEVELS)[number];
+
+/**
+ * Parses `--gemini-thinking=<minimal|low>`. Defaults to `"minimal"`.
+ */
+export function parseGeminiThinkingLevel(argv: readonly string[]): GeminiThinkingLevel {
+  let raw: string | null = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] ?? "";
+    if (arg.startsWith("--gemini-thinking=")) {
+      raw = arg.slice("--gemini-thinking=".length).trim().toLowerCase();
+    } else if (arg === "--gemini-thinking") {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("--")) {
+        throw new Error("--gemini-thinking requires 'minimal' or 'low'");
+      }
+      raw = next.trim().toLowerCase();
+      i += 1;
+    }
+  }
+  if (raw === null) {
+    return "minimal";
+  }
+  if (raw !== "minimal" && raw !== "low") {
+    throw new Error(`Invalid --gemini-thinking '${raw}' (allowed: minimal, low)`);
+  }
+  return raw;
+}
+
 export interface GeminiCliLimits {
   readonly rpm: number;
   readonly tpm: number;

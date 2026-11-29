@@ -353,14 +353,33 @@ export interface GeminiBudgetEvaluation {
   readonly remainingRpd: number;
   readonly rpmLimit: number;
   readonly tpmLimit: number;
+  readonly ledgerSamples: number;
   readonly medianTokensPerRequest: number;
   readonly estimatedTokensSource: "ledger_median" | "default_600";
+  readonly estimatedTokensPerMinute: number;
+  readonly withinTpmLimit: boolean;
   readonly pacingMs: number;
   readonly withinRpdLimit: boolean;
 }
 
 /**
- * Checks Gemini daily request (RPD) headroom for `(keyAlias, model)` and computes RPM/TPM pacing.
+ * Computes inter-turn sleep duration after a turn that sent `requestsSent` (`k`) requests
+ * and lasted `turnDurationMs`: `max(0, k * perRequestIntervalMs - turnDurationMs)`.
+ */
+export function computeTurnSleepMs(
+  requestsSent: number,
+  perRequestIntervalMs: number,
+  turnDurationMs: number,
+): number {
+  if (requestsSent <= 0 || perRequestIntervalMs <= 0) {
+    return 0;
+  }
+  const elapsed = Math.max(0, turnDurationMs);
+  return Math.max(0, requestsSent * perRequestIntervalMs - elapsed);
+}
+
+/**
+ * Checks Gemini daily request (RPD) headroom and estimated TPM for `(keyAlias, model)`.
  */
 export function evaluateGeminiBudget(
   entries: readonly UsageLedgerEntry[],
@@ -383,6 +402,8 @@ export function evaluateGeminiBudget(
   );
   const estimate = estimateMedianTokensForModel(entries, params.model);
   const remainingRpd = params.rpdLimit - usedRequests24h;
+  const estimatedTokensPerMinute = params.rpmLimit * estimate.tokens;
+  const withinTpmLimit = estimatedTokensPerMinute <= params.tpmLimit;
   // Pace slightly slower than exact limit boundary to stay strictly below RPM and TPM.
   const rpmPacingMs = Math.ceil(60_000 / params.rpmLimit) + 100;
   const tpmPacingMs = Math.ceil((estimate.tokens * 60_000) / params.tpmLimit) + 100;
@@ -398,8 +419,11 @@ export function evaluateGeminiBudget(
     remainingRpd,
     rpmLimit: params.rpmLimit,
     tpmLimit: params.tpmLimit,
+    ledgerSamples: estimate.samples,
     medianTokensPerRequest: estimate.tokens,
     estimatedTokensSource: estimate.source,
+    estimatedTokensPerMinute,
+    withinTpmLimit,
     pacingMs,
     withinRpdLimit: params.plannedRequests <= remainingRpd,
   };
