@@ -85,6 +85,7 @@ export interface SessionContext {
   readonly reqGen: number;
   readonly llmModelIndex: number;
   readonly llmPhaseStartedAt: number | null;
+  readonly ttsFirstFlushAt: number | null;
   readonly toolUseRetried: boolean;
   readonly pendingToolCallIds: readonly string[];
   readonly ackSentForTurn: boolean;

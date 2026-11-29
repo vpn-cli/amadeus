@@ -146,6 +146,37 @@ describe("session reducer — rows 14–27", () => {
     expect(res.effects.some((e) => e.type === "send_audio_start")).toBe(false);
   });
 
+  it("#16 LLM_TOOL_CALL (repeat while pendingToolCallIds non-empty) THINKING ignores duplicate and logs debug duplicate_trigger", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      pendingToolCallIds: ["c1"],
+      timerGen: { tool: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.llmToolCall({
+        turnId: 1,
+        reqGen: 1,
+        calls: [{ callId: "c2", name: "get_order_status" }],
+        at: 1800,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([
+      {
+        type: "log",
+        level: "debug",
+        event: "duplicate_trigger",
+        turnId: 1,
+        details: { eventType: "LLM_TOOL_CALL", reqGen: 1 },
+      },
+    ]);
+  });
+
   it.each<SessionState>(["IDLE", "SPEAKING", "ENDED"])(
     "#16 LLM_TOOL_CALL ignored in %s",
     (st) => {
@@ -262,7 +293,7 @@ describe("session reducer — rows 14–27", () => {
   );
 
   // Row 18: TTS_FIRST_FLUSH
-  it("#18 TTS_FIRST_FLUSH THINKING schedules tts_first_audio", () => {
+  it("#18 TTS_FIRST_FLUSH THINKING schedules tts_first_audio and records ttsFirstFlushAt", () => {
     const ctx = makeContext({ state: "THINKING", activeTurnId: 1, activeTurnKind: "reply", reqGen: 1 });
     const res = reduceWithState(
       ctx,
@@ -270,8 +301,66 @@ describe("session reducer — rows 14–27", () => {
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state.timerGen.tts_first_audio).toBe(1);
+    expect(res.state.ttsFirstFlushAt).toBe(2000);
     expect(res.effects).toEqual([
       { type: "schedule_timeout", key: "tts_first_audio", delayMs: 1500, gen: 1, turnId: 1 },
+    ]);
+  });
+
+  it("#18 TTS_FIRST_FLUSH (repeat same request) THINKING ignores duplicate and logs debug duplicate_trigger (G12)", () => {
+    const ctx = makeContext({ state: "THINKING", activeTurnId: 1, activeTurnKind: "reply", reqGen: 1 });
+    const first = reduceWithState(
+      ctx,
+      ev.ttsFirstFlush({ turnId: 1, reqGen: 1, at: 2000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    const second = reduceWithState(
+      first.state,
+      ev.ttsFirstFlush({ turnId: 1, reqGen: 1, at: 2100 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(second.state).toBe(first.state);
+    expect(second.state.ttsFirstFlushAt).toBe(2000);
+    expect(second.state.timerGen.tts_first_audio).toBe(1);
+    expect(second.effects).toEqual([
+      {
+        type: "log",
+        level: "debug",
+        event: "duplicate_trigger",
+        turnId: 1,
+        details: { eventType: "TTS_FIRST_FLUSH", reqGen: 1 },
+      },
+    ]);
+  });
+
+  it("#18 TTS_FIRST_FLUSH after reqGen change (TOOL_RESULT) cancels previous tts_first_audio and allows new flush (G12)", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      ttsFirstFlushAt: 1800,
+      pendingToolCallIds: ["c1"],
+      timerGen: { tool: 1, tts_first_audio: 1, llm_first_token: 1, llm_budget: 1 },
+    });
+    const afterTool = reduceWithState(
+      ctx,
+      ev.toolResult({ turnId: 1, reqGen: 1, callId: "c1", at: 1900 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(afterTool.state.reqGen).toBe(2);
+    expect(afterTool.state.ttsFirstFlushAt).toBeNull();
+    expect(afterTool.effects.some((e) => e.type === "cancel_timeout" && e.key === "tts_first_audio" && e.gen === 1)).toBe(true);
+
+    const afterFlush = reduceWithState(
+      afterTool.state,
+      ev.ttsFirstFlush({ turnId: 1, reqGen: 2, at: 2200 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(afterFlush.state.ttsFirstFlushAt).toBe(2200);
+    expect(afterFlush.state.timerGen.tts_first_audio).toBe(2);
+    expect(afterFlush.effects).toEqual([
+      { type: "schedule_timeout", key: "tts_first_audio", delayMs: 1500, gen: 2, turnId: 1 },
     ]);
   });
 

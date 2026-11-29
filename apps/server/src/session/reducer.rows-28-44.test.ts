@@ -38,14 +38,33 @@ describe("session reducer — rows 28–44 and N8", () => {
       { type: "schedule_timeout", key: "llm_budget", delayMs: 3500, gen: 2, turnId: 2 },
       { type: "send_state", state: "THINKING" },
     ]);
+  });
 
-    // A6: late finalize final for that capture is stale (1 debug log, no second turn)
-    const late = reduceWithState(
-      res.state,
-      ev.sttFinal({ turnId: 2, text: "check order 1042 please", fromFinalize: true, at: 3200 }),
+  it("#28 STT_FINAL (late fromFinalize=true) after TIMEOUT(stt_final) started turn is stale with 1 debug log and no second turn (A6)", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 2,
+      captureOrigin: "listening",
+      finalizeAt: 2000,
+      captureFinalText: "order 1042",
+      sttTurnOpen: true,
+      reqGen: 2,
+      timerGen: { stt_final: 1, llm_first_token: 1, llm_budget: 1 },
+    });
+    const timedOut = reduceWithState(
+      ctx,
+      ev.timeout({ key: "stt_final", turnId: 2, gen: 1, at: 3000 }),
       DEFAULT_SESSION_CONFIG,
     );
-    expect(late.state).toBe(res.state);
+    expect(timedOut.state.state).toBe("THINKING");
+    expect(timedOut.state.captureTurnId).toBeNull();
+
+    const late = reduceWithState(
+      timedOut.state,
+      ev.sttFinal({ turnId: 2, text: "order 1042 please", fromFinalize: true, at: 3200 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(late.state).toBe(timedOut.state);
     expect(late.effects).toEqual([
       {
         type: "log",

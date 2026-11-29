@@ -880,6 +880,33 @@ describe("session reducer — rows 1–13", () => {
     ]);
   });
 
+  it("#10 VAD_END (repeat when !speechInProgress && finalizeAt!==null) LISTENING ignores duplicate and logs debug duplicate_trigger", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 1,
+      captureOrigin: "listening",
+      speechInProgress: false,
+      finalizeAt: 3400,
+      sttTurnOpen: true,
+      timerGen: { stt_final: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.vadEnd({ turnId: 1, t0Seq: 15, vadEndMs: 576, at: 3450 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([
+      {
+        type: "log",
+        level: "debug",
+        event: "duplicate_trigger",
+        turnId: 1,
+        details: { eventType: "VAD_END" },
+      },
+    ]);
+  });
+
   it("#10 VAD_END THINKING (captureOrigin=playback, echoSuspect=false) records finalizeAt without stt_final timer", () => {
     const ctx = makeContext({
       state: "THINKING",

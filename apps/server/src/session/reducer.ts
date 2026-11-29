@@ -33,6 +33,38 @@ const TURN_TIMER_KEYS: ReadonlySet<TimeoutKey> = new Set([
   "ack_end",
 ]);
 
+function duplicateTrigger(
+  state: SessionContext,
+  eventType: string,
+  turnId: number,
+  reqGen?: number,
+): ReduceResult {
+  return {
+    state,
+    effects: [
+      {
+        type: "log",
+        level: "debug",
+        event: "duplicate_trigger",
+        turnId,
+        details: {
+          eventType,
+          ...(reqGen !== undefined ? { reqGen } : {}),
+        },
+      },
+    ],
+  };
+}
+
+function cancelTtsFirstAudioIfLive(
+  state: SessionContext,
+  turnId: number,
+): readonly Effect[] {
+  return state.ttsFirstFlushAt !== null
+    ? [cancelTimeoutEffect(state, "tts_first_audio", turnId)]
+    : [];
+}
+
 function checkScopeGuard(
   state: SessionContext,
   event: ReducerEvent,
@@ -627,6 +659,10 @@ function handleVadEnd(
       };
     }
 
+    if (!state.speechInProgress && state.finalizeAt !== null) {
+      return duplicateTrigger(state, event.type, captureTurnId);
+    }
+
     const sttFinalGen = state.timerGen.stt_final + 1;
     return {
       state: {
@@ -923,6 +959,9 @@ function handleLlmToolCall(
     return ignored(state);
   }
   const turnId = state.activeTurnId!;
+  if (state.pendingToolCallIds.length > 0) {
+    return duplicateTrigger(state, event.type, turnId, state.reqGen);
+  }
   const effects: Effect[] = [
     cancelTimeoutEffect(state, "llm_first_token", turnId),
     cancelTimeoutEffect(state, "llm_budget", turnId),
@@ -1002,12 +1041,16 @@ function handleToolResult(
   };
 
   if (remaining.length === 0) {
-    effects.push(cancelTimeoutEffect(nextState, "tool", turnId));
+    effects.push(
+      cancelTimeoutEffect(nextState, "tool", turnId),
+      ...cancelTtsFirstAudioIfLive(nextState, turnId),
+    );
     const nextReqGen = nextState.reqGen + 1;
     nextState = {
       ...nextState,
       reqGen: nextReqGen,
       llmModelIndex: 0,
+      ttsFirstFlushAt: null,
       toolUseRetried: false,
       llmPhaseStartedAt: event.at,
     };
@@ -1038,16 +1081,24 @@ function handleToolResult(
 
 function handleTtsFirstFlush(
   state: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "TTS_FIRST_FLUSH" }>,
   config: SessionConfig,
 ): ReduceResult {
   if (state.state !== "THINKING") {
     return ignored(state);
   }
+  const turnId = state.activeTurnId!;
+  if (state.ttsFirstFlushAt !== null) {
+    return duplicateTrigger(state, event.type, turnId, state.reqGen);
+  }
   const timer = scheduleTimeout(
-    state,
+    {
+      ...state,
+      ttsFirstFlushAt: event.at,
+    },
     "tts_first_audio",
     config.ttsFirstAudioMs,
-    state.activeTurnId!,
+    turnId,
   );
   return { state: timer.state, effects: [timer.effect] };
 }
@@ -1121,6 +1172,7 @@ function handleFirstAudio(
     state: "SPEAKING",
     ackPlaying: false,
     echoSuspect: false, // [DECIDED G1]
+    ttsFirstFlushAt: null,
     turnUserText: "",
   };
   const stallTimer = scheduleTimeout(
@@ -1415,9 +1467,11 @@ function handleTimeout(
       if (state.llmModelIndex + 1 < config.llmModels.length) {
         const nextModelIndex = state.llmModelIndex + 1;
         const nextReqGen = state.reqGen + 1;
+        const cancelTts = cancelTtsFirstAudioIfLive(state, turnId);
         const updated: SessionContext = {
           ...state,
           llmModelIndex: nextModelIndex,
+          ttsFirstFlushAt: null,
           reqGen: nextReqGen,
         };
         const timer = scheduleTimeout(
@@ -1429,6 +1483,7 @@ function handleTimeout(
         return {
           state: timer.state,
           effects: [
+            ...cancelTts,
             {
               type: "start_llm",
               turnId,
@@ -1487,11 +1542,13 @@ function handleTimeout(
       const turnId = state.activeTurnId!;
       const nextReqGen = state.reqGen + 1;
       const callIds = state.pendingToolCallIds;
+      const cancelTts = cancelTtsFirstAudioIfLive(state, turnId);
       let nextState: SessionContext = {
         ...state,
         pendingToolCallIds: [],
         reqGen: nextReqGen,
         llmModelIndex: 0,
+        ttsFirstFlushAt: null,
         toolUseRetried: false,
         llmPhaseStartedAt: event.at,
       };
@@ -1512,6 +1569,7 @@ function handleTimeout(
       return {
         state: nextState,
         effects: [
+          ...cancelTts,
           {
             type: "fail_pending_tools",
             turnId,
@@ -1886,9 +1944,11 @@ function handleStageError(
       const nextModelIndex = state.llmModelIndex + 1;
       const nextReqGen = state.reqGen + 1;
       const cancelPrev = cancelTimeoutEffect(state, "llm_first_token", turnId);
+      const cancelTts = cancelTtsFirstAudioIfLive(state, turnId);
       const updated: SessionContext = {
         ...state,
         llmModelIndex: nextModelIndex,
+        ttsFirstFlushAt: null,
         reqGen: nextReqGen,
       };
       const timer = scheduleTimeout(
@@ -1901,6 +1961,7 @@ function handleStageError(
         state: timer.state,
         effects: [
           cancelPrev,
+          ...cancelTts,
           {
             type: "start_llm",
             turnId,
@@ -1915,9 +1976,11 @@ function handleStageError(
     if (event.code === "tool_use_failed" && !state.toolUseRetried) {
       const nextReqGen = state.reqGen + 1;
       const cancelPrev = cancelTimeoutEffect(state, "llm_first_token", turnId);
+      const cancelTts = cancelTtsFirstAudioIfLive(state, turnId);
       const updated: SessionContext = {
         ...state,
         toolUseRetried: true,
+        ttsFirstFlushAt: null,
         reqGen: nextReqGen,
       };
       const timer = scheduleTimeout(
@@ -1930,6 +1993,7 @@ function handleStageError(
         state: timer.state,
         effects: [
           cancelPrev,
+          ...cancelTts,
           {
             type: "start_llm",
             turnId,
@@ -2333,7 +2397,7 @@ function reduceCore(
     case "TOOL_RESULT":
       return handleToolResult(state, event, config);
     case "TTS_FIRST_FLUSH":
-      return handleTtsFirstFlush(state, config);
+      return handleTtsFirstFlush(state, event, config);
     case "TTS_FLUSHED":
       return handleTtsFlushed(state, event);
     case "LLM_DONE":
