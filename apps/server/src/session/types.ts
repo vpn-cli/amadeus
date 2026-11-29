@@ -28,6 +28,10 @@ export type TimeoutKey =
 
 export type ClipKind = "ack" | "fallback" | "goodbye";
 
+export type AckSource = "clip" | "model";
+
+export type TtsSegment = "ack" | "reply";
+
 export type LlmProvider = "groq" | "gemini";
 
 export type LlmReasoningFormat = "parsed" | "hidden";
@@ -102,6 +106,10 @@ export interface SessionContext {
   readonly pendingToolCallIds: readonly string[];
   readonly ackSentForTurn: boolean;
   readonly ackPlaying: boolean;
+  readonly ackSource: AckSource | null;
+  readonly modelAckText: string | null;
+  readonly ackAudioMs: number | null;
+  readonly firstAckByteAt: number | null;
   readonly speakableChars: number;
   readonly sentences: readonly SentenceRecord[];
   readonly sentence1AudioMs: number | null;
@@ -174,6 +182,7 @@ export type ReducerEvent =
       readonly turnId: number;
       readonly reqGen: number;
       readonly calls: readonly ToolCallRef[];
+      readonly preToolText: string;
     }
   | {
       readonly type: "TOOL_RESULT";
@@ -196,6 +205,7 @@ export type ReducerEvent =
       readonly at: number;
       readonly turnId: number;
       readonly reqGen: number;
+      readonly segment: TtsSegment;
       readonly sentenceIdx: 0;
       readonly audioMs: number;
     }
@@ -218,6 +228,7 @@ export type ReducerEvent =
       readonly at: number;
       readonly turnId: number;
       readonly reqGen: number;
+      readonly segment: TtsSegment;
     }
   | {
       readonly type: "TTS_DONE";
@@ -334,6 +345,12 @@ export type Effect =
       readonly clip: ClipKind;
     }
   | {
+      readonly type: "speak_ack_text";
+      readonly turnId: number;
+      readonly reqGen: number;
+      readonly text: string;
+    }
+  | {
       readonly type: "send_agent_audio_end";
       readonly turnId: number;
     }
@@ -427,6 +444,8 @@ export type Effect =
       readonly type: "commit_agent_turn";
       readonly turnId: number;
       readonly text: string;
+      readonly ackText: string;
+      readonly replyText: string;
       readonly playedMs: number;
       readonly interrupted: boolean;
       readonly heardEstimated: boolean;

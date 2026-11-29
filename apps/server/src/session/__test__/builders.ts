@@ -5,6 +5,7 @@ import type {
   SessionContext,
   TimeoutKey,
   ToolCallRef,
+  TtsSegment,
 } from "../types.js";
 
 export type ContextOverrides = Omit<Partial<SessionContext>, "timerGen"> & {
@@ -185,6 +186,7 @@ export function createEventFactory(initialAt = 1000, step = 10) {
       readonly turnId: number;
       readonly reqGen: number;
       readonly calls: readonly ToolCallRef[];
+      readonly preToolText?: string;
       readonly at?: number;
     }): Extract<ReducerEvent, { readonly type: "LLM_TOOL_CALL" }> {
       return {
@@ -193,6 +195,7 @@ export function createEventFactory(initialAt = 1000, step = 10) {
         turnId: opts.turnId,
         reqGen: opts.reqGen,
         calls: opts.calls,
+        preToolText: opts.preToolText ?? "",
       };
     },
     toolResult(opts: {
@@ -231,6 +234,7 @@ export function createEventFactory(initialAt = 1000, step = 10) {
       readonly turnId: number;
       readonly reqGen: number;
       readonly audioMs: number;
+      readonly segment?: TtsSegment;
       readonly at?: number;
     }): Extract<ReducerEvent, { readonly type: "TTS_FLUSHED" }> {
       return {
@@ -238,6 +242,7 @@ export function createEventFactory(initialAt = 1000, step = 10) {
         at: nextAt(opts.at),
         turnId: opts.turnId,
         reqGen: opts.reqGen,
+        segment: opts.segment ?? "reply",
         sentenceIdx: 0,
         audioMs: opts.audioMs,
       };
@@ -273,6 +278,7 @@ export function createEventFactory(initialAt = 1000, step = 10) {
     ttsAudioChunk(opts: {
       readonly turnId: number;
       readonly reqGen: number;
+      readonly segment?: TtsSegment;
       readonly at?: number;
     }): Extract<ReducerEvent, { readonly type: "TTS_AUDIO_CHUNK" }> {
       return {
@@ -280,6 +286,7 @@ export function createEventFactory(initialAt = 1000, step = 10) {
         at: nextAt(opts.at),
         turnId: opts.turnId,
         reqGen: opts.reqGen,
+        segment: opts.segment ?? "reply",
       };
     },
     ttsDone(opts: {

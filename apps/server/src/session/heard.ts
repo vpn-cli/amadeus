@@ -1,4 +1,4 @@
-import type { SentenceRecord } from "./types.js";
+import type { AckSource, SentenceRecord } from "./types.js";
 
 export interface ComputeHeardPrefixInput {
   readonly sentences: readonly SentenceRecord[];
@@ -6,12 +6,17 @@ export interface ComputeHeardPrefixInput {
   readonly replyAudioMsTotal: number | null;
   readonly playedMs: number;
   readonly ackSentForTurn: boolean;
+  readonly ackSource: AckSource | null;
+  readonly modelAckText: string | null;
+  readonly ackAudioMs: number | null;
   readonly ackClipBytes: number;
   readonly msPerChar: number;
 }
 
 export interface HeardPrefixResult {
   readonly text: string;
+  readonly ackText: string;
+  readonly replyText: string;
   readonly replyPlayedMs: number;
   readonly heardEstimated: boolean;
 }
@@ -106,38 +111,30 @@ function computeDurations(
   return { durations, heardEstimated: true };
 }
 
-/**
- * Computes the heard display-text prefix on barge-in per DESIGN.md §7.2, N3, and G5.
- */
-export function computeHeardPrefix(
-  input: ComputeHeardPrefixInput,
-): HeardPrefixResult {
-  const ackMs = input.ackSentForTurn
-    ? input.ackClipBytes / PCM_24K_BYTES_PER_MS
-    : 0;
-  const replyPlayedMs = Math.max(0, input.playedMs - ackMs);
-
-  if (replyPlayedMs <= 0 || input.sentences.length === 0) {
-    return {
-      text: "",
-      replyPlayedMs,
-      heardEstimated: false,
-    };
+function computeReplyHeardText(
+  sentences: readonly SentenceRecord[],
+  sentence1AudioMs: number | null,
+  replyAudioMsTotal: number | null,
+  replyPlayedMs: number,
+  msPerChar: number,
+): { readonly replyText: string; readonly heardEstimated: boolean } {
+  if (replyPlayedMs <= 0 || sentences.length === 0) {
+    return { replyText: "", heardEstimated: false };
   }
 
   const { durations, heardEstimated } = computeDurations(
-    input.sentences,
-    input.sentence1AudioMs,
-    input.replyAudioMsTotal,
+    sentences,
+    sentence1AudioMs,
+    replyAudioMsTotal,
     replyPlayedMs,
-    input.msPerChar,
+    msPerChar,
   );
 
   const kept: string[] = [];
   let elapsed = 0;
 
-  for (let i = 0; i < input.sentences.length; i += 1) {
-    const sentence = input.sentences[i]!.text;
+  for (let i = 0; i < sentences.length; i += 1) {
+    const sentence = sentences[i]!.text;
     const dur = durations[i] ?? 0;
     const endMs = elapsed + dur;
 
@@ -159,8 +156,91 @@ export function computeHeardPrefix(
   }
 
   return {
-    text: kept.join(" "),
-    replyPlayedMs,
+    replyText: kept.join(" "),
     heardEstimated,
+  };
+}
+
+/**
+ * Computes the heard display-text prefix on barge-in per DESIGN.md §7.2, N3, G5, G16, and A10.
+ */
+export function computeHeardPrefix(
+  input: ComputeHeardPrefixInput,
+): HeardPrefixResult {
+  if (
+    input.ackSentForTurn &&
+    input.ackSource === "model" &&
+    input.modelAckText !== null &&
+    input.modelAckText.trim() !== ""
+  ) {
+    if (input.playedMs <= 0) {
+      return {
+        text: "",
+        ackText: "",
+        replyText: "",
+        replyPlayedMs: 0,
+        heardEstimated: false,
+      };
+    }
+
+    const ackEstimated = input.ackAudioMs === null;
+    const ackDurMs =
+      input.ackAudioMs ?? input.modelAckText.length * input.msPerChar;
+
+    if (input.playedMs < ackDurMs) {
+      const charCount =
+        ackDurMs > 0
+          ? Math.floor(input.modelAckText.length * (input.playedMs / ackDurMs))
+          : 0;
+      const cut = cutToWordBoundary(input.modelAckText, charCount);
+      const ackText = cut.length > 0 ? `${cut}...` : "";
+      return {
+        text: ackText,
+        ackText,
+        replyText: "",
+        replyPlayedMs: 0,
+        heardEstimated: ackEstimated,
+      };
+    }
+
+    const ackText = input.modelAckText;
+    const replyPlayedMs = Math.max(0, input.playedMs - ackDurMs);
+    const reply = computeReplyHeardText(
+      input.sentences,
+      input.sentence1AudioMs,
+      input.replyAudioMsTotal,
+      replyPlayedMs,
+      input.msPerChar,
+    );
+    const text =
+      reply.replyText.length > 0 ? `${ackText} ${reply.replyText}` : ackText;
+    return {
+      text,
+      ackText,
+      replyText: reply.replyText,
+      replyPlayedMs,
+      heardEstimated: ackEstimated || reply.heardEstimated,
+    };
+  }
+
+  const ackMs =
+    input.ackSentForTurn && input.ackSource !== "model"
+      ? input.ackClipBytes / PCM_24K_BYTES_PER_MS
+      : 0;
+  const replyPlayedMs = Math.max(0, input.playedMs - ackMs);
+  const reply = computeReplyHeardText(
+    input.sentences,
+    input.sentence1AudioMs,
+    input.replyAudioMsTotal,
+    replyPlayedMs,
+    input.msPerChar,
+  );
+
+  return {
+    text: reply.replyText,
+    ackText: "",
+    replyText: reply.replyText,
+    replyPlayedMs,
+    heardEstimated: reply.heardEstimated,
   };
 }

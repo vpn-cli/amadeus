@@ -33,6 +33,7 @@ function getEffectTurnIds(eff: Effect): readonly number[] {
     case "send_tool_status":
     case "send_audio_start":
     case "send_clip":
+    case "speak_ack_text":
     case "send_agent_audio_end":
     case "send_turn_metrics":
     case "create_turn_abort":

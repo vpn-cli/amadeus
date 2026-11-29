@@ -1,3 +1,4 @@
+import { computeHeardPrefix } from "./heard.js";
 import {
   buildEndedCleanup,
   buildSpeakingInterruptEffects,
@@ -952,13 +953,44 @@ function handleAgentSentence(
     return ignored(state);
   }
   const turnId = state.activeTurnId!;
+  const outIdx =
+    state.ackSource === "model" ? state.sentences.length + 1 : event.idx;
   return {
     state: {
       ...state,
-      sentences: [...state.sentences, { idx: event.idx, text: event.text }],
+      sentences: [...state.sentences, { idx: outIdx, text: event.text }],
     },
     effects: [
-      { type: "send_agent_text", turnId, idx: event.idx, text: event.text },
+      { type: "send_agent_text", turnId, idx: outIdx, text: event.text },
+    ],
+  };
+}
+
+function toolCallAfterReplyText(
+  state: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "LLM_TOOL_CALL" }>,
+): ReduceResult {
+  const turnId = state.activeTurnId!;
+  const toolNames = event.calls.map((c) => c.name);
+  return {
+    state,
+    effects: [
+      {
+        type: "log",
+        level: "warn",
+        event: "tool_call_after_reply_text",
+        turnId,
+        details: { tools: toolNames },
+      },
+      {
+        type: "persist_error",
+        turnId,
+        stage: "llm",
+        code: "tool_call_after_reply_text",
+        message: "tool_call_after_reply_text",
+        recoverable: true,
+        at: event.at,
+      },
     ],
   };
 }
@@ -968,12 +1000,21 @@ function handleLlmToolCall(
   event: Extract<ReducerEvent, { readonly type: "LLM_TOOL_CALL" }>,
   config: SessionConfig,
 ): ReduceResult {
+  if (state.state === "SPEAKING") {
+    if (state.activeTurnKind !== "reply") {
+      return ignored(state);
+    }
+    return toolCallAfterReplyText(state, event);
+  }
   if (state.state !== "THINKING") {
     return ignored(state);
   }
   const turnId = state.activeTurnId!;
   if (state.pendingToolCallIds.length > 0) {
     return duplicateTrigger(state, event.type, turnId, state.reqGen);
+  }
+  if (state.ttsFirstFlushAt !== null) {
+    return toolCallAfterReplyText(state, event);
   }
   const effects: Effect[] = [
     ...cancelRequestTimers(state, turnId),
@@ -1000,18 +1041,58 @@ function handleLlmToolCall(
   }
 
   if (!nextState.ackSentForTurn) {
-    const ackDelayMs = config.clips.ack.bytes / 48 + config.ackEndGraceMs;
-    const ackTimer = scheduleTimeout(nextState, "ack_end", ackDelayMs, turnId);
-    nextState = {
-      ...ackTimer.state,
-      ackSentForTurn: true,
-      ackPlaying: true,
-    };
-    effects.push(
-      { type: "send_audio_start", turnId, kind: "ack" },
-      { type: "send_clip", turnId, clip: "ack" },
-      ackTimer.effect,
-    );
+    if (event.preToolText.trim() !== "") {
+      const ackDelayMs =
+        config.ttsFirstAudioMs +
+        event.preToolText.length * config.msPerChar +
+        config.ackEndGraceMs;
+      const ackTimer = scheduleTimeout(nextState, "ack_end", ackDelayMs, turnId);
+      nextState = {
+        ...ackTimer.state,
+        ackSentForTurn: true,
+        ackPlaying: true,
+        ackSource: "model",
+        modelAckText: event.preToolText,
+        ackAudioMs: null,
+        firstAckByteAt: null,
+      };
+      effects.push(
+        { type: "send_agent_text", turnId, idx: 0, text: event.preToolText },
+        { type: "send_audio_start", turnId, kind: "ack" },
+        {
+          type: "speak_ack_text",
+          turnId,
+          reqGen: state.reqGen,
+          text: event.preToolText,
+        },
+        ackTimer.effect,
+      );
+    } else {
+      const ackDelayMs = config.clips.ack.bytes / 48 + config.ackEndGraceMs;
+      const ackTimer = scheduleTimeout(nextState, "ack_end", ackDelayMs, turnId);
+      nextState = {
+        ...ackTimer.state,
+        ackSentForTurn: true,
+        ackPlaying: true,
+        ackSource: "clip",
+        modelAckText: null,
+        ackAudioMs: null,
+        firstAckByteAt: null,
+      };
+      effects.push(
+        { type: "send_audio_start", turnId, kind: "ack" },
+        { type: "send_clip", turnId, clip: "ack" },
+        ackTimer.effect,
+      );
+    }
+  } else if (event.preToolText.trim() !== "") {
+    effects.push({
+      type: "log",
+      level: "debug",
+      event: "ack_suppressed",
+      turnId,
+      details: { textLength: event.preToolText.length },
+    });
   }
 
   return { state: nextState, effects };
@@ -1120,7 +1201,38 @@ function handleTtsFirstFlush(
 function handleTtsFlushed(
   state: SessionContext,
   event: Extract<ReducerEvent, { readonly type: "TTS_FLUSHED" }>,
+  config: SessionConfig,
 ): ReduceResult {
+  if (event.segment === "ack") {
+    if (state.state !== "THINKING") {
+      return ignored(state);
+    }
+    const turnId = state.activeTurnId!;
+    const withAudioMs: SessionContext = {
+      ...state,
+      ackAudioMs: event.audioMs,
+    };
+    if (state.ackPlaying && state.ackSource === "model") {
+      const cancelPrev = cancelTimeoutEffect(withAudioMs, "ack_end", turnId);
+      const delayMs =
+        state.firstAckByteAt !== null
+          ? Math.max(
+              0,
+              state.firstAckByteAt +
+                event.audioMs +
+                config.ackEndGraceMs -
+                event.at,
+            )
+          : config.ackEndGraceMs;
+      const ackTimer = scheduleTimeout(withAudioMs, "ack_end", delayMs, turnId);
+      return {
+        state: ackTimer.state,
+        effects: [cancelPrev, ackTimer.effect],
+      };
+    }
+    return { state: withAudioMs, effects: [] };
+  }
+
   if (state.state !== "THINKING" && state.state !== "SPEAKING") {
     return ignored(state);
   }
@@ -1236,6 +1348,24 @@ function handleTtsAudioChunk(
   event: Extract<ReducerEvent, { readonly type: "TTS_AUDIO_CHUNK" }>,
   config: SessionConfig,
 ): ReduceResult {
+  if (event.segment === "ack") {
+    if (
+      state.state === "THINKING" &&
+      state.ackPlaying &&
+      state.ackSource === "model" &&
+      state.firstAckByteAt === null
+    ) {
+      return {
+        state: {
+          ...state,
+          firstAckByteAt: event.at,
+        },
+        effects: [],
+      };
+    }
+    return ignored(state);
+  }
+
   if (state.state !== "SPEAKING" || state.activeTurnKind !== "reply") {
     return ignored(state);
   }
@@ -1315,12 +1445,17 @@ function handlePlaybackDone(
   const effects: Effect[] = [];
   if (state.activeTurnKind === "reply") {
     effects.push(...cancelReplyPlaybackTimers(state, turnId));
-    const fullText = state.sentences.map((s) => s.text).join(" ");
+    const ackText =
+      state.ackSource === "model" ? (state.modelAckText ?? "") : "";
+    const replyText = state.sentences.map((s) => s.text).join(" ");
+    const fullText = joinTextParts(ackText, replyText);
     effects.push(
       {
         type: "commit_agent_turn",
         turnId,
         text: fullText,
+        ackText,
+        replyText,
         playedMs: event.playedMs,
         interrupted: false,
         heardEstimated: false,
@@ -1401,16 +1536,39 @@ function handleInterrupt(
     }
     const turnId = state.activeTurnId!;
     const nextReqGen = state.reqGen + 1;
+    const isModelAck = state.ackSource === "model";
+    const heard = isModelAck
+      ? computeHeardPrefix({
+          sentences: [],
+          sentence1AudioMs: null,
+          replyAudioMsTotal: null,
+          playedMs: event.playedMs,
+          ackSentForTurn: state.ackSentForTurn,
+          ackSource: state.ackSource,
+          modelAckText: state.modelAckText,
+          ackAudioMs: state.ackAudioMs,
+          ackClipBytes: config.clips.ack.bytes,
+          msPerChar: config.msPerChar,
+        })
+      : {
+          text: "",
+          ackText: "",
+          replyText: "",
+          replyPlayedMs: 0,
+          heardEstimated: false,
+        };
     const preEffects: Effect[] = [
       { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: false },
       ...cancelThinkingTimers(state, turnId),
       {
         type: "commit_agent_turn",
         turnId,
-        text: "",
-        playedMs: 0,
+        text: heard.text,
+        ackText: heard.ackText,
+        replyText: heard.replyText,
+        playedMs: isModelAck ? event.playedMs : 0,
         interrupted: true,
-        heardEstimated: false,
+        heardEstimated: heard.heardEstimated,
       },
       {
         type: "flush_turn_metrics",
@@ -2450,7 +2608,7 @@ function reduceCore(
     case "TTS_FIRST_FLUSH":
       return handleTtsFirstFlush(state, event, config);
     case "TTS_FLUSHED":
-      return handleTtsFlushed(state, event);
+      return handleTtsFlushed(state, event, config);
     case "LLM_DONE":
       return handleLlmDone(state, event);
     case "FIRST_AUDIO":

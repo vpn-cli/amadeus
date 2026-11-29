@@ -40,6 +40,8 @@ interface StepSpec {
   readonly totalBytes: number;
   readonly speakableChars: number;
   readonly callCount: 1 | 2;
+  readonly preToolTextKind: "empty" | "nonempty";
+  readonly ttsSegment: "ack" | "reply";
   readonly toolOk: boolean;
   readonly recoverable: boolean;
   readonly preFirstToken: boolean;
@@ -70,6 +72,8 @@ const stepSpecArb: fc.Arbitrary<StepSpec> = fc.record({
   totalBytes: fc.constantFrom(48_000, 96_000, 169_920),
   speakableChars: fc.constantFrom(0, 0, 18, 42),
   callCount: fc.constantFrom<1 | 2>(1, 2),
+  preToolTextKind: fc.constantFrom<"empty" | "nonempty">("empty", "nonempty"),
+  ttsSegment: fc.constantFrom<"ack" | "reply">("ack", "reply"),
   toolOk: fc.boolean(),
   recoverable: fc.integer({ min: 0, max: 99 }).map((n) => n < 96),
   preFirstToken: fc.boolean(),
@@ -416,19 +420,30 @@ function materializeEvent(
               { callId: `c-${++callCounter.value}`, name: "get_order_status" },
             ]
           : [{ callId: `c-${++callCounter.value}`, name: "get_current_time" }];
-      event = { type: "LLM_TOOL_CALL", at, turnId, reqGen, calls };
-    } else if (c < 450) {
+      const preToolText =
+        spec.preToolTextKind === "nonempty" ? "Let me check that." : "";
+      event = { type: "LLM_TOOL_CALL", at, turnId, reqGen, calls, preToolText };
+    } else if (c < 430) {
       event = { type: "TTS_FIRST_FLUSH", at, turnId, reqGen };
-    } else if (c < 510) {
+    } else if (c < 490) {
       event = {
         type: "TTS_FLUSHED",
         at,
         turnId,
         reqGen,
+        segment: spec.ttsSegment,
         sentenceIdx: 0,
         audioMs: spec.audioMs,
       };
-    } else if (c < 570) {
+    } else if (c < 540) {
+      event = {
+        type: "TTS_AUDIO_CHUNK",
+        at,
+        turnId,
+        reqGen,
+        segment: "ack",
+      };
+    } else if (c < 600) {
       event = {
         type: "LLM_DONE",
         at,
@@ -491,8 +506,34 @@ function materializeEvent(
     const turnId = state.activeTurnId!;
     const reqGen = state.reqGen;
     if (state.activeTurnKind === "reply") {
-      if (c < 260) {
-        event = { type: "TTS_AUDIO_CHUNK", at, turnId, reqGen };
+      if (c < 230) {
+        event = {
+          type: "TTS_AUDIO_CHUNK",
+          at,
+          turnId,
+          reqGen,
+          segment: spec.ttsSegment === "ack" && c < 35 ? "ack" : "reply",
+        };
+      } else if (c < 260) {
+        event = {
+          type: "TTS_FLUSHED",
+          at,
+          turnId,
+          reqGen,
+          segment: spec.ttsSegment,
+          sentenceIdx: 0,
+          audioMs: spec.audioMs,
+        };
+      } else if (c < 290) {
+        event = {
+          type: "LLM_TOOL_CALL",
+          at,
+          turnId,
+          reqGen,
+          calls: [{ callId: `c-${++callCounter.value}`, name: "get_current_time" }],
+          preToolText:
+            spec.preToolTextKind === "nonempty" ? "Let me check that." : "",
+        };
       } else if (c < 370) {
         event = {
           type: "TTS_DONE",
@@ -826,6 +867,7 @@ function getEffectTurnIds(eff: Effect): readonly number[] {
     case "send_tool_status":
     case "send_audio_start":
     case "send_clip":
+    case "speak_ack_text":
     case "send_agent_audio_end":
     case "send_turn_metrics":
     case "create_turn_abort":
@@ -923,6 +965,8 @@ describe("session reducer — property invariants (G9)", () => {
           const seenAbortPairs = new Set<string>();
           const liveTimers = new Map<TimeoutKey, LiveTimer>();
           const callCounter = { value: 0 };
+          let seenTurnAcks = 0;
+          let ackTurnId: number | null = null;
           let endedSteps = 0;
 
           for (const spec of specs) {
@@ -1085,6 +1129,20 @@ describe("session reducer — property invariants (G9)", () => {
             // Invariant 11: After each step, each live timer belongs to a scope that is open
             for (const key of liveTimers.keys()) {
               expect(TIMER_SCOPE_CHECK[key](res1.state)).toBe(true);
+            }
+
+            // Invariant 12: At most one ack per turn (clip or model ack, never both)
+            for (const eff of res1.effects) {
+              const isClipAck = eff.type === "send_clip" && eff.clip === "ack";
+              const isModelAck = eff.type === "speak_ack_text";
+              if (isClipAck || isModelAck) {
+                if (ackTurnId !== eff.turnId) {
+                  ackTurnId = eff.turnId;
+                  seenTurnAcks = 0;
+                }
+                seenTurnAcks += 1;
+                expect(seenTurnAcks).toBe(1);
+              }
             }
 
             state = res1.state;

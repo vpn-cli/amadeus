@@ -110,6 +110,7 @@ describe("session reducer — rows 14–27", () => {
       pendingToolCallIds: ["c1", "c2"],
       ackSentForTurn: true,
       ackPlaying: true,
+      ackSource: "clip",
       timerGen: { ...ctx.timerGen, tool: 1, ack_end: 1 },
     });
     expect(res.effects).toEqual([
@@ -177,13 +178,13 @@ describe("session reducer — rows 14–27", () => {
     ]);
   });
 
-  it.each<SessionState>(["IDLE", "SPEAKING", "ENDED"])(
+  it.each<SessionState>(["IDLE", "ENDED"])(
     "#16 LLM_TOOL_CALL ignored in %s",
     (st) => {
       const ctx = makeContext({
         state: st,
-        activeTurnId: st === "SPEAKING" ? 1 : null,
-        activeTurnKind: st === "SPEAKING" ? "reply" : null,
+        activeTurnId: null,
+        activeTurnKind: null,
         reqGen: 1,
       });
       const res = reduceWithState(
@@ -195,6 +196,230 @@ describe("session reducer — rows 14–27", () => {
       expect(res.effects).toEqual([]);
     },
   );
+
+  it("#16 LLM_TOOL_CALL (G16d, A3) THINKING with preToolText emits agent_text idx 0, speak_ack_text, provisional ack_end, and reply idx starts at 1", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      timerGen: { llm_first_token: 1, llm_budget: 1 },
+    });
+    const preToolText = "Let me check that for you.";
+    const calls = [{ callId: "c1", name: "get_order_status" }] as const;
+    const res = reduceWithState(
+      ctx,
+      ev.llmToolCall({ turnId: 1, reqGen: 1, calls, preToolText, at: 1700 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    const expectedProvisionalMs =
+      DEFAULT_SESSION_CONFIG.ttsFirstAudioMs +
+      preToolText.length * DEFAULT_SESSION_CONFIG.msPerChar +
+      DEFAULT_SESSION_CONFIG.ackEndGraceMs;
+
+    expect(res.state.ackSentForTurn).toBe(true);
+    expect(res.state.ackPlaying).toBe(true);
+    expect(res.state.ackSource).toBe("model");
+    expect(res.state.modelAckText).toBe(preToolText);
+    expect(res.effects).toEqual([
+      { type: "cancel_timeout", key: "llm_first_token", gen: 1, turnId: 1 },
+      { type: "cancel_timeout", key: "llm_budget", gen: 1, turnId: 1 },
+      { type: "run_tools", turnId: 1, reqGen: 1, calls },
+      { type: "schedule_timeout", key: "tool", delayMs: 3000, gen: 1, turnId: 1 },
+      { type: "send_tool_status", turnId: 1, name: "get_order_status", phase: "started" },
+      { type: "send_agent_text", turnId: 1, idx: 0, text: preToolText },
+      { type: "send_audio_start", turnId: 1, kind: "ack" },
+      { type: "speak_ack_text", turnId: 1, reqGen: 1, text: preToolText },
+      { type: "schedule_timeout", key: "ack_end", delayMs: expectedProvisionalMs, gen: 1, turnId: 1 },
+    ]);
+
+    // Finish tool call and emit reply sentences -> idx starts at 1, never repeats 0
+    const afterTool = reduceWithState(
+      res.state,
+      ev.toolResult({ turnId: 1, reqGen: 1, callId: "c1", name: "get_order_status", ok: true, at: 1800 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    const afterS1 = reduceWithState(
+      afterTool.state,
+      ev.agentSentence({ turnId: 1, reqGen: 2, idx: 0, text: "Order 1042 has shipped.", at: 1900 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    const afterS2 = reduceWithState(
+      afterS1.state,
+      ev.agentSentence({ turnId: 1, reqGen: 2, idx: 1, text: "It arrives tomorrow.", at: 1950 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(afterS1.effects).toEqual([
+      { type: "send_agent_text", turnId: 1, idx: 1, text: "Order 1042 has shipped." },
+    ]);
+    expect(afterS2.effects).toEqual([
+      { type: "send_agent_text", turnId: 1, idx: 2, text: "It arrives tomorrow." },
+    ]);
+  });
+
+  it("#16 LLM_TOOL_CALL (A4) second tool call in turn with non-empty preToolText suppresses ack and logs ack_suppressed", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 2,
+      ackSentForTurn: true,
+      ackSource: "model",
+      modelAckText: "Let me check that.",
+      timerGen: { llm_first_token: 2, llm_budget: 2 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.llmToolCall({
+        turnId: 1,
+        reqGen: 2,
+        calls: [{ callId: "c2", name: "get_current_time" }],
+        preToolText: "Checking the clock too.",
+        at: 1900,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.modelAckText).toBe("Let me check that.");
+    expect(res.effects.some((e) => e.type === "speak_ack_text")).toBe(false);
+    expect(res.effects.some((e) => e.type === "send_clip")).toBe(false);
+    expect(res.effects.some((e) => e.type === "send_agent_text")).toBe(false);
+    expect(res.effects.at(-1)).toEqual({
+      type: "log",
+      level: "debug",
+      event: "ack_suppressed",
+      turnId: 1,
+      details: { textLength: "Checking the clock too.".length },
+    });
+  });
+
+  it("#16 LLM_TOOL_CALL (A1) THINKING after TTS_FIRST_FLUSH logs tool_call_after_reply_text, persists error, and starts no tool phase or ack", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      ttsFirstFlushAt: 1650,
+      timerGen: { tts_first_audio: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.llmToolCall({
+        turnId: 1,
+        reqGen: 1,
+        calls: [{ callId: "c1", name: "get_order_status" }],
+        preToolText: "ignored",
+        at: 1700,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "tool_call_after_reply_text",
+        turnId: 1,
+        details: { tools: ["get_order_status"] },
+      },
+      {
+        type: "persist_error",
+        turnId: 1,
+        stage: "llm",
+        code: "tool_call_after_reply_text",
+        message: "tool_call_after_reply_text",
+        recoverable: true,
+        at: 1700,
+      },
+    ]);
+  });
+
+  it("#16 LLM_TOOL_CALL (A14) SPEAKING matching active reply logs tool_call_after_reply_text and keeps state unchanged", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      timerGen: { tts_stall: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.llmToolCall({
+        turnId: 1,
+        reqGen: 1,
+        calls: [{ callId: "c1", name: "get_current_time" }],
+        at: 1750,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "tool_call_after_reply_text",
+        turnId: 1,
+        details: { tools: ["get_current_time"] },
+      },
+      {
+        type: "persist_error",
+        turnId: 1,
+        stage: "llm",
+        code: "tool_call_after_reply_text",
+        message: "tool_call_after_reply_text",
+        recoverable: true,
+        at: 1750,
+      },
+    ]);
+  });
+
+  it("#16 LLM_TOOL_CALL (A14) SPEAKING stale turnId or reqGen returns stale_event", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 2,
+      activeTurnKind: "reply",
+      reqGen: 3,
+      timerGen: { tts_stall: 1 },
+    });
+    const badTurn = reduceWithState(
+      ctx,
+      ev.llmToolCall({
+        turnId: 1,
+        reqGen: 3,
+        calls: [{ callId: "c1", name: "get_current_time" }],
+        at: 1750,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(badTurn.state).toBe(ctx);
+    expect(badTurn.effects).toEqual([
+      {
+        type: "log",
+        level: "debug",
+        event: "stale_event",
+        details: { eventType: "LLM_TOOL_CALL", receivedTurnId: 1 },
+      },
+    ]);
+
+    const badGen = reduceWithState(
+      ctx,
+      ev.llmToolCall({
+        turnId: 2,
+        reqGen: 2,
+        calls: [{ callId: "c1", name: "get_current_time" }],
+        at: 1750,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(badGen.state).toBe(ctx);
+    expect(badGen.effects).toEqual([
+      {
+        type: "log",
+        level: "debug",
+        event: "stale_event",
+        details: { eventType: "LLM_TOOL_CALL", receivedTurnId: 2 },
+      },
+    ]);
+  });
 
   // Row 17: TOOL_RESULT
   it("#17 TOOL_RESULT THINKING (first of two) updates pendingToolCallIds without starting follow-up LLM", () => {
@@ -776,6 +1001,8 @@ describe("session reducer — rows 14–27", () => {
         type: "commit_agent_turn",
         turnId: 1,
         text: "Hello. How can I help?",
+        ackText: "",
+        replyText: "Hello. How can I help?",
         playedMs: 1400,
         interrupted: false,
         heardEstimated: false,
@@ -832,6 +1059,8 @@ describe("session reducer — rows 14–27", () => {
         type: "commit_agent_turn",
         turnId: 1,
         text: "Done.",
+        ackText: "",
+        replyText: "Done.",
         playedMs: 800,
         interrupted: false,
         heardEstimated: false,
@@ -962,6 +1191,8 @@ describe("session reducer — rows 14–27", () => {
         type: "commit_agent_turn",
         turnId: 1,
         text: "",
+        ackText: "",
+        replyText: "",
         playedMs: 0,
         interrupted: true,
         heardEstimated: false,
@@ -1011,6 +1242,8 @@ describe("session reducer — rows 14–27", () => {
         type: "commit_agent_turn",
         turnId: 1,
         text: "Your order 1042 has shipped. It...",
+        ackText: "",
+        replyText: "Your order 1042 has shipped. It...",
         playedMs: 1750,
         interrupted: true,
         heardEstimated: false,
@@ -1166,5 +1399,291 @@ describe("session reducer — rows 14–27", () => {
     );
     expect(res.state).toBe(ctx);
     expect(res.effects).toEqual([]);
+  });
+
+  it("#16/#19/#24/#44 (A2) provisional ack_end fires with no ack audio, and ack chunk + ack TTS_FLUSHED schedules exact ack_end", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      timerGen: { llm_first_token: 1, llm_budget: 1 },
+    });
+    const preToolText = "Let me check that.";
+    const afterToolCall = reduceWithState(
+      ctx,
+      ev.llmToolCall({
+        turnId: 1,
+        reqGen: 1,
+        calls: [{ callId: "c1", name: "get_order_status" }],
+        preToolText,
+        at: 1000,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    const provisionalGen = afterToolCall.state.timerGen.ack_end;
+    expect(provisionalGen).toBe(1);
+
+    // Branch 1: No ack audio arrives -> provisional ack_end fires and clears ackPlaying
+    const afterNoAudioAckEnd = reduceWithState(
+      afterToolCall.state,
+      ev.timeout({ key: "ack_end", turnId: 1, gen: provisionalGen, at: 3870 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(afterNoAudioAckEnd.state.ackPlaying).toBe(false);
+    expect(afterNoAudioAckEnd.effects).toEqual([]);
+
+    // Branch 2: Ack chunks arrive at 1120, 1140, then TTS_FLUSHED(ack, 1000 ms) arrives at 2120
+    const afterChunk1 = reduceWithState(
+      afterToolCall.state,
+      ev.ttsAudioChunk({ turnId: 1, reqGen: 1, segment: "ack", at: 1120 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(afterChunk1.state.firstAckByteAt).toBe(1120);
+    expect(afterChunk1.effects).toEqual([]);
+
+    const afterChunk2 = reduceWithState(
+      afterChunk1.state,
+      ev.ttsAudioChunk({ turnId: 1, reqGen: 1, segment: "ack", at: 1140 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(afterChunk2.state.firstAckByteAt).toBe(1120);
+
+    const afterAckFlushed = reduceWithState(
+      afterChunk2.state,
+      ev.ttsFlushed({ turnId: 1, reqGen: 1, segment: "ack", audioMs: 1000, at: 2120 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    // Exact target = 1120 + 1000 + 200 = 2320 -> remaining delay = 2320 - 2120 = 200 ms
+    expect(afterAckFlushed.state.ackAudioMs).toBe(1000);
+    expect(afterAckFlushed.state.sentence1AudioMs).toBeNull();
+    expect(afterAckFlushed.effects).toEqual([
+      { type: "cancel_timeout", key: "ack_end", gen: 1, turnId: 1 },
+      { type: "schedule_timeout", key: "ack_end", delayMs: 200, gen: 2, turnId: 1 },
+    ]);
+
+    // Branch 3: TTS_FLUSHED(ack) when firstAckByteAt is null schedules ackEndGraceMs
+    const afterFlushedNoByte = reduceWithState(
+      afterToolCall.state,
+      ev.ttsFlushed({ turnId: 1, reqGen: 1, segment: "ack", audioMs: 800, at: 1500 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(afterFlushedNoByte.effects).toEqual([
+      { type: "cancel_timeout", key: "ack_end", gen: 1, turnId: 1 },
+      {
+        type: "schedule_timeout",
+        key: "ack_end",
+        delayMs: DEFAULT_SESSION_CONFIG.ackEndGraceMs,
+        gen: 2,
+        turnId: 1,
+      },
+    ]);
+  });
+
+  it("#19/#24 (A2) ack segment TTS_AUDIO_CHUNK and TTS_FLUSHED are ignored in SPEAKING", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      timerGen: { tts_stall: 1 },
+    });
+    const rChunk = reduceWithState(
+      ctx,
+      ev.ttsAudioChunk({ turnId: 1, reqGen: 1, segment: "ack", at: 2000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(rChunk.state).toBe(ctx);
+    expect(rChunk.effects).toEqual([]);
+
+    const rFlushed = reduceWithState(
+      ctx,
+      ev.ttsFlushed({ turnId: 1, reqGen: 1, segment: "ack", audioMs: 500, at: 2010 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(rFlushed.state).toBe(ctx);
+    expect(rFlushed.effects).toEqual([]);
+  });
+
+  it("#16–#26 (A17) full model-ack turn effect order through PLAYBACK_DONE", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      timerGen: { llm_first_token: 1, llm_budget: 1 },
+    });
+    const orderedEffects: string[] = [];
+    const record = (effects: readonly { readonly type: string; readonly [k: string]: unknown }[]) => {
+      for (const e of effects) {
+        if (e.type === "send_audio_start") {
+          orderedEffects.push(`audio_start(${String(e.kind)})`);
+        } else if (e.type === "speak_ack_text") {
+          orderedEffects.push("speak_ack_text");
+        } else if (e.type === "send_agent_audio_end") {
+          orderedEffects.push("agent_audio_end");
+        } else if (e.type === "commit_agent_turn") {
+          orderedEffects.push("commit_agent_turn");
+        }
+      }
+    };
+
+    const s1 = reduceWithState(
+      ctx,
+      ev.llmToolCall({
+        turnId: 1,
+        reqGen: 1,
+        calls: [{ callId: "c1", name: "get_order_status" }],
+        preToolText: "Let me check that.",
+        at: 1000,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    record(s1.effects);
+
+    const s2 = reduceWithState(
+      s1.state,
+      ev.ttsAudioChunk({ turnId: 1, reqGen: 1, segment: "ack", at: 1120 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    record(s2.effects);
+    expect(s2.state.state).toBe("THINKING");
+
+    const s3 = reduceWithState(
+      s2.state,
+      ev.ttsFlushed({ turnId: 1, reqGen: 1, segment: "ack", audioMs: 900, at: 1300 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    record(s3.effects);
+    expect(s3.state.ackAudioMs).toBe(900);
+
+    const s4 = reduceWithState(
+      s3.state,
+      ev.toolResult({ turnId: 1, reqGen: 1, callId: "c1", name: "get_order_status", ok: true, at: 1350 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    const s5 = reduceWithState(
+      s4.state,
+      ev.llmFirstToken({ turnId: 1, reqGen: 2, at: 1500 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    const s6 = reduceWithState(
+      s5.state,
+      ev.agentSentence({ turnId: 1, reqGen: 2, idx: 0, text: "Your order 1042 has shipped.", at: 1550 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    const s7 = reduceWithState(
+      s6.state,
+      ev.ttsFirstFlush({ turnId: 1, reqGen: 2, at: 1560 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    const s8 = reduceWithState(
+      s7.state,
+      ev.firstAudio({ turnId: 1, reqGen: 2, at: 1670 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    record(s8.effects);
+    expect(s8.state.state).toBe("SPEAKING");
+
+    const s9 = reduceWithState(
+      s8.state,
+      ev.ttsAudioChunk({ turnId: 1, reqGen: 2, segment: "reply", at: 1700 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    const s10 = reduceWithState(
+      s9.state,
+      ev.ttsDone({ turnId: 1, reqGen: 2, totalBytes: 48_000, at: 1800 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    record(s10.effects);
+    expect(s10.state.replyAudioMsTotal).toBe(1000);
+
+    const s11 = reduceWithState(
+      s10.state,
+      ev.playbackDone({ turnId: 1, playedMs: 1900, wsRttMs: 20, at: 2900 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    record(s11.effects);
+
+    expect(orderedEffects).toEqual([
+      "audio_start(ack)",
+      "speak_ack_text",
+      "audio_start(reply)",
+      "agent_audio_end",
+      "commit_agent_turn",
+    ]);
+    expect(s11.effects).toContainEqual({
+      type: "commit_agent_turn",
+      turnId: 1,
+      text: "Let me check that. Your order 1042 has shipped.",
+      ackText: "Let me check that.",
+      replyText: "Your order 1042 has shipped.",
+      playedMs: 1900,
+      interrupted: false,
+      heardEstimated: false,
+    });
+  });
+
+  it("#27 INTERRUPT THINKING and SPEAKING with model ack compute ackText, replyText, and text via heard.ts (A3, A10)", () => {
+    const thinkingCtx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      ackSentForTurn: true,
+      ackPlaying: true,
+      ackSource: "model",
+      modelAckText: "Let me check that for you.",
+      ackAudioMs: 1300,
+      timerGen: { tool: 1, ack_end: 2 },
+    });
+    const rThinking = reduceWithState(
+      thinkingCtx,
+      ev.interrupt({ turnId: 1, playedMs: 650, at: 2000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(rThinking.effects).toContainEqual({
+      type: "commit_agent_turn",
+      turnId: 1,
+      text: "Let me check...",
+      ackText: "Let me check...",
+      replyText: "",
+      playedMs: 650,
+      interrupted: true,
+      heardEstimated: false,
+    });
+
+    const speakingCtx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 2,
+      ackSentForTurn: true,
+      ackSource: "model",
+      modelAckText: "Let me check that for you.",
+      ackAudioMs: 1000,
+      sentences: [
+        { idx: 1, text: "Your order 1042 has shipped." },
+        { idx: 2, text: "It arrives tomorrow." },
+      ],
+      sentence1AudioMs: 1200,
+      replyAudioMsTotal: 2400,
+      timerGen: { tts_stall: 1 },
+    });
+    const rSpeaking = reduceWithState(
+      speakingCtx,
+      ev.interrupt({ turnId: 1, playedMs: 2750, at: 3500 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(rSpeaking.effects).toContainEqual({
+      type: "commit_agent_turn",
+      turnId: 1,
+      text: "Let me check that for you. Your order 1042 has shipped. It...",
+      ackText: "Let me check that for you.",
+      replyText: "Your order 1042 has shipped. It...",
+      playedMs: 2750,
+      interrupted: true,
+      heardEstimated: false,
+    });
   });
 });
