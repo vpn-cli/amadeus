@@ -5,7 +5,17 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/session/**/*.ts"],
-      exclude: ["src/session/**/*.test.ts", "src/session/__test__/**"],
+      exclude: [
+        "src/session/**/*.test.ts",
+        "src/session/__test__/**",
+        "src/session/types.ts",
+      ],
+      thresholds: {
+        statements: 95,
+        branches: 90,
+        functions: 95,
+        lines: 95,
+      },
     },
   },
 });

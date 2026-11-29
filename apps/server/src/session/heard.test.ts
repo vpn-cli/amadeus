@@ -205,6 +205,60 @@ describe("computeHeardPrefix (§7.2, N3, G5)", () => {
         heardEstimated: false,
       },
     },
+    {
+      name: "Case a with empty trailing sentence handles tailChars === 0 without NaN",
+      input: {
+        sentences: [
+          { idx: 0, text: "Hello there." },
+          { idx: 1, text: "" },
+        ],
+        sentence1AudioMs: 800,
+        replyAudioMsTotal: 1000,
+        playedMs: 400,
+        ackSentForTurn: false,
+        ackClipBytes: 28_800,
+        msPerChar: 65,
+      },
+      expected: {
+        text: "Hello...",
+        replyPlayedMs: 400,
+        heardEstimated: false,
+      },
+    },
+    {
+      name: "Case b with empty sentences handles totalChars === 0 without NaN",
+      input: {
+        sentences: [{ idx: 0, text: "" }],
+        sentence1AudioMs: null,
+        replyAudioMsTotal: 500,
+        playedMs: 250,
+        ackSentForTurn: false,
+        ackClipBytes: 28_800,
+        msPerChar: 65,
+      },
+      expected: {
+        text: "",
+        replyPlayedMs: 250,
+        heardEstimated: false,
+      },
+    },
+    {
+      name: "sub-character interrupt into first sentence yields empty cut (charCount === 0)",
+      input: {
+        sentences: THREE_SENTENCES,
+        sentence1AudioMs: 1200,
+        replyAudioMsTotal: null,
+        playedMs: 10,
+        ackSentForTurn: false,
+        ackClipBytes: 28_800,
+        msPerChar: 65,
+      },
+      expected: {
+        text: "",
+        replyPlayedMs: 10,
+        heardEstimated: false,
+      },
+    },
   ])("$name", ({ input, expected }) => {
     expect(computeHeardPrefix(input)).toEqual(expected);
   });
