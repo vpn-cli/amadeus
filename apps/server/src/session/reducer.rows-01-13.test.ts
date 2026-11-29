@@ -21,8 +21,7 @@ describe("session reducer — scope & stale guards (R3, R7, R14, N4)", () => {
         type: "log",
         level: "debug",
         event: "stale_event",
-        turnId: 1,
-        details: { eventType: "VAD_END" },
+        details: { eventType: "VAD_END", receivedTurnId: 1 },
       },
     ]);
   });
@@ -36,8 +35,7 @@ describe("session reducer — scope & stale guards (R3, R7, R14, N4)", () => {
         type: "log",
         level: "debug",
         event: "stale_event",
-        turnId: 1,
-        details: { eventType: "VAD_SPEECH_CONFIRM" },
+        details: { eventType: "VAD_SPEECH_CONFIRM", receivedTurnId: 1 },
       },
     ]);
   });
@@ -46,11 +44,21 @@ describe("session reducer — scope & stale guards (R3, R7, R14, N4)", () => {
     const ctx = makeContext({ state: "SPEAKING", activeTurnId: 3, activeTurnKind: "reply" });
     const res1 = reduce(ctx, ev.playbackDone({ turnId: 2, at: 1000 }), DEFAULT_SESSION_CONFIG);
     expect(res1.state).toBe(ctx);
-    expect(res1.effects[0]).toMatchObject({ type: "log", level: "debug", event: "stale_event", turnId: 2 });
+    expect(res1.effects[0]).toMatchObject({
+      type: "log",
+      level: "debug",
+      event: "stale_event",
+      details: { eventType: "PLAYBACK_DONE", receivedTurnId: 2 },
+    });
 
     const res2 = reduce(ctx, ev.interrupt({ turnId: 2, playedMs: 200, at: 1010 }), DEFAULT_SESSION_CONFIG);
     expect(res2.state).toBe(ctx);
-    expect(res2.effects[0]).toMatchObject({ type: "log", level: "debug", event: "stale_event", turnId: 2 });
+    expect(res2.effects[0]).toMatchObject({
+      type: "log",
+      level: "debug",
+      event: "stale_event",
+      details: { eventType: "INTERRUPT", receivedTurnId: 2 },
+    });
   });
 
   it("stale reqGen on active-turn+reqGen events logs stale_event", () => {
@@ -80,8 +88,7 @@ describe("session reducer — scope & stale guards (R3, R7, R14, N4)", () => {
           type: "log",
           level: "debug",
           event: "stale_event",
-          turnId: 2,
-          details: { eventType: e.type },
+          details: { eventType: e.type, receivedTurnId: 2 },
         },
       ]);
     }
@@ -124,8 +131,10 @@ describe("session reducer — scope & stale guards (R3, R7, R14, N4)", () => {
         type: "log",
         level: "debug",
         event: "stale_event",
-        ...(turnId !== undefined ? { turnId } : {}),
-        details: { eventType: "TIMEOUT" },
+        details: {
+          eventType: "TIMEOUT",
+          ...(turnId !== undefined ? { receivedTurnId: turnId } : {}),
+        },
       },
     ]);
   });

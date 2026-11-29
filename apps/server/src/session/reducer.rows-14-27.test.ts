@@ -238,7 +238,7 @@ describe("session reducer — rows 14–27", () => {
     );
     expect(res.state).toBe(ctx);
     expect(res.effects).toEqual([
-      { type: "log", level: "debug", event: "stale_event", turnId: 1, details: { eventType: "TOOL_RESULT" } },
+      { type: "log", level: "debug", event: "stale_event", details: { eventType: "TOOL_RESULT", receivedTurnId: 1 } },
     ]);
   });
 
@@ -715,7 +715,7 @@ describe("session reducer — rows 14–27", () => {
     );
     expect(res.state).toBe(ctx);
     expect(res.effects).toEqual([
-      { type: "log", level: "debug", event: "stale_event", turnId: 1, details: { eventType: "INTERRUPT" } },
+      { type: "log", level: "debug", event: "stale_event", details: { eventType: "INTERRUPT", receivedTurnId: 1 } },
     ]);
   });
 

@@ -32,8 +32,10 @@ export function stale(
         type: "log",
         level: "debug",
         event: "stale_event",
-        ...(turnId !== undefined ? { turnId } : {}),
-        details: { eventType },
+        details: {
+          eventType,
+          ...(turnId !== undefined ? { receivedTurnId: turnId } : {}),
+        },
       },
     ],
   };
