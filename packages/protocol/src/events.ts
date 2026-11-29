@@ -1,5 +1,13 @@
 import { z } from "zod";
 
+export const SessionModeSchema = z.enum(["echo", "agent"]);
+
+export const CreateSessionBodySchema = z
+  .object({
+    mode: SessionModeSchema.optional(),
+  })
+  .strict();
+
 export const ProtocolVersionSchema = z.literal(1);
 
 export const SessionStateSchema = z.enum([
@@ -229,6 +237,8 @@ export const GetSessionResponseSchema = z.object({
 });
 
 // --- Inferred Types ---
+export type SessionMode = z.infer<typeof SessionModeSchema>;
+export type CreateSessionBody = z.infer<typeof CreateSessionBodySchema>;
 export type ProtocolVersion = z.infer<typeof ProtocolVersionSchema>;
 export type SessionState = z.infer<typeof SessionStateSchema>;
 export type PipelineStage = z.infer<typeof PipelineStageSchema>;

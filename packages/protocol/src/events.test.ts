@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   ClientJsonEventSchema,
+  CreateSessionBodySchema,
   EndReasonSchema,
   GetSessionResponseSchema,
   ProtocolVersionSchema,
   ServerJsonEventSchema,
+  SessionModeSchema,
   SessionReadyEventSchema,
   SessionStartEventSchema,
   SessionStateSchema,
@@ -498,5 +500,25 @@ describe("protocol JSON event schemas", () => {
     if (parsed.success) {
       expect(parsed.data).toEqual(response);
     }
+  });
+
+  it("validates SessionModeSchema and CreateSessionBodySchema", () => {
+    expect(SessionModeSchema.parse("echo")).toBe("echo");
+    expect(SessionModeSchema.parse("agent")).toBe("agent");
+    expect(SessionModeSchema.safeParse("invalid").success).toBe(false);
+
+    expect(CreateSessionBodySchema.parse({})).toEqual({});
+    expect(CreateSessionBodySchema.parse({ mode: "echo" })).toEqual({
+      mode: "echo",
+    });
+    expect(CreateSessionBodySchema.parse({ mode: "agent" })).toEqual({
+      mode: "agent",
+    });
+    expect(
+      CreateSessionBodySchema.safeParse({ mode: "unknown" }).success,
+    ).toBe(false);
+    expect(
+      CreateSessionBodySchema.safeParse({ mode: "agent", extra: 1 }).success,
+    ).toBe(false);
   });
 });

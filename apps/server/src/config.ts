@@ -1,3 +1,4 @@
+import { SessionModeSchema, type SessionMode } from "@amadeus/protocol";
 import { z } from "zod";
 
 export const LogLevelSchema = z.enum([
@@ -46,4 +47,19 @@ export function loadConfig(
     logLevel: parsed.LOG_LEVEL,
     sessionConnectTtlMs: parsed.SESSION_CONNECT_TTL_MS,
   };
+}
+
+const VoiceModeEnvSchema = z.object({
+  VOICE_MODE: SessionModeSchema.default("echo"),
+});
+
+/**
+ * Parses VOICE_MODE from environment variables, defaulting to "echo".
+ */
+export function loadVoiceMode(
+  env: Record<string, string | undefined> = process.env,
+): SessionMode {
+  return VoiceModeEnvSchema.parse({
+    VOICE_MODE: env.VOICE_MODE === "" ? undefined : env.VOICE_MODE,
+  }).VOICE_MODE;
 }

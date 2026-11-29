@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import type { SessionMode } from "@amadeus/protocol";
 
 export interface SessionRecord {
   readonly id: string;
+  readonly mode: SessionMode;
   readonly createdAt: number;
   connected: boolean;
   connectTimer: ReturnType<typeof setTimeout> | null;
@@ -20,10 +22,11 @@ export class SessionStore {
     this.#connectTtlMs = connectTtlMs;
   }
 
-  create(): SessionRecord {
+  create(mode: SessionMode = "echo"): SessionRecord {
     const id = randomUUID();
     const record: SessionRecord = {
       id,
+      mode,
       createdAt: Date.now(),
       connected: false,
       connectTimer: null,
@@ -68,6 +71,10 @@ export class SessionStore {
       record.connectTimer = null;
     }
     this.#sessions.delete(id);
+  }
+
+  getMode(id: string): SessionMode | undefined {
+    return this.#sessions.get(id)?.mode;
   }
 
   has(id: string): boolean {

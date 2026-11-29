@@ -1,0 +1,244 @@
+import type { ServerJsonEvent } from "@amadeus/protocol";
+import type { FastifyBaseLogger } from "fastify";
+import { WebSocket, type RawData } from "ws";
+import { ToneClipSource } from "../adapters/fakes/clip-source.js";
+import { FakeLlmAdapter } from "../adapters/fakes/fake-llm.js";
+import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
+import { FakeToolExecutor } from "../adapters/fakes/fake-tools.js";
+import { FakeTtsAdapter } from "../adapters/fakes/fake-tts.js";
+import { FakeVadAdapter } from "../adapters/fakes/fake-vad.js";
+import type {
+  ClipSource,
+  LlmAdapter,
+  SttAdapter,
+  ToolExecutor,
+  TtsAdapter,
+  VadSegmenterAdapter,
+} from "../adapters/types.js";
+import { TurnTimer } from "../metrics/turn-timer.js";
+import { SystemClock, type Clock } from "../runtime/clock.js";
+import { SessionRuntime, type SessionTransport } from "../runtime/session-runtime.js";
+import { NodeTimerScheduler, type TimerScheduler } from "../runtime/timers.js";
+import { InMemoryTurnStore, type TurnStore } from "../runtime/turn-store.js";
+import type { SessionStore } from "../session-store.js";
+import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
+import type { SessionConfig } from "../session/types.js";
+import { rawDataToUint8Array } from "../ws/raw-data.js";
+import {
+  claimVoiceWsSession,
+  closeWs,
+  makeWsErrorEvent,
+  parseClientWsJson,
+  sendWsJsonAndClose,
+} from "../ws/validation.js";
+
+export interface AgentAdaptersBundle {
+  readonly vadAdapter: VadSegmenterAdapter;
+  readonly sttAdapter: SttAdapter;
+  readonly llmAdapters: readonly LlmAdapter[];
+  readonly ttsAdapter: TtsAdapter;
+  readonly toolExecutor: ToolExecutor;
+  readonly clipSource?: ClipSource;
+}
+
+export interface AgentSessionHandle {
+  readonly sessionId: string;
+  readonly runtime: SessionRuntime;
+  readonly turnStore: InMemoryTurnStore;
+  readonly turnTimer: TurnTimer;
+  readonly scheduler: TimerScheduler;
+  readonly adapters: AgentAdaptersBundle;
+}
+
+export interface AgentHandlerOptions {
+  readonly sessionConfig?: Partial<SessionConfig>;
+  readonly createClock?: () => Clock;
+  readonly createScheduler?: (clock: Clock) => TimerScheduler;
+  readonly createAdapters?: (ctx: {
+    readonly sessionId: string;
+    readonly clock: Clock;
+    readonly scheduler: TimerScheduler;
+    readonly config: SessionConfig;
+  }) => AgentAdaptersBundle;
+  readonly onSessionCreated?: (handle: AgentSessionHandle) => void;
+}
+
+function createDefaultFakeAdapters(ctx: {
+  readonly scheduler: TimerScheduler;
+  readonly config: SessionConfig;
+}): AgentAdaptersBundle {
+  return {
+    vadAdapter: new FakeVadAdapter({ labels: [] }),
+    sttAdapter: new FakeSttAdapter({ scheduler: ctx.scheduler }),
+    llmAdapters: [new FakeLlmAdapter({ scheduler: ctx.scheduler })],
+    ttsAdapter: new FakeTtsAdapter({ scheduler: ctx.scheduler }),
+    toolExecutor: new FakeToolExecutor({ scheduler: ctx.scheduler }),
+    clipSource: new ToneClipSource(ctx.config.clips),
+  };
+}
+
+/**
+ * Handles a /ws/voice connection in agent mode wired to SessionRuntime.
+ */
+export function handleAgentVoiceConnection(
+  socket: WebSocket,
+  sessionId: string | undefined,
+  sessions: SessionStore,
+  log: FastifyBaseLogger,
+  options: AgentHandlerOptions = {},
+): void {
+  if (!claimVoiceWsSession(socket, sessionId, sessions)) {
+    return;
+  }
+
+  const config: SessionConfig = {
+    ...DEFAULT_SESSION_CONFIG,
+    ...options.sessionConfig,
+  };
+  const clock = options.createClock ? options.createClock() : new SystemClock();
+  const scheduler = options.createScheduler
+    ? options.createScheduler(clock)
+    : new NodeTimerScheduler();
+  const turnStore = new InMemoryTurnStore();
+  const turnTimer = new TurnTimer();
+  const adapters = options.createAdapters
+    ? options.createAdapters({ sessionId, clock, scheduler, config })
+    : createDefaultFakeAdapters({ scheduler, config });
+
+  let pendingSends = 0;
+  let pendingClose: { readonly code: number; readonly reason: string } | null =
+    null;
+  let closing = false;
+
+  const transport: SessionTransport = {
+    sendJson(event: ServerJsonEvent): void {
+      if (socket.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      pendingSends += 1;
+      socket.send(JSON.stringify(event), () => {
+        pendingSends -= 1;
+        if (pendingClose && pendingSends === 0) {
+          const target = pendingClose;
+          pendingClose = null;
+          closeWs(socket, target.code, target.reason);
+        }
+      });
+    },
+    sendBinary(frame: Uint8Array): void {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(frame, { binary: true });
+      }
+    },
+    close(code: number, reason: string): void {
+      closing = true;
+      if (pendingSends === 0) {
+        closeWs(socket, code, reason);
+      } else {
+        pendingClose = { code, reason };
+      }
+    },
+    ping(): void {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.ping();
+      }
+    },
+    getBufferedAmount(): number {
+      return socket.bufferedAmount;
+    },
+  };
+
+  const runtime = new SessionRuntime({
+    sessionId,
+    config,
+    clock,
+    scheduler,
+    logger: log,
+    vadAdapter: adapters.vadAdapter,
+    sttAdapter: adapters.sttAdapter,
+    llmAdapters: adapters.llmAdapters,
+    ttsAdapter: adapters.ttsAdapter,
+    toolExecutor: adapters.toolExecutor,
+    clipSource: adapters.clipSource ?? new ToneClipSource(config.clips),
+    turnStore,
+    turnTimer,
+    transport,
+  });
+
+  options.onSessionCreated?.({
+    sessionId,
+    runtime,
+    turnStore,
+    turnTimer,
+    scheduler,
+    adapters,
+  });
+
+  socket.on("pong", () => {
+    runtime.handlePong();
+  });
+
+  socket.on("close", () => {
+    runtime.handleWsClose();
+    sessions.release(sessionId);
+  });
+
+  socket.on("error", (err) => {
+    log.warn({ err, sessionId }, "WebSocket error on /ws/voice");
+  });
+
+  socket.on("message", (data: RawData, isBinary: boolean) => {
+    if (closing || runtime.isClosed) {
+      return;
+    }
+
+    if (isBinary) {
+      runtime.handleMicFrame(rawDataToUint8Array(data));
+      return;
+    }
+
+    const parsed = parseClientWsJson(data);
+    if (!parsed.ok) {
+      closing = true;
+      turnStore.persistError({
+        turnId: null,
+        stage: "protocol",
+        code: "bad_message",
+        message: parsed.message,
+        recoverable: false,
+        at: clock.wallNow(),
+      });
+      turnStore.persistSessionEnd("protocol_error", clock.wallNow());
+      runtime.close();
+      sendWsJsonAndClose(
+        socket,
+        makeWsErrorEvent("bad_message", "protocol", parsed.message),
+        1002,
+        "bad_message",
+      );
+      return;
+    }
+
+    const event = parsed.event;
+    switch (event.type) {
+      case "session_start":
+        runtime.startSession(event.timezone, event.protocol_version);
+        return;
+      case "playback_done":
+        runtime.handlePlaybackDone(event.turn_id, event.played_ms);
+        return;
+      case "interrupt":
+        runtime.handleInterrupt(
+          event.turn_id,
+          event.played_ms,
+          event.detect_to_stop_ms,
+        );
+        return;
+      case "end_call":
+        runtime.handleEndCall();
+        return;
+    }
+  });
+}
+
+export type { TurnStore };

@@ -1,9 +1,14 @@
+import { CreateSessionBodySchema, type SessionMode } from "@amadeus/protocol";
 import websocket from "@fastify/websocket";
 import Fastify, {
   type FastifyInstance,
   type FastifyServerOptions,
 } from "fastify";
-import { loadConfig, type ServerConfig } from "./config.js";
+import {
+  handleAgentVoiceConnection,
+  type AgentHandlerOptions,
+} from "./agent/handler.js";
+import { loadConfig, loadVoiceMode, type ServerConfig } from "./config.js";
 import { handleEchoVoiceConnection } from "./echo/handler.js";
 import { SessionStore } from "./session-store.js";
 
@@ -11,6 +16,8 @@ const MAX_WS_PAYLOAD_BYTES = 64 * 1024; // 64 KiB
 
 export interface BuildAppOptions {
   readonly config?: Partial<ServerConfig>;
+  readonly voiceMode?: SessionMode;
+  readonly agentOptions?: AgentHandlerOptions;
   readonly logger?: FastifyServerOptions["logger"];
 }
 
@@ -25,6 +32,7 @@ export async function buildApp(
     ...baseConfig,
     ...options.config,
   };
+  const defaultVoiceMode = options.voiceMode ?? loadVoiceMode();
   const sessions = new SessionStore(config.sessionConnectTtlMs);
 
   const app = Fastify({
@@ -63,8 +71,16 @@ export async function buildApp(
     return { ok: true };
   });
 
-  app.post("/sessions", async (_request, reply) => {
-    const session = sessions.create();
+  app.post("/sessions", async (request, reply) => {
+    const parsed = CreateSessionBodySchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: "bad_request",
+        message: "Invalid session creation body",
+      });
+    }
+    const mode = parsed.data.mode ?? defaultVoiceMode;
+    const session = sessions.create(mode);
     return reply.code(201).send({ session_id: session.id });
   });
 
@@ -77,6 +93,21 @@ export async function buildApp(
         typeof rawSessionId === "string" && rawSessionId.length > 0
           ? rawSessionId
           : undefined;
+      const mode = sessionId
+        ? (sessions.getMode(sessionId) ?? defaultVoiceMode)
+        : defaultVoiceMode;
+
+      if (mode === "agent") {
+        handleAgentVoiceConnection(
+          socket,
+          sessionId,
+          sessions,
+          app.log,
+          options.agentOptions,
+        );
+        return;
+      }
+
       handleEchoVoiceConnection(socket, sessionId, sessions, app.log);
     },
   );
