@@ -2,6 +2,7 @@ import { computeHeardPrefix } from "./heard.js";
 import type {
   Effect,
   EndReason,
+  PipelineStage,
   ReduceResult,
   SessionConfig,
   SessionContext,
@@ -135,6 +136,35 @@ export function isSessionScopeOpen(state: SessionContext): boolean {
     state.state !== "ENDED" &&
     state.goodbyeEndReason !== "max_duration"
   );
+}
+
+/**
+ * Checks whether a recoverable STAGE_ERROR for `stage` is inside an open scope ([DECIDED G10]).
+ */
+export function isStageScopeOpen(
+  state: SessionContext,
+  stage: PipelineStage,
+): boolean {
+  switch (stage) {
+    case "stt":
+      return state.captureTurnId !== null || state.sttTurnOpen;
+    case "llm":
+      return isRequestScopeOpen(state);
+    case "tool":
+      return isToolScopeOpen(state);
+    case "tts":
+      return (
+        (state.state === "THINKING" &&
+          state.activeTurnKind === "reply" &&
+          state.ttsFirstFlushAt !== null) ||
+        isReplyPlaybackOpen(state)
+      );
+    case "vad":
+    case "protocol":
+    case "ws":
+    case "session":
+      return state.state !== "IDLE" && state.state !== "ENDED";
+  }
 }
 
 export function cancelCaptureTimers(state: SessionContext): readonly Effect[] {

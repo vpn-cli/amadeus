@@ -15,6 +15,7 @@ import {
   ignored,
   isListeningIdle,
   isReplyPlaybackOpen,
+  isStageScopeOpen,
   joinTextParts,
   promoteOrContinueCapture,
   scheduleTimeout,
@@ -1894,6 +1895,54 @@ function handleStageError(
     };
   }
 
+  if (state.goodbyeTurnId !== null) {
+    return {
+      state,
+      effects: [
+        {
+          type: "log",
+          level: "debug",
+          event: "goodbye_ignored",
+          details: { eventType: "STAGE_ERROR" },
+        },
+      ],
+    };
+  }
+
+  // [DECIDED G10] Recoverable stage errors outside their open scope log and persist without changing state.
+  if (!isStageScopeOpen(state, event.stage)) {
+    const turnId =
+      event.turnId ??
+      (state.state === "LISTENING" ? state.captureTurnId : state.activeTurnId);
+    const reqGen = event.reqGen ?? state.reqGen;
+    return {
+      state,
+      effects: [
+        {
+          type: "log",
+          level: "warn",
+          event: "late_stage_error",
+          ...(turnId !== null ? { turnId } : {}),
+          details: {
+            stage: event.stage,
+            code: event.code,
+            turnId,
+            reqGen,
+          },
+        },
+        {
+          type: "persist_error",
+          turnId,
+          stage: event.stage,
+          code: event.code,
+          message: event.message,
+          recoverable: true,
+          at: event.at,
+        },
+      ],
+    };
+  }
+
   if (state.state === "LISTENING") {
     const effects: Effect[] = [
       {
@@ -1947,6 +1996,7 @@ function handleStageError(
   if (state.state === "THINKING") {
     const turnId = state.activeTurnId!;
     if (
+      event.stage === "llm" &&
       event.preFirstToken &&
       state.llmModelIndex + 1 < config.llmModels.length
     ) {
@@ -1983,7 +2033,11 @@ function handleStageError(
       };
     }
 
-    if (event.code === "tool_use_failed" && !state.toolUseRetried) {
+    if (
+      event.stage === "llm" &&
+      event.code === "tool_use_failed" &&
+      !state.toolUseRetried
+    ) {
       const nextReqGen = state.reqGen + 1;
       const cancelPrev = cancelTimeoutEffect(state, "llm_first_token", turnId);
       const cancelTts = cancelTtsFirstAudioIfLive(state, turnId);
@@ -2054,19 +2108,6 @@ function handleStageError(
   }
 
   // SPEAKING
-  if (state.goodbyeTurnId !== null) {
-    return {
-      state,
-      effects: [
-        {
-          type: "log",
-          level: "debug",
-          event: "goodbye_ignored",
-          details: { eventType: "STAGE_ERROR" },
-        },
-      ],
-    };
-  }
   const turnId = state.activeTurnId!;
   if (state.activeTurnKind === "clip") {
     return {

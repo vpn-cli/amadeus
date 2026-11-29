@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ev, makeContext } from "./__test__/builders.js";
-import { DEFAULT_SESSION_CONFIG } from "./config.js";
+import { createInitialContext, DEFAULT_SESSION_CONFIG } from "./config.js";
 import { reduceWithState } from "./emit-state.js";
 import type { SessionContext, SessionState, TimeoutKey } from "./types.js";
 
@@ -520,7 +520,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     ]);
   });
 
-  it("#37 STAGE_ERROR (recoverable) LISTENING idle logs/sends/persists error and stays LISTENING", () => {
+  it("#37 STAGE_ERROR (recoverable, stt closed) LISTENING idle logs late_stage_error and persists error without state change (G10)", () => {
     const ctx = makeContext({ state: "LISTENING" });
     const res = reduceWithState(
       ctx,
@@ -529,9 +529,21 @@ describe("session reducer — rows 28–44 and N8", () => {
     );
     expect(res.state).toBe(ctx);
     expect(res.effects).toEqual([
-      { type: "log", level: "warn", event: "stage_error", details: { stage: "stt", code: "blip" } },
-      { type: "send_error", code: "blip", stage: "stt", message: "blip", recoverable: true },
-      { type: "persist_error", turnId: null, stage: "stt", code: "blip", message: "blip", recoverable: true, at: 200 },
+      {
+        type: "log",
+        level: "warn",
+        event: "late_stage_error",
+        details: { stage: "stt", code: "blip", turnId: null, reqGen: 0 },
+      },
+      {
+        type: "persist_error",
+        turnId: null,
+        stage: "stt",
+        code: "blip",
+        message: "blip",
+        recoverable: true,
+        at: 200,
+      },
     ]);
   });
 
@@ -631,7 +643,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(r2.effects.some((e) => e.type === "flush_turn_metrics" && e.outcome === "failed")).toBe(true);
   });
 
-  it("#37 STAGE_ERROR (recoverable) SPEAKING reply aborts with clearTts=true and plays fallback", () => {
+  it("#37 STAGE_ERROR (recoverable, tts open) SPEAKING reply aborts with clearTts=true and plays fallback", () => {
     const ctx = makeContext({
       state: "SPEAKING",
       activeTurnId: 1,
@@ -642,7 +654,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     });
     const res = reduceWithState(
       ctx,
-      ev.stageError({ stage: "llm", code: "llm_stream_aborted", recoverable: true, turnId: 1, reqGen: 1, at: 600 }),
+      ev.stageError({ stage: "tts", code: "tts_stream_aborted", recoverable: true, turnId: 1, reqGen: 1, at: 600 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state.state).toBe("SPEAKING");
@@ -651,7 +663,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(res.effects[5]).toEqual({ type: "flush_turn_metrics", turnId: 1, outcome: "failed", interrupted: false });
   });
 
-  it("#37 STAGE_ERROR (recoverable) SPEAKING clip logs/sends/persists without replacing clip", () => {
+  it("#37 STAGE_ERROR (recoverable, vad) SPEAKING clip logs/sends/persists without replacing clip", () => {
     const ctx = makeContext({
       state: "SPEAKING",
       activeTurnId: 2,
@@ -659,11 +671,224 @@ describe("session reducer — rows 28–44 and N8", () => {
     });
     const res = reduceWithState(
       ctx,
-      ev.stageError({ stage: "tts", code: "warn", recoverable: true, at: 600 }),
+      ev.stageError({ stage: "vad", code: "warn", recoverable: true, at: 600 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state).toBe(ctx);
     expect(res.effects.map((e) => e.type)).toEqual(["log", "send_error", "persist_error"]);
+  });
+
+  it("#37 STAGE_ERROR (recoverable, stt/llm/tool/tts closed) logs late_stage_error and persists without state change (G10)", () => {
+    const sttClosedInThinking = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+    });
+    const rStt = reduceWithState(
+      sttClosedInThinking,
+      ev.stageError({ stage: "stt", code: "stt_late", recoverable: true, turnId: 1, reqGen: 1, at: 610 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(rStt.state).toBe(sttClosedInThinking);
+    expect(rStt.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "late_stage_error",
+        turnId: 1,
+        details: { stage: "stt", code: "stt_late", turnId: 1, reqGen: 1 },
+      },
+      {
+        type: "persist_error",
+        turnId: 1,
+        stage: "stt",
+        code: "stt_late",
+        message: "stt_late",
+        recoverable: true,
+        at: 610,
+      },
+    ]);
+
+    const llmClosedInSpeaking = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+    });
+    const rLlm = reduceWithState(
+      llmClosedInSpeaking,
+      ev.stageError({ stage: "llm", code: "llm_late", recoverable: true, turnId: 1, reqGen: 1, at: 620 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(rLlm.state).toBe(llmClosedInSpeaking);
+    expect(rLlm.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "late_stage_error",
+        turnId: 1,
+        details: { stage: "llm", code: "llm_late", turnId: 1, reqGen: 1 },
+      },
+      {
+        type: "persist_error",
+        turnId: 1,
+        stage: "llm",
+        code: "llm_late",
+        message: "llm_late",
+        recoverable: true,
+        at: 620,
+      },
+    ]);
+
+    const toolClosedInThinking = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      pendingToolCallIds: [],
+    });
+    const rTool = reduceWithState(
+      toolClosedInThinking,
+      ev.stageError({ stage: "tool", code: "tool_late", recoverable: true, turnId: 1, reqGen: 1, at: 630 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(rTool.state).toBe(toolClosedInThinking);
+    expect(rTool.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "late_stage_error",
+        turnId: 1,
+        details: { stage: "tool", code: "tool_late", turnId: 1, reqGen: 1 },
+      },
+      {
+        type: "persist_error",
+        turnId: 1,
+        stage: "tool",
+        code: "tool_late",
+        message: "tool_late",
+        recoverable: true,
+        at: 630,
+      },
+    ]);
+
+    const ttsClosedInThinking = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      ttsFirstFlushAt: null,
+    });
+    const rTts1 = reduceWithState(
+      ttsClosedInThinking,
+      ev.stageError({ stage: "tts", code: "tts_late_1", recoverable: true, turnId: 1, reqGen: 1, at: 640 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(rTts1.state).toBe(ttsClosedInThinking);
+    expect(rTts1.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "late_stage_error",
+        turnId: 1,
+        details: { stage: "tts", code: "tts_late_1", turnId: 1, reqGen: 1 },
+      },
+      {
+        type: "persist_error",
+        turnId: 1,
+        stage: "tts",
+        code: "tts_late_1",
+        message: "tts_late_1",
+        recoverable: true,
+        at: 640,
+      },
+    ]);
+
+    const ttsClosedAfterDone = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      replyAudioMsTotal: 1000,
+    });
+    const rTts2 = reduceWithState(
+      ttsClosedAfterDone,
+      ev.stageError({ stage: "tts", code: "tts_late_2", recoverable: true, turnId: 1, reqGen: 1, at: 650 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(rTts2.state).toBe(ttsClosedAfterDone);
+    expect(rTts2.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "late_stage_error",
+        turnId: 1,
+        details: { stage: "tts", code: "tts_late_2", turnId: 1, reqGen: 1 },
+      },
+      {
+        type: "persist_error",
+        turnId: 1,
+        stage: "tts",
+        code: "tts_late_2",
+        message: "tts_late_2",
+        recoverable: true,
+        at: 650,
+      },
+    ]);
+  });
+
+  it("#37 STAGE_ERROR (tool_use_failed) shrunk property sequence during tool phase logs late_stage_error without scheduling llm_first_token (G10)", () => {
+    let state = createInitialContext("sess-g10", DEFAULT_SESSION_CONFIG);
+    const seq = [
+      ev.sessionStart({ at: 1000 }),
+      ev.prewarmDone(1000),
+      ev.micFrame(640, 1000),
+      ev.micFrame(640, 1000),
+      ev.vadSpeechConfirm({ at: 1000 }),
+      ev.vadEnd({ turnId: 1, t0Seq: 2, at: 1000 }),
+      ev.micFrame(640, 1000),
+      ev.sttFinal({ turnId: 1, text: "hello there", fromFinalize: true, at: 1000 }),
+      ev.llmToolCall({ turnId: 1, reqGen: 1, calls: [{ callId: "c-1", name: "get_current_time" }], at: 1000 }),
+    ];
+    for (const event of seq) {
+      state = reduceWithState(state, event, DEFAULT_SESSION_CONFIG).state;
+    }
+    expect(state.state).toBe("THINKING");
+    expect(state.pendingToolCallIds).toEqual(["c-1"]);
+
+    const res = reduceWithState(
+      state,
+      ev.stageError({
+        stage: "llm",
+        code: "tool_use_failed",
+        recoverable: true,
+        preFirstToken: false,
+        turnId: 1,
+        reqGen: 1,
+        at: 1000,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(state);
+    expect(res.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "late_stage_error",
+        turnId: 1,
+        details: { stage: "llm", code: "tool_use_failed", turnId: 1, reqGen: 1 },
+      },
+      {
+        type: "persist_error",
+        turnId: 1,
+        stage: "llm",
+        code: "tool_use_failed",
+        message: "tool_use_failed",
+        recoverable: true,
+        at: 1000,
+      },
+    ]);
   });
 
   // Row 38: STAGE_ERROR (recoverable: false) across all non-ENDED states
