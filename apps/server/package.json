@@ -11,6 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@amadeus/audio": "workspace:*",
     "@amadeus/protocol": "workspace:*",
     "@fastify/websocket": "^11.3.7",
     "fastify": "^5.12.8",

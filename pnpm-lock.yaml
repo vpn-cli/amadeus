@@ -32,6 +32,9 @@ importers:
 
   apps/server:
     dependencies:
+      '@amadeus/audio':
+        specifier: workspace:*
+        version: link:../../packages/audio
       '@amadeus/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
