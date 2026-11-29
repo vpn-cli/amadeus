@@ -1,8 +1,14 @@
 import {
   buildEndedCleanup,
   buildSpeakingInterruptEffects,
+  cancelCaptureTimers,
+  cancelGoodbyeTimers,
+  cancelReplyPlaybackTimers,
+  cancelRequestTimers,
+  cancelSessionTimers,
   cancelThinkingTimers,
   cancelTimeoutEffect,
+  cancelToolTimers,
   clearActiveTurnFields,
   clearCaptureFields,
   enterFallbackClip,
@@ -566,10 +572,6 @@ function handleVadSpeechConfirm(state: SessionContext): ReduceResult {
   }
 
   // LISTENING
-  const hadSttFinalTimer =
-    state.captureTurnId !== null &&
-    state.finalizeAt !== null &&
-    !state.speechInProgress;
   let captureTurnId = state.captureTurnId;
   let nextTurnId = state.nextTurnId;
   let captureOrigin = state.captureOrigin;
@@ -580,11 +582,10 @@ function handleVadSpeechConfirm(state: SessionContext): ReduceResult {
     captureOrigin = "listening";
   }
 
-  const effects: Effect[] = [];
-  if (hadSttFinalTimer) {
-    effects.push(cancelTimeoutEffect(state, "stt_final", captureTurnId));
-  }
-  effects.push({ type: "burst_stt_preroll", turnId: captureTurnId });
+  const effects: Effect[] = [
+    ...cancelCaptureTimers(state),
+    { type: "burst_stt_preroll", turnId: captureTurnId },
+  ];
 
   return {
     state: {
@@ -851,12 +852,7 @@ function handleSttFinal(
   }
 
   if (state.state === "LISTENING") {
-    const preEffects: Effect[] = [];
-    if (state.finalizeAt !== null) {
-      preEffects.push(
-        cancelTimeoutEffect(state, "stt_final", state.captureTurnId!),
-      );
-    }
+    const preEffects: Effect[] = [...cancelCaptureTimers(state)];
 
     // [DECIDED G2, G7] turnUserText applies only to listening-origin captures; captureFinalText applies to both.
     const prefix =
@@ -922,10 +918,11 @@ function handleLlmFirstToken(state: SessionContext): ReduceResult {
   }
   const turnId = state.activeTurnId!;
   return {
-    state,
+    state: state.llmFirstTokenLive
+      ? { ...state, llmFirstTokenLive: false }
+      : state,
     effects: [
-      cancelTimeoutEffect(state, "llm_first_token", turnId),
-      cancelTimeoutEffect(state, "llm_budget", turnId),
+      ...cancelRequestTimers(state, turnId),
       { type: "stream_llm_tokens", turnId, reqGen: state.reqGen },
     ],
   };
@@ -963,13 +960,13 @@ function handleLlmToolCall(
     return duplicateTrigger(state, event.type, turnId, state.reqGen);
   }
   const effects: Effect[] = [
-    cancelTimeoutEffect(state, "llm_first_token", turnId),
-    cancelTimeoutEffect(state, "llm_budget", turnId),
+    ...cancelRequestTimers(state, turnId),
     { type: "run_tools", turnId, reqGen: state.reqGen, calls: event.calls },
   ];
 
   let nextState: SessionContext = {
     ...state,
+    llmFirstTokenLive: false,
     pendingToolCallIds: event.calls.map((c) => c.callId),
   };
 
@@ -1042,7 +1039,7 @@ function handleToolResult(
 
   if (remaining.length === 0) {
     effects.push(
-      cancelTimeoutEffect(nextState, "tool", turnId),
+      ...cancelToolTimers(nextState, turnId),
       ...cancelTtsFirstAudioIfLive(nextState, turnId),
     );
     const nextReqGen = nextState.reqGen + 1;
@@ -1050,6 +1047,7 @@ function handleToolResult(
       ...nextState,
       reqGen: nextReqGen,
       llmModelIndex: 0,
+      llmFirstTokenLive: true,
       ttsFirstFlushAt: null,
       toolUseRetried: false,
       llmPhaseStartedAt: event.at,
@@ -1167,11 +1165,22 @@ function handleFirstAudio(
     return ignored(state);
   }
   const turnId = state.activeTurnId!;
+  const effects: Effect[] = [...cancelThinkingTimers(state, turnId)];
+  if (state.llmFirstTokenLive) {
+    effects.push({
+      type: "log",
+      level: "warn",
+      event: "out_of_order_event",
+      turnId,
+      details: { eventType: "FIRST_AUDIO", turnId, reqGen: state.reqGen },
+    });
+  }
   const preCleared: SessionContext = {
     ...state,
     state: "SPEAKING",
     ackPlaying: false,
     echoSuspect: false, // [DECIDED G1]
+    llmFirstTokenLive: false,
     ttsFirstFlushAt: null,
     turnUserText: "",
   };
@@ -1181,14 +1190,13 @@ function handleFirstAudio(
     config.ttsStallMs,
     turnId,
   );
+  effects.push(
+    { type: "send_audio_start", turnId, kind: "reply" },
+    stallTimer.effect,
+  );
   return {
     state: stallTimer.state,
-    effects: [
-      cancelTimeoutEffect(state, "tts_first_audio", turnId),
-      cancelTimeoutEffect(state, "ack_end", turnId),
-      { type: "send_audio_start", turnId, kind: "reply" },
-      stallTimer.effect,
-    ],
+    effects,
   };
 }
 
@@ -1200,7 +1208,7 @@ function handleTtsAudioChunk(
     return ignored(state);
   }
   const turnId = state.activeTurnId!;
-  const cancelPrev = cancelTimeoutEffect(state, "tts_stall", turnId);
+  const cancelPrev = cancelReplyPlaybackTimers(state, turnId);
   const stallTimer = scheduleTimeout(
     state,
     "tts_stall",
@@ -1209,7 +1217,7 @@ function handleTtsAudioChunk(
   );
   return {
     state: stallTimer.state,
-    effects: [cancelPrev, stallTimer.effect],
+    effects: [...cancelPrev, stallTimer.effect],
   };
 }
 
@@ -1227,7 +1235,7 @@ function handleTtsDone(
       replyAudioMsTotal: event.totalBytes / 48,
     },
     effects: [
-      cancelTimeoutEffect(state, "tts_stall", turnId),
+      ...cancelReplyPlaybackTimers(state, turnId),
       { type: "send_agent_audio_end", turnId },
     ],
   };
@@ -1245,10 +1253,10 @@ function handlePlaybackDone(
 
   if (state.goodbyeTurnId === turnId) {
     const reason = state.goodbyeEndReason ?? "user_end_call";
-    const effects: Effect[] = [cancelTimeoutEffect(state, "goodbye_close")];
-    if (reason !== "max_duration") {
-      effects.push(cancelTimeoutEffect(state, "max_call"));
-    }
+    const effects: Effect[] = [
+      ...cancelGoodbyeTimers(state),
+      ...cancelSessionTimers(state),
+    ];
     effects.push(
       { type: "persist_session_end", reason, at: event.at },
       { type: "close_providers" },
@@ -1268,7 +1276,7 @@ function handlePlaybackDone(
 
   const effects: Effect[] = [];
   if (state.activeTurnKind === "reply") {
-    effects.push(cancelTimeoutEffect(state, "tts_stall", turnId));
+    effects.push(...cancelReplyPlaybackTimers(state, turnId));
     const fullText = state.sentences.map((s) => s.text).join(" ");
     effects.push(
       {
@@ -1397,7 +1405,7 @@ function handleInterrupt(
       { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: isReply },
     ];
     if (isReply) {
-      preEffects.push(cancelTimeoutEffect(state, "tts_stall", turnId));
+      preEffects.push(...cancelReplyPlaybackTimers(state, turnId));
       preEffects.push(
         ...buildSpeakingInterruptEffects(state, event.playedMs, config),
       );
@@ -1471,6 +1479,7 @@ function handleTimeout(
         const updated: SessionContext = {
           ...state,
           llmModelIndex: nextModelIndex,
+          llmFirstTokenLive: true,
           ttsFirstFlushAt: null,
           reqGen: nextReqGen,
         };
@@ -1548,6 +1557,7 @@ function handleTimeout(
         pendingToolCallIds: [],
         reqGen: nextReqGen,
         llmModelIndex: 0,
+        llmFirstTokenLive: true,
         ttsFirstFlushAt: null,
         toolUseRetried: false,
         llmPhaseStartedAt: event.at,
@@ -1641,10 +1651,7 @@ function handleTimeout(
         return ignored(state);
       }
       const reason = state.goodbyeEndReason ?? "user_end_call";
-      const effects: Effect[] = [];
-      if (reason !== "max_duration") {
-        effects.push(cancelTimeoutEffect(state, "max_call"));
-      }
+      const effects: Effect[] = [...cancelSessionTimers(state)];
       effects.push(
         { type: "persist_session_end", reason, at: event.at },
         { type: "close_providers" },
@@ -1697,16 +1704,7 @@ function handleTimeout(
         };
       }
       if (state.state === "LISTENING") {
-        const effects: Effect[] = [];
-        if (
-          state.captureTurnId !== null &&
-          state.finalizeAt !== null &&
-          !state.speechInProgress
-        ) {
-          effects.push(
-            cancelTimeoutEffect(state, "stt_final", state.captureTurnId),
-          );
-        }
+        const effects: Effect[] = [...cancelCaptureTimers(state)];
         // [DECIDED G6]
         if (state.captureTurnId !== null && state.turnUserText.trim() !== "") {
           effects.push({
@@ -1753,7 +1751,7 @@ function handleTimeout(
         { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: isReply },
       ];
       if (isReply) {
-        effects.push(cancelTimeoutEffect(state, "tts_stall", turnId));
+        effects.push(...cancelReplyPlaybackTimers(state, turnId));
         effects.push({
           type: "flush_turn_metrics",
           turnId,
@@ -1908,15 +1906,7 @@ function handleStageError(
       state.speechInProgress ||
       state.captureTurnId !== null
     ) {
-      if (
-        state.captureTurnId !== null &&
-        state.finalizeAt !== null &&
-        !state.speechInProgress
-      ) {
-        effects.push(
-          cancelTimeoutEffect(state, "stt_final", state.captureTurnId),
-        );
-      }
+      effects.push(...cancelCaptureTimers(state));
       const failedTurnId = state.captureTurnId;
       const nullT0Seq = state.finalizeAt === null;
       const cleared: SessionContext = {
@@ -1948,6 +1938,7 @@ function handleStageError(
       const updated: SessionContext = {
         ...state,
         llmModelIndex: nextModelIndex,
+        llmFirstTokenLive: true,
         ttsFirstFlushAt: null,
         reqGen: nextReqGen,
       };
@@ -1980,6 +1971,7 @@ function handleStageError(
       const updated: SessionContext = {
         ...state,
         toolUseRetried: true,
+        llmFirstTokenLive: true,
         ttsFirstFlushAt: null,
         reqGen: nextReqGen,
       };
@@ -2090,7 +2082,7 @@ function handleStageError(
   const nextReqGen = state.reqGen + 1;
   const preEffects: Effect[] = [
     { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: true },
-    cancelTimeoutEffect(state, "tts_stall", turnId),
+    ...cancelReplyPlaybackTimers(state, turnId),
     {
       type: "log",
       level: "warn",
@@ -2171,15 +2163,7 @@ function handleSttDrop(
       },
     ];
     if (state.sttTurnOpen || state.speechInProgress) {
-      if (
-        state.captureTurnId !== null &&
-        state.finalizeAt !== null &&
-        !state.speechInProgress
-      ) {
-        effects.push(
-          cancelTimeoutEffect(state, "stt_final", state.captureTurnId),
-        );
-      }
+      effects.push(...cancelCaptureTimers(state));
       const failedTurnId = state.captureTurnId;
       const nullT0Seq = state.finalizeAt === null;
       const cleared: SessionContext = {
@@ -2276,7 +2260,7 @@ function handleTtsDrop(
   const nextReqGen = state.reqGen + 1;
   const preEffects: Effect[] = [
     { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: true },
-    cancelTimeoutEffect(state, "tts_stall", turnId),
+    ...cancelReplyPlaybackTimers(state, turnId),
   ];
   const cleared: SessionContext = {
     ...clearActiveTurnFields(state),

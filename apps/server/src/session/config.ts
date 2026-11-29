@@ -70,6 +70,7 @@ export function createInitialContext(
     reqGen: 0,
     llmModelIndex: 0,
     llmPhaseStartedAt: null,
+    llmFirstTokenLive: false,
     ttsFirstFlushAt: null,
     toolUseRetried: false,
     pendingToolCallIds: [],

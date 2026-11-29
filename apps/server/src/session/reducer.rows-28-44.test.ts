@@ -264,6 +264,7 @@ describe("session reducer — rows 28–44 and N8", () => {
       pendingToolCallIds: [],
       reqGen: 2,
       llmModelIndex: 0,
+      llmFirstTokenLive: true,
       toolUseRetried: false,
       llmPhaseStartedAt: 6000,
       timerGen: { ...ctx.timerGen, llm_first_token: 2, llm_budget: 2 },
@@ -797,6 +798,29 @@ describe("session reducer — rows 28–44 and N8", () => {
       }
     },
   );
+
+  it("#42 END_CALL SPEAKING (goodbyeEndReason=silence_timeout) cancels goodbye_close and max_call", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 2,
+      activeTurnKind: "clip",
+      goodbyeTurnId: 2,
+      goodbyeEndReason: "silence_timeout",
+      timerGen: { goodbye_close: 1, max_call: 1 },
+    });
+    const res = reduceWithState(ctx, ev.endCall(1000), DEFAULT_SESSION_CONFIG);
+    expect(res.state.state).toBe("ENDED");
+    expect(res.effects).toContainEqual({
+      type: "cancel_timeout",
+      key: "goodbye_close",
+      gen: 1,
+    });
+    expect(res.effects).toContainEqual({
+      type: "cancel_timeout",
+      key: "max_call",
+      gen: 1,
+    });
+  });
 
   // Row 43: WS_CLOSE
   it.each<SessionState>(["IDLE", "LISTENING", "THINKING", "SPEAKING"])(

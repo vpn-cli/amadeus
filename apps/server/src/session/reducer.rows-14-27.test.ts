@@ -240,6 +240,7 @@ describe("session reducer — rows 14–27", () => {
       pendingToolCallIds: [],
       reqGen: 2,
       llmModelIndex: 0,
+      llmFirstTokenLive: true,
       toolUseRetried: false,
       llmPhaseStartedAt: 1950,
       timerGen: { ...ctx.timerGen, llm_first_token: 2, llm_budget: 2 },
@@ -515,8 +516,60 @@ describe("session reducer — rows 14–27", () => {
       timerGen: { ...ctx.timerGen, tts_stall: 1 },
     });
     expect(res.effects).toEqual([
+      { type: "cancel_timeout", key: "llm_first_token", gen: 0, turnId: 1 },
+      { type: "cancel_timeout", key: "llm_budget", gen: 0, turnId: 1 },
+      { type: "cancel_timeout", key: "tool", gen: 0, turnId: 1 },
       { type: "cancel_timeout", key: "tts_first_audio", gen: 1, turnId: 1 },
       { type: "cancel_timeout", key: "ack_end", gen: 1, turnId: 1 },
+      { type: "send_audio_start", turnId: 1, kind: "reply" },
+      { type: "schedule_timeout", key: "tts_stall", delayMs: 2000, gen: 1, turnId: 1 },
+      { type: "send_state", state: "SPEAKING" },
+    ]);
+  });
+
+  it("#23 FIRST_AUDIO THINKING (llmFirstTokenLive=true) cancels request timers and logs out_of_order_event", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 2,
+      llmFirstTokenLive: true,
+      ttsFirstFlushAt: 2200,
+      timerGen: {
+        llm_first_token: 1,
+        llm_budget: 1,
+        tts_first_audio: 1,
+        ack_end: 1,
+      },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.firstAudio({ turnId: 1, reqGen: 2, at: 2300 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toEqual({
+      ...ctx,
+      state: "SPEAKING",
+      ackPlaying: false,
+      echoSuspect: false,
+      llmFirstTokenLive: false,
+      ttsFirstFlushAt: null,
+      turnUserText: "",
+      timerGen: { ...ctx.timerGen, tts_stall: 1 },
+    });
+    expect(res.effects).toEqual([
+      { type: "cancel_timeout", key: "llm_first_token", gen: 1, turnId: 1 },
+      { type: "cancel_timeout", key: "llm_budget", gen: 1, turnId: 1 },
+      { type: "cancel_timeout", key: "tool", gen: 0, turnId: 1 },
+      { type: "cancel_timeout", key: "tts_first_audio", gen: 1, turnId: 1 },
+      { type: "cancel_timeout", key: "ack_end", gen: 1, turnId: 1 },
+      {
+        type: "log",
+        level: "warn",
+        event: "out_of_order_event",
+        turnId: 1,
+        details: { eventType: "FIRST_AUDIO", turnId: 1, reqGen: 2 },
+      },
       { type: "send_audio_start", turnId: 1, kind: "reply" },
       { type: "schedule_timeout", key: "tts_stall", delayMs: 2000, gen: 1, turnId: 1 },
       { type: "send_state", state: "SPEAKING" },

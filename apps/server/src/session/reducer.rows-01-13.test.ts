@@ -1123,6 +1123,7 @@ describe("session reducer — rows 1–13", () => {
       turnUserText: "check order 1042",
       sttTurnOpen: false,
       reqGen: 3,
+      llmFirstTokenLive: true,
       llmPhaseStartedAt: 3900,
       timerGen: { ...ctx.timerGen, llm_first_token: 2, llm_budget: 2 },
     });

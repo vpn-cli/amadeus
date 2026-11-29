@@ -88,6 +88,78 @@ export function cancelTimeoutEffect(
   };
 }
 
+export function isCaptureSttFinalOpen(state: SessionContext): boolean {
+  return (
+    state.state === "LISTENING" &&
+    state.captureTurnId !== null &&
+    !state.speechInProgress &&
+    state.finalizeAt !== null
+  );
+}
+
+export function isRequestScopeOpen(state: SessionContext): boolean {
+  return (
+    state.state === "THINKING" &&
+    state.activeTurnKind === "reply" &&
+    state.pendingToolCallIds.length === 0
+  );
+}
+
+export function isToolScopeOpen(state: SessionContext): boolean {
+  return (
+    state.state === "THINKING" &&
+    state.activeTurnKind === "reply" &&
+    state.pendingToolCallIds.length > 0
+  );
+}
+
+export function isThinkingScopeOpen(state: SessionContext): boolean {
+  return state.state === "THINKING" && state.activeTurnKind === "reply";
+}
+
+export function isReplyPlaybackOpen(state: SessionContext): boolean {
+  return (
+    state.state === "SPEAKING" &&
+    state.activeTurnKind === "reply" &&
+    state.replyAudioMsTotal === null
+  );
+}
+
+export function isGoodbyeScopeOpen(state: SessionContext): boolean {
+  return state.state === "SPEAKING" && state.goodbyeTurnId !== null;
+}
+
+export function isSessionScopeOpen(state: SessionContext): boolean {
+  return (
+    state.state !== "IDLE" &&
+    state.state !== "ENDED" &&
+    state.goodbyeEndReason !== "max_duration"
+  );
+}
+
+export function cancelCaptureTimers(state: SessionContext): readonly Effect[] {
+  return isCaptureSttFinalOpen(state)
+    ? [cancelTimeoutEffect(state, "stt_final", state.captureTurnId!)]
+    : [];
+}
+
+export function cancelRequestTimers(
+  state: SessionContext,
+  turnId: number,
+): readonly Effect[] {
+  return [
+    cancelTimeoutEffect(state, "llm_first_token", turnId),
+    cancelTimeoutEffect(state, "llm_budget", turnId),
+  ];
+}
+
+export function cancelToolTimers(
+  state: SessionContext,
+  turnId: number,
+): readonly Effect[] {
+  return [cancelTimeoutEffect(state, "tool", turnId)];
+}
+
 export function cancelThinkingTimers(
   state: SessionContext,
   turnId: number,
@@ -95,6 +167,23 @@ export function cancelThinkingTimers(
   return THINKING_TURN_TIMER_KEYS.map((key) =>
     cancelTimeoutEffect(state, key, turnId),
   );
+}
+
+export function cancelReplyPlaybackTimers(
+  state: SessionContext,
+  turnId: number,
+): readonly Effect[] {
+  return [cancelTimeoutEffect(state, "tts_stall", turnId)];
+}
+
+export function cancelGoodbyeTimers(state: SessionContext): readonly Effect[] {
+  return [cancelTimeoutEffect(state, "goodbye_close")];
+}
+
+export function cancelSessionTimers(state: SessionContext): readonly Effect[] {
+  return isSessionScopeOpen(state)
+    ? [cancelTimeoutEffect(state, "max_call")]
+    : [];
 }
 
 export function joinTextParts(...parts: readonly string[]): string {
@@ -128,6 +217,7 @@ export function clearActiveTurnFields(state: SessionContext): SessionContext {
     turnUserText: "",
     llmModelIndex: 0,
     llmPhaseStartedAt: null,
+    llmFirstTokenLive: false,
     ttsFirstFlushAt: null,
     toolUseRetried: false,
     pendingToolCallIds: [],
@@ -172,6 +262,7 @@ export function startTurn(
     reqGen: nextReqGen,
     llmModelIndex: 0,
     llmPhaseStartedAt: at,
+    llmFirstTokenLive: true,
     ttsFirstFlushAt: null,
     toolUseRetried: false,
     pendingToolCallIds: [],
@@ -305,9 +396,7 @@ export function buildEndedCleanup(state: SessionContext): {
       clearTts: isReply,
     });
     if (isReply) {
-      effects.push(
-        cancelTimeoutEffect(state, "tts_stall", state.activeTurnId),
-      );
+      effects.push(...cancelReplyPlaybackTimers(state, state.activeTurnId));
       effects.push({
         type: "flush_turn_metrics",
         turnId: state.activeTurnId,
@@ -315,21 +404,13 @@ export function buildEndedCleanup(state: SessionContext): {
         interrupted: false,
       });
     } else if (state.goodbyeTurnId !== null) {
-      effects.push(cancelTimeoutEffect(state, "goodbye_close"));
+      effects.push(...cancelGoodbyeTimers(state));
     }
   } else if (state.state === "LISTENING") {
     if (isListeningIdle(state)) {
       effects.push(cancelTimeoutEffect(state, "silence"));
     }
-    if (
-      state.captureTurnId !== null &&
-      state.finalizeAt !== null &&
-      !state.speechInProgress
-    ) {
-      effects.push(
-        cancelTimeoutEffect(state, "stt_final", state.captureTurnId),
-      );
-    }
+    effects.push(...cancelCaptureTimers(state));
     if (state.captureTurnId !== null && state.turnUserText.trim() !== "") {
       effects.push({
         type: "flush_turn_metrics",
@@ -340,9 +421,7 @@ export function buildEndedCleanup(state: SessionContext): {
     }
   }
 
-  if (state.state !== "IDLE" && state.goodbyeTurnId === null) {
-    effects.push(cancelTimeoutEffect(state, "max_call"));
-  }
+  effects.push(...cancelSessionTimers(state));
 
   const cleared = clearActiveTurnFields(clearCaptureFields(state));
   return {
