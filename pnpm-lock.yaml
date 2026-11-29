@@ -61,6 +61,8 @@ importers:
         specifier: ^8.16.0
         version: 8.23.0
 
+  packages/audio: {}
+
   packages/protocol:
     dependencies:
       zod:
