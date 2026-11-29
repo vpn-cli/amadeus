@@ -174,15 +174,37 @@ function checkScopeGuard(
     }
 
     case "STAGE_ERROR": {
-      if (event.turnId !== undefined) {
-        const matchesTurn =
-          event.turnId === state.activeTurnId ||
-          event.turnId === state.captureTurnId;
-        if (!matchesTurn) {
+      if (event.stage === "stt") {
+        if (
+          event.turnId !== undefined &&
+          (state.captureTurnId === null || event.turnId !== state.captureTurnId)
+        ) {
           return stale(state, event.type, event.turnId);
         }
+        if (event.reqGen !== undefined) {
+          return stale(state, event.type, event.turnId);
+        }
+        return null;
       }
-      if (event.reqGen !== undefined && event.reqGen !== state.reqGen) {
+
+      if (
+        event.stage === "llm" ||
+        event.stage === "tool" ||
+        event.stage === "tts"
+      ) {
+        if (
+          event.turnId !== undefined &&
+          (state.activeTurnId === null || event.turnId !== state.activeTurnId)
+        ) {
+          return stale(state, event.type, event.turnId);
+        }
+        if (event.reqGen !== undefined && event.reqGen !== state.reqGen) {
+          return stale(state, event.type, event.turnId);
+        }
+        return null;
+      }
+
+      if (event.turnId !== undefined || event.reqGen !== undefined) {
         return stale(state, event.type, event.turnId);
       }
       return null;

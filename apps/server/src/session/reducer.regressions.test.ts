@@ -368,4 +368,69 @@ describe("session reducer — regressions (G7–G9)", () => {
     expect(isListeningIdle(result.state)).toBe(true);
     expect(result.liveTimers.has("silence")).toBe(true);
   });
+
+  it("G15 STAGE_ERROR(llm) carrying playback captureTurnId (activeTurnId + 1) is stale and does not retry", () => {
+    let step = 0;
+    const result = runSequenceWithInvariants((s) => {
+      step += 1;
+      switch (step) {
+        case 1:
+          return ev.sessionStart({ at: 1000 });
+        case 2:
+          return ev.prewarmDone(1000);
+        case 3:
+          return ev.vadSpeechConfirm({ at: 1000 });
+        case 4:
+          return ev.vadEnd({ turnId: s.captureTurnId!, at: 1000 });
+        case 5:
+          return ev.sttFinal({
+            turnId: s.captureTurnId!,
+            text: "check order 1042",
+            fromFinalize: true,
+            at: 1000,
+          });
+        case 6:
+          return ev.llmToolCall({
+            turnId: s.activeTurnId!,
+            reqGen: s.reqGen,
+            calls: [{ callId: "c-1", name: "get_current_time" }],
+            at: 1000,
+          });
+        case 7:
+          // Opens playback captureTurnId = 2 while activeTurnId = 1 and ackPlaying = true
+          return ev.vadSpeechConfirm({ at: 1000 });
+        case 8:
+          return ev.toolResult({
+            turnId: s.activeTurnId!,
+            reqGen: s.reqGen,
+            callId: "c-1",
+            name: "get_current_time",
+            ok: false,
+            durationMs: 4,
+            at: 1000,
+          });
+        case 9:
+          // Shrunk failure: STAGE_ERROR(stage="llm") with turnId = activeTurnId + 1 = captureTurnId (2)
+          return ev.stageError({
+            stage: "llm",
+            code: "tool_use_failed",
+            recoverable: true,
+            preFirstToken: false,
+            turnId: s.activeTurnId! + 1,
+            reqGen: s.reqGen,
+            at: 1000,
+          });
+        default:
+          return null;
+      }
+    });
+
+    const beforeStageError = result.states[8]!;
+    const afterStageError = result.states[9]!;
+    expect(beforeStageError.activeTurnId).toBe(1);
+    expect(beforeStageError.captureTurnId).toBe(2);
+    expect(afterStageError).toEqual(beforeStageError);
+    expect(afterStageError.reqGen).toBe(2);
+    expect(afterStageError.toolUseRetried).toBe(false);
+  });
 });

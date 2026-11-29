@@ -687,7 +687,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     });
     const rStt = reduceWithState(
       sttClosedInThinking,
-      ev.stageError({ stage: "stt", code: "stt_late", recoverable: true, turnId: 1, reqGen: 1, at: 610 }),
+      ev.stageError({ stage: "stt", code: "stt_late", recoverable: true, at: 610 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(rStt.state).toBe(sttClosedInThinking);
@@ -887,6 +887,90 @@ describe("session reducer — rows 28–44 and N8", () => {
         message: "tool_use_failed",
         recoverable: true,
         at: 1000,
+      },
+    ]);
+  });
+
+  it("#37 STAGE_ERROR (stt) carrying non-owner activeTurnId returns stale_event (G15)", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      captureTurnId: 2,
+      captureOrigin: "playback",
+      reqGen: 2,
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.stageError({ stage: "stt", code: "stt_error", recoverable: true, turnId: 1, at: 600 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([
+      {
+        type: "log",
+        level: "debug",
+        event: "stale_event",
+        details: { eventType: "STAGE_ERROR", receivedTurnId: 1 },
+      },
+    ]);
+  });
+
+  it.each(["llm", "tool", "tts"] as const)(
+    "#37 STAGE_ERROR (%s) carrying non-owner captureTurnId returns stale_event (G15)",
+    (stage) => {
+      const ctx = makeContext({
+        state: "THINKING",
+        activeTurnId: 1,
+        activeTurnKind: "reply",
+        captureTurnId: 2,
+        captureOrigin: "playback",
+        reqGen: 2,
+      });
+      const res = reduceWithState(
+        ctx,
+        ev.stageError({
+          stage,
+          code: "tool_use_failed",
+          recoverable: true,
+          turnId: 2,
+          reqGen: 2,
+          at: 600,
+        }),
+        DEFAULT_SESSION_CONFIG,
+      );
+      expect(res.state).toBe(ctx);
+      expect(res.effects).toEqual([
+        {
+          type: "log",
+          level: "debug",
+          event: "stale_event",
+          details: { eventType: "STAGE_ERROR", receivedTurnId: 2 },
+        },
+      ]);
+    },
+  );
+
+  it("#37 STAGE_ERROR (session stage) carrying turnId returns stale_event (G15)", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      captureTurnId: 2,
+      reqGen: 2,
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.stageError({ stage: "vad", code: "vad_err", recoverable: true, turnId: 2, at: 600 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([
+      {
+        type: "log",
+        level: "debug",
+        event: "stale_event",
+        details: { eventType: "STAGE_ERROR", receivedTurnId: 2 },
       },
     ]);
   });
