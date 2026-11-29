@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   GroqStreamAccumulator,
+  classifyTask3dPlainResult,
+  classifyTask3dToolResult,
   detectClaimedCheckWithoutToolCall,
+  hasThinkTag,
   isDailyRateLimitBody,
   validateCurrentTimeToolCalls,
   validateCurrentTimeV3ToolCalls,
@@ -419,5 +422,127 @@ describe("GroqStreamAccumulator", () => {
     expect(
       isDailyRateLimitBody('{"error":{"message":"Rate limit reached on tokens per minute (TPM)"}}'),
     ).toBe(false);
+  });
+
+  it("tracks reasoningDeltaCount and leaves reasoningTokens null when absent", () => {
+    const acc = new GroqStreamAccumulator();
+    acc.pushEventData(JSON.stringify({ choices: [{ delta: { reasoning: "step 1 " } }] }));
+    acc.pushEventData(JSON.stringify({ choices: [{ delta: { thought: "step 2" } }] }));
+    acc.pushEventData(
+      JSON.stringify({
+        choices: [{ delta: { content: "Answer." }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      }),
+    );
+    acc.pushEventData("[DONE]");
+
+    const res = acc.result();
+    expect(res.reasoningDeltaCount).toBe(2);
+    expect(res.usage.reasoningTokens).toBeNull();
+    expect(res.hasThinkTag).toBe(false);
+  });
+
+  it("classifies <think> in content as failure class think_leak", () => {
+    const acc = new GroqStreamAccumulator();
+    acc.pushEventData(
+      JSON.stringify({
+        choices: [
+          {
+            delta: { content: "<think>internal chain</think>The sky looks blue." },
+            finish_reason: "stop",
+          },
+        ],
+      }),
+    );
+    acc.pushEventData("[DONE]");
+    const res = acc.result();
+    expect(res.hasThinkTag).toBe(true);
+    expect(hasThinkTag(res.content)).toBe(true);
+
+    const plainClassification = classifyTask3dPlainResult({
+      content: res.content,
+      toolCalls: res.toolCalls,
+      streamError: res.streamError,
+    });
+    expect(plainClassification).toMatchObject({
+      correct: false,
+      thinkLeak: true,
+      errorClass: null,
+      failureReason: "think_leak",
+    });
+
+    const toolValidation = validateCurrentTimeV3ToolCalls([
+      {
+        index: 0,
+        id: "c1",
+        type: "function",
+        name: "get_current_time",
+        rawArguments: "{}",
+        parsedArguments: {},
+        validJson: true,
+      },
+    ]);
+    const toolClassification = classifyTask3dToolResult({
+      req1Content: "<think>should call time</think>",
+      req1ToolCalls: [
+        {
+          index: 0,
+          id: "c1",
+          type: "function",
+          name: "get_current_time",
+          rawArguments: "{}",
+          parsedArguments: {},
+          validJson: true,
+        },
+      ],
+      req1StreamError: null,
+      validation: toolValidation,
+      req2Content: "It is 2 PM.",
+      req2StreamError: null,
+      req2Succeeded: true,
+    });
+    expect(toolClassification).toMatchObject({
+      correct: false,
+      thinkLeak: true,
+      errorClass: null,
+      failureReason: "think_leak",
+    });
+  });
+
+  it("classifies stream_error_event and malformed_tool_args separately from model failures", () => {
+    const plainErr = classifyTask3dPlainResult({
+      content: "",
+      toolCalls: [],
+      streamError: {
+        message: "server failure",
+        code: "internal_error",
+        type: "server_error",
+        failedGeneration: null,
+        statusCode: 500,
+      },
+    });
+    expect(plainErr.errorClass).toBe("stream_error_event");
+    expect(plainErr.correct).toBe(false);
+
+    const badToolCalls = [
+      {
+        index: 0,
+        id: "c1",
+        type: "function",
+        name: "get_order_status",
+        rawArguments: '{"order_id":',
+        parsedArguments: null,
+        validJson: false,
+      },
+    ];
+    const badValidation = validateOrderStatusToolCalls(badToolCalls);
+    const malformed = classifyTask3dToolResult({
+      req1Content: "",
+      req1ToolCalls: badToolCalls,
+      req1StreamError: null,
+      validation: badValidation,
+    });
+    expect(malformed.errorClass).toBe("malformed_tool_args");
+    expect(malformed.correct).toBe(false);
   });
 });

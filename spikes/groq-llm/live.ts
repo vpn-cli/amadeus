@@ -53,8 +53,12 @@ import { SseParser } from "./sse.js";
 import { formatMs, formatPct, summarize, type DistributionStats } from "./stats.js";
 import {
   GroqStreamAccumulator,
+  TASK3D_ERROR_CLASSES,
+  classifyTask3dPlainResult,
+  classifyTask3dToolResult,
   detectClaimedCheckWithoutToolCall,
   formatStreamErrorReason,
+  hasThinkTag,
   isDailyRateLimitBody,
   validateCurrentTimeToolCalls,
   validateCurrentTimeV3ToolCalls,
@@ -62,6 +66,7 @@ import {
   type AssembledToolCall,
   type ParsedStreamResult,
   type StreamErrorInfo,
+  type Task3dErrorClass,
   type ToolValidationResult,
 } from "./stream-parser.js";
 import {
@@ -231,6 +236,42 @@ interface PlainRunSample {
   readonly rateLimitHeaders: Record<string, string>;
 }
 
+interface Task3dRequestMetrics {
+  readonly firstContentMs: number | null;
+  readonly firstReasoningMs: number | null;
+  readonly firstToolCallMs: number | null;
+  readonly firstAnyMs: number | null;
+  readonly reasoningFormatSent: "parsed" | "not sent";
+  readonly hasThinkTag: boolean;
+  readonly reasoningDeltaCount: number;
+  readonly reasoningTokens: number | null;
+  readonly content: string;
+  readonly finishReason: string | null;
+  readonly streamError: StreamErrorInfo | null;
+  readonly serverQueueMs: number | null;
+  readonly serverTimingHeader: string | null;
+  readonly connection: RequestConnectionMetrics;
+}
+
+function toTask3dRequestMetrics(res: ChatStreamOutcome): Task3dRequestMetrics {
+  return {
+    firstContentMs: res.firstContentMs,
+    firstReasoningMs: res.firstReasoningMs,
+    firstToolCallMs: res.firstToolCallMs,
+    firstAnyMs: res.firstAnyTokenMs,
+    reasoningFormatSent: res.reasoningFormatSent,
+    hasThinkTag: res.parsed.hasThinkTag,
+    reasoningDeltaCount: res.parsed.reasoningDeltaCount,
+    reasoningTokens: res.parsed.usage.reasoningTokens,
+    content: res.parsed.content,
+    finishReason: res.parsed.finishReason,
+    streamError: res.parsed.streamError,
+    serverQueueMs: res.parsed.usage.queueTimeMs,
+    serverTimingHeader: res.serverTimingHeader,
+    connection: res.connection,
+  };
+}
+
 interface ToolRunSample {
   readonly passed: boolean;
   readonly calledAnyTool: boolean;
@@ -248,6 +289,9 @@ interface ToolRunSample {
   readonly req1StreamError: StreamErrorInfo | null;
   readonly req1ServerQueueMs: number | null;
   readonly req2ServerQueueMs: number | null;
+  readonly req1ToolCalls: readonly AssembledToolCall[];
+  readonly req1Metrics: Task3dRequestMetrics;
+  readonly req2Metrics: Task3dRequestMetrics | null;
   readonly tToolCallMs: number | null;
   readonly tExecMs: number | null;
   readonly followupTtftMs: number | null;
@@ -582,8 +626,12 @@ interface ChatStreamOutcome {
   readonly parsed: ParsedStreamResult;
   readonly startTimestampMs: number;
   readonly firstContentTimestampMs: number | null;
+  readonly firstContentMs: number | null;
+  readonly firstReasoningMs: number | null;
+  readonly firstToolCallMs: number | null;
   readonly firstAnyTokenMs: number | null;
   readonly ttftMs: number | null;
+  readonly reasoningFormatSent: "parsed" | "not sent";
   readonly toolCallAssembledMs: number | null;
   readonly firstSentenceAbsMs: number | null;
   readonly firstSentenceRelMs: number | null;
@@ -757,6 +805,8 @@ async function runStreamingChat(opts: ChatRequestOptions): Promise<ChatStreamOut
   const splitter = new SentenceSplitter();
 
   let firstContentTimestampMs: number | null = null;
+  let firstReasoningMs: number | null = null;
+  let firstToolCallMs: number | null = null;
   let firstAnyTokenMs: number | null = null;
   let ttftMs: number | null = null;
   let toolCallAssembledMs: number | null = null;
@@ -779,6 +829,12 @@ async function runStreamingChat(opts: ChatRequestOptions): Promise<ChatStreamOut
         }
         const step = acc.pushEventData(evt.data, evt.event);
         if (step.done) continue;
+        if (firstReasoningMs === null && step.reasoningDelta.length > 0) {
+          firstReasoningMs = now - tStart;
+        }
+        if (firstToolCallMs === null && step.hasToolCallDelta) {
+          firstToolCallMs = now - tStart;
+        }
         if (
           firstAnyTokenMs === null &&
           (step.reasoningDelta.length > 0 || step.isFirstContentDelta || step.hasToolCallDelta)
@@ -823,6 +879,12 @@ async function runStreamingChat(opts: ChatRequestOptions): Promise<ChatStreamOut
       for (const evt of sse.flush()) {
         const step = acc.pushEventData(evt.data, evt.event);
         if (step.done) continue;
+        if (firstReasoningMs === null && step.reasoningDelta.length > 0) {
+          firstReasoningMs = flushNow - tStart;
+        }
+        if (firstToolCallMs === null && step.hasToolCallDelta) {
+          firstToolCallMs = flushNow - tStart;
+        }
         if (
           firstAnyTokenMs === null &&
           (step.reasoningDelta.length > 0 || step.isFirstContentDelta || step.hasToolCallDelta)
@@ -901,12 +963,19 @@ async function runStreamingChat(opts: ChatRequestOptions): Promise<ChatStreamOut
     }
   }
 
+  const reasoningFormatSent: "parsed" | "not sent" =
+    bodyObj.reasoning_format === "parsed" ? "parsed" : "not sent";
+
   return {
     parsed,
     startTimestampMs: tStart,
     firstContentTimestampMs,
+    firstContentMs: ttftMs,
+    firstReasoningMs,
+    firstToolCallMs,
     firstAnyTokenMs,
     ttftMs,
+    reasoningFormatSent,
     toolCallAssembledMs,
     firstSentenceAbsMs,
     firstSentenceRelMs,
@@ -1351,6 +1420,7 @@ async function runToolTurn(
   let followupSucceeded = false;
   let e2eMs: number | null = null;
   let req2Connection: RequestConnectionMetrics | null = null;
+  let req2Metrics: Task3dRequestMetrics | null = null;
   let req2ServerQueueMs: number | null = null;
   let reasoningTokensReq2 = 0;
   let totalMs = req1.totalMs;
@@ -1406,6 +1476,7 @@ async function runToolTurn(
     assertWarmConnection(`${label}:req2`, req2.connection);
 
     req2Connection = req2.connection;
+    req2Metrics = toTask3dRequestMetrics(req2);
     req2ServerQueueMs = req2.parsed.usage.queueTimeMs;
     followupTtftMs = req2.ttftMs;
     followupFirstSentenceAbsMs = req2.firstSentenceAbsMs;
@@ -1432,6 +1503,9 @@ async function runToolTurn(
     req1StreamError: req1.parsed.streamError,
     req1ServerQueueMs: req1.parsed.usage.queueTimeMs,
     req2ServerQueueMs,
+    req1ToolCalls: req1.parsed.toolCalls,
+    req1Metrics: toTask3dRequestMetrics(req1),
+    req2Metrics,
     tToolCallMs: req1.toolCallAssembledMs,
     tExecMs,
     followupTtftMs,
@@ -2455,6 +2529,8 @@ interface Task3dModelSpec {
 
 interface Task3dCellSample {
   readonly correct: boolean;
+  readonly thinkLeak: boolean;
+  readonly errorClass: Task3dErrorClass | null;
   readonly calledAnyTool: boolean;
   readonly wrongOrUnwantedToolCall: boolean;
   readonly claimedToCheckWithoutToolCall: boolean;
@@ -2465,6 +2541,9 @@ interface Task3dCellSample {
   readonly req1FinishReason: string | null;
   readonly req1FirstAnyTokenMs: number | null;
   readonly req1TtftMs: number | null;
+  readonly req1FirstContentMs: number | null;
+  readonly req1FirstReasoningMs: number | null;
+  readonly req1FirstToolCallMs: number | null;
   readonly tToolCallMs: number | null;
   readonly followupTtftMs: number | null;
   readonly e2eMs: number | null;
@@ -2472,6 +2551,8 @@ interface Task3dCellSample {
   readonly req2ServerQueueMs: number | null;
   readonly groqRegion: string | null;
   readonly cfRayLocation: string | null;
+  readonly req1: Task3dRequestMetrics | null;
+  readonly req2: Task3dRequestMetrics | null;
 }
 
 interface ServiceTierProbeResult {
@@ -2485,15 +2566,40 @@ function summarizeTask3dCell(
   promptSpec: Task3dPromptSpec,
   runs: readonly Task3dCellSample[],
 ) {
-  const correctCount = runs.filter((r) => r.correct).length;
-  const wrongOrUnwantedCount = runs.filter((r) => r.wrongOrUnwantedToolCall).length;
-  const claimedToCheckRuns = runs.filter((r) => r.claimedToCheckWithoutToolCall);
-  const fillerRuns = runs.filter((r) => r.emittedPreToolFiller);
-  const followupTotal = runs.filter((r) => r.followupSucceeded !== null).length;
-  const followupOk = runs.filter((r) => r.followupSucceeded === true).length;
+  const errorCounts: Record<Task3dErrorClass, number> = {
+    http_429: 0,
+    http_5xx: 0,
+    stream_error_event: 0,
+    malformed_tool_args: 0,
+    timeout: 0,
+  };
+  for (const r of runs) {
+    if (r.errorClass !== null) {
+      errorCounts[r.errorClass] += 1;
+    }
+  }
+  const streamErrorTotal = TASK3D_ERROR_CLASSES.reduce((sum, cls) => sum + errorCounts[cls], 0);
+  const evaluatedCount = runs.length - streamErrorTotal;
+
+  const correctCount = runs.filter((r) => r.errorClass === null && r.correct).length;
+  const thinkLeakCount = runs.filter((r) => r.errorClass === null && r.thinkLeak).length;
+  const wrongOrUnwantedCount = runs.filter((r) => r.errorClass === null && r.wrongOrUnwantedToolCall).length;
+  const claimedToCheckRuns = runs.filter((r) => r.errorClass === null && r.claimedToCheckWithoutToolCall);
+  const fillerRuns = runs.filter((r) => r.errorClass === null && r.emittedPreToolFiller);
+  const followupTotal = runs.filter((r) => r.errorClass === null && r.followupSucceeded !== null).length;
+  const followupOk = runs.filter((r) => r.errorClass === null && r.followupSucceeded === true).length;
 
   const req1FirstTokens = runs
     .map((r) => r.req1FirstAnyTokenMs)
+    .filter((v): v is number => v !== null);
+  const req1FirstContents = runs
+    .map((r) => r.req1FirstContentMs)
+    .filter((v): v is number => v !== null);
+  const req1FirstReasonings = runs
+    .map((r) => r.req1FirstReasoningMs)
+    .filter((v): v is number => v !== null);
+  const req1FirstToolCalls = runs
+    .map((r) => r.req1FirstToolCallMs)
     .filter((v): v is number => v !== null);
   const req1Ttfts = runs.map((r) => r.req1TtftMs).filter((v): v is number => v !== null);
   const tToolCalls = runs.map((r) => r.tToolCallMs).filter((v): v is number => v !== null);
@@ -2513,35 +2619,60 @@ function summarizeTask3dCell(
     prompt: promptSpec.prompt,
     expectTool: promptSpec.expectTool,
     n: runs.length,
+    evaluatedCount,
     correctCount,
-    correctRate: formatPct(correctCount, runs.length),
+    correctRate: formatPct(correctCount, evaluatedCount),
+    thinkLeakCount,
+    thinkLeakRate: formatPct(thinkLeakCount, evaluatedCount),
     wrongOrUnwantedToolCallCount: wrongOrUnwantedCount,
-    wrongOrUnwantedToolCallRate: formatPct(wrongOrUnwantedCount, runs.length),
+    wrongOrUnwantedToolCallRate: formatPct(wrongOrUnwantedCount, evaluatedCount),
     claimedToCheckCount: claimedToCheckRuns.length,
-    claimedToCheckRate: formatPct(claimedToCheckRuns.length, runs.length),
-    claimedToCheckSamples: claimedToCheckRuns.slice(0, 3).map((r) => r.req1Content),
+    claimedToCheckRate: formatPct(claimedToCheckRuns.length, evaluatedCount),
+    claimedToCheckSamples: claimedToCheckRuns.map((r) => r.req1Content),
     preToolFillerCount: fillerRuns.length,
-    preToolFillerRate: formatPct(fillerRuns.length, runs.length),
-    preToolFillerSamples: fillerRuns.slice(0, 3).map((r) => r.req1Content),
+    preToolFillerRate: formatPct(fillerRuns.length, evaluatedCount),
+    preToolFillerSamples: fillerRuns.map((r) => r.req1Content),
     followupSucceededCount: followupOk,
     followupSuccessRate: followupTotal > 0 ? formatPct(followupOk, followupTotal) : null,
+    req1FirstContentMs: summarize(req1FirstContents),
+    req1FirstAnyMs: summarize(req1FirstTokens),
+    req1FirstReasoningMs: summarize(req1FirstReasonings),
+    req1FirstToolCallMs: summarize(req1FirstToolCalls),
     req1FirstAnyTokenMs: summarize(req1FirstTokens),
     req1TtftMs: summarize(req1Ttfts),
     tToolCallMs: summarize(tToolCalls),
     followupTtftMs: summarize(followupTtfts),
     e2eMs: summarize(e2es),
     req1QueueTimeMs: summarize(req1QueueTimes),
+    streamErrors: {
+      total: streamErrorTotal,
+      ...errorCounts,
+    },
     failureReasons: runs
       .map((r) => r.failureReason)
       .filter((v): v is string => v !== null),
     noToolReplySamples: runs
       .filter((r) => !r.calledAnyTool && r.req1Content.length > 0)
-      .slice(0, 3)
       .map((r) => ({
         content: r.req1Content,
         finishReason: r.req1FinishReason,
         claimedToCheck: r.claimedToCheckWithoutToolCall,
+        hasThinkTag: hasThinkTag(r.req1Content),
       })),
+    runs: runs.map((r, idx) => ({
+      runIndex: idx,
+      correct: r.correct,
+      thinkLeak: r.thinkLeak,
+      errorClass: r.errorClass,
+      failureReason: r.failureReason,
+      req1: r.req1,
+      req2: r.req2,
+      tToolCallMs: r.tToolCallMs,
+      e2eMs: r.e2eMs,
+      followupSucceeded: r.followupSucceeded,
+      groqRegion: r.groqRegion,
+      cfRayLocation: r.cfRayLocation,
+    })),
   };
 }
 
@@ -2550,24 +2681,31 @@ function printTask3dCellSummary(c: ReturnType<typeof summarizeTask3dCell>): void
     c.expectTool !== null
       ? `e2e(med/p90)=${formatMs(c.e2eMs.median)} / ${formatMs(c.e2eMs.p90)} | ` +
         `t_toolcall=${formatMs(c.tToolCallMs.median)} | followup_ttft=${formatMs(c.followupTtftMs.median)} | FollowupOK=${c.followupSuccessRate ?? "n/a"}`
-      : `e2e=n/a (no-tool path) | req1_ttft(content)=${formatMs(c.req1TtftMs.median)} / ${formatMs(c.req1TtftMs.p90)}`;
+      : `e2e=n/a (no-tool path)`;
   console.log(
-    `  [${c.modelLabel}] ${c.promptLabel} (n=${c.n}, expect=${c.expectTool ?? "none"}):`,
+    `  [${c.modelLabel}] ${c.promptLabel} (n=${c.n}, evaluated=${c.evaluatedCount}, expect=${c.expectTool ?? "none"}):`,
   );
   console.log(
     `    Correct=${c.correctRate} | Wrong/UnwantedTool=${c.wrongOrUnwantedToolCallRate} | ` +
-      `ClaimedCheckNoTool=${c.claimedToCheckRate} | PreToolFiller=${c.preToolFillerRate}`,
+      `ClaimedCheckNoTool=${c.claimedToCheckRate} | PreToolFiller=${c.preToolFillerRate} | ThinkLeak=${c.thinkLeakRate}`,
   );
   console.log(
-    `    req1_first_token(med/p90)=${formatMs(c.req1FirstAnyTokenMs.median)} / ${formatMs(c.req1FirstAnyTokenMs.p90)} | ${e2eStr}`,
+    `    req1_first_content(med/p90)=${formatMs(c.req1FirstContentMs.median)} / ${formatMs(c.req1FirstContentMs.p90)} | ` +
+      `req1_first_any(med/p90)=${formatMs(c.req1FirstAnyMs.median)} / ${formatMs(c.req1FirstAnyMs.p90)} | ${e2eStr}`,
   );
+  if (c.streamErrors.total > 0) {
+    console.log(
+      `    StreamErrors(total=${c.streamErrors.total}): 429=${c.streamErrors.http_429}, 5xx=${c.streamErrors.http_5xx}, ` +
+        `stream_error_event=${c.streamErrors.stream_error_event}, malformed_tool_args=${c.streamErrors.malformed_tool_args}, timeout=${c.streamErrors.timeout}`,
+    );
+  }
   if (c.preToolFillerSamples.length > 0) {
-    c.preToolFillerSamples.forEach((sample, idx) => {
+    c.preToolFillerSamples.slice(0, 3).forEach((sample, idx) => {
       console.log(`    PreToolFillerSample[${idx + 1}]: ${JSON.stringify(sample)}`);
     });
   }
   if (c.claimedToCheckSamples.length > 0) {
-    c.claimedToCheckSamples.forEach((sample, idx) => {
+    c.claimedToCheckSamples.slice(0, 3).forEach((sample, idx) => {
       console.log(`    ClaimedCheckSample[${idx + 1}]: ${JSON.stringify(sample)}`);
     });
   }
@@ -3028,23 +3166,36 @@ async function runTask3dExperiment(): Promise<void> {
                 sessionTimezone: cfg.sessionTimezone,
               },
             );
-            const claimed = detectClaimedCheckWithoutToolCall(
-              toolSample.req1Content,
-              toolSample.calledAnyTool ? 1 : 0,
-            );
-            const wrongOrUnwanted = toolSample.calledAnyTool && !toolSample.calledExpectedTool;
+            const classified = classifyTask3dToolResult({
+              req1Content: toolSample.req1Content,
+              req1ToolCalls: toolSample.req1ToolCalls,
+              req1StreamError: toolSample.req1StreamError,
+              validation: toolSample,
+              ...(toolSample.req2Metrics !== null
+                ? {
+                    req2Content: toolSample.req2Metrics.content,
+                    req2StreamError: toolSample.req2Metrics.streamError,
+                    req2Succeeded: toolSample.followupSucceeded,
+                  }
+                : {}),
+            });
             cellBuckets.get(key)?.push({
-              correct: toolSample.passed,
+              correct: classified.correct,
+              thinkLeak: classified.thinkLeak,
+              errorClass: classified.errorClass,
               calledAnyTool: toolSample.calledAnyTool,
-              wrongOrUnwantedToolCall: wrongOrUnwanted,
-              claimedToCheckWithoutToolCall: claimed,
+              wrongOrUnwantedToolCall: classified.wrongOrUnwantedToolCall,
+              claimedToCheckWithoutToolCall: classified.claimedToCheckWithoutToolCall,
               emittedPreToolFiller: toolSample.emittedContentBeforeToolCall,
               followupSucceeded: toolSample.passed ? toolSample.followupSucceeded : null,
-              failureReason: toolSample.reason,
+              failureReason: classified.failureReason,
               req1Content: toolSample.req1Content,
               req1FinishReason: toolSample.req1FinishReason,
               req1FirstAnyTokenMs: toolSample.req1FirstAnyTokenMs,
               req1TtftMs: toolSample.req1TtftMs,
+              req1FirstContentMs: toolSample.req1Metrics.firstContentMs,
+              req1FirstReasoningMs: toolSample.req1Metrics.firstReasoningMs,
+              req1FirstToolCallMs: toolSample.req1Metrics.firstToolCallMs,
               tToolCallMs: toolSample.tToolCallMs,
               followupTtftMs: toolSample.followupTtftMs,
               e2eMs: toolSample.e2eMs,
@@ -3052,6 +3203,8 @@ async function runTask3dExperiment(): Promise<void> {
               req2ServerQueueMs: toolSample.req2ServerQueueMs,
               groqRegion: toolSample.groqRegion,
               cfRayLocation: toolSample.cfRayLocation,
+              req1: toolSample.req1Metrics,
+              req2: toolSample.req2Metrics,
             });
             writeTask3dSnapshot(null);
             pacer.recordRequests(m.model, toolSample.connectionReq2 ? 2 : 1, m.pacingMs);
@@ -3071,33 +3224,29 @@ async function runTask3dExperiment(): Promise<void> {
             });
             assertWarmConnection(`3d:${key}[${i}]`, res.connection);
             const calledAnyTool = res.parsed.toolCalls.length > 0;
-            const claimed = detectClaimedCheckWithoutToolCall(
-              res.parsed.content,
-              res.parsed.toolCalls.length,
-            );
-            const failureReason =
-              res.parsed.streamError !== null
-                ? formatStreamErrorReason(res.parsed.streamError)
-                : calledAnyTool
-                  ? `unwanted_tool:${res.parsed.toolCalls.map((t) => t.name).join(",")}`
-                  : res.parsed.content.trim().length === 0
-                    ? "empty_reply"
-                    : null;
+            const classified = classifyTask3dPlainResult({
+              content: res.parsed.content,
+              toolCalls: res.parsed.toolCalls,
+              streamError: res.parsed.streamError,
+            });
+            const req1Metrics = toTask3dRequestMetrics(res);
             cellBuckets.get(key)?.push({
-              correct:
-                res.parsed.streamError === null &&
-                !calledAnyTool &&
-                res.parsed.content.trim().length > 0,
+              correct: classified.correct,
+              thinkLeak: classified.thinkLeak,
+              errorClass: classified.errorClass,
               calledAnyTool,
-              wrongOrUnwantedToolCall: calledAnyTool,
-              claimedToCheckWithoutToolCall: claimed,
+              wrongOrUnwantedToolCall: classified.wrongOrUnwantedToolCall,
+              claimedToCheckWithoutToolCall: classified.claimedToCheckWithoutToolCall,
               emittedPreToolFiller: res.parsed.emittedContentBeforeToolCall,
               followupSucceeded: null,
-              failureReason,
+              failureReason: classified.failureReason,
               req1Content: res.parsed.content,
               req1FinishReason: res.parsed.finishReason,
               req1FirstAnyTokenMs: res.firstAnyTokenMs,
               req1TtftMs: res.ttftMs,
+              req1FirstContentMs: req1Metrics.firstContentMs,
+              req1FirstReasoningMs: req1Metrics.firstReasoningMs,
+              req1FirstToolCallMs: req1Metrics.firstToolCallMs,
               tToolCallMs: null,
               followupTtftMs: null,
               e2eMs: null,
@@ -3105,6 +3254,8 @@ async function runTask3dExperiment(): Promise<void> {
               req2ServerQueueMs: null,
               groqRegion: res.groqRegion,
               cfRayLocation: res.cfRayLocation,
+              req1: req1Metrics,
+              req2: null,
             });
             writeTask3dSnapshot(null);
             pacer.recordRequests(m.model, 1, m.pacingMs);

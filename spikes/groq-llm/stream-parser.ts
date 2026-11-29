@@ -56,6 +56,8 @@ export interface RawChatCompletionChunk {
       readonly content?: string | null;
       readonly reasoning?: string | null;
       readonly reasoning_content?: string | null;
+      readonly thought?: string | null;
+      readonly thinking?: string | null;
       readonly tool_calls?: ReadonlyArray<RawToolCallDelta>;
     };
   }>;
@@ -104,6 +106,7 @@ export interface StreamDeltaStep {
 export interface ParsedStreamResult {
   readonly content: string;
   readonly reasoning: string;
+  readonly hasThinkTag: boolean;
   readonly toolCalls: readonly AssembledToolCall[];
   readonly finishReason: string | null;
   readonly streamError: StreamErrorInfo | null;
@@ -112,6 +115,10 @@ export interface ParsedStreamResult {
   readonly chunkCount: number;
   readonly contentDeltaCount: number;
   readonly reasoningDeltaCount: number;
+}
+
+export function hasThinkTag(content: string): boolean {
+  return content.includes("<think>");
 }
 
 export interface ToolValidationResult {
@@ -279,7 +286,12 @@ export class GroqStreamAccumulator {
     }
 
     const delta = choice.delta;
-    const reasoningDelta = delta?.reasoning ?? delta?.reasoning_content ?? "";
+    const reasoningDelta =
+      delta?.reasoning ??
+      delta?.reasoning_content ??
+      delta?.thought ??
+      delta?.thinking ??
+      "";
     if (reasoningDelta.length > 0) {
       this.reasoning += reasoningDelta;
       this.reasoningDeltaCount += 1;
@@ -365,6 +377,7 @@ export class GroqStreamAccumulator {
     return {
       content: this.content,
       reasoning: this.reasoning,
+      hasThinkTag: hasThinkTag(this.content),
       toolCalls: assembled,
       finishReason: this.finishReason,
       streamError: this.streamError,
@@ -542,4 +555,189 @@ export function detectClaimedCheckWithoutToolCall(
  */
 export function isDailyRateLimitBody(bodyText: string): boolean {
   return /\((?:TPD|RPD)\)|tokens per day|requests per day/i.test(bodyText);
+}
+
+export const TASK3D_ERROR_CLASSES = [
+  "http_429",
+  "http_5xx",
+  "stream_error_event",
+  "malformed_tool_args",
+  "timeout",
+] as const;
+
+export type Task3dErrorClass = (typeof TASK3D_ERROR_CLASSES)[number];
+
+export interface Task3dOutcomeClassification {
+  readonly correct: boolean;
+  readonly thinkLeak: boolean;
+  readonly errorClass: Task3dErrorClass | null;
+  readonly wrongOrUnwantedToolCall: boolean;
+  readonly claimedToCheckWithoutToolCall: boolean;
+  readonly failureReason: string | null;
+}
+
+/**
+ * Classifies a Task 3d no-tool (Plain / Near-miss) stream result.
+ */
+export function classifyTask3dPlainResult(params: {
+  readonly content: string;
+  readonly toolCalls: readonly AssembledToolCall[];
+  readonly streamError: StreamErrorInfo | null;
+}): Task3dOutcomeClassification {
+  const calledAnyTool = params.toolCalls.length > 0;
+  const claimed = detectClaimedCheckWithoutToolCall(params.content, params.toolCalls.length);
+  const thinkLeak = hasThinkTag(params.content);
+
+  if (params.streamError !== null) {
+    return {
+      correct: false,
+      thinkLeak,
+      errorClass: "stream_error_event",
+      wrongOrUnwantedToolCall: calledAnyTool,
+      claimedToCheckWithoutToolCall: claimed,
+      failureReason: formatStreamErrorReason(params.streamError),
+    };
+  }
+  if (params.toolCalls.some((tc) => !tc.validJson)) {
+    return {
+      correct: false,
+      thinkLeak,
+      errorClass: "malformed_tool_args",
+      wrongOrUnwantedToolCall: calledAnyTool,
+      claimedToCheckWithoutToolCall: claimed,
+      failureReason: "malformed_tool_args",
+    };
+  }
+  if (thinkLeak) {
+    return {
+      correct: false,
+      thinkLeak: true,
+      errorClass: null,
+      wrongOrUnwantedToolCall: calledAnyTool,
+      claimedToCheckWithoutToolCall: claimed,
+      failureReason: "think_leak",
+    };
+  }
+  if (calledAnyTool) {
+    return {
+      correct: false,
+      thinkLeak: false,
+      errorClass: null,
+      wrongOrUnwantedToolCall: true,
+      claimedToCheckWithoutToolCall: false,
+      failureReason: `unwanted_tool:${params.toolCalls.map((t) => t.name).join(",")}`,
+    };
+  }
+  if (params.content.trim().length === 0) {
+    return {
+      correct: false,
+      thinkLeak: false,
+      errorClass: null,
+      wrongOrUnwantedToolCall: false,
+      claimedToCheckWithoutToolCall: false,
+      failureReason: "empty_reply",
+    };
+  }
+  return {
+    correct: true,
+    thinkLeak: false,
+    errorClass: null,
+    wrongOrUnwantedToolCall: false,
+    claimedToCheckWithoutToolCall: claimed,
+    failureReason: null,
+  };
+}
+
+/**
+ * Classifies a Task 3d tool-prompt (C-time / C-order) turn result.
+ */
+export function classifyTask3dToolResult(params: {
+  readonly req1Content: string;
+  readonly req1ToolCalls: readonly AssembledToolCall[];
+  readonly req1StreamError: StreamErrorInfo | null;
+  readonly validation: ToolValidationResult;
+  readonly req2Content?: string;
+  readonly req2StreamError?: StreamErrorInfo | null;
+  readonly req2Succeeded?: boolean | null;
+}): Task3dOutcomeClassification {
+  const claimed = detectClaimedCheckWithoutToolCall(
+    params.req1Content,
+    params.req1ToolCalls.length,
+  );
+  const wrongOrUnwanted = params.validation.calledAnyTool && !params.validation.calledExpectedTool;
+  const thinkLeak =
+    hasThinkTag(params.req1Content) ||
+    (params.req2Content !== undefined && hasThinkTag(params.req2Content));
+
+  if (params.req1StreamError !== null) {
+    return {
+      correct: false,
+      thinkLeak,
+      errorClass: "stream_error_event",
+      wrongOrUnwantedToolCall: wrongOrUnwanted,
+      claimedToCheckWithoutToolCall: claimed,
+      failureReason: formatStreamErrorReason(params.req1StreamError),
+    };
+  }
+  if (params.req2StreamError !== undefined && params.req2StreamError !== null) {
+    return {
+      correct: false,
+      thinkLeak,
+      errorClass: "stream_error_event",
+      wrongOrUnwantedToolCall: wrongOrUnwanted,
+      claimedToCheckWithoutToolCall: claimed,
+      failureReason: formatStreamErrorReason(params.req2StreamError),
+    };
+  }
+  if (
+    params.req1ToolCalls.some((tc) => !tc.validJson) ||
+    params.validation.reason === "invalid_json"
+  ) {
+    return {
+      correct: false,
+      thinkLeak,
+      errorClass: "malformed_tool_args",
+      wrongOrUnwantedToolCall: wrongOrUnwanted,
+      claimedToCheckWithoutToolCall: claimed,
+      failureReason: "malformed_tool_args",
+    };
+  }
+  if (thinkLeak) {
+    return {
+      correct: false,
+      thinkLeak: true,
+      errorClass: null,
+      wrongOrUnwantedToolCall: wrongOrUnwanted,
+      claimedToCheckWithoutToolCall: claimed,
+      failureReason: "think_leak",
+    };
+  }
+  if (!params.validation.passed) {
+    return {
+      correct: false,
+      thinkLeak: false,
+      errorClass: null,
+      wrongOrUnwantedToolCall: wrongOrUnwanted,
+      claimedToCheckWithoutToolCall: claimed,
+      failureReason: params.validation.reason,
+    };
+  }
+  if (params.req2Succeeded === false) {
+    return {
+      correct: false,
+      thinkLeak: false,
+      errorClass: null,
+      wrongOrUnwantedToolCall: false,
+      claimedToCheckWithoutToolCall: false,
+      failureReason: "followup_failed",
+    };
+  }
+  return {
+    correct: true,
+    thinkLeak: false,
+    errorClass: null,
+    wrongOrUnwantedToolCall: false,
+    claimedToCheckWithoutToolCall: false,
+    failureReason: null,
+  };
 }
