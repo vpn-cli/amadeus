@@ -60,6 +60,7 @@ This design covers all requirements in `Technical Assignment.pdf` (§5–§9), i
 
 - **Server → Client (`agent_audio`):** `[DECIDED]`
   - **`10`-byte little-endian header** followed by `PCM16LE`, mono, `24,000 Hz` payload starting at byte offset `10` (chosen over 9 bytes because offset `9` puts `Int16Array` at an odd `byteOffset` and throws). No 1-byte ack flag may be added to the binary header (it would break the 10 B aligned layout).
+  - **Frame payload size (P3) and server send pacing (`[DECIDED G18]` — G18 amends §2.1 and §12: server send pacing):** Full server frames carry `960 B` (`480` samples, `20 ms` at `24 kHz`). Carry partial frames and odd bytes across chunks in a turn; at the end of a turn, send the final short even frame, and drop a trailing odd byte with a `warn` log. Because the client ring is `2,000 ms` and drops the oldest samples, and TTS RTF is about `4.7×`, the server sink keeps `playEndAt` (estimated time when the client finishes the audio that was sent). Ack, clips, and reply share one queue. The sink pump ticks every `20 ms` or less on the injected scheduler and runs at once when frames enter the queue. Before each frame, if `max(playEndAt, now) - now >= 500 ms`, the sink stops until the next tick; after each frame is sent, `playEndAt = max(playEndAt, now) + frameMs` (`frameMs = 20` for `960 B`, or `bytes / 48` for a short frame).
   - `seq` restarts at `0` for each `turn_id` (`1..N`). Every turn and every pre-rendered clip (`ack`, `fallback`, `goodbye`) is sent with a positive `turn_id` (`ack` uses the current `activeTurnId`; `fallback` and `goodbye` allocate a fresh `turn_id` via `nextTurnId++` and set `activeTurnId` to it). Turn IDs are monotonic and may have gaps (e.g., a discarded echo capture).
   - **Server-announced audio segments (`[PROPOSED]`):** Immediately before the first `agent_audio` binary frame of **every** audio segment (`"ack"`, `"reply"`, or `"clip"`), the server sends JSON `audio_start { turn_id, kind, seq }` (e.g., `kind: "ack", seq: 0` before `"One moment"` frames `0..K-1`, then `kind: "reply", seq: K` before the real-reply frames under the same `turn_id`; `kind: "reply", seq: 0` for a non-tool reply; `kind: "clip", seq: 0` for fallback/goodbye clips). **`[DECIDED R8]`** The reducer's `audio_start` effect omits `seq`; the outbound audio sink populates `audio_start.seq` from its per-turn frame counter immediately before sending.
   - **End-of-audio marker (`[PROPOSED]`):** After the last `agent_audio` frame of a turn or clip, the server sends JSON `agent_audio_end { turn_id, total_bytes }`. The client sends `playback_done` only after playing `total_bytes` for that `turn_id`. **`[DECIDED N1]`** Reducer `agent_audio_end` effects carry no `total_bytes`; the outbound audio sink fills `total_bytes` from its per-turn byte counter (the same rule as `[DECIDED R8]`'s `seq`), so a tool turn's `agent_audio_end` covers ack + reply automatically.
@@ -318,9 +319,10 @@ export const ServerJsonEventSchema = z.discriminatedUnion("type", [
 ## 3. Session Reducer (`apps/server/src/session/reducer.ts`)
 
 `[DECIDED]` Pure function `(state: SessionContext, event: ReducerEvent) => { state: SessionContext; effects: readonly Effect[] }`.
-- Every `ReducerEvent` carries `at: number` (monotonic `performance.now()` ms supplied by `session/runtime.ts`).
+*(H1 amends §3, §9, §11: runtime lives in `src/runtime/`.)*
+- Every `ReducerEvent` carries `at: number` (monotonic `performance.now()` ms supplied by `src/runtime/`).
 - The reducer **never** reads `Date.now()`, `performance.now()`, or an injectable `Clock`.
-- All timers are represented as pure effects (`schedule_timeout` / `cancel_timeout`) executed by `session/runtime.ts`.
+- All timers are represented as pure effects (`schedule_timeout` / `cancel_timeout`) executed by `src/runtime/`.
 - One `AbortController` per active turn (`create_turn_abort` / `abort_turn` effects).
 - Outbound clip/turn audio effects end with `send_agent_audio_end { turn_id }` (sink populates `total_bytes` `[DECIDED N1]`) after the last `agent_audio` frame (`[DECIDED R6, N2]`: emitted on `TTS_DONE` for reply turns, and in the same effect batch for standalone clip turns; the ack clip never gets its own `agent_audio_end`).
 
@@ -476,7 +478,7 @@ export type ReducerEvent =
   - `activeTurnId` tracks the turn currently thinking or playing. Fallback and goodbye clips allocate `nextTurnId++` **and** set `activeTurnId` to that ID (`activeTurnKind = "clip"`; `goodbyeTurnId === activeTurnId`).
   - Turn IDs are monotonic and **may have gaps** (e.g., a discarded echo or playback-origin capture allocates `captureTurnId` at `VAD_SPEECH_CONFIRM` and drops it without ever becoming an `activeTurnId`).
 - **`[DECIDED R1, R2, G8, G11]` Warm-up handshake & derived silence timer:**
-  - `SESSION_START` (`v=1`) keeps `state = "IDLE"` and starts parallel provider warm-up. **`[DECIDED R1]`** Retry-once on warm-up failure lives in `session/runtime.ts`; the reducer only sees the final `PREWARM_FAILED`.
+  - `SESSION_START` (`v=1`) keeps `state = "IDLE"` and starts parallel provider warm-up. **`[DECIDED R1]`** Retry-once on warm-up failure lives in `src/runtime/`; the reducer only sees the final `PREWARM_FAILED`.
   - `PREWARM_DONE` transitions `IDLE → LISTENING`, emits `session_ready`, and schedules `max_call(config.maxCallMs)`. The derived silence rule schedules `silence(config.silenceMs)` (`[DECIDED G8]`). The client sends no binary audio until `session_ready`; any binary frame before `session_ready` fails with `bad_sequence` (fatal).
   - **`[DECIDED R2, G8, G11]`** Rows do not schedule or cancel `silence`. At the end of `reduce()`, for every next state except `ENDED` (which keeps its cancel-all rule), the reducer compares `isListeningIdle(prev)` with `isListeningIdle(next)`, where `isListeningIdle(s)` is `s.state === "LISTENING" && s.captureTurnId === null && !s.speechInProgress && !s.fallbackPending && s.goodbyeTurnId === null`:
     - If `!isListeningIdle(prev)` and `isListeningIdle(next)`, schedule `silence(config.silenceMs)` with a new `timerGen.silence`.
@@ -510,7 +512,7 @@ export type ReducerEvent =
     - `VAD_END` done (`!speechInProgress && finalizeAt !== null`) with no final yet: go to `LISTENING` and schedule `stt_final` with `max(0, config.sttFinalMs - (at - finalizeAt))`;
     - `speechInProgress` (with `heldFinalText === ""`): go to `LISTENING` and continue the capture normally, with `echoSuspect = false` (flushing `bufferedPartials`).
 - **`[DECIDED R11, N4]` Provisional echo carry-over:**
-  - `PLAYBACK_DONE` carries `wsRttMs` (`session/runtime.ts`: WS `ping` every `5 s`, median of last `5`).
+  - `PLAYBACK_DONE` carries `wsRttMs` (`src/runtime/`: WS `ping` every `5 s`, median of last `5`).
   - Echo reference on `PLAYBACK_DONE`: `ref = max(0, PLAYBACK_DONE.at - min(wsRttMs, config.wsRttCapMs) / 2)` (`config.wsRttCapMs = 300`). On `TIMEOUT(ack_end)` in `THINKING`, echo reference is `TIMEOUT(ack_end).at` (`[DECIDED N4]`).
   - `VOICED_AFTER_REF` firing immediately is acceptable; in `LISTENING`, it clears `echoSuspect`, emits buffered `transcript_partial`s, and continues as a normal user turn; in `THINKING` while `echoSuspect`, it flushes `bufferedPartials` as `transcript_partial` and takes the N5 abort-and-merge path (`[DECIDED N4]`).
   - If `VAD_END` arrives while `echoSuspect` is still true (`LISTENING` or `THINKING`), finalize and drop the capture (clearing `captureTurnId`, `captureOrigin`, `sttTurnOpen`, `captureFinalText`, `heldFinalText`, `finalizeAt`, `bufferedPartials`, `echoSuspect`) and log `echo_discarded { voicedAfterMs }`. The derived silence rule handles `silence` in `LISTENING` (`[DECIDED G8]`).
@@ -688,6 +690,8 @@ export class AdapterError extends Error {
 
 ### 4.2 Core Interfaces (Call-Scoped Sessions Containing Turns)
 
+*(H5 amends §4.2: the runtime depends only on `VadSegmenter`; `SttEvent` `final` includes `fromFinalize`; `ToolExecutor` runs tool calls.)*
+
 ```ts
 import type { z } from "zod";
 
@@ -703,10 +707,33 @@ export interface VadAdapter {
   open(): Promise<VadSession>;
 }
 
+export type VadSegmentEvent =
+  | { readonly type: "speech_confirm"; readonly seq: number }
+  | {
+      readonly type: "speech_end";
+      readonly seq: number;
+      readonly t0Seq: number;
+      readonly vadEndMs: number;
+    };
+
+export interface VadSegmenter {
+  feedFrame(
+    pcm16Frame640B: Uint8Array,
+    seq: number,
+  ): Promise<readonly VadSegmentEvent[]> | readonly VadSegmentEvent[];
+  reset(): void;
+  close(): Promise<void>;
+}
+
+export interface VadSegmenterAdapter {
+  readonly name: string;
+  open(): Promise<VadSegmenter>;
+}
+
 // --- STT ---
 export type SttEvent =
   | { type: "partial"; turnId: number; text: string }
-  | { type: "final"; turnId: number; text: string }
+  | { type: "final"; turnId: number; text: string; fromFinalize: boolean }
   | { type: "error"; error: AdapterError };
 
 export interface SttCapabilities {
@@ -816,11 +843,20 @@ export interface Tool<TArgs> {
   readonly argsSchema: z.ZodType<TArgs>;
   run(args: TArgs, ctx: ToolContext): Promise<unknown>;
 }
+
+export interface ToolExecutor {
+  readonly definitions: readonly ToolDefinition[];
+  execute(
+    name: string,
+    argumentsJson: string,
+    ctx: ToolContext,
+  ): Promise<unknown>;
+}
 ```
 
 ### 4.3 Fake Adapters for Keyless CI (`[DECIDED]`)
 
-- **No `FakeVad`:** Silero VAD v6.3 (`onnxruntime-node`, SHA-256 pinned `f6f4407b...`) requires zero API keys and runs directly in CI integration tests (`pnpm test:int`). Pure segmenter unit tests feed synthetic probability arrays into `vad/segmenter.ts`.
+- **`FakeVad` (`VadSegmenter`):** In 5a, `FakeVad` implements `VadSegmenter` from Audacity label files (using capture frame `seq` for time). In 5b, the Silero wrapper implements `VadSegmenter` internally from `VadSession.probability` and the segmenter (`VadSession` stays the vendor adapter).
 - **`FakeStt`:** `capabilities = { streaming: true, partials: true }`; reads expected transcript sidecars or scripted chunks, emits timed `partial` events, and emits `final` on `finalize(turnId)`.
 - **`FakeLlm`:** Scripted `AsyncIterable<LlmStreamEvent>` supporting multi-token streaming, scripted `tool_call` turns, simulated `tool_use_failed` / `429` errors, and instant `AbortSignal` cancellation.
 - **`FakeTts`:** `capabilities = { streamingInput: true, supportsClear: true }`; returns deterministic `24 kHz` PCM16LE silence/tone chunks with `flushed` markers, handles `AbortSignal` (`Clear`), and supports simulated `tts_stall` / `Warning` injection.
@@ -1111,7 +1147,7 @@ export interface GetSessionResponse {
 
 ## 9. Provider Connection Lifecycle (`[DECIDED]`)
 
-On `session_start`, `session/runtime.ts` pre-warms all providers in parallel while staying in `IDLE` (retrying once on failure before `PREWARM_FAILED` emits `error` + `call_ended(internal_error)` with zero audio played); on completion, `PREWARM_DONE` transitions `IDLE → LISTENING` and emits `session_ready`. The runtime also sends a client WS `ping` every `5 s` (maintaining the median of the last `5` RTTs as `wsRttMs` for provisional echo carry-over).
+On `session_start`, `src/runtime/` pre-warms all providers in parallel while staying in `IDLE` (retrying once on failure before `PREWARM_FAILED` emits `error` + `call_ended(internal_error)` with zero audio played); on completion, `PREWARM_DONE` transitions `IDLE → LISTENING` and emits `session_ready`. The runtime also sends a client WS `ping` every `5 s` (maintaining the median of the last `5` RTTs as `wsRttMs` for provisional echo carry-over).
 
 1. **STT (`wss://api.in.deepgram.com/v1/listen`):**
    - Query: `model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&smart_format=true&endpointing=false`.
@@ -1153,7 +1189,8 @@ amadeus/
 │  ├─ server/src/
 │  │  ├─ main.ts                  # Fastify boot, POST /sessions, GET /sessions/:id, WS /ws/voice
 │  │  ├─ config.ts                # Zod-validated env
-│  │  ├─ session/                 # reducer.ts (pure), runtime.ts, manager.ts
+│  │  ├─ session/                 # reducer.ts (pure), emit-state.ts, heard.ts, config.ts
+│  │  ├─ runtime/                 # session runtime, event queue, timers, audio sink, turn store
 │  │  ├─ pipeline/                # turn-controller.ts, chunker.ts (pure), spoken-form.ts, history.ts, prompt.ts
 │  │  ├─ vad/                     # silero.ts (ONNX), segmenter.ts (pure)
 │  │  ├─ adapters/                # types.ts (human-owned), factory.ts, stt/, llm/, tts/, fakes/
@@ -1177,7 +1214,7 @@ amadeus/
 ## 12. Web Client Capture and Playback Decisions (`[DECIDED]`)
 
 - **Capture constraints and contexts:** Request `getUserMedia` with `{ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }`. Downmix all input channels to mono in `capture.worklet.ts`, and resample from `captureCtx.sampleRate` to `16,000 Hz`. Create both `AudioContext` instances in the `Start Call` click handler before the first `await`, call `resume()` after `getUserMedia` resolves, and close both contexts if permission fails.
-- **Playback graph and ring buffer:** Play `24,000 Hz` mono `PCM16LE` frames through a second `AudioContext({ sampleRate: 24000 })` and `playback.worklet.ts`. Pre-buffer `60 ms` (`1,440` samples) before playback starts for a turn, inside a `2,000 ms` (`48,000`-sample) circular `Float32Array` ring buffer. On ring overflow, drop the oldest buffered samples and increment the overflow count.
+- **Playback graph and ring buffer:** Play `24,000 Hz` mono `PCM16LE` frames through a second `AudioContext({ sampleRate: 24000 })` and `playback.worklet.ts`. Pre-buffer `60 ms` (`1,440` samples) before playback starts for a turn, inside a `2,000 ms` (`48,000`-sample) circular `Float32Array` ring buffer. On ring overflow, drop the oldest buffered samples and increment the overflow count. Server send pacing (`[DECIDED G18]`) limits server lead time to `< 500 ms` via `playEndAt`.
 - **No-reorder and turn flush:** One WebSocket delivers frames in order, so the client does not reorder frames on the main thread: drop `seq < nextSeq` as duplicates, and on `seq > nextSeq` count `seq - nextSeq` gaps, set `nextSeq = seq + 1`, and play the frame at once. Flush buffered audio when a new `turn_id` appears in `audio_start` or in a frame header, whichever comes first, and track `playedSamples` per `turn_id` in `playback.worklet.ts`.
 - **Echo mute default:** Gate the echo mute default behind `echoMode`. When `echoMode` is true, start playback gain at `0` with an explicit unmute button to prevent speaker feedback; agent mode starts unmuted.
 - **Capture timing and pre-ready frames:** Drop mic frames produced before `session_ready` and count them in `preReadyDropped` (never send binary frames before `session_ready`). Define `startDelayMs` as the time of the first capture-worklet frame minus the `Start Call` click time. Define `driftFrames = (highestWorkletSeq + 1) - (Math.floor((now - firstWorkletFrameAt) / 20) + 1)` from capture-worklet output, updated at the first frame and every `1,000 ms` alongside min and max drift.
