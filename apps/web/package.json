@@ -1,0 +1,33 @@
+{
+  "name": "@amadeus/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "vite build && tsx e2e/echo.e2e.ts"
+  },
+  "dependencies": {
+    "@amadeus/audio": "workspace:*",
+    "@amadeus/protocol": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@testing-library/dom": "10.4.1",
+    "@testing-library/react": "16.3.3",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "jsdom": "31.0.1",
+    "playwright": "1.65.1",
+    "tailwindcss": "4.3.5",
+    "tsx": "4.23.15",
+    "vite": "7.3.8"
+  }
+}
