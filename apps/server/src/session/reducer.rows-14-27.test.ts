@@ -448,6 +448,22 @@ describe("session reducer — rows 14–27", () => {
     expect(res.effects).toEqual([]);
   });
 
+  it("#21-22 LLM_DONE (speakableChars=0) ignored in SPEAKING", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.llmDone({ turnId: 1, reqGen: 1, speakableChars: 0, at: 2200 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([]);
+  });
+
   it("#22 LLM_DONE (speakableChars=0, no pending tools) THINKING -> SPEAKING plays fallback clip", () => {
     const ctx = makeContext({
       state: "THINKING",

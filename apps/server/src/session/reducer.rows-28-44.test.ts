@@ -576,6 +576,36 @@ describe("session reducer — rows 28–44 and N8", () => {
     ]);
   });
 
+  it("#37 STAGE_ERROR (recoverable) LISTENING with speechInProgress=true and sttTurnOpen=false flushes failed with nullT0Seq and plays fallback", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 1,
+      captureOrigin: "listening",
+      nextTurnId: 2,
+      speechInProgress: true,
+      sttTurnOpen: false,
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.stageError({ stage: "stt", code: "stt_error", recoverable: true, turnId: 1, at: 300 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("SPEAKING");
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.state.activeTurnKind).toBe("clip");
+    expect(res.effects).toEqual([
+      { type: "log", level: "warn", event: "stage_error", turnId: 1, details: { stage: "stt", code: "stt_error" } },
+      { type: "send_error", code: "stt_error", stage: "stt", message: "stt_error", recoverable: true },
+      { type: "persist_error", turnId: 1, stage: "stt", code: "stt_error", message: "stt_error", recoverable: true, at: 300 },
+      { type: "flush_turn_metrics", turnId: 1, outcome: "failed", interrupted: false, nullT0Seq: true },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "send_audio_start", turnId: 2, kind: "clip" },
+      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_agent_audio_end", turnId: 2 },
+      { type: "send_state", state: "SPEAKING" },
+    ]);
+  });
+
   it("#37 STAGE_ERROR (recoverable, preFirstToken) THINKING fails over to next model within llm_budget", () => {
     const ctx = makeContext({
       state: "THINKING",
@@ -1044,6 +1074,28 @@ describe("session reducer — rows 28–44 and N8", () => {
     },
   );
 
+  it("#39 STT_DROP SPEAKING during goodbye clip logs goodbye_ignored", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 2,
+      activeTurnKind: "clip",
+      goodbyeTurnId: 2,
+      goodbyeEndReason: "user_end_call",
+    });
+    const res = reduceWithState(ctx, ev.sttDrop({ at: 800 }), DEFAULT_SESSION_CONFIG);
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([
+      { type: "log", level: "debug", event: "goodbye_ignored", details: { eventType: "STT_DROP" } },
+    ]);
+  });
+
+  it("#39 STT_DROP ignored in IDLE", () => {
+    const ctx = makeContext({ state: "IDLE" });
+    const res = reduceWithState(ctx, ev.sttDrop({ at: 800 }), DEFAULT_SESSION_CONFIG);
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([]);
+  });
+
   // Row 40: TTS_DROP
   it("#40 TTS_DROP THINKING aborts turn, flushes failed, plays fallback", () => {
     const ctx = makeContext({
@@ -1076,7 +1128,21 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(res.effects.some((e) => e.type === "flush_turn_metrics" && e.outcome === "failed")).toBe(true);
   });
 
+  it("#40 TTS_DROP ignored in IDLE", () => {
+    const ctx = makeContext({ state: "IDLE" });
+    const res = reduceWithState(ctx, ev.ttsDrop({ at: 900 }), DEFAULT_SESSION_CONFIG);
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([]);
+  });
+
   // Row 41: TTS_FLUSH_WARNING
+  it("#41 TTS_FLUSH_WARNING ignored in IDLE", () => {
+    const ctx = makeContext({ state: "IDLE" });
+    const res = reduceWithState(ctx, ev.ttsFlushWarning(950), DEFAULT_SESSION_CONFIG);
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([]);
+  });
+
   it.each<SessionState>(["LISTENING", "THINKING", "SPEAKING"])(
     "#41 TTS_FLUSH_WARNING %s logs tts_flush_limited",
     (st) => {
@@ -1223,6 +1289,27 @@ describe("session reducer — rows 28–44 and N8", () => {
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state.ackPlaying).toBe(false);
+    expect(res.effects).toEqual([]);
+  });
+
+  it.each<{ readonly ctx: SessionContext; readonly key: TimeoutKey }>([
+    { ctx: makeContext({ state: "IDLE" }), key: "stt_final" },
+    { ctx: makeContext({ state: "IDLE" }), key: "llm_first_token" },
+    { ctx: makeContext({ state: "IDLE" }), key: "llm_budget" },
+    { ctx: makeContext({ state: "IDLE" }), key: "tool" },
+    { ctx: makeContext({ state: "IDLE" }), key: "tts_first_audio" },
+    { ctx: makeContext({ state: "IDLE" }), key: "tts_stall" },
+    { ctx: makeContext({ state: "IDLE" }), key: "goodbye_close" },
+    { ctx: makeContext({ state: "IDLE" }), key: "silence" },
+    { ctx: makeContext({ state: "IDLE" }), key: "max_call" },
+    { ctx: makeContext({ state: "IDLE" }), key: "ack_end" },
+  ])("#28-36/#44 TIMEOUT($key) ignored in IDLE", ({ ctx, key }) => {
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key, gen: 1, turnId: 1, at: 9999 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
     expect(res.effects).toEqual([]);
   });
 
