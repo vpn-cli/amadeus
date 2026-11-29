@@ -249,7 +249,7 @@ describe("session reducer — regressions (G7–G9)", () => {
             stage: "stt",
             code: "stt_error",
             recoverable: true,
-            turnId: s.captureTurnId ?? undefined,
+            ...(s.captureTurnId !== null ? { turnId: s.captureTurnId } : {}),
             at: 1600,
           });
         case 8:
@@ -341,7 +341,7 @@ describe("session reducer — regressions (G7–G9)", () => {
             stage: "stt",
             code: "stt_error",
             recoverable: true,
-            turnId: s.captureTurnId ?? undefined,
+            ...(s.captureTurnId !== null ? { turnId: s.captureTurnId } : {}),
             at: 1800,
           });
         case 10:

@@ -404,6 +404,7 @@ export function promoteOrContinueCapture(
   preEffects: readonly Effect[],
 ): ReduceResult {
   if (state.captureOrigin === "playback" && state.captureTurnId !== null) {
+    const captureTurnId = state.captureTurnId;
     if (state.heldFinalText !== "") {
       if (!state.speechInProgress) {
         return startTurn(state, state.heldFinalText, at, config, preEffects);
@@ -415,7 +416,7 @@ export function promoteOrContinueCapture(
       );
       const partialEffects: Effect[] = state.bufferedPartials.map((text) => ({
         type: "send_transcript_partial",
-        turnId: state.captureTurnId,
+        turnId: captureTurnId,
         text,
       }));
       return {
@@ -436,7 +437,7 @@ export function promoteOrContinueCapture(
         state,
         "stt_final",
         delayMs,
-        state.captureTurnId,
+        captureTurnId,
       );
       return {
         state: {
@@ -449,7 +450,7 @@ export function promoteOrContinueCapture(
     }
     const partialEffects: Effect[] = state.bufferedPartials.map((text) => ({
       type: "send_transcript_partial",
-      turnId: state.captureTurnId,
+      turnId: captureTurnId,
       text,
     }));
     return {
