@@ -43,4 +43,4 @@ Do not rewrite old text in docs/ only to apply these rules.
 
 ## Status reports (project rule)
 19. In a report, write the facts in this sequence: what you did, the result, and the work that is not done.
-20. Give each number with its unit and its sample size (n).
+20. For each measured number, give its unit and its sample size (n). Do not give n for counts of files, commits or tests.
