@@ -1,0 +1,180 @@
+import {
+  AdapterError,
+  type AdapterScheduler,
+  type SttAdapter,
+  type SttCapabilities,
+  type SttEvent,
+  type SttSession,
+  type SttSessionConfig,
+} from "../types.js";
+import { AsyncEventQueue } from "./async-queue.js";
+
+export interface ScriptedSttTurn {
+  readonly text: string;
+  readonly latencyMs?: number;
+  readonly fromFinalize?: boolean;
+  readonly interimText?: string;
+  readonly interimDelayMs?: number;
+  readonly error?: AdapterError;
+  readonly throwSync?: boolean;
+}
+
+export interface FakeSttOptions {
+  readonly scheduler: AdapterScheduler;
+  readonly turns?: readonly ScriptedSttTurn[];
+  readonly openErrors?: readonly (AdapterError | null)[];
+  readonly defaultLatencyMs?: number;
+}
+
+const DEFAULT_STT_LATENCY_MS = 80;
+
+/**
+ * Scriptable fake SttAdapter/SttSession driven by an injected AdapterScheduler.
+ */
+export class FakeSttAdapter implements SttAdapter {
+  readonly name = "fake-stt";
+  readonly capabilities: SttCapabilities = { streaming: true, partials: true };
+  readonly #scheduler: AdapterScheduler;
+  readonly #turns: ScriptedSttTurn[];
+  readonly #openErrors: Array<AdapterError | null>;
+  readonly #defaultLatencyMs: number;
+  readonly sessions: FakeSttSession[] = [];
+
+  constructor(options: FakeSttOptions) {
+    this.#scheduler = options.scheduler;
+    this.#turns = [...(options.turns ?? [])];
+    this.#openErrors = [...(options.openErrors ?? [])];
+    this.#defaultLatencyMs = options.defaultLatencyMs ?? DEFAULT_STT_LATENCY_MS;
+  }
+
+  async open(_cfg: SttSessionConfig): Promise<FakeSttSession> {
+    void _cfg;
+    const nextErr = this.#openErrors.shift() ?? null;
+    if (nextErr) {
+      throw nextErr;
+    }
+    const session = new FakeSttSession(
+      this.#scheduler,
+      this.#turns,
+      this.#defaultLatencyMs,
+    );
+    this.sessions.push(session);
+    return session;
+  }
+}
+
+export class FakeSttSession implements SttSession {
+  readonly #scheduler: AdapterScheduler;
+  readonly #turns: ScriptedSttTurn[];
+  readonly #defaultLatencyMs: number;
+  readonly #events = new AsyncEventQueue<SttEvent>();
+  readonly #cancels = new Set<() => void>();
+  #closed = false;
+  #pushedFrames = 0;
+  #keepAliveCount = 0;
+  readonly finalizedTurnIds: number[] = [];
+
+  constructor(
+    scheduler: AdapterScheduler,
+    turns: ScriptedSttTurn[],
+    defaultLatencyMs: number,
+  ) {
+    this.#scheduler = scheduler;
+    this.#turns = turns;
+    this.#defaultLatencyMs = defaultLatencyMs;
+  }
+
+  get events(): AsyncIterable<SttEvent> {
+    return this.#events;
+  }
+
+  get pushedFrames(): number {
+    return this.#pushedFrames;
+  }
+
+  get keepAliveCount(): number {
+    return this.#keepAliveCount;
+  }
+
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  push(_pcm16Frame640B: Uint8Array): void {
+    void _pcm16Frame640B;
+    if (this.#closed) {
+      return;
+    }
+    this.#pushedFrames += 1;
+  }
+
+  keepAlive(): void {
+    if (!this.#closed) {
+      this.#keepAliveCount += 1;
+    }
+  }
+
+  injectEvent(event: SttEvent): void {
+    if (!this.#closed) {
+      this.#events.push(event);
+    }
+  }
+
+  async finalize(turnId: number): Promise<void> {
+    if (this.#closed) {
+      return;
+    }
+    this.finalizedTurnIds.push(turnId);
+    const script = this.#turns.shift() ?? { text: "" };
+
+    if (script.throwSync && script.error) {
+      throw script.error;
+    }
+
+    if (script.interimText !== undefined) {
+      const interimDelay = script.interimDelayMs ?? 10;
+      const cancelInterim = this.#scheduler.schedule(interimDelay, () => {
+        this.#cancels.delete(cancelInterim);
+        if (!this.#closed) {
+          this.#events.push({
+            type: "partial",
+            turnId,
+            text: script.interimText!,
+          });
+        }
+      });
+      this.#cancels.add(cancelInterim);
+    }
+
+    const latencyMs = script.latencyMs ?? this.#defaultLatencyMs;
+    const cancelFinal = this.#scheduler.schedule(latencyMs, () => {
+      this.#cancels.delete(cancelFinal);
+      if (this.#closed) {
+        return;
+      }
+      if (script.error) {
+        this.#events.push({ type: "error", error: script.error });
+        return;
+      }
+      this.#events.push({
+        type: "final",
+        turnId,
+        text: script.text,
+        fromFinalize: script.fromFinalize ?? true,
+      });
+    });
+    this.#cancels.add(cancelFinal);
+  }
+
+  async close(): Promise<void> {
+    if (this.#closed) {
+      return;
+    }
+    this.#closed = true;
+    for (const cancel of this.#cancels) {
+      cancel();
+    }
+    this.#cancels.clear();
+    this.#events.close();
+  }
+}
