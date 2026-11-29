@@ -10,6 +10,7 @@ import {
   CurrentTimeArgsSchema,
   DEFAULT_SESSION_TIMEZONE,
   GROQ_SERVICE_TIERS,
+  MissingApiKeyEnvError,
   NEAR_MISS_SHIPPING_PROMPT,
   NEAR_MISS_TIME_PROMPT,
   ORDER_TOOL_PROMPT,
@@ -31,9 +32,13 @@ import {
   VOICE_TOOLS_V1,
   VOICE_TOOLS_V2,
   VOICE_TOOLS_V3,
+  formatKeyAlias,
   loadApiKeysConfig,
   loadSpikeConfig,
+  loadTask3dEnvConfig,
   parseDotEnv,
+  parseGeminiKeyAlias,
+  parseGroqKeyAlias,
   parseTask3dModelFilter,
   type GroqServiceTier,
   type OpenAiToolDefinition,
@@ -70,10 +75,13 @@ import {
   GROQ_TPD_LIMIT,
   appendUsageLedgerEntry,
   estimateMedianTokensForModel,
+  evaluateGeminiBudget,
   evaluateGroqTokenBudgets,
   getLedgerCoverageInfo,
+  inferDefaultKeyAlias,
   parseAssumeUsedArgs,
   readUsageLedger,
+  type GeminiBudgetEvaluation,
   type ModelTokenBudget,
   type PlannedModelRequests,
 } from "./usage-ledger.js";
@@ -188,6 +196,7 @@ interface ModelProbeWithBudget {
 
 interface RequestBudgetEntry {
   readonly role: string;
+  readonly keyAlias?: string;
   readonly model: string;
   readonly plannedLoopRequests: number;
   readonly probeRequestsSpent: number;
@@ -554,6 +563,7 @@ type ToolChoiceOption = "auto" | "required" | "none";
 interface ChatRequestOptions {
   readonly baseUrl: string;
   readonly apiKey: string;
+  readonly keyAlias?: string;
   readonly model: string;
   readonly systemPrompt?: string;
   readonly prompt?: string;
@@ -857,7 +867,10 @@ async function runStreamingChat(opts: ChatRequestOptions): Promise<ChatStreamOut
     opts.instr.getLastProtocol(),
   );
 
-  if (opts.baseUrl === GROQ_BASE_URL) {
+  if (opts.baseUrl === GROQ_BASE_URL || opts.baseUrl === GEMINI_BASE_URL) {
+    const keyAlias =
+      opts.keyAlias ??
+      (opts.baseUrl === GEMINI_BASE_URL ? "gemini:1" : "groq:1");
     if (
       parsed.usage.totalTokens !== null ||
       parsed.usage.promptTokens !== null ||
@@ -868,6 +881,7 @@ async function runStreamingChat(opts: ChatRequestOptions): Promise<ChatStreamOut
       const totalTokens = parsed.usage.totalTokens ?? promptTokens + completionTokens;
       appendUsageLedgerEntry(USAGE_LEDGER_PATH, {
         ts: new Date().toISOString(),
+        keyAlias,
         model: opts.model,
         prompt_tokens: promptTokens,
         completion_tokens: completionTokens,
@@ -877,6 +891,7 @@ async function runStreamingChat(opts: ChatRequestOptions): Promise<ChatStreamOut
       const est = estimateMedianTokensForModel(readUsageLedger(USAGE_LEDGER_PATH), opts.model);
       appendUsageLedgerEntry(USAGE_LEDGER_PATH, {
         ts: new Date().toISOString(),
+        keyAlias,
         model: opts.model,
         prompt_tokens: 0,
         completion_tokens: 0,
@@ -956,6 +971,7 @@ async function probeReasoningSettings(
   model: string,
   overrideEffort: ReasoningEffort | undefined,
   allowReasoningFormat: boolean,
+  keyAlias?: string,
 ): Promise<ModelProbeWithBudget> {
   const instr = createInstrumentedAgent(false);
   let probeRequestsSpent = 0;
@@ -971,6 +987,7 @@ async function probeReasoningSettings(
     const outcome = await runStreamingChat({
       baseUrl,
       apiKey,
+      ...(keyAlias !== undefined ? { keyAlias } : {}),
       model,
       prompt,
       tools: undefined,
@@ -1296,12 +1313,15 @@ async function runToolTurn(
   label: string,
   toolChoiceReq1: ToolChoiceOption = "auto",
   options: {
+    readonly baseUrl?: string;
+    readonly keyAlias?: string;
     readonly systemPrompt?: string;
     readonly tools?: readonly OpenAiToolDefinition[];
     readonly serviceTier?: GroqServiceTier;
     readonly sessionTimezone?: string;
   } = {},
 ): Promise<ToolRunSample> {
+  const baseUrl = options.baseUrl ?? GROQ_BASE_URL;
   const reasoningEffort =
     probe.reasoningEffort === "not_applicable" ? undefined : probe.reasoningEffort;
   const systemPrompt = options.systemPrompt ?? SYSTEM_PROMPT;
@@ -1309,8 +1329,9 @@ async function runToolTurn(
   const sessionTimezone = options.sessionTimezone ?? DEFAULT_SESSION_TIMEZONE;
 
   const req1 = await runStreamingChat({
-    baseUrl: GROQ_BASE_URL,
+    baseUrl,
     apiKey,
+    ...(options.keyAlias !== undefined ? { keyAlias: options.keyAlias } : {}),
     model: probe.model,
     systemPrompt,
     prompt,
@@ -1370,8 +1391,9 @@ async function runToolTurn(
     ];
 
     const req2 = await runStreamingChat({
-      baseUrl: GROQ_BASE_URL,
+      baseUrl,
       apiKey,
+      ...(options.keyAlias !== undefined ? { keyAlias: options.keyAlias } : {}),
       model: probe.model,
       messages: followupMessages,
       tools,
@@ -1542,6 +1564,7 @@ async function runSingleCancelCycle(
 
 interface GroqCandidateSpec {
   readonly role: "fast" | "reliable" | "noreason";
+  readonly keyAlias?: string;
   readonly model: string;
   readonly probeWithBudget: ModelProbeWithBudget;
 }
@@ -1845,6 +1868,7 @@ function checkGroqTokenBudget(
     }
   }
   for (const b of evaluation.models) {
+    const alias = b.keyAlias ?? inferDefaultKeyAlias(b.model);
     const estDetail =
       b.estimatedTokensSource === "ledger_median"
         ? `median=${b.medianTokensPerRequest} tok/req from ${b.ledgerSamples} ledger samples`
@@ -1852,7 +1876,7 @@ function checkGroqTokenBudget(
     const assumedStr =
       b.assumedUsed !== undefined && b.assumedUsed > 0 ? ` (incl. assumed=${b.assumedUsed})` : "";
     console.log(
-      `  ${b.model}: planned=${b.plannedRequests} reqs | est=${b.estimatedTokens} tok (${estDetail}) | ` +
+      `  [${alias}] ${b.model}: planned=${b.plannedRequests} reqs | est=${b.estimatedTokens} tok (${estDetail}) | ` +
         `used_24h=${b.usedLast24h} tok${assumedStr} | projected=${b.projectedTotalTokens}/${b.limitTpd} -> ${b.withinLimit ? "OK" : "STOP"}`,
     );
   }
@@ -1862,7 +1886,7 @@ function checkGroqTokenBudget(
       .filter((m) => !m.withinLimit)
       .map(
         (m) =>
-          `${m.model}: used_24h=${m.usedLast24h} + est=${m.estimatedTokens} = ${m.projectedTotalTokens} > ${m.limitTpd}`,
+          `[${m.keyAlias ?? inferDefaultKeyAlias(m.model)}] ${m.model}: used_24h=${m.usedLast24h} + est=${m.estimatedTokens} = ${m.projectedTotalTokens} > ${m.limitTpd}`,
       )
       .join("; ");
     throw new Error(
@@ -1920,6 +1944,7 @@ function checkGroqRequestBudget(
 
     const entry: RequestBudgetEntry = {
       role: c.role,
+      ...(c.keyAlias !== undefined ? { keyAlias: c.keyAlias } : {}),
       model: c.model,
       plannedLoopRequests,
       probeRequestsSpent: c.probeWithBudget.probeRequestsSpent,
@@ -1932,8 +1957,9 @@ function checkGroqRequestBudget(
     };
     entries.push(entry);
 
+    const aliasLabel = c.keyAlias ? `[${c.keyAlias}] ` : "";
     console.log(
-      `  [${c.role.toUpperCase()}] ${c.model}: loop=${plannedLoopRequests}, probe=${c.probeWithBudget.probeRequestsSpent}, ` +
+      `  [${c.role.toUpperCase()}] ${aliasLabel}${c.model}: loop=${plannedLoopRequests}, probe=${c.probeWithBudget.probeRequestsSpent}, ` +
         `total=${entry.totalRequests} | remaining=${remainingRequests ?? "unknown"}/${limitRequests ?? "?"} ` +
         `(source=${remainingRequestsSource}, reset=${resetStr ?? "n/a"}) -> ${enoughForRun ? "OK" : "STOP"}`,
     );
@@ -2083,7 +2109,10 @@ function assertModelsPresent(
 
 async function printAvailableModels(): Promise<void> {
   loadEnvFromRoot();
-  const keys = loadApiKeysConfig(process.env);
+  const argv = process.argv.slice(2);
+  const groqAlias = parseGroqKeyAlias(argv);
+  const geminiAlias = parseGeminiKeyAlias(argv);
+  const keys = loadApiKeysConfig(process.env, { groqAlias, geminiAlias });
   const instr = createInstrumentedAgent(false);
   try {
     const groq = await listModels(GROQ_BASE_URL, keys.groqApiKey, instr.agent);
@@ -2550,6 +2579,7 @@ function printTask3dCellSummary(c: ReturnType<typeof summarizeTask3dCell>): void
 async function probeGroqServiceTiers(
   apiKey: string,
   reliableProbe: ModelProbeResult,
+  keyAlias?: string,
 ): Promise<{
   readonly probes: readonly ServiceTierProbeResult[];
   readonly latestHeaders: Record<string, string>;
@@ -2567,6 +2597,7 @@ async function probeGroqServiceTiers(
         const res = await runStreamingChat({
           baseUrl: GROQ_BASE_URL,
           apiKey,
+          ...(keyAlias !== undefined ? { keyAlias } : {}),
           model: reliableProbe.model,
           systemPrompt: SYSTEM_PROMPT_V2,
           prompt: PLAIN_PROMPT,
@@ -2598,16 +2629,27 @@ async function probeGroqServiceTiers(
 
 async function runTask3dExperiment(): Promise<void> {
   loadEnvFromRoot();
-  const cfg: SpikeEnvConfig = loadSpikeConfig(process.env);
-  const selectedIds = parseTask3dModelFilter(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const selectedIds = parseTask3dModelFilter(argv);
+  const groqAlias = parseGroqKeyAlias(argv);
+  const geminiAlias = parseGeminiKeyAlias(argv);
   const runQwenNone = selectedIds.includes("qwen_none");
   const runQwenLow = selectedIds.includes("qwen_low");
   const runQwen = runQwenNone || runQwenLow;
   const run120b = selectedIds.includes("gpt_oss_120b_low");
+  const needGroq = runQwen || run120b;
+
+  const cfg = loadTask3dEnvConfig(process.env, {
+    needGroq,
+    needGemini: false,
+    groqAlias,
+    geminiAlias,
+  });
 
   if (runQwen && !cfg.groqModelNoReason) {
     throw new Error("GROQ_MODEL_NOREASON is required when running qwen in --task3d");
   }
+  const groqApiKey = cfg.groqApiKey ?? "";
   const qwenModel = cfg.groqModelNoReason ?? "";
   const reliableModel = cfg.groqModelReliable;
 
@@ -2619,18 +2661,23 @@ async function runTask3dExperiment(): Promise<void> {
   const tokenPlans: PlannedModelRequests[] = [];
   if (runQwen) {
     const qwenProbeEst = (runQwenNone ? 1 : 0) + (runQwenLow ? 1 : 0);
-    tokenPlans.push({ model: qwenModel, plannedRequests: qwenPlannedMax + qwenProbeEst });
+    tokenPlans.push({
+      keyAlias: cfg.groqKeyAlias,
+      model: qwenModel,
+      plannedRequests: qwenPlannedMax + qwenProbeEst,
+    });
   }
   if (run120b) {
     tokenPlans.push({
+      keyAlias: cfg.groqKeyAlias,
       model: reliableModel,
       plannedRequests: reliableMatrixPlannedMax + 1 + GROQ_SERVICE_TIERS.length,
     });
   }
-  const assumedUsed = parseAssumeUsedArgs(process.argv.slice(2));
+  const assumedUsed = parseAssumeUsedArgs(argv);
   const tokenBudget = checkGroqTokenBudget(tokenPlans, USAGE_LEDGER_PATH, assumedUsed);
 
-  const groqBase = await measureBaseline("Groq", GROQ_BASE_URL, cfg.groqApiKey);
+  const groqBase = await measureBaseline("Groq", GROQ_BASE_URL, groqApiKey);
   const requiredModels = [
     ...(runQwen ? [qwenModel] : []),
     ...(run120b ? [reliableModel] : []),
@@ -2638,18 +2685,19 @@ async function runTask3dExperiment(): Promise<void> {
   assertModelsPresent("Groq", requiredModels, groqBase.modelIds);
 
   const qwenNoneProbe = runQwenNone
-    ? await probeReasoningSettings(GROQ_BASE_URL, cfg.groqApiKey, qwenModel, "none", true)
+    ? await probeReasoningSettings(GROQ_BASE_URL, groqApiKey, qwenModel, "none", true, cfg.groqKeyAlias)
     : null;
   const qwenLowProbe = runQwenLow
-    ? await probeReasoningSettings(GROQ_BASE_URL, cfg.groqApiKey, qwenModel, "low", true)
+    ? await probeReasoningSettings(GROQ_BASE_URL, groqApiKey, qwenModel, "low", true, cfg.groqKeyAlias)
     : null;
   const reliableProbe = run120b
     ? await probeReasoningSettings(
         GROQ_BASE_URL,
-        cfg.groqApiKey,
+        groqApiKey,
         reliableModel,
         cfg.groqReliableReasoningEffort ?? "low",
         true,
+        cfg.groqKeyAlias,
       )
     : null;
 
@@ -2681,7 +2729,7 @@ async function runTask3dExperiment(): Promise<void> {
 
   if (run120b && reliableProbe) {
     console.log("\n=== Task 3d Part 3b: Probing Groq service_tier values on free tier ===");
-    tierProbeResult = await probeGroqServiceTiers(cfg.groqApiKey, reliableProbe.probe);
+    tierProbeResult = await probeGroqServiceTiers(groqApiKey, reliableProbe.probe, cfg.groqKeyAlias);
     for (const tp of tierProbeResult.probes) {
       console.log(`  service_tier="${tp.tier}": ${tp.allowed ? "ALLOWED" : "REJECTED"} (${tp.detail})`);
     }
@@ -2733,6 +2781,7 @@ async function runTask3dExperiment(): Promise<void> {
     if (qwenProbeForBudget) {
       budgetCandidates.push({
         role: "noreason",
+        keyAlias: cfg.groqKeyAlias,
         model: qwenModel,
         probeWithBudget: {
           probe: qwenProbeForBudget,
@@ -2747,6 +2796,7 @@ async function runTask3dExperiment(): Promise<void> {
   if (run120b && reliableProbe) {
     budgetCandidates.push({
       role: "reliable",
+      keyAlias: cfg.groqKeyAlias,
       model: reliableModel,
       probeWithBudget: {
         probe: reliableProbe.probe,
@@ -2951,7 +3001,7 @@ async function runTask3dExperiment(): Promise<void> {
   process.once("SIGINT", onSigint);
 
   try {
-    await listModels(GROQ_BASE_URL, cfg.groqApiKey, warmH2Instr.agent);
+    await listModels(GROQ_BASE_URL, groqApiKey, warmH2Instr.agent);
 
     for (let i = 0; i < N_TASK3D; i += 1) {
       const iterStart = performance.now();
@@ -2964,7 +3014,7 @@ async function runTask3dExperiment(): Promise<void> {
 
           if (p.expectTool !== null && p.validate !== undefined) {
             const toolSample = await runToolTurn(
-              cfg.groqApiKey,
+              groqApiKey,
               m.probe,
               warmH2Instr,
               p.prompt,
@@ -2972,6 +3022,7 @@ async function runTask3dExperiment(): Promise<void> {
               `3d:${key}[${i}]`,
               "auto",
               {
+                keyAlias: cfg.groqKeyAlias,
                 systemPrompt: SYSTEM_PROMPT_V2,
                 tools: VOICE_TOOLS_V3,
                 sessionTimezone: cfg.sessionTimezone,
@@ -3007,7 +3058,8 @@ async function runTask3dExperiment(): Promise<void> {
           } else {
             const res = await runStreamingChat({
               baseUrl: GROQ_BASE_URL,
-              apiKey: cfg.groqApiKey,
+              apiKey: groqApiKey,
+              keyAlias: cfg.groqKeyAlias,
               model: m.model,
               systemPrompt: SYSTEM_PROMPT_V2,
               prompt: p.prompt,
@@ -3073,7 +3125,8 @@ async function runTask3dExperiment(): Promise<void> {
           await pacer.waitForModel(reliableModel);
           const res = await runStreamingChat({
             baseUrl: GROQ_BASE_URL,
-            apiKey: cfg.groqApiKey,
+            apiKey: groqApiKey,
+            keyAlias: cfg.groqKeyAlias,
             model: reliableModel,
             systemPrompt: SYSTEM_PROMPT_V2,
             prompt: PLAIN_PROMPT,
@@ -3723,11 +3776,14 @@ async function main(): Promise<void> {
 }
 
 function formatCliError(err: unknown): string {
+  if (err instanceof MissingApiKeyEnvError) {
+    return err.envVarName;
+  }
   if (err instanceof ZodError) {
     const first = err.issues[0];
     const key = first?.path[0];
     if (key === "GROQ_API_KEY") {
-      return "GROQ_API_KEY is missing: copy .env.example to .env at the repo root and set it";
+      return "GROQ_API_KEY";
     }
     if (key === "GROQ_MODEL_FAST") {
       return "GROQ_MODEL_FAST is missing: set it in .env or spikes/groq-llm/models.json (groqFast)";

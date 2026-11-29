@@ -8,6 +8,7 @@ export const LEDGER_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export interface UsageLedgerEntry {
   readonly ts: string;
+  readonly keyAlias?: string;
   readonly model: string;
   readonly prompt_tokens: number;
   readonly completion_tokens: number;
@@ -16,11 +17,13 @@ export interface UsageLedgerEntry {
 }
 
 export interface PlannedModelRequests {
+  readonly keyAlias?: string;
   readonly model: string;
   readonly plannedRequests: number;
 }
 
 export interface ModelTokenBudget {
+  readonly keyAlias?: string;
   readonly model: string;
   readonly plannedRequests: number;
   readonly ledgerSamples: number;
@@ -28,6 +31,7 @@ export interface ModelTokenBudget {
   readonly estimatedTokensSource: "ledger_median" | "default_600";
   readonly estimatedTokens: number;
   readonly usedLast24h: number;
+  readonly usedRequestsLast24h?: number;
   readonly assumedUsed?: number;
   readonly projectedTotalTokens: number;
   readonly limitTpd: number;
@@ -41,12 +45,26 @@ export interface LedgerCoverageInfo {
   readonly isYoungerThan24h: boolean;
 }
 
+export function inferDefaultKeyAlias(model: string): string {
+  return /^(?:models\/)?gemini/i.test(model) ? "gemini:1" : "groq:1";
+}
+
+export function resolveEntryKeyAlias(
+  entry: Pick<UsageLedgerEntry, "model" | "keyAlias">,
+): string {
+  if (entry.keyAlias !== undefined && entry.keyAlias.trim().length > 0) {
+    return entry.keyAlias.trim();
+  }
+  return inferDefaultKeyAlias(entry.model);
+}
+
 function isValidLedgerRecord(value: unknown): value is UsageLedgerEntry {
   if (typeof value !== "object" || value === null) return false;
   const r = value as Record<string, unknown>;
   return (
     typeof r.ts === "string" &&
     r.ts.trim().length > 0 &&
+    (r.keyAlias === undefined || (typeof r.keyAlias === "string" && r.keyAlias.trim().length > 0)) &&
     typeof r.model === "string" &&
     r.model.trim().length > 0 &&
     typeof r.prompt_tokens === "number" &&
@@ -75,6 +93,7 @@ export function parseUsageLedger(raw: string): UsageLedgerEntry[] {
       if (isValidLedgerRecord(parsed)) {
         entries.push({
           ts: parsed.ts,
+          ...(parsed.keyAlias !== undefined ? { keyAlias: parsed.keyAlias.trim() } : {}),
           model: parsed.model,
           prompt_tokens: parsed.prompt_tokens,
           completion_tokens: parsed.completion_tokens,
@@ -206,7 +225,32 @@ export function parseAssumeUsedArgs(argv: readonly string[]): ReadonlyMap<string
 }
 
 /**
- * Computes 24h token usage, median-based estimate, and TPD headroom for one model.
+ * Computes 24h token and request counts for a `(keyAlias, model)` pair.
+ * Entries without `keyAlias` are treated as `"groq:1"` or `"gemini:1"`.
+ */
+export function computeUsageLast24hForAliasModel(
+  entries: readonly UsageLedgerEntry[],
+  keyAlias: string,
+  model: string,
+  nowMs: number = Date.now(),
+): { readonly usedTokens24h: number; readonly usedRequests24h: number } {
+  const windowStartMs = nowMs - LEDGER_WINDOW_MS;
+  let usedTokens24h = 0;
+  let usedRequests24h = 0;
+  for (const entry of entries) {
+    if (entry.model !== model) continue;
+    if (resolveEntryKeyAlias(entry) !== keyAlias) continue;
+    const tsMs = Date.parse(entry.ts);
+    if (Number.isFinite(tsMs) && tsMs >= windowStartMs && tsMs <= nowMs + 60_000) {
+      usedTokens24h += entry.total_tokens;
+      usedRequests24h += 1;
+    }
+  }
+  return { usedTokens24h, usedRequests24h };
+}
+
+/**
+ * Computes 24h token usage, median-based estimate, and TPD headroom for one `(keyAlias, model)` pair.
  */
 export function computeModelTokenBudget(
   entries: readonly UsageLedgerEntry[],
@@ -215,27 +259,26 @@ export function computeModelTokenBudget(
   nowMs: number = Date.now(),
   limitTpd: number = GROQ_TPD_LIMIT,
   assumedUsedByModel?: ReadonlyMap<string, number>,
+  keyAlias?: string,
 ): ModelTokenBudget {
-  const modelEntries = entries.filter((e) => e.model === model);
+  const targetAlias = keyAlias ?? inferDefaultKeyAlias(model);
   const estimate = estimateMedianTokensForModel(entries, model);
   const medianTokensPerRequest = estimate.tokens;
   const estimatedTokensSource = estimate.source;
   const ledgerSamples = estimate.samples;
   const estimatedTokens = Math.ceil(plannedRequests * medianTokensPerRequest);
 
-  const windowStartMs = nowMs - LEDGER_WINDOW_MS;
-  let ledgerUsedLast24h = 0;
-  for (const entry of modelEntries) {
-    const tsMs = Date.parse(entry.ts);
-    if (Number.isFinite(tsMs) && tsMs >= windowStartMs && tsMs <= nowMs + 60_000) {
-      ledgerUsedLast24h += entry.total_tokens;
-    }
-  }
+  const { usedTokens24h: ledgerUsedLast24h, usedRequests24h } =
+    computeUsageLast24hForAliasModel(entries, targetAlias, model, nowMs);
 
-  const assumedUsed = assumedUsedByModel?.get(model) ?? 0;
+  const assumedUsed =
+    assumedUsedByModel?.get(`${targetAlias}|${model}`) ??
+    assumedUsedByModel?.get(model) ??
+    0;
   const usedLast24h = ledgerUsedLast24h + assumedUsed;
   const projectedTotalTokens = usedLast24h + estimatedTokens;
   return {
+    ...(keyAlias !== undefined ? { keyAlias, usedRequestsLast24h: usedRequests24h } : {}),
     model,
     plannedRequests,
     ledgerSamples,
@@ -251,7 +294,7 @@ export function computeModelTokenBudget(
 }
 
 /**
- * Aggregates planned request counts per distinct model ID and checks each against the TPD limit.
+ * Aggregates planned request counts per distinct `(keyAlias, model)` pair and checks each against the TPD limit.
  */
 export function evaluateGroqTokenBudgets(
   entries: readonly UsageLedgerEntry[],
@@ -260,20 +303,104 @@ export function evaluateGroqTokenBudgets(
   limitTpd: number = GROQ_TPD_LIMIT,
   assumedUsedByModel?: ReadonlyMap<string, number>,
 ): { readonly models: readonly ModelTokenBudget[]; readonly ok: boolean } {
-  const aggregated = new Map<string, number>();
+  const aggregated = new Map<
+    string,
+    { readonly keyAlias: string | undefined; readonly model: string; plannedRequests: number }
+  >();
   for (const plan of plans) {
-    aggregated.set(plan.model, (aggregated.get(plan.model) ?? 0) + plan.plannedRequests);
+    const resolvedAlias = plan.keyAlias ?? inferDefaultKeyAlias(plan.model);
+    const pairKey = `${resolvedAlias}\0${plan.model}`;
+    const existing = aggregated.get(pairKey);
+    if (existing) {
+      existing.plannedRequests += plan.plannedRequests;
+    } else {
+      aggregated.set(pairKey, {
+        keyAlias: plan.keyAlias,
+        model: plan.model,
+        plannedRequests: plan.plannedRequests,
+      });
+    }
   }
 
   const models: ModelTokenBudget[] = [];
-  for (const [model, plannedRequests] of aggregated.entries()) {
+  for (const item of aggregated.values()) {
     models.push(
-      computeModelTokenBudget(entries, model, plannedRequests, nowMs, limitTpd, assumedUsedByModel),
+      computeModelTokenBudget(
+        entries,
+        item.model,
+        item.plannedRequests,
+        nowMs,
+        limitTpd,
+        assumedUsedByModel,
+        item.keyAlias,
+      ),
     );
   }
 
   return {
     models,
     ok: models.every((m) => m.withinLimit),
+  };
+}
+
+export interface GeminiBudgetEvaluation {
+  readonly keyAlias: string;
+  readonly model: string;
+  readonly plannedRequests: number;
+  readonly usedRequests24h: number;
+  readonly usedTokens24h: number;
+  readonly rpdLimit: number;
+  readonly remainingRpd: number;
+  readonly rpmLimit: number;
+  readonly tpmLimit: number;
+  readonly medianTokensPerRequest: number;
+  readonly estimatedTokensSource: "ledger_median" | "default_600";
+  readonly pacingMs: number;
+  readonly withinRpdLimit: boolean;
+}
+
+/**
+ * Checks Gemini daily request (RPD) headroom for `(keyAlias, model)` and computes RPM/TPM pacing.
+ */
+export function evaluateGeminiBudget(
+  entries: readonly UsageLedgerEntry[],
+  params: {
+    readonly keyAlias: string;
+    readonly model: string;
+    readonly plannedRequests: number;
+    readonly rpdLimit: number;
+    readonly rpmLimit: number;
+    readonly tpmLimit: number;
+    readonly nowMs?: number;
+  },
+): GeminiBudgetEvaluation {
+  const nowMs = params.nowMs ?? Date.now();
+  const { usedTokens24h, usedRequests24h } = computeUsageLast24hForAliasModel(
+    entries,
+    params.keyAlias,
+    params.model,
+    nowMs,
+  );
+  const estimate = estimateMedianTokensForModel(entries, params.model);
+  const remainingRpd = params.rpdLimit - usedRequests24h;
+  // Pace slightly slower than exact limit boundary to stay strictly below RPM and TPM.
+  const rpmPacingMs = Math.ceil(60_000 / params.rpmLimit) + 100;
+  const tpmPacingMs = Math.ceil((estimate.tokens * 60_000) / params.tpmLimit) + 100;
+  const pacingMs = Math.max(rpmPacingMs, tpmPacingMs);
+
+  return {
+    keyAlias: params.keyAlias,
+    model: params.model,
+    plannedRequests: params.plannedRequests,
+    usedRequests24h,
+    usedTokens24h,
+    rpdLimit: params.rpdLimit,
+    remainingRpd,
+    rpmLimit: params.rpmLimit,
+    tpmLimit: params.tpmLimit,
+    medianTokensPerRequest: estimate.tokens,
+    estimatedTokensSource: estimate.source,
+    pacingMs,
+    withinRpdLimit: params.plannedRequests <= remainingRpd,
   };
 }

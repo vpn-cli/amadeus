@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_MODELS_PATH,
   DEFAULT_SESSION_TIMEZONE,
+  MissingApiKeyEnvError,
   NEAR_MISS_SHIPPING_PROMPT,
   NEAR_MISS_TIME_PROMPT,
   PROMPT_PROFILES,
@@ -19,11 +20,17 @@ import {
   VOICE_TOOLS_V1,
   VOICE_TOOLS_V2,
   VOICE_TOOLS_V3,
+  formatKeyAlias,
+  getProviderKeyEnvVar,
   loadApiKeysConfig,
   loadModelsFile,
   loadSpikeConfig,
+  loadTask3dEnvConfig,
   parseDotEnv,
+  parseGeminiKeyAlias,
+  parseGroqKeyAlias,
   parseTask3dModelFilter,
+  resolveProviderApiKey,
   type ModelsFileConfig,
 } from "./config.js";
 
@@ -124,6 +131,7 @@ describe("config", () => {
     );
     expect(cfg).toEqual({
       groqApiKey: "gsk_test",
+      groqKeyAlias: "groq:1",
       groqModelFast: "model-fast-id",
       groqModelReliable: "model-reliable-id",
       sessionTimezone: "Asia/Kolkata",
@@ -140,10 +148,12 @@ describe("config", () => {
     );
     expect(fromFile).toEqual({
       groqApiKey: "gsk_test",
+      groqKeyAlias: "groq:1",
       groqModelFast: "file-fast-model",
       groqModelReliable: "file-reliable-model",
       groqModelNoReason: "file-noreason-model",
       geminiApiKey: "AIza_test",
+      geminiKeyAlias: "gemini:1",
       geminiModel: "file-gemini-model",
       sessionTimezone: "Asia/Kolkata",
     });
@@ -201,12 +211,15 @@ describe("config", () => {
     expect(() => loadApiKeysConfig({})).toThrow(/GROQ_API_KEY/);
     expect(loadApiKeysConfig({ GROQ_API_KEY: "gsk_test" })).toEqual({
       groqApiKey: "gsk_test",
+      groqKeyAlias: "groq:1",
     });
     expect(
       loadApiKeysConfig({ GROQ_API_KEY: "gsk_test", GEMINI_API_KEY: "AIza_test" }),
     ).toEqual({
       groqApiKey: "gsk_test",
+      groqKeyAlias: "groq:1",
       geminiApiKey: "AIza_test",
+      geminiKeyAlias: "gemini:1",
     });
   });
 
@@ -236,5 +249,62 @@ describe("config", () => {
       "gpt_oss_120b_low",
     ]);
     expect(() => parseTask3dModelFilter(["--models=bogus"])).toThrow(/Unknown --models target/);
+  });
+
+  it("maps key aliases (--groq-key=1|2|3, --gemini-key=1|2|3|4) and defaults to 1", () => {
+    expect(parseGroqKeyAlias(["--task3d"])).toBe(1);
+    expect(parseGroqKeyAlias(["--task3d", "--groq-key=2"])).toBe(2);
+    expect(parseGroqKeyAlias(["--task3d", "--groq-key", "3"])).toBe(3);
+    expect(() => parseGroqKeyAlias(["--groq-key=4"])).toThrow(/Invalid --groq-key/);
+
+    expect(parseGeminiKeyAlias(["--task3d"])).toBe(1);
+    expect(parseGeminiKeyAlias(["--task3d", "--gemini-key=4"])).toBe(4);
+    expect(parseGeminiKeyAlias(["--task3d", "--gemini-key", "2"])).toBe(2);
+    expect(() => parseGeminiKeyAlias(["--gemini-key=5"])).toThrow(/Invalid --gemini-key/);
+
+    expect(getProviderKeyEnvVar("groq", 1)).toBe("GROQ_API_KEY");
+    expect(getProviderKeyEnvVar("groq", 2)).toBe("GROQ_API_KEY_2");
+    expect(getProviderKeyEnvVar("groq", 3)).toBe("GROQ_API_KEY_3");
+    expect(getProviderKeyEnvVar("gemini", 1)).toBe("GEMINI_API_KEY");
+    expect(getProviderKeyEnvVar("gemini", 2)).toBe("GEMINI_API_KEY_2");
+    expect(getProviderKeyEnvVar("gemini", 4)).toBe("GEMINI_API_KEY_4");
+    expect(formatKeyAlias("groq", 2)).toBe("groq:2");
+    expect(formatKeyAlias("gemini", 3)).toBe("gemini:3");
+
+    expect(resolveProviderApiKey({ GROQ_API_KEY_2: "gsk_2" }, "groq", 2)).toBe("gsk_2");
+    expect(resolveProviderApiKey({ GEMINI_API_KEY_3: "AIza_3" }, "gemini", 3)).toBe("AIza_3");
+  });
+
+  it("throws MissingApiKeyEnvError with only the variable name when a key alias is missing", () => {
+    let caught: unknown = null;
+    try {
+      resolveProviderApiKey({ GROQ_API_KEY: "gsk_1" }, "groq", 2);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(MissingApiKeyEnvError);
+    expect((caught as Error).message).toBe("GROQ_API_KEY_2");
+
+    let caughtGemini: unknown = null;
+    try {
+      loadTask3dEnvConfig(
+        { GEMINI_API_KEY: "AIza_1", GEMINI_API_KEY_2: "   " },
+        { needGroq: false, needGemini: true, groqAlias: 1, geminiAlias: 2 },
+        POPULATED_MODELS,
+      );
+    } catch (err) {
+      caughtGemini = err;
+    }
+    expect(caughtGemini).toBeInstanceOf(MissingApiKeyEnvError);
+    expect((caughtGemini as Error).message).toBe("GEMINI_API_KEY_2");
+
+    // Does not require GROQ_API_KEY when only Gemini is selected.
+    const gemOnly = loadTask3dEnvConfig(
+      { GEMINI_API_KEY_2: "AIza_2" },
+      { needGroq: false, needGemini: true, groqAlias: 1, geminiAlias: 2 },
+      POPULATED_MODELS,
+    );
+    expect(gemOnly.geminiApiKey).toBe("AIza_2");
+    expect(gemOnly.geminiKeyAlias).toBe("gemini:2");
   });
 });

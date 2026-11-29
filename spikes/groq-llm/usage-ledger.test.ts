@@ -3,11 +3,15 @@ import {
   DEFAULT_TOKENS_PER_REQUEST,
   GROQ_TPD_LIMIT,
   computeModelTokenBudget,
+  computeUsageLast24hForAliasModel,
   estimateMedianTokensForModel,
+  evaluateGeminiBudget,
   evaluateGroqTokenBudgets,
   getLedgerCoverageInfo,
+  inferDefaultKeyAlias,
   parseAssumeUsedArgs,
   parseUsageLedger,
+  resolveEntryKeyAlias,
   type UsageLedgerEntry,
 } from "./usage-ledger.js";
 
@@ -206,5 +210,121 @@ describe("usage-ledger", () => {
     expect(budget.usedLast24h).toBe(50_800);
     expect(budget.assumedUsed).toBe(50_000);
     expect(budget.projectedTotalTokens).toBe(54_800);
+  });
+
+  it("counts old entries without keyAlias as groq:1 or gemini:1 and separates per-(keyAlias, model) totals", () => {
+    const nowMs = Date.parse("2026-11-28T14:00:00.000Z");
+    const raw = [
+      // Legacy Groq entry without keyAlias -> groq:1
+      JSON.stringify({
+        ts: "2026-11-28T10:00:00.000Z",
+        model: "qwen/qwen3.8-27b",
+        prompt_tokens: 300,
+        completion_tokens: 100,
+        total_tokens: 400,
+      }),
+      // Legacy Gemini entry without keyAlias -> gemini:1
+      JSON.stringify({
+        ts: "2026-11-28T10:05:00.000Z",
+        model: "models/gemini-3.5-flash-lite",
+        prompt_tokens: 200,
+        completion_tokens: 50,
+        total_tokens: 250,
+      }),
+      // Keyed Groq alias 2
+      JSON.stringify({
+        ts: "2026-11-28T11:00:00.000Z",
+        keyAlias: "groq:2",
+        model: "qwen/qwen3.8-27b",
+        prompt_tokens: 350,
+        completion_tokens: 150,
+        total_tokens: 500,
+      }),
+      // Keyed Gemini alias 2
+      JSON.stringify({
+        ts: "2026-11-28T11:05:00.000Z",
+        keyAlias: "gemini:2",
+        model: "models/gemini-3.5-flash-lite",
+        prompt_tokens: 200,
+        completion_tokens: 100,
+        total_tokens: 300,
+      }),
+    ].join("\n");
+
+    const parsed = parseUsageLedger(raw);
+    expect(parsed).toHaveLength(4);
+    expect(inferDefaultKeyAlias("qwen/qwen3.8-27b")).toBe("groq:1");
+    expect(inferDefaultKeyAlias("models/gemini-3.5-flash-lite")).toBe("gemini:1");
+    expect(resolveEntryKeyAlias(parsed[0]!)).toBe("groq:1");
+    expect(resolveEntryKeyAlias(parsed[1]!)).toBe("gemini:1");
+    expect(resolveEntryKeyAlias(parsed[2]!)).toBe("groq:2");
+    expect(resolveEntryKeyAlias(parsed[3]!)).toBe("gemini:2");
+
+    expect(computeUsageLast24hForAliasModel(parsed, "groq:1", "qwen/qwen3.8-27b", nowMs)).toEqual({
+      usedTokens24h: 400,
+      usedRequests24h: 1,
+    });
+    expect(computeUsageLast24hForAliasModel(parsed, "groq:2", "qwen/qwen3.8-27b", nowMs)).toEqual({
+      usedTokens24h: 500,
+      usedRequests24h: 1,
+    });
+
+    const groqBudgets = evaluateGroqTokenBudgets(
+      parsed,
+      [
+        { keyAlias: "groq:1", model: "qwen/qwen3.8-27b", plannedRequests: 10 },
+        { keyAlias: "groq:2", model: "qwen/qwen3.8-27b", plannedRequests: 10 },
+      ],
+      nowMs,
+    );
+    expect(groqBudgets.models).toHaveLength(2);
+    expect(groqBudgets.models[0]).toMatchObject({
+      keyAlias: "groq:1",
+      usedLast24h: 400,
+      usedRequestsLast24h: 1,
+    });
+    expect(groqBudgets.models[1]).toMatchObject({
+      keyAlias: "groq:2",
+      usedLast24h: 500,
+      usedRequestsLast24h: 1,
+    });
+  });
+
+  it("stops Gemini when planned requests exceed RPD minus used_24h for the alias", () => {
+    const nowMs = Date.parse("2026-11-28T14:00:00.000Z");
+    const entries: UsageLedgerEntry[] = Array.from({ length: 400 }, (_, i) => ({
+      ts: new Date(nowMs - (i + 1) * 10_000).toISOString(),
+      keyAlias: "gemini:2",
+      model: "models/gemini-3.5-flash-lite",
+      prompt_tokens: 200,
+      completion_tokens: 50,
+      total_tokens: 250,
+    }));
+
+    const okEval = evaluateGeminiBudget(entries, {
+      keyAlias: "gemini:2",
+      model: "models/gemini-3.5-flash-lite",
+      plannedRequests: 100,
+      rpdLimit: 500,
+      rpmLimit: 10,
+      tpmLimit: 250_000,
+      nowMs,
+    });
+    expect(okEval.usedRequests24h).toBe(400);
+    expect(okEval.remainingRpd).toBe(100);
+    expect(okEval.withinRpdLimit).toBe(true);
+    expect(okEval.pacingMs).toBeGreaterThan(6000);
+
+    const stopEval = evaluateGeminiBudget(entries, {
+      keyAlias: "gemini:2",
+      model: "models/gemini-3.5-flash-lite",
+      plannedRequests: 210,
+      rpdLimit: 500,
+      rpmLimit: 10,
+      tpmLimit: 250_000,
+      nowMs,
+    });
+    expect(stopEval.remainingRpd).toBe(100);
+    expect(stopEval.withinRpdLimit).toBe(false);
   });
 });

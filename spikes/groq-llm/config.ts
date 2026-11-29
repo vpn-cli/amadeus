@@ -261,30 +261,113 @@ export function loadModelsFile(filePath: string = DEFAULT_MODELS_PATH): ModelsFi
   return ModelsFileSchema.parse(JSON.parse(raw) as unknown);
 }
 
-export interface SpikeApiKeysConfig {
-  readonly groqApiKey: string;
-  readonly geminiApiKey?: string;
+export type KeyProvider = "groq" | "gemini";
+export const GROQ_KEY_ALIAS_VALUES = [1, 2, 3] as const;
+export type GroqKeyAlias = (typeof GROQ_KEY_ALIAS_VALUES)[number];
+export const GEMINI_KEY_ALIAS_VALUES = [1, 2, 3, 4] as const;
+export type GeminiKeyAlias = (typeof GEMINI_KEY_ALIAS_VALUES)[number];
+
+/**
+ * Thrown when a required API key environment variable is unset or blank.
+ * Its message is strictly the environment variable name.
+ */
+export class MissingApiKeyEnvError extends Error {
+  readonly envVarName: string;
+
+  constructor(envVarName: string) {
+    super(envVarName);
+    this.name = "MissingApiKeyEnvError";
+    this.envVarName = envVarName;
+  }
 }
 
-const SpikeApiKeysInputSchema = z.object({
-  GROQ_API_KEY: z.string().trim().min(1, "GROQ_API_KEY is required"),
-  GEMINI_API_KEY: z.string().trim().min(1).optional(),
-});
+export function getProviderKeyEnvVar(provider: KeyProvider, aliasIndex: number): string {
+  const baseName = provider === "groq" ? "GROQ_API_KEY" : "GEMINI_API_KEY";
+  return aliasIndex === 1 ? baseName : `${baseName}_${aliasIndex}`;
+}
 
-export interface SpikeEnvConfig extends SpikeApiKeysConfig {
+export function formatKeyAlias(provider: KeyProvider, aliasIndex: number): string {
+  return `${provider}:${aliasIndex}`;
+}
+
+function parseKeyAliasFlag<T extends number>(
+  argv: readonly string[],
+  flag: string,
+  allowed: readonly T[],
+  defaultValue: T,
+): T {
+  let raw: string | null = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] ?? "";
+    if (arg.startsWith(`${flag}=`)) {
+      raw = arg.slice(flag.length + 1).trim();
+    } else if (arg === flag) {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("--")) {
+        throw new Error(`${flag} requires one of: ${allowed.join(", ")}`);
+      }
+      raw = next.trim();
+      i += 1;
+    }
+  }
+  if (raw === null) {
+    return defaultValue;
+  }
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`Invalid ${flag} '${raw}' (allowed: ${allowed.join(", ")})`);
+  }
+  const num = Number(raw);
+  if (!allowed.includes(num as T)) {
+    throw new Error(`Invalid ${flag} '${raw}' (allowed: ${allowed.join(", ")})`);
+  }
+  return num as T;
+}
+
+export function parseGroqKeyAlias(argv: readonly string[]): GroqKeyAlias {
+  return parseKeyAliasFlag(argv, "--groq-key", GROQ_KEY_ALIAS_VALUES, 1);
+}
+
+export function parseGeminiKeyAlias(argv: readonly string[]): GeminiKeyAlias {
+  return parseKeyAliasFlag(argv, "--gemini-key", GEMINI_KEY_ALIAS_VALUES, 1);
+}
+
+export function resolveProviderApiKey(
+  env: Record<string, string | undefined>,
+  provider: KeyProvider,
+  aliasIndex: number,
+): string {
+  const envVarName = getProviderKeyEnvVar(provider, aliasIndex);
+  const val = emptyToUndefined(env[envVarName]);
+  if (val === undefined) {
+    throw new MissingApiKeyEnvError(envVarName);
+  }
+  return val;
+}
+
+export interface SpikeApiKeysConfig {
+  readonly groqApiKey: string;
+  readonly groqKeyAlias: string;
+  readonly geminiApiKey?: string;
+  readonly geminiKeyAlias?: string;
+}
+
+export interface SpikeEnvConfig {
+  readonly groqApiKey: string;
+  readonly groqKeyAlias: string;
   readonly groqModelFast: string;
   readonly groqModelReliable: string;
   readonly groqModelNoReason?: string;
   readonly groqFastReasoningEffort?: ReasoningEffort;
   readonly groqReliableReasoningEffort?: ReasoningEffort;
   readonly groqNoReasonReasoningEffort?: ReasoningEffort;
+  readonly geminiApiKey?: string;
+  readonly geminiKeyAlias?: string;
   readonly geminiModel?: string;
   readonly geminiReasoningEffort?: ReasoningEffort;
   readonly sessionTimezone: string;
 }
 
 const SpikeEnvInputSchema = z.object({
-  GROQ_API_KEY: z.string().trim().min(1, "GROQ_API_KEY is required"),
   GROQ_MODEL_FAST: z
     .string()
     .trim()
@@ -297,7 +380,6 @@ const SpikeEnvInputSchema = z.object({
   GROQ_FAST_REASONING_EFFORT: ReasoningEffortSchema.optional(),
   GROQ_RELIABLE_REASONING_EFFORT: ReasoningEffortSchema.optional(),
   GROQ_NOREASON_REASONING_EFFORT: ReasoningEffortSchema.optional(),
-  GEMINI_API_KEY: z.string().trim().min(1).optional(),
   GEMINI_MODEL: z.string().trim().min(1).optional(),
   GEMINI_REASONING_EFFORT: ReasoningEffortSchema.optional(),
   SESSION_TIMEZONE: z.string().trim().min(1).optional(),
@@ -309,42 +391,61 @@ function emptyToUndefined(value: string | undefined): string | undefined {
   return trimmed.length === 0 ? undefined : trimmed;
 }
 
-export function loadApiKeysConfig(env: Record<string, string | undefined>): SpikeApiKeysConfig {
-  const parsed = SpikeApiKeysInputSchema.parse({
-    GROQ_API_KEY: emptyToUndefined(env.GROQ_API_KEY),
-    GEMINI_API_KEY: emptyToUndefined(env.GEMINI_API_KEY),
-  });
+export function loadApiKeysConfig(
+  env: Record<string, string | undefined>,
+  options: { readonly groqAlias?: GroqKeyAlias; readonly geminiAlias?: GeminiKeyAlias } = {},
+): SpikeApiKeysConfig {
+  const groqAlias = options.groqAlias ?? 1;
+  const geminiAlias = options.geminiAlias ?? 1;
+  const groqApiKey = resolveProviderApiKey(env, "groq", groqAlias);
+  const geminiEnvVar = getProviderKeyEnvVar("gemini", geminiAlias);
+  const geminiVal = emptyToUndefined(env[geminiEnvVar]);
+  if (options.geminiAlias !== undefined && options.geminiAlias !== 1 && geminiVal === undefined) {
+    throw new MissingApiKeyEnvError(geminiEnvVar);
+  }
   return {
-    groqApiKey: parsed.GROQ_API_KEY,
-    ...(parsed.GEMINI_API_KEY !== undefined ? { geminiApiKey: parsed.GEMINI_API_KEY } : {}),
+    groqApiKey,
+    groqKeyAlias: formatKeyAlias("groq", groqAlias),
+    ...(geminiVal !== undefined
+      ? { geminiApiKey: geminiVal, geminiKeyAlias: formatKeyAlias("gemini", geminiAlias) }
+      : {}),
   };
 }
 
 export function loadSpikeConfig(
   env: Record<string, string | undefined>,
   models: ModelsFileConfig = loadModelsFile(),
+  options: { readonly groqAlias?: GroqKeyAlias; readonly geminiAlias?: GeminiKeyAlias } = {},
 ): SpikeEnvConfig {
+  const groqAlias = options.groqAlias ?? 1;
+  const geminiAlias = options.geminiAlias ?? 1;
+  const groqApiKey = resolveProviderApiKey(env, "groq", groqAlias);
+  const geminiEnvVar = getProviderKeyEnvVar("gemini", geminiAlias);
+  const geminiApiKey = emptyToUndefined(env[geminiEnvVar]);
+  if (options.geminiAlias !== undefined && options.geminiAlias !== 1 && geminiApiKey === undefined) {
+    throw new MissingApiKeyEnvError(geminiEnvVar);
+  }
+
   const noReasonFromFile = models.GROQ_MODEL_NOREASON ?? models.groqNoReason ?? undefined;
   const parsed = SpikeEnvInputSchema.parse({
-    GROQ_API_KEY: emptyToUndefined(env.GROQ_API_KEY),
     GROQ_MODEL_FAST: emptyToUndefined(env.GROQ_MODEL_FAST) ?? models.groqFast ?? undefined,
     GROQ_MODEL_RELIABLE: emptyToUndefined(env.GROQ_MODEL_RELIABLE) ?? models.groqReliable ?? undefined,
     GROQ_MODEL_NOREASON: emptyToUndefined(env.GROQ_MODEL_NOREASON) ?? noReasonFromFile,
     GROQ_FAST_REASONING_EFFORT: emptyToUndefined(env.GROQ_FAST_REASONING_EFFORT),
     GROQ_RELIABLE_REASONING_EFFORT: emptyToUndefined(env.GROQ_RELIABLE_REASONING_EFFORT),
     GROQ_NOREASON_REASONING_EFFORT: emptyToUndefined(env.GROQ_NOREASON_REASONING_EFFORT),
-    GEMINI_API_KEY: emptyToUndefined(env.GEMINI_API_KEY),
     GEMINI_MODEL: emptyToUndefined(env.GEMINI_MODEL) ?? models.gemini ?? undefined,
     GEMINI_REASONING_EFFORT: emptyToUndefined(env.GEMINI_REASONING_EFFORT),
     SESSION_TIMEZONE: emptyToUndefined(env.SESSION_TIMEZONE),
   });
 
-  if (parsed.GEMINI_API_KEY !== undefined && parsed.GEMINI_MODEL === undefined) {
+  if (geminiApiKey !== undefined && parsed.GEMINI_MODEL === undefined) {
     throw new Error("GEMINI_MODEL is required when GEMINI_API_KEY is set (set env var or models.json gemini)");
   }
 
   return {
-    groqApiKey: parsed.GROQ_API_KEY,
+    groqApiKey,
+    groqKeyAlias: formatKeyAlias("groq", groqAlias),
     groqModelFast: parsed.GROQ_MODEL_FAST,
     groqModelReliable: parsed.GROQ_MODEL_RELIABLE,
     ...(parsed.GROQ_MODEL_NOREASON !== undefined
@@ -359,12 +460,77 @@ export function loadSpikeConfig(
     ...(parsed.GROQ_NOREASON_REASONING_EFFORT !== undefined
       ? { groqNoReasonReasoningEffort: parsed.GROQ_NOREASON_REASONING_EFFORT }
       : {}),
-    ...(parsed.GEMINI_API_KEY !== undefined ? { geminiApiKey: parsed.GEMINI_API_KEY } : {}),
+    ...(geminiApiKey !== undefined
+      ? { geminiApiKey, geminiKeyAlias: formatKeyAlias("gemini", geminiAlias) }
+      : {}),
     ...(parsed.GEMINI_MODEL !== undefined ? { geminiModel: parsed.GEMINI_MODEL } : {}),
     ...(parsed.GEMINI_REASONING_EFFORT !== undefined
       ? { geminiReasoningEffort: parsed.GEMINI_REASONING_EFFORT }
       : {}),
     sessionTimezone: parsed.SESSION_TIMEZONE ?? DEFAULT_SESSION_TIMEZONE,
+  };
+}
+
+export interface Task3dEnvConfig {
+  readonly groqApiKey?: string;
+  readonly groqKeyAlias: string;
+  readonly groqModelReliable: string;
+  readonly groqModelNoReason?: string;
+  readonly groqReliableReasoningEffort?: ReasoningEffort;
+  readonly geminiApiKey?: string;
+  readonly geminiKeyAlias: string;
+  readonly geminiModel: string;
+  readonly geminiReasoningEffort?: ReasoningEffort;
+  readonly sessionTimezone: string;
+}
+
+/**
+ * Loads Task 3d config while only requiring API keys for the selected providers.
+ */
+export function loadTask3dEnvConfig(
+  env: Record<string, string | undefined>,
+  options: {
+    readonly needGroq: boolean;
+    readonly needGemini: boolean;
+    readonly groqAlias: GroqKeyAlias;
+    readonly geminiAlias: GeminiKeyAlias;
+  },
+  models: ModelsFileConfig = loadModelsFile(),
+): Task3dEnvConfig {
+  const groqKeyAlias = formatKeyAlias("groq", options.groqAlias);
+  const geminiKeyAlias = formatKeyAlias("gemini", options.geminiAlias);
+  const groqApiKey = options.needGroq
+    ? resolveProviderApiKey(env, "groq", options.groqAlias)
+    : undefined;
+  const geminiApiKey = options.needGemini
+    ? resolveProviderApiKey(env, "gemini", options.geminiAlias)
+    : undefined;
+
+  const noReasonFromFile = models.GROQ_MODEL_NOREASON ?? models.groqNoReason ?? undefined;
+  const groqModelReliable =
+    emptyToUndefined(env.GROQ_MODEL_RELIABLE) ?? models.groqReliable ?? "openai/gpt-oss-120b";
+  const groqModelNoReason = emptyToUndefined(env.GROQ_MODEL_NOREASON) ?? noReasonFromFile;
+  const geminiModel =
+    emptyToUndefined(env.GEMINI_MODEL) ?? models.gemini ?? "models/gemini-3.5-flash-lite";
+  const groqReliableReasoningEffort = emptyToUndefined(env.GROQ_RELIABLE_REASONING_EFFORT);
+  const geminiReasoningEffort = emptyToUndefined(env.GEMINI_REASONING_EFFORT);
+  const sessionTimezone = emptyToUndefined(env.SESSION_TIMEZONE) ?? DEFAULT_SESSION_TIMEZONE;
+
+  return {
+    ...(groqApiKey !== undefined ? { groqApiKey } : {}),
+    groqKeyAlias,
+    groqModelReliable,
+    ...(groqModelNoReason !== undefined ? { groqModelNoReason } : {}),
+    ...(groqReliableReasoningEffort !== undefined
+      ? { groqReliableReasoningEffort: ReasoningEffortSchema.parse(groqReliableReasoningEffort) }
+      : {}),
+    ...(geminiApiKey !== undefined ? { geminiApiKey } : {}),
+    geminiKeyAlias,
+    geminiModel,
+    ...(geminiReasoningEffort !== undefined
+      ? { geminiReasoningEffort: ReasoningEffortSchema.parse(geminiReasoningEffort) }
+      : {}),
+    sessionTimezone,
   };
 }
 
