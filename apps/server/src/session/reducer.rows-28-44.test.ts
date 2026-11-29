@@ -951,29 +951,31 @@ describe("session reducer — rows 28–44 and N8", () => {
     },
   );
 
-  it("#37 STAGE_ERROR (session stage) carrying turnId returns stale_event (G15)", () => {
-    const ctx = makeContext({
-      state: "THINKING",
-      activeTurnId: 1,
-      activeTurnKind: "reply",
-      captureTurnId: 2,
-      reqGen: 2,
-    });
-    const res = reduceWithState(
-      ctx,
-      ev.stageError({ stage: "vad", code: "vad_err", recoverable: true, turnId: 2, at: 600 }),
-      DEFAULT_SESSION_CONFIG,
-    );
-    expect(res.state).toBe(ctx);
-    expect(res.effects).toEqual([
-      {
-        type: "log",
-        level: "debug",
-        event: "stale_event",
-        details: { eventType: "STAGE_ERROR", receivedTurnId: 2 },
-      },
-    ]);
-  });
+  it.each(["llm", "tool", "tts"] as const)(
+    "#37 STAGE_ERROR (%s) in LISTENING with activeTurnId null returns stale_event (G15)",
+    (stage) => {
+      const ctx = makeContext({
+        state: "LISTENING",
+        captureTurnId: 2,
+        captureOrigin: "listening",
+        reqGen: 2,
+      });
+      const res = reduceWithState(
+        ctx,
+        ev.stageError({ stage, code: "late_err", recoverable: true, turnId: 2, reqGen: 2, at: 600 }),
+        DEFAULT_SESSION_CONFIG,
+      );
+      expect(res.state).toBe(ctx);
+      expect(res.effects).toEqual([
+        {
+          type: "log",
+          level: "debug",
+          event: "stale_event",
+          details: { eventType: "STAGE_ERROR", receivedTurnId: 2 },
+        },
+      ]);
+    },
+  );
 
   // Row 38: STAGE_ERROR (recoverable: false) across all non-ENDED states
   it.each<SessionState>(["IDLE", "LISTENING", "THINKING", "SPEAKING"])(
@@ -988,7 +990,11 @@ describe("session reducer — rows 28–44 and N8", () => {
       });
       const res = reduceWithState(
         ctx,
-        ev.stageError({ stage: "llm", code: "fatal_auth", recoverable: false, at: 700 }),
+        ev.stageError(
+          st === "THINKING" || st === "SPEAKING"
+            ? { stage: "llm", code: "fatal_auth", recoverable: false, turnId: 1, reqGen: 1, at: 700 }
+            : { stage: "stt", code: "fatal_auth", recoverable: false, at: 700 },
+        ),
         DEFAULT_SESSION_CONFIG,
       );
       expect(res.state.state).toBe("ENDED");

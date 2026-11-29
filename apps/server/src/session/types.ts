@@ -239,13 +239,30 @@ export type ReducerEvent =
   | {
       readonly type: "STAGE_ERROR";
       readonly at: number;
-      readonly turnId?: number;
-      readonly reqGen?: number;
-      readonly stage: PipelineStage;
+      readonly turnId: number;
+      readonly reqGen: number;
+      readonly stage: "llm" | "tool" | "tts";
       readonly code: string;
       readonly message: string;
       readonly recoverable: boolean;
       readonly preFirstToken?: boolean;
+    }
+  | {
+      readonly type: "STAGE_ERROR";
+      readonly at: number;
+      readonly turnId?: number;
+      readonly stage: "stt";
+      readonly code: string;
+      readonly message: string;
+      readonly recoverable: boolean;
+    }
+  | {
+      readonly type: "STAGE_ERROR";
+      readonly at: number;
+      readonly stage: Exclude<PipelineStage, "stt" | "llm" | "tool" | "tts">;
+      readonly code: string;
+      readonly message: string;
+      readonly recoverable: boolean;
     }
   | {
       readonly type: "STT_DROP";

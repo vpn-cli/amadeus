@@ -181,9 +181,6 @@ function checkScopeGuard(
         ) {
           return stale(state, event.type, event.turnId);
         }
-        if (event.reqGen !== undefined) {
-          return stale(state, event.type, event.turnId);
-        }
         return null;
       }
 
@@ -193,20 +190,15 @@ function checkScopeGuard(
         event.stage === "tts"
       ) {
         if (
-          event.turnId !== undefined &&
-          (state.activeTurnId === null || event.turnId !== state.activeTurnId)
+          state.activeTurnId === null ||
+          event.turnId !== state.activeTurnId ||
+          event.reqGen !== state.reqGen
         ) {
-          return stale(state, event.type, event.turnId);
-        }
-        if (event.reqGen !== undefined && event.reqGen !== state.reqGen) {
           return stale(state, event.type, event.turnId);
         }
         return null;
       }
 
-      if (event.turnId !== undefined || event.reqGen !== undefined) {
-        return stale(state, event.type, event.turnId);
-      }
       return null;
     }
 
@@ -1937,10 +1929,12 @@ function handleStageError(
 
   // [DECIDED G10] Recoverable stage errors outside their open scope log and persist without changing state.
   if (!isStageScopeOpen(state, event.stage)) {
+    const eventTurnId = "turnId" in event ? event.turnId : undefined;
+    const eventReqGen = "reqGen" in event ? event.reqGen : undefined;
     const turnId =
-      event.turnId ??
+      eventTurnId ??
       (state.state === "LISTENING" ? state.captureTurnId : state.activeTurnId);
-    const reqGen = event.reqGen ?? state.reqGen;
+    const reqGen = eventReqGen ?? state.reqGen;
     return {
       state,
       effects: [

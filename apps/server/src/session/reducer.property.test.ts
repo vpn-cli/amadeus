@@ -666,11 +666,18 @@ function materializeEvent(
         wasPerturbedStale = true;
         break;
       case "STAGE_ERROR":
-        if (event.turnId !== undefined) {
-          event = { ...event, turnId: event.turnId + spec.staleOffset };
+        if (
+          event.stage === "llm" ||
+          event.stage === "tool" ||
+          event.stage === "tts"
+        ) {
+          event =
+            spec.staleOffset < 0
+              ? { ...event, reqGen: event.reqGen - 1 }
+              : { ...event, turnId: event.turnId + spec.staleOffset };
           wasPerturbedStale = true;
-        } else if (event.reqGen !== undefined) {
-          event = { ...event, reqGen: event.reqGen - 1 };
+        } else if (event.stage === "stt" && event.turnId !== undefined) {
+          event = { ...event, turnId: event.turnId + spec.staleOffset };
           wasPerturbedStale = true;
         }
         break;

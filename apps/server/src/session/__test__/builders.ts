@@ -338,28 +338,69 @@ export function createEventFactory(initialAt = 1000, step = 10) {
       };
       return opts.turnId !== undefined ? { ...base, turnId: opts.turnId } : base;
     },
-    stageError(opts: {
-      readonly stage: PipelineStage;
-      readonly code: string;
-      readonly message?: string;
-      readonly recoverable: boolean;
-      readonly turnId?: number;
-      readonly reqGen?: number;
-      readonly preFirstToken?: boolean;
-      readonly at?: number;
-    }): Extract<ReducerEvent, { readonly type: "STAGE_ERROR" }> {
+    stageError(
+      opts:
+        | {
+            readonly stage: "llm" | "tool" | "tts";
+            readonly turnId: number;
+            readonly reqGen: number;
+            readonly preFirstToken?: boolean;
+            readonly code: string;
+            readonly message?: string;
+            readonly recoverable: boolean;
+            readonly at?: number;
+          }
+        | {
+            readonly stage: "stt";
+            readonly turnId?: number;
+            readonly code: string;
+            readonly message?: string;
+            readonly recoverable: boolean;
+            readonly at?: number;
+          }
+        | {
+            readonly stage: Exclude<PipelineStage, "stt" | "llm" | "tool" | "tts">;
+            readonly code: string;
+            readonly message?: string;
+            readonly recoverable: boolean;
+            readonly at?: number;
+          },
+    ): Extract<ReducerEvent, { readonly type: "STAGE_ERROR" }> {
+      const at = nextAt(opts.at);
+      const message = opts.message ?? opts.code;
+      if (opts.stage === "llm" || opts.stage === "tool" || opts.stage === "tts") {
+        return {
+          type: "STAGE_ERROR",
+          at,
+          stage: opts.stage,
+          turnId: opts.turnId,
+          reqGen: opts.reqGen,
+          code: opts.code,
+          message,
+          recoverable: opts.recoverable,
+          ...(opts.preFirstToken !== undefined
+            ? { preFirstToken: opts.preFirstToken }
+            : {}),
+        };
+      }
+      if (opts.stage === "stt") {
+        return {
+          type: "STAGE_ERROR",
+          at,
+          stage: "stt",
+          code: opts.code,
+          message,
+          recoverable: opts.recoverable,
+          ...(opts.turnId !== undefined ? { turnId: opts.turnId } : {}),
+        };
+      }
       return {
         type: "STAGE_ERROR",
-        at: nextAt(opts.at),
+        at,
         stage: opts.stage,
         code: opts.code,
-        message: opts.message ?? opts.code,
+        message,
         recoverable: opts.recoverable,
-        ...(opts.turnId !== undefined ? { turnId: opts.turnId } : {}),
-        ...(opts.reqGen !== undefined ? { reqGen: opts.reqGen } : {}),
-        ...(opts.preFirstToken !== undefined
-          ? { preFirstToken: opts.preFirstToken }
-          : {}),
       };
     },
     sttDrop(
