@@ -21,8 +21,8 @@ describe("reduceWithState (DESIGN §3.2 R12, N7)", () => {
     expect(res.state.state).toBe("LISTENING");
     expect(res.effects).toEqual([
       { type: "send_session_ready", sessionId: "sess-test", timezone: "UTC" },
-      { type: "schedule_timeout", key: "silence", delayMs: 120_000, gen: 1 },
       { type: "schedule_timeout", key: "max_call", delayMs: 600_000, gen: 1 },
+      { type: "schedule_timeout", key: "silence", delayMs: 120_000, gen: 1 },
       { type: "send_state", state: "LISTENING" },
     ]);
   });

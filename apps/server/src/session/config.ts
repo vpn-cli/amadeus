@@ -46,6 +46,7 @@ export function createInitialContext(
     finalizeAt: null,
     nextTurnId: 1,
     turnUserText: "",
+    captureFinalText: "",
     heldFinalText: "",
     lastInterimText: "",
     bufferedPartials: [],

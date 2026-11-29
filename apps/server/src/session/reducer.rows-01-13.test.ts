@@ -261,8 +261,8 @@ describe("session reducer — rows 1–13", () => {
     });
     expect(res.effects).toEqual([
       { type: "send_session_ready", sessionId: "sess-test", timezone: "Asia/Kolkata" },
-      { type: "schedule_timeout", key: "silence", delayMs: 120_000, gen: 1 },
       { type: "schedule_timeout", key: "max_call", delayMs: 600_000, gen: 1 },
+      { type: "schedule_timeout", key: "silence", delayMs: 120_000, gen: 1 },
       { type: "send_state", state: "LISTENING" },
     ]);
   });
@@ -575,8 +575,8 @@ describe("session reducer — rows 1–13", () => {
       sttTurnOpen: true,
     });
     expect(res.effects).toEqual([
-      { type: "cancel_timeout", key: "silence", gen: 2 },
       { type: "burst_stt_preroll", turnId: 1 },
+      { type: "cancel_timeout", key: "silence", gen: 2 },
     ]);
   });
 
@@ -1159,5 +1159,155 @@ describe("session reducer — rows 1–13", () => {
     );
     expect(res.state).toBe(ctx);
     expect(res.effects).toEqual([]);
+  });
+
+  // G7 / R1 segment finals & finalize_during_speech
+  it("#13 STT_FINAL (fromFinalize=false) LISTENING accumulates captureFinalText and emits transcript_partial without starting turn", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 2,
+      captureOrigin: "listening",
+      turnUserText: "prefix",
+      speechInProgress: true,
+      sttTurnOpen: true,
+    });
+    const r1 = reduceWithState(
+      ctx,
+      ev.sttFinal({ turnId: 2, text: "check", fromFinalize: false, at: 4000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(r1.state.state).toBe("LISTENING");
+    expect(r1.state.activeTurnId).toBeNull();
+    expect(r1.state.captureFinalText).toBe("check");
+    expect(r1.effects).toEqual([
+      { type: "send_transcript_partial", turnId: 2, text: "check" },
+    ]);
+
+    const r2 = reduceWithState(
+      r1.state,
+      ev.sttFinal({ turnId: 2, text: "order", fromFinalize: false, at: 4100 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(r2.state.state).toBe("LISTENING");
+    expect(r2.state.captureFinalText).toBe("check order");
+    expect(r2.effects).toEqual([
+      { type: "send_transcript_partial", turnId: 2, text: "check order" },
+    ]);
+
+    const r3 = reduceWithState(
+      r2.state,
+      ev.vadEnd({ turnId: 2, at: 4200 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    const r4 = reduceWithState(
+      r3.state,
+      ev.sttFinal({ turnId: 2, text: "1042", fromFinalize: true, at: 4300 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(r4.state.state).toBe("THINKING");
+    expect(r4.state.turnUserText).toBe("prefix check order 1042");
+    expect(r4.state.captureFinalText).toBe("");
+    expect(r4.effects.filter((e) => e.type === "send_transcript_final")).toEqual([
+      { type: "send_transcript_final", turnId: 2, text: "prefix check order 1042" },
+    ]);
+  });
+
+  it("#13 STT_FINAL (fromFinalize=false) LISTENING (echoSuspect=true) accumulates captureFinalText and buffers in bufferedPartials", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 2,
+      captureOrigin: "playback",
+      echoSuspect: true,
+      speechInProgress: true,
+      sttTurnOpen: true,
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.sttFinal({ turnId: 2, text: "hold on", fromFinalize: false, at: 4000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("LISTENING");
+    expect(res.state.captureFinalText).toBe("hold on");
+    expect(res.state.bufferedPartials).toEqual(["hold on"]);
+    expect(res.effects).toEqual([]);
+  });
+
+  it("#13 STT_FINAL (fromFinalize=true, speechInProgress=true) LISTENING applies segment-final rule with 1 debug log and no turn start", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 2,
+      captureOrigin: "listening",
+      speechInProgress: true,
+      sttTurnOpen: true,
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.sttFinal({ turnId: 2, text: "early finalize", fromFinalize: true, at: 4000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("LISTENING");
+    expect(res.state.activeTurnId).toBeNull();
+    expect(res.state.captureFinalText).toBe("early finalize");
+    expect(res.effects).toEqual([
+      { type: "log", level: "debug", event: "finalize_during_speech", turnId: 2 },
+      { type: "send_transcript_partial", turnId: 2, text: "early finalize" },
+    ]);
+  });
+
+  it("#13 STT_FINAL (fromFinalize=false) THINKING (playback) accumulates captureFinalText and buffers without setting heldFinalText", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      captureTurnId: 2,
+      captureOrigin: "playback",
+      speechInProgress: true,
+      sttTurnOpen: true,
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.sttFinal({ turnId: 2, text: "wait", fromFinalize: false, at: 4000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("THINKING");
+    expect(res.state.captureFinalText).toBe("wait");
+    expect(res.state.heldFinalText).toBe("");
+    expect(res.state.bufferedPartials).toEqual(["wait"]);
+    expect(res.effects).toEqual([]);
+  });
+
+  it("#13 STT_FINAL (fromFinalize=false) SPEAKING accumulates captureFinalText and buffers without setting heldFinalText", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      captureTurnId: 2,
+      captureOrigin: "playback",
+      speechInProgress: true,
+      sttTurnOpen: true,
+    });
+    const r1 = reduceWithState(
+      ctx,
+      ev.sttFinal({ turnId: 2, text: "actually", fromFinalize: false, at: 4000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(r1.state.state).toBe("SPEAKING");
+    expect(r1.state.captureFinalText).toBe("actually");
+    expect(r1.state.heldFinalText).toBe("");
+    expect(r1.state.bufferedPartials).toEqual(["actually"]);
+    expect(r1.effects).toEqual([]);
+
+    const r2 = reduceWithState(
+      r1.state,
+      ev.vadEnd({ turnId: 2, at: 4100 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    const r3 = reduceWithState(
+      r2.state,
+      ev.sttFinal({ turnId: 2, text: "stop", fromFinalize: true, at: 4200 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(r3.state.heldFinalText).toBe("actually stop");
+    expect(r3.state.captureFinalText).toBe("");
   });
 });

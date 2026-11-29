@@ -97,12 +97,20 @@ export function cancelThinkingTimers(
   );
 }
 
+export function joinTextParts(...parts: readonly string[]): string {
+  return parts
+    .map((p) => p.trim())
+    .filter((p) => p !== "")
+    .join(" ");
+}
+
 export function clearCaptureFields(state: SessionContext): SessionContext {
   return {
     ...state,
     captureTurnId: null,
     captureOrigin: null,
     finalizeAt: null,
+    captureFinalText: "",
     heldFinalText: "",
     lastInterimText: "",
     bufferedPartials: [],
@@ -154,6 +162,7 @@ export function startTurn(
     captureOrigin: null,
     finalizeAt: null,
     turnUserText: text,
+    captureFinalText: "",
     heldFinalText: "",
     lastInterimText: "",
     bufferedPartials: [],
@@ -396,7 +405,30 @@ export function promoteOrContinueCapture(
 ): ReduceResult {
   if (state.captureOrigin === "playback" && state.captureTurnId !== null) {
     if (state.heldFinalText !== "") {
-      return startTurn(state, state.heldFinalText, at, config, preEffects);
+      if (!state.speechInProgress) {
+        return startTurn(state, state.heldFinalText, at, config, preEffects);
+      }
+      // [DECIDED G7] Row 27 must not start a turn during user speech.
+      const mergedCapture = joinTextParts(
+        state.heldFinalText,
+        state.captureFinalText,
+      );
+      const partialEffects: Effect[] = state.bufferedPartials.map((text) => ({
+        type: "send_transcript_partial",
+        turnId: state.captureTurnId,
+        text,
+      }));
+      return {
+        state: {
+          ...state,
+          state: "LISTENING",
+          captureFinalText: mergedCapture,
+          heldFinalText: "",
+          echoSuspect: false,
+          bufferedPartials: [],
+        },
+        effects: [...preEffects, ...partialEffects],
+      };
     }
     if (!state.speechInProgress && state.finalizeAt !== null) {
       const delayMs = Math.max(0, config.sttFinalMs - (at - state.finalizeAt));
@@ -417,7 +449,7 @@ export function promoteOrContinueCapture(
     }
     const partialEffects: Effect[] = state.bufferedPartials.map((text) => ({
       type: "send_transcript_partial",
-      turnId: state.captureTurnId!,
+      turnId: state.captureTurnId,
       text,
     }));
     return {
@@ -431,13 +463,12 @@ export function promoteOrContinueCapture(
     };
   }
 
-  const silenceTimer = scheduleTimeout(state, "silence", config.silenceMs);
   return {
     state: {
-      ...silenceTimer.state,
+      ...state,
       state: "LISTENING",
     },
-    effects: [...preEffects, silenceTimer.effect],
+    effects: [...preEffects],
   };
 }
 

@@ -868,6 +868,83 @@ describe("session reducer — rows 14–27", () => {
     ]);
   });
 
+  it("#27 INTERRUPT SPEAKING reply (heldFinalText set, speechInProgress=true) -> LISTENING moves heldFinalText to captureFinalText without startTurn (A2)", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 2,
+      sentences: [{ idx: 0, text: "Hello world." }],
+      captureTurnId: 2,
+      captureOrigin: "playback",
+      speechInProgress: true,
+      sttTurnOpen: true,
+      heldFinalText: "wait",
+      captureFinalText: "actually",
+      bufferedPartials: ["actually"],
+      timerGen: { tts_stall: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.interrupt({ turnId: 1, playedMs: 300, at: 4000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("LISTENING");
+    expect(res.state.activeTurnId).toBeNull();
+    expect(res.state.captureTurnId).toBe(2);
+    expect(res.state.captureFinalText).toBe("wait actually");
+    expect(res.state.heldFinalText).toBe("");
+    expect(res.state.bufferedPartials).toEqual([]);
+    expect(res.effects.some((e) => e.type === "start_llm")).toBe(false);
+    expect(res.effects.some((e) => e.type === "send_transcript_partial" && e.text === "actually")).toBe(true);
+    expect(res.effects.at(-1)).toEqual({ type: "send_state", state: "LISTENING" });
+
+    // Next finalize final after VAD_END starts the turn with combined captureFinalText
+    const afterVadEnd = reduceWithState(
+      res.state,
+      ev.vadEnd({ turnId: 2, at: 4100 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    const afterFinal = reduceWithState(
+      afterVadEnd.state,
+      ev.sttFinal({ turnId: 2, text: "stop now", fromFinalize: true, at: 4200 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(afterFinal.state.state).toBe("THINKING");
+    expect(afterFinal.state.turnUserText).toBe("wait actually stop now");
+    expect(afterFinal.state.captureFinalText).toBe("");
+  });
+
+  it("#27 INTERRUPT THINKING (ackSentForTurn, heldFinalText set, speechInProgress=true) -> LISTENING moves heldFinalText to captureFinalText without startTurn (A2)", () => {
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 2,
+      ackSentForTurn: true,
+      ackPlaying: true,
+      captureTurnId: 2,
+      captureOrigin: "playback",
+      speechInProgress: true,
+      sttTurnOpen: true,
+      heldFinalText: "hold on",
+      captureFinalText: "more",
+      timerGen: { tool: 1, ack_end: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.interrupt({ turnId: 1, playedMs: 200, at: 2100 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("LISTENING");
+    expect(res.state.activeTurnId).toBeNull();
+    expect(res.state.captureTurnId).toBe(2);
+    expect(res.state.captureFinalText).toBe("hold on more");
+    expect(res.state.heldFinalText).toBe("");
+    expect(res.effects.some((e) => e.type === "start_llm")).toBe(false);
+    expect(res.effects.at(-1)).toEqual({ type: "send_state", state: "LISTENING" });
+  });
+
   it.each<SessionContext>([
     makeContext({ state: "IDLE" }),
     makeContext({ state: "SPEAKING", activeTurnId: 3, activeTurnKind: "clip", goodbyeTurnId: 3 }),

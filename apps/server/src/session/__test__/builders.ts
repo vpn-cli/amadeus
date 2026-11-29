@@ -142,6 +142,7 @@ export function createEventFactory(initialAt = 1000, step = 10) {
     sttFinal(opts: {
       readonly turnId: number;
       readonly text: string;
+      readonly fromFinalize?: boolean;
       readonly at?: number;
     }): Extract<ReducerEvent, { readonly type: "STT_FINAL" }> {
       return {
@@ -149,6 +150,7 @@ export function createEventFactory(initialAt = 1000, step = 10) {
         at: nextAt(opts.at),
         turnId: opts.turnId,
         text: opts.text,
+        fromFinalize: opts.fromFinalize ?? true,
       };
     },
     llmFirstToken(opts: {

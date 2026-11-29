@@ -8,6 +8,7 @@ import {
   enterFallbackClip,
   ignored,
   isListeningIdle,
+  joinTextParts,
   promoteOrContinueCapture,
   scheduleTimeout,
   stale,
@@ -219,7 +220,6 @@ function handlePrewarmDone(
   if (state.state !== "IDLE") {
     return ignored(state);
   }
-  const silenceGen = state.timerGen.silence + 1;
   const maxCallGen = state.timerGen.max_call + 1;
   return {
     state: {
@@ -228,7 +228,6 @@ function handlePrewarmDone(
       prewarming: false,
       timerGen: {
         ...state.timerGen,
-        silence: silenceGen,
         max_call: maxCallGen,
       },
     },
@@ -237,12 +236,6 @@ function handlePrewarmDone(
         type: "send_session_ready",
         sessionId: state.sessionId,
         timezone: state.timezone,
-      },
-      {
-        type: "schedule_timeout",
-        key: "silence",
-        delayMs: config.silenceMs,
-        gen: silenceGen,
       },
       {
         type: "schedule_timeout",
@@ -541,7 +534,6 @@ function handleVadSpeechConfirm(state: SessionContext): ReduceResult {
   }
 
   // LISTENING
-  const wasIdle = isListeningIdle(state);
   const hadSttFinalTimer =
     state.captureTurnId !== null &&
     state.finalizeAt !== null &&
@@ -557,9 +549,6 @@ function handleVadSpeechConfirm(state: SessionContext): ReduceResult {
   }
 
   const effects: Effect[] = [];
-  if (wasIdle) {
-    effects.push(cancelTimeoutEffect(state, "silence"));
-  }
   if (hadSttFinalTimer) {
     effects.push(cancelTimeoutEffect(state, "stt_final", captureTurnId));
   }
@@ -621,16 +610,8 @@ function handleVadEnd(
 
   if (state.state === "LISTENING") {
     if (state.echoSuspect) {
-      const silenceGen = state.timerGen.silence + 1;
-      const cleared = clearCaptureFields(state);
       return {
-        state: {
-          ...cleared,
-          timerGen: {
-            ...cleared.timerGen,
-            silence: silenceGen,
-          },
-        },
+        state: clearCaptureFields(state),
         effects: [
           { type: "stt_finalize", turnId: captureTurnId },
           {
@@ -641,12 +622,6 @@ function handleVadEnd(
             details: {
               voicedAfterMs: event.voicedAfterMs ?? null,
             },
-          },
-          {
-            type: "schedule_timeout",
-            key: "silence",
-            delayMs: config.silenceMs,
-            gen: silenceGen,
           },
         ],
       };
@@ -773,6 +748,44 @@ function handleSttPartial(
   };
 }
 
+function applySegmentFinal(
+  state: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "STT_FINAL" }>,
+  extraEffects: readonly Effect[] = [],
+): ReduceResult {
+  const nextCaptureFinal = joinTextParts(state.captureFinalText, event.text);
+  const shouldBuffer = state.state !== "LISTENING" || state.echoSuspect;
+
+  if (shouldBuffer) {
+    return {
+      state: {
+        ...state,
+        captureFinalText: nextCaptureFinal,
+        ...(nextCaptureFinal !== ""
+          ? { bufferedPartials: [...state.bufferedPartials, nextCaptureFinal] }
+          : {}),
+      },
+      effects: [...extraEffects],
+    };
+  }
+
+  const effects: Effect[] = [...extraEffects];
+  if (nextCaptureFinal !== "") {
+    effects.push({
+      type: "send_transcript_partial",
+      turnId: state.captureTurnId!,
+      text: nextCaptureFinal,
+    });
+  }
+  return {
+    state: {
+      ...state,
+      captureFinalText: nextCaptureFinal,
+    },
+    effects,
+  };
+}
+
 function handleSttFinal(
   state: SessionContext,
   event: Extract<ReducerEvent, { readonly type: "STT_FINAL" }>,
@@ -782,72 +795,75 @@ function handleSttFinal(
     return ignored(state);
   }
 
+  if (state.state === "THINKING" && state.captureOrigin !== "playback") {
+    return ignored(state);
+  }
+
+  if (!event.fromFinalize) {
+    return applySegmentFinal(state, event);
+  }
+
+  if (state.speechInProgress) {
+    return applySegmentFinal(state, event, [
+      {
+        type: "log",
+        level: "debug",
+        event: "finalize_during_speech",
+        turnId: state.captureTurnId!,
+      },
+    ]);
+  }
+
   if (state.state === "LISTENING") {
     const preEffects: Effect[] = [];
-    if (state.finalizeAt !== null && !state.speechInProgress) {
+    if (state.finalizeAt !== null) {
       preEffects.push(
         cancelTimeoutEffect(state, "stt_final", state.captureTurnId!),
       );
     }
 
-    // [DECIDED G2] combined applies only to listening-origin captures.
-    const judged =
-      state.captureOrigin === "listening"
-        ? `${state.turnUserText} ${event.text}`.trim()
-        : event.text.trim();
+    // [DECIDED G2, G7] turnUserText applies only to listening-origin captures; captureFinalText applies to both.
+    const prefix =
+      state.captureOrigin === "listening" ? state.turnUserText : "";
+    const combined = joinTextParts(prefix, state.captureFinalText, event.text);
 
-    if (judged === "") {
-      let nextState: SessionContext = {
-        ...state,
-        captureTurnId: null,
-        captureOrigin: null,
-        finalizeAt: null,
-        turnUserText: "",
-        heldFinalText: "",
-        lastInterimText: "",
-        bufferedPartials: [],
-        sttTurnOpen: false,
-        echoSuspect: false,
+    if (combined === "") {
+      return {
+        state: {
+          ...state,
+          captureTurnId: null,
+          captureOrigin: null,
+          finalizeAt: null,
+          turnUserText: "",
+          captureFinalText: "",
+          heldFinalText: "",
+          lastInterimText: "",
+          bufferedPartials: [],
+          sttTurnOpen: false,
+          echoSuspect: false,
+        },
+        effects: preEffects,
       };
-      const effects = [...preEffects];
-      if (!nextState.speechInProgress) {
-        const silenceGen = nextState.timerGen.silence + 1;
-        nextState = {
-          ...nextState,
-          timerGen: {
-            ...nextState.timerGen,
-            silence: silenceGen,
-          },
-        };
-        effects.push({
-          type: "schedule_timeout",
-          key: "silence",
-          delayMs: config.silenceMs,
-          gen: silenceGen,
-        });
-      }
-      return { state: nextState, effects };
     }
 
-    return startTurn(state, judged, event.at, config, preEffects);
+    return startTurn(state, combined, event.at, config, preEffects);
   }
 
-  if (state.state === "THINKING" && state.captureOrigin !== "playback") {
-    return ignored(state);
-  }
-
-  // THINKING (playback-origin) and SPEAKING: [DECIDED G2] judged on text.trim()
-  if (event.text.trim() === "") {
+  // THINKING (playback-origin) and SPEAKING: [DECIDED G2, G7] judged on (captureFinalText + text)
+  const playbackCombined = joinTextParts(state.captureFinalText, event.text);
+  if (playbackCombined === "") {
     return {
       state: {
         ...state,
         captureTurnId: null,
         captureOrigin: null,
         finalizeAt: null,
+        captureFinalText: "",
         heldFinalText: "",
         lastInterimText: "",
         bufferedPartials: [],
         sttTurnOpen: false,
+        echoSuspect: false,
       },
       effects: [],
     };
@@ -856,7 +872,8 @@ function handleSttFinal(
   return {
     state: {
       ...state,
-      heldFinalText: event.text,
+      heldFinalText: playbackCombined,
+      captureFinalText: "",
       sttTurnOpen: false,
     },
     effects: [],
@@ -1257,22 +1274,18 @@ function handlePlaybackDone(
       });
     }
     const cleared = clearCaptureFields(baseNext);
-    const silenceTimer = scheduleTimeout(cleared, "silence", config.silenceMs);
-    effects.push(silenceTimer.effect);
     return {
       state: {
-        ...silenceTimer.state,
+        ...cleared,
         state: "LISTENING",
       },
       effects,
     };
   }
 
-  const silenceTimer = scheduleTimeout(baseNext, "silence", config.silenceMs);
-  effects.push(silenceTimer.effect);
   return {
     state: {
-      ...silenceTimer.state,
+      ...baseNext,
       state: "LISTENING",
     },
     effects,
@@ -1360,6 +1373,19 @@ function handleTimeout(
     case "stt_final": {
       if (state.state !== "LISTENING") {
         return ignored(state);
+      }
+      if (state.captureFinalText.trim() !== "") {
+        const prefix =
+          state.captureOrigin === "listening" ? state.turnUserText : "";
+        const combinedCapture = joinTextParts(prefix, state.captureFinalText);
+        return startTurn(state, combinedCapture, event.at, config, [
+          {
+            type: "log",
+            level: "warn",
+            event: "stt_timeout",
+            turnId: state.captureTurnId!,
+          },
+        ]);
       }
       const combined = `${state.turnUserText} ${state.lastInterimText}`.trim();
       if (state.lastInterimText.trim() !== "") {
@@ -1614,9 +1640,6 @@ function handleTimeout(
       }
       if (state.state === "LISTENING") {
         const effects: Effect[] = [];
-        if (isListeningIdle(state)) {
-          effects.push(cancelTimeoutEffect(state, "silence"));
-        }
         if (
           state.captureTurnId !== null &&
           state.finalizeAt !== null &&
@@ -2243,22 +2266,44 @@ function handleWsClose(
   };
 }
 
-/**
- * Pure session state reducer implementing DESIGN.md §3.3.
- */
-export function reduce(
+function applyDerivedSilence(
+  prevState: SessionContext,
+  event: ReducerEvent,
+  result: ReduceResult,
+  config: SessionConfig,
+): ReduceResult {
+  if (result.state.state === "ENDED") {
+    return result;
+  }
+
+  const prevIdle = isListeningIdle(prevState);
+  const nextIdle = isListeningIdle(result.state);
+
+  if (!prevIdle && nextIdle) {
+    const timer = scheduleTimeout(result.state, "silence", config.silenceMs);
+    return {
+      ...result,
+      state: timer.state,
+      effects: [...result.effects, timer.effect],
+    };
+  }
+
+  const firedSilence = event.type === "TIMEOUT" && event.key === "silence";
+  if (prevIdle && !nextIdle && !firedSilence) {
+    return {
+      ...result,
+      effects: [...result.effects, cancelTimeoutEffect(prevState, "silence")],
+    };
+  }
+
+  return result;
+}
+
+function reduceCore(
   state: SessionContext,
   event: ReducerEvent,
   config: SessionConfig,
 ): ReduceResult {
-  if (state.state === "ENDED") {
-    return ignored(state);
-  }
-
-  const guardResult = checkScopeGuard(state, event);
-  if (guardResult !== null) {
-    return guardResult;
-  }
 
   switch (event.type) {
     case "SESSION_START":
@@ -2318,4 +2363,25 @@ export function reduce(
     case "WS_CLOSE":
       return handleWsClose(state, event);
   }
+}
+
+/**
+ * Pure session state reducer implementing DESIGN.md §3.3.
+ */
+export function reduce(
+  state: SessionContext,
+  event: ReducerEvent,
+  config: SessionConfig,
+): ReduceResult {
+  if (state.state === "ENDED") {
+    return ignored(state);
+  }
+
+  const guardResult = checkScopeGuard(state, event);
+  if (guardResult !== null) {
+    return guardResult;
+  }
+
+  const result = reduceCore(state, event, config);
+  return applyDerivedSilence(state, event, result, config);
 }

@@ -6,6 +6,56 @@ import type { SessionContext, SessionState, TimeoutKey } from "./types.js";
 
 describe("session reducer — rows 28–44 and N8", () => {
   // Row 28: TIMEOUT(stt_final)
+  it("#28 TIMEOUT(stt_final) LISTENING with captureFinalText logs stt_timeout and starts turn without lastInterimText (R1d)", () => {
+    const ctx = makeContext({
+      state: "LISTENING",
+      captureTurnId: 2,
+      captureOrigin: "listening",
+      finalizeAt: 2000,
+      turnUserText: "check",
+      captureFinalText: "order 1042",
+      lastInterimText: "ignored interim",
+      sttTurnOpen: true,
+      reqGen: 2,
+      timerGen: { stt_final: 1, llm_first_token: 1, llm_budget: 1 },
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.timeout({ key: "stt_final", turnId: 2, gen: 1, at: 3000 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state.state).toBe("THINKING");
+    expect(res.state.activeTurnId).toBe(2);
+    expect(res.state.turnUserText).toBe("check order 1042");
+    expect(res.state.captureFinalText).toBe("");
+    expect(res.effects).toEqual([
+      { type: "log", level: "warn", event: "stt_timeout", turnId: 2 },
+      { type: "send_transcript_final", turnId: 2, text: "check order 1042" },
+      { type: "upsert_user_turn", turnId: 2, text: "check order 1042" },
+      { type: "create_turn_abort", turnId: 2, reqGen: 3 },
+      { type: "start_llm", turnId: 2, reqGen: 3, modelIndex: 0 },
+      { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 2 },
+      { type: "schedule_timeout", key: "llm_budget", delayMs: 3500, gen: 2, turnId: 2 },
+      { type: "send_state", state: "THINKING" },
+    ]);
+
+    // A6: late finalize final for that capture is stale (1 debug log, no second turn)
+    const late = reduceWithState(
+      res.state,
+      ev.sttFinal({ turnId: 2, text: "check order 1042 please", fromFinalize: true, at: 3200 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(late.state).toBe(res.state);
+    expect(late.effects).toEqual([
+      {
+        type: "log",
+        level: "debug",
+        event: "stale_event",
+        details: { eventType: "STT_FINAL", receivedTurnId: 2 },
+      },
+    ]);
+  });
+
   it("#28 TIMEOUT(stt_final) LISTENING promotes combined lastInterimText -> THINKING", () => {
     const ctx = makeContext({
       state: "LISTENING",

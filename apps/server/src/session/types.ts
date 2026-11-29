@@ -72,6 +72,7 @@ export interface SessionContext {
   readonly finalizeAt: number | null;
   readonly nextTurnId: number;
   readonly turnUserText: string;
+  readonly captureFinalText: string;
   readonly heldFinalText: string;
   readonly lastInterimText: string;
   readonly bufferedPartials: readonly string[];
@@ -138,6 +139,7 @@ export type ReducerEvent =
       readonly at: number;
       readonly turnId: number;
       readonly text: string;
+      readonly fromFinalize: boolean;
     }
   | {
       readonly type: "LLM_FIRST_TOKEN";
