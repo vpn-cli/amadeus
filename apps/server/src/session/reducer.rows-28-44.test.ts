@@ -547,6 +547,40 @@ describe("session reducer — rows 28–44 and N8", () => {
     ]);
   });
 
+  it("#37 STAGE_ERROR (recoverable, stage=vad) LISTENING idle logs, sends, and persists error without fallback clip", () => {
+    const ctx = makeContext({ state: "LISTENING" });
+    const res = reduceWithState(
+      ctx,
+      ev.stageError({ stage: "vad", code: "vad_warn", recoverable: true, at: 210 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "stage_error",
+        details: { stage: "vad", code: "vad_warn" },
+      },
+      {
+        type: "send_error",
+        code: "vad_warn",
+        stage: "vad",
+        message: "vad_warn",
+        recoverable: true,
+      },
+      {
+        type: "persist_error",
+        turnId: null,
+        stage: "vad",
+        code: "vad_warn",
+        message: "vad_warn",
+        recoverable: true,
+        at: 210,
+      },
+    ]);
+  });
+
   it("#37 STAGE_ERROR (recoverable) LISTENING mid-speech defers fallback clip and flush until VAD_END (G11/A6)", () => {
     const ctx = makeContext({
       state: "LISTENING",
