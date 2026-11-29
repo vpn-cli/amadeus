@@ -30,6 +30,7 @@ import type {
   ToolCallRef,
 } from "../session/types.js";
 import type { Clock } from "./clock.js";
+import { PacedAudioSink } from "./audio-sink.js";
 import { EventQueue } from "./event-queue.js";
 import type { TimerScheduler } from "./timers.js";
 import type { TurnStore } from "./turn-store.js";
@@ -91,7 +92,7 @@ export interface SessionRuntimeOptions {
   readonly turnStore: TurnStore;
   readonly turnTimer: TurnTimer;
   readonly transport: SessionTransport;
-  readonly createAudioSink: (callbacks: AudioSinkCallbacks) => AudioSinkPort;
+  readonly createAudioSink?: (callbacks: AudioSinkCallbacks) => AudioSinkPort;
   readonly systemPrompt?: string;
 }
 
@@ -204,7 +205,18 @@ export class SessionRuntime {
     this.#systemPrompt = options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
     this.#state = createInitialContext(options.sessionId, options.config);
 
-    this.#audioSink = options.createAudioSink({
+    const sinkFactory =
+      options.createAudioSink ??
+      ((callbacks: AudioSinkCallbacks) =>
+        new PacedAudioSink({
+          clock: options.clock,
+          scheduler: options.scheduler,
+          transport: options.transport,
+          logger: this.#log,
+          callbacks,
+        }));
+
+    this.#audioSink = sinkFactory({
       onFirstFrameSent: (turnId, kind, at) => {
         if (this.#closed) {
           return;

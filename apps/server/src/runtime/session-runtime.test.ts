@@ -486,4 +486,873 @@ describe("SessionRuntime", () => {
       h.entries.some((e) => e.level === "debug" && e.msg === "late_runtime_event_dropped"),
     ).toBe(true);
   });
+
+  it("drains queued goodbye audio unpaced before state(ENDED)/call_ended/close on graceful goodbye_close (H13)", async () => {
+    const clock = new VirtualClock();
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+    const sentJson: ServerJsonEvent[] = [];
+    const sentBinary: Uint8Array[] = [];
+    const wireOrder: string[] = [];
+    const closedWith: Array<{ code: number; reason: string }> = [];
+
+    const transport: SessionTransport = {
+      sendJson: (ev) => {
+        sentJson.push(ev);
+        wireOrder.push(`json:${ev.type}`);
+      },
+      sendBinary: (buf) => {
+        sentBinary.push(buf);
+        wireOrder.push("bin:frame");
+      },
+      close: (code, reason) => {
+        closedWith.push({ code, reason });
+        wireOrder.push(`close:${code}`);
+      },
+      getBufferedAmount: () => 0,
+    };
+
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      silenceMs: 100,
+      goodbyeCloseGraceMs: 10,
+      clips: {
+        ack: { bytes: 960 },
+        fallback: { bytes: 960 },
+        goodbye: { bytes: 72_000 }, // 1500 ms -> exceeds 500 ms pacing budget so 50 frames stay queued
+      },
+    };
+
+    const runtime = new SessionRuntime({
+      sessionId: "sess-h13-graceful",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({ labels: [] }),
+      sttAdapter: new FakeSttAdapter({ scheduler }),
+      llmAdapters: [new FakeLlmAdapter({ scheduler })],
+      ttsAdapter: new FakeTtsAdapter({ scheduler }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport,
+    });
+
+    runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    // Silence timeout triggers goodbye clip (75 frames); 25 send at once, 50 remain queued
+    scheduler.advanceBy(100);
+    await flushMicrotasks();
+    expect(sentBinary.length).toBeLessThan(75);
+
+    // Trigger goodbye_close timeout while frames are still queued -> must drain unpaced before ENDED/call_ended/close
+    scheduler.advanceBy(1600);
+    await flushMicrotasks();
+
+    expect(sentBinary).toHaveLength(75);
+    expect(wireOrder.slice(-4)).toEqual([
+      "json:agent_audio_end",
+      "json:state",
+      "json:call_ended",
+      "close:1000",
+    ]);
+    expect(closedWith).toEqual([{ code: 1000, reason: "silence_timeout" }]);
+    expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("drops queued audio immediately on silentEnd protocol violation and WS_CLOSE (H13)", async () => {
+    const clock = new VirtualClock();
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+    const sentJson: ServerJsonEvent[] = [];
+    const sentBinary: Uint8Array[] = [];
+    const closedWith: Array<{ code: number; reason: string }> = [];
+
+    const transport: SessionTransport = {
+      sendJson: (ev) => sentJson.push(ev),
+      sendBinary: (buf) => sentBinary.push(buf),
+      close: (code, reason) => closedWith.push({ code, reason }),
+      getBufferedAmount: () => 0,
+    };
+
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      silenceMs: 100,
+      clips: {
+        ack: { bytes: 960 },
+        fallback: { bytes: 960 },
+        goodbye: { bytes: 72_000 },
+      },
+    };
+
+    const runtime = new SessionRuntime({
+      sessionId: "sess-h13-silent",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({ labels: [] }),
+      sttAdapter: new FakeSttAdapter({ scheduler }),
+      llmAdapters: [new FakeLlmAdapter({ scheduler })],
+      ttsAdapter: new FakeTtsAdapter({ scheduler }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport,
+    });
+
+    runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    scheduler.advanceBy(100);
+    const countBeforeViolation = sentBinary.length;
+    expect(countBeforeViolation).toBeLessThan(75);
+
+    // Bad frame size triggers silentEnd -> drops queued frames instead of draining
+    runtime.handleMicFrame(new Uint8Array(639));
+    expect(sentBinary).toHaveLength(countBeforeViolation);
+    expect(closedWith).toEqual([{ code: 1002, reason: "protocol_error" }]);
+    expect(scheduler.liveCount).toBe(0);
+
+    // Also verify WS_CLOSE drops queued audio
+    const runtime2 = new SessionRuntime({
+      sessionId: "sess-h13-wsclose",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({ labels: [] }),
+      sttAdapter: new FakeSttAdapter({ scheduler }),
+      llmAdapters: [new FakeLlmAdapter({ scheduler })],
+      ttsAdapter: new FakeTtsAdapter({ scheduler }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport,
+    });
+    const beforeWsClose = sentBinary.length;
+    runtime2.startSession("UTC", 1);
+    await flushMicrotasks();
+    scheduler.advanceBy(100);
+    const afterClipStart = sentBinary.length;
+    expect(afterClipStart - beforeWsClose).toBeLessThan(75);
+    runtime2.handleWsClose();
+    expect(sentBinary.length).toBe(afterClipStart);
+    expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("handles model ack (preToolText), STT partials, tool error, and barge-in INTERRUPT", async () => {
+    const h = createHarness({
+      singleModel: true,
+      labels: [
+        { index: 1, startMs: 100, endMs: 500, text: "turn 1" },
+        { index: 2, startMs: 2000, endMs: 2400, text: "turn 2" },
+      ],
+      sttTurns: [
+        { interimText: "Check my", interimDelayMs: 10, text: "Check my order", latencyMs: 30 },
+        { text: "Next question", latencyMs: 30 },
+      ],
+      llmResponses: [
+        {
+          kind: "tool_call",
+          preToolText: "Let me check that for you.",
+          calls: [
+            {
+              id: "c-err",
+              name: "get_order_status",
+              argumentsJson: '{"order_id":""}', // triggers tool validation error
+            },
+          ],
+          latencyMs: 20,
+        },
+        {
+          kind: "reply",
+          text: "I could not find that order.",
+          latencyMs: 20,
+        },
+        {
+          kind: "reply",
+          text: "Second reply.",
+          latencyMs: 20,
+        },
+      ],
+      ttsTurns: [
+        { durationMs: 80, firstAudioLatencyMs: 10 },
+        { durationMs: 200, firstAudioLatencyMs: 10 },
+        { durationMs: 100, firstAudioLatencyMs: 10 },
+      ],
+    });
+    h.runtime.startSession("Asia/Kolkata", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    for (let i = 0; i <= 54; i += 1) {
+      h.clock.advance(20);
+      h.runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(h.scheduler, 150);
+
+    expect(h.sentJson.some((e) => e.type === "transcript_partial")).toBe(true);
+    expect(
+      h.sentJson.some(
+        (e) =>
+          e.type === "agent_text" &&
+          e.sentence_idx === 0 &&
+          e.text === "Let me check that for you.",
+      ),
+    ).toBe(true);
+    expect(
+      h.sentJson.some(
+        (e) => e.type === "tool_status" && e.phase === "failed",
+      ),
+    ).toBe(true);
+    expect(
+      h.sentJson.some(
+        (e) =>
+          e.type === "agent_text" &&
+          e.sentence_idx === 1 &&
+          e.text === "I could not find that order.",
+      ),
+    ).toBe(true);
+    expect(h.runtime.state.state).toBe("SPEAKING");
+
+    // Barge-in during SPEAKING
+    const turnId = h.runtime.state.activeTurnId!;
+    h.runtime.handleInterrupt(turnId, 120, 25);
+    expect(h.runtime.state.state).toBe("LISTENING");
+    expect(h.turnStore.turns.some((t) => t.interrupted)).toBe(true);
+
+    h.runtime.close();
+    expect(h.scheduler.liveCount).toBe(0);
+  });
+
+  it("handles tool timeout (fail_pending_tools), empty LLM completion, and TTS/VAD errors", async () => {
+    const clock = new VirtualClock();
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+    const sentJson: ServerJsonEvent[] = [];
+    const transport: SessionTransport = {
+      sendJson: (ev) => sentJson.push(ev),
+      sendBinary: () => {},
+      close: () => {},
+      getBufferedAmount: () => 0,
+    };
+
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      toolMs: 30,
+      llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+    };
+    const vadAdapter = new FakeVadAdapter({
+      labels: [
+        { index: 1, startMs: 100, endMs: 500, text: "u1" },
+        { index: 2, startMs: 1400, endMs: 1800, text: "u2" },
+        { index: 3, startMs: 3000, endMs: 3400, text: "u3" },
+      ],
+    });
+    const sttAdapter = new FakeSttAdapter({
+      scheduler,
+      turns: [
+        { text: "u1", latencyMs: 10 },
+        { text: "u2", latencyMs: 10 },
+        { text: "u3", latencyMs: 10 },
+      ],
+    });
+    const llmAdapter = new FakeLlmAdapter({
+      scheduler,
+      responses: [
+        {
+          kind: "tool_call",
+          calls: [{ id: "c-slow", name: "get_current_time", argumentsJson: "{}" }],
+          latencyMs: 10,
+        },
+        { kind: "reply", text: "Timed out reply.", latencyMs: 10 },
+        { kind: "reply", text: "", latencyMs: 10 }, // empty LLM -> fallback clip
+        { kind: "reply", text: "TTS error turn.", latencyMs: 10 },
+      ],
+    });
+    const ttsAdapter = new FakeTtsAdapter({
+      scheduler,
+      turns: [
+        { durationMs: 80, firstAudioLatencyMs: 10 },
+        {
+          error: new AdapterError({
+            stage: "tts",
+            code: "tts_boom",
+            message: "tts failed",
+            retryable: true,
+          }),
+          firstAudioLatencyMs: 10,
+        },
+      ],
+    });
+    const toolExecutor = new FakeToolExecutor({
+      scheduler,
+      behaviors: { get_current_time: { latencyMs: 500 } }, // exceeds toolMs: 30
+    });
+    const turnStore = new InMemoryTurnStore();
+
+    const runtime = new SessionRuntime({
+      sessionId: "sess-tool-timeout",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter,
+      sttAdapter,
+      llmAdapters: [llmAdapter],
+      ttsAdapter,
+      toolExecutor,
+      clipSource: new ToneClipSource(config.clips),
+      turnStore,
+      turnTimer: new TurnTimer(),
+      transport,
+    });
+
+    runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    // Turn 1: tool timeout -> follow-up LLM -> playback_done
+    for (let i = 0; i <= 54; i += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 150);
+    expect(
+      sentJson.some((e) => e.type === "tool_status" && e.phase === "failed"),
+    ).toBe(true);
+    expect(turnStore.toolCalls[0]?.ok).toBe(false);
+    runtime.handlePlaybackDone(runtime.state.activeTurnId!, 100);
+
+    // Turn 2: empty LLM -> fallback clip -> playback_done
+    for (let i = 55; i <= 120; i += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 80);
+    expect(runtime.state.state).toBe("SPEAKING");
+    runtime.handlePlaybackDone(runtime.state.activeTurnId!, 1000);
+
+    // Turn 3: TTS error -> fallback clip
+    for (let i = 121; i <= 200; i += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 80);
+    expect(
+      sentJson.some((e) => e.type === "error" && e.code === "tts_boom"),
+    ).toBe(true);
+
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("handles async VadSegmenter promises, STT error events, empty llmAdapters, and deferred TTS_DONE after long ack", async () => {
+    const clock = new VirtualClock();
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+    const sentJson: ServerJsonEvent[] = [];
+    const transport: SessionTransport = {
+      sendJson: (ev) => sentJson.push(ev),
+      sendBinary: () => {},
+      close: () => {},
+      getBufferedAmount: () => 0,
+    };
+
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+    };
+
+    // 1. Test async VadSegmenter + STT error + deferred TTS_DONE (ack 600 ms > 500 ms pacing budget)
+    const vadSession = {
+      feedFrame: async (_frame: Uint8Array, seq: number) => {
+        if (seq === 5 || seq === 26) {
+          return [{ type: "speech_confirm" as const, seq }];
+        }
+        if (seq === 20) {
+          return [{ type: "speech_end" as const, seq, t0Seq: 18, vadEndMs: 576 }];
+        }
+        return [];
+      },
+      reset: () => {},
+      close: async () => {},
+    };
+    const sttAdapter = new FakeSttAdapter({
+      scheduler,
+      turns: [{ text: "check", latencyMs: 10 }],
+    });
+    const llmAdapter = new FakeLlmAdapter({
+      scheduler,
+      responses: [
+        {
+          kind: "tool_call",
+          preToolText: "Checking now.",
+          calls: [{ id: "c1", name: "get_current_time", argumentsJson: "{}" }],
+          latencyMs: 10,
+        },
+        { kind: "reply", text: "It is 3 PM.", latencyMs: 10 },
+      ],
+    });
+    const ttsAdapter = new FakeTtsAdapter({
+      scheduler,
+      turns: [
+        { durationMs: 600, firstAudioLatencyMs: 5 }, // > 500 ms ack delays first reply frame
+        { durationMs: 80, firstAudioLatencyMs: 5 },
+      ],
+    });
+
+    const rt1 = new SessionRuntime({
+      sessionId: "sess-async-vad",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: { name: "async-vad", open: async () => vadSession },
+      sttAdapter,
+      llmAdapters: [llmAdapter],
+      ttsAdapter,
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport,
+    });
+
+    rt1.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    for (let i = 0; i <= 25; i += 1) {
+      clock.advance(20);
+      rt1.handleMicFrame(frame);
+      await flushMicrotasks(4);
+    }
+    await advanceVirtual(scheduler, 300);
+    expect(rt1.state.state).toBe("SPEAKING");
+    expect(sentJson.some((e) => e.type === "agent_audio_end")).toBe(true);
+    rt1.handlePlaybackDone(rt1.state.activeTurnId!, 680);
+
+    // Inject STT error event while capturing
+    clock.advance(20);
+    rt1.handleMicFrame(frame);
+    await flushMicrotasks();
+    sttAdapter.sessions[0]!.injectEvent({
+      type: "error",
+      error: new AdapterError({
+        stage: "stt",
+        code: "stt_injected",
+        message: "bad",
+        retryable: true,
+      }),
+    });
+    await flushMicrotasks();
+    expect(sentJson.some((e) => e.type === "error" && e.code === "stt_injected")).toBe(true);
+    rt1.close();
+
+    // 2. Test empty llmAdapters -> fallback
+    const sentJson2: ServerJsonEvent[] = [];
+    const rt2 = new SessionRuntime({
+      sessionId: "sess-no-llm",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [{ index: 1, startMs: 100, endMs: 300, text: "hi" }],
+      }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [{ text: "hello", latencyMs: 10 }],
+      }),
+      llmAdapters: [],
+      ttsAdapter: new FakeTtsAdapter({ scheduler }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: (ev) => sentJson2.push(ev),
+        sendBinary: () => {},
+        close: () => {},
+      },
+    });
+    rt2.startSession("UTC", 1);
+    await flushMicrotasks();
+    for (let i = 0; i <= 45; i += 1) {
+      clock.advance(20);
+      rt2.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 50);
+    expect(sentJson2.some((e) => e.type === "error" && e.code === "llm_error")).toBe(true);
+    rt2.close();
+    expect(scheduler.liveCount).toBe(0);
+
+    // 3. Test mid-prewarm close (resolves after close), VAD reject, STT finalize reject, and TTS startTurn sync throw
+    let resolveLateVad!: (s: import("../adapters/types.js").VadSegmenter) => void;
+    const rt3 = new SessionRuntime({
+      sessionId: "sess-prewarm-abort",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: {
+        name: "slow-vad",
+        open: () =>
+          new Promise((res) => {
+            resolveLateVad = res;
+          }),
+      },
+      sttAdapter: new FakeSttAdapter({ scheduler }),
+      llmAdapters: [llmAdapter],
+      ttsAdapter: new FakeTtsAdapter({ scheduler }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport,
+    });
+    rt3.startSession("UTC", 1);
+    rt3.close();
+    const closedLateVad = vi.fn(async () => {});
+    resolveLateVad({
+      feedFrame: () => [],
+      reset: () => {},
+      close: closedLateVad,
+    });
+    await flushMicrotasks();
+    expect(closedLateVad).toHaveBeenCalledTimes(1);
+    expect(rt3.isClosed).toBe(true);
+
+    const sentJson4: ServerJsonEvent[] = [];
+    const rt4 = new SessionRuntime({
+      sessionId: "sess-vad-stt-err",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: {
+        name: "err-vad",
+        open: async () => ({
+          feedFrame: async (_f: Uint8Array, seq: number) => {
+            if (seq === 2) {
+              throw new AdapterError({
+                stage: "vad",
+                code: "vad_boom",
+                message: "vad failed",
+                retryable: false,
+              });
+            }
+            return [];
+          },
+          reset: () => {},
+          close: async () => {},
+        }),
+      },
+      sttAdapter: new FakeSttAdapter({ scheduler }),
+      llmAdapters: [llmAdapter],
+      ttsAdapter: new FakeTtsAdapter({ scheduler }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: (ev) => sentJson4.push(ev),
+        sendBinary: () => {},
+        close: () => {},
+      },
+    });
+    rt4.startSession("UTC", 1);
+    await flushMicrotasks();
+    for (let i = 0; i <= 3; i += 1) {
+      clock.advance(20);
+      rt4.handleMicFrame(frame);
+      await flushMicrotasks(4);
+    }
+    expect(sentJson4.some((e) => e.type === "error" && e.code === "vad_boom")).toBe(true);
+    expect(rt4.isClosed).toBe(true);
+    expect(scheduler.liveCount).toBe(0);
+
+    // 4. Test STT push/finalize throws, TTS startTurn sync throw, and ack TTS async error
+    const sentJson5: ServerJsonEvent[] = [];
+    const rt5 = new SessionRuntime({
+      sessionId: "sess-sync-throws",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [
+          { index: 1, startMs: 100, endMs: 300, text: "a" },
+          { index: 2, startMs: 1200, endMs: 1400, text: "b" },
+        ],
+      }),
+      sttAdapter: {
+        name: "err-stt",
+        capabilities: { streaming: true, partials: true },
+        open: async () => ({
+          push: () => {
+            throw new Error("push_fail");
+          },
+          finalize: async () => {
+            throw new Error("finalize_fail");
+          },
+          events: {
+            [Symbol.asyncIterator]() {
+              return {
+                next: async () => {
+                  throw new Error("stt_stream_drop");
+                },
+              };
+            },
+          },
+          close: async () => {},
+        }),
+      },
+      llmAdapters: [llmAdapter],
+      ttsAdapter: new FakeTtsAdapter({ scheduler }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: (ev) => sentJson5.push(ev),
+        sendBinary: () => {},
+        close: () => {},
+      },
+    });
+    rt5.startSession("UTC", 1);
+    await flushMicrotasks();
+    for (let i = 0; i <= 45; i += 1) {
+      clock.advance(20);
+      rt5.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 50);
+    expect(sentJson5.some((e) => e.type === "error" && e.stage === "stt")).toBe(true);
+    rt5.close();
+
+    // 5. Test TTS startTurn sync throw and ack TTS async error
+    const turnStore6 = new InMemoryTurnStore();
+    const sentJson6: ServerJsonEvent[] = [];
+    const rt6 = new SessionRuntime({
+      sessionId: "sess-tts-throws",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [
+          { index: 1, startMs: 100, endMs: 300, text: "a" },
+          { index: 2, startMs: 1200, endMs: 1400, text: "b" },
+        ],
+      }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [
+          { text: "first", latencyMs: 10 },
+          { text: "second", latencyMs: 10 },
+        ],
+      }),
+      llmAdapters: [
+        new FakeLlmAdapter({
+          scheduler,
+          responses: [
+            { kind: "reply", text: "Reply sync fail", latencyMs: 10 },
+            {
+              kind: "tool_call",
+              preToolText: "Wait a sec.",
+              calls: [{ id: "c1", name: "get_current_time", argumentsJson: "{}" }],
+              latencyMs: 10,
+            },
+            { kind: "reply", text: "Done", latencyMs: 10 },
+          ],
+        }),
+      ],
+      ttsAdapter: new FakeTtsAdapter({
+        scheduler,
+        turns: [
+          {
+            throwSync: true,
+            error: new AdapterError({
+              stage: "tts",
+              code: "tts_sync",
+              message: "sync",
+              retryable: true,
+            }),
+          },
+          {
+            error: new AdapterError({
+              stage: "tts",
+              code: "ack_tts_err",
+              message: "ack failed",
+              retryable: true,
+            }),
+            firstAudioLatencyMs: 5,
+          },
+          { durationMs: 80, firstAudioLatencyMs: 5 },
+        ],
+      }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: turnStore6,
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: (ev) => sentJson6.push(ev),
+        sendBinary: () => {},
+        close: () => {},
+      },
+    });
+    rt6.startSession("UTC", 1);
+    await flushMicrotasks();
+    for (let i = 0; i <= 45; i += 1) {
+      clock.advance(20);
+      rt6.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 50);
+    expect(turnStore6.errors.some((e) => e.code === "tts_sync")).toBe(true);
+    // Aborted by next turn's speech or end
+    for (let i = 46; i <= 105; i += 1) {
+      clock.advance(20);
+      rt6.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 60);
+    expect(turnStore6.errors.some((e) => e.code === "ack_tts_err")).toBe(true);
+    rt6.close();
+    rt6.close(); // idempotent close
+    rt6.handlePong(); // no-op when closed
+    expect(scheduler.liveCount).toBe(0);
+
+    // 6. Test non-AdapterError prewarm failure, handlePong before ping, and sync VAD throw
+    const rt7 = new SessionRuntime({
+      sessionId: "sess-non-adapter-prewarm",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: {
+        name: "boom-vad",
+        open: async () => {
+          throw new Error("generic_open_err");
+        },
+      },
+      sttAdapter: new FakeSttAdapter({ scheduler }),
+      llmAdapters: [llmAdapter],
+      ttsAdapter: new FakeTtsAdapter({ scheduler }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: () => {},
+        sendBinary: () => {},
+        close: () => {},
+      },
+    });
+    rt7.handlePong(); // before ping
+    rt7.startSession("UTC", 1);
+    await flushMicrotasks();
+    expect(rt7.isClosed).toBe(true);
+
+    // 7. Test sync throw in vad.feedFrame + abort mid-LLM/tool
+    const rt8 = new SessionRuntime({
+      sessionId: "sess-vad-sync-abort",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: {
+        name: "sync-vad",
+        open: async () => ({
+          feedFrame: (_f: Uint8Array, seq: number) => {
+            if (seq === 1) {
+              throw "string_vad_err";
+            }
+            return [];
+          },
+          reset: () => {},
+          close: async () => {},
+        }),
+      },
+      sttAdapter: new FakeSttAdapter({ scheduler }),
+      llmAdapters: [llmAdapter],
+      ttsAdapter: new FakeTtsAdapter({ scheduler }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: () => {},
+        sendBinary: () => {},
+        close: () => {},
+      },
+    });
+    rt8.startSession("UTC", 1);
+    await flushMicrotasks();
+    clock.advance(20);
+    rt8.handleMicFrame(frame);
+    clock.advance(20);
+    rt8.handleMicFrame(frame);
+    await flushMicrotasks();
+    rt8.close();
+    expect(scheduler.liveCount).toBe(0);
+
+    // 8. Test > 256 mic frames ring eviction and mid-tool WS_CLOSE abort
+    const rt9 = new SessionRuntime({
+      sessionId: "sess-evict-tool-abort",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [{ index: 1, startMs: 5200, endMs: 5400, text: "late" }],
+      }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [{ text: "tool", latencyMs: 10 }],
+      }),
+      llmAdapters: [
+        new FakeLlmAdapter({
+          scheduler,
+          responses: [
+            {
+              kind: "tool_call",
+              calls: [{ id: "c1", name: "get_current_time", argumentsJson: "{}" }],
+              latencyMs: 10,
+            },
+          ],
+        }),
+      ],
+      ttsAdapter: new FakeTtsAdapter({ scheduler }),
+      toolExecutor: new FakeToolExecutor({
+        scheduler,
+        behaviors: { get_current_time: { latencyMs: 200 } },
+      }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: () => {},
+        sendBinary: () => {},
+        close: () => {},
+      },
+    });
+    rt9.startSession("UTC", 1);
+    await flushMicrotasks();
+    for (let i = 0; i <= 305; i += 1) {
+      clock.advance(20);
+      rt9.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 40);
+    // WS_CLOSE while tool is in flight
+    rt9.handleWsClose();
+    await advanceVirtual(scheduler, 200);
+    expect(rt9.isClosed).toBe(true);
+    expect(scheduler.liveCount).toBe(0);
+  });
 });
