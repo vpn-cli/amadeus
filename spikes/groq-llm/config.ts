@@ -170,11 +170,23 @@ export const PROMPT_PROFILES: Readonly<Record<PromptVersion, PromptProfile>> = {
 export const GROQ_SERVICE_TIERS = ["on_demand", "auto", "flex", "performance"] as const;
 export type GroqServiceTier = (typeof GROQ_SERVICE_TIERS)[number];
 
-export const TASK3D_MODEL_IDS = ["qwen_none", "qwen_low", "gpt_oss_120b_low"] as const;
+export const TASK3D_MODEL_IDS = [
+  "qwen_none",
+  "qwen_low",
+  "gpt_oss_120b_low",
+  "gemini_flash_lite",
+] as const;
 export type Task3dModelId = (typeof TASK3D_MODEL_IDS)[number];
+
+export const TASK3D_DEFAULT_MODEL_IDS: readonly Task3dModelId[] = [
+  "qwen_low",
+  "gpt_oss_120b_low",
+  "gemini_flash_lite",
+] as const;
 
 const TASK3D_MODEL_ALIASES: Readonly<Record<string, readonly Task3dModelId[]>> = {
   all: TASK3D_MODEL_IDS,
+  default: TASK3D_DEFAULT_MODEL_IDS,
   qwen: ["qwen_none", "qwen_low"],
   "qwen/qwen3.8-27b": ["qwen_none", "qwen_low"],
   qwen_none: ["qwen_none"],
@@ -183,11 +195,15 @@ const TASK3D_MODEL_ALIASES: Readonly<Record<string, readonly Task3dModelId[]>> =
   "gpt-oss-120b": ["gpt_oss_120b_low"],
   "openai/gpt-oss-120b": ["gpt_oss_120b_low"],
   gpt_oss_120b_low: ["gpt_oss_120b_low"],
+  gemini: ["gemini_flash_lite"],
+  gemini_flash_lite: ["gemini_flash_lite"],
+  "gemini-3.5-flash-lite": ["gemini_flash_lite"],
+  "models/gemini-3.5-flash-lite": ["gemini_flash_lite"],
 };
 
 /**
  * Parses `--models=...` (or `--models ...`) for `--task3d` runs.
- * Defaults to all Task 3d model configs when omitted.
+ * Defaults to `TASK3D_DEFAULT_MODEL_IDS` (`qwen_low`, `gpt_oss_120b_low`, `gemini_flash_lite`) when omitted.
  */
 export function parseTask3dModelFilter(argv: readonly string[]): readonly Task3dModelId[] {
   let rawValue: string | null = null;
@@ -198,14 +214,14 @@ export function parseTask3dModelFilter(argv: readonly string[]): readonly Task3d
     } else if (arg === "--models") {
       const next = argv[i + 1];
       if (next === undefined || next.startsWith("--")) {
-        throw new Error("--models requires a comma-separated value (e.g. 120b, qwen, all)");
+        throw new Error("--models requires a comma-separated value (e.g. qwen_low,gemini_flash_lite)");
       }
       rawValue = next;
       i += 1;
     }
   }
   if (rawValue === null) {
-    return TASK3D_MODEL_IDS;
+    return TASK3D_DEFAULT_MODEL_IDS;
   }
 
   const tokens = rawValue
@@ -213,7 +229,9 @@ export function parseTask3dModelFilter(argv: readonly string[]): readonly Task3d
     .map((t) => t.trim().toLowerCase())
     .filter((t) => t.length > 0);
   if (tokens.length === 0) {
-    throw new Error("--models cannot be empty (valid: all, 120b, qwen, qwen_none, qwen_low)");
+    throw new Error(
+      "--models cannot be empty (valid: default, all, 120b, qwen_low, qwen_none, gemini_flash_lite)",
+    );
   }
 
   const selected = new Set<Task3dModelId>();
@@ -221,7 +239,7 @@ export function parseTask3dModelFilter(argv: readonly string[]): readonly Task3d
     const mapped = TASK3D_MODEL_ALIASES[token];
     if (mapped === undefined) {
       throw new Error(
-        `Unknown --models target '${token}' (valid: all, 120b, qwen, qwen_none, qwen_low, openai/gpt-oss-120b, qwen/qwen3.8-27b)`,
+        `Unknown --models target '${token}' (valid: default, all, 120b, qwen, qwen_none, qwen_low, gemini_flash_lite, openai/gpt-oss-120b, qwen/qwen3.8-27b, models/gemini-3.5-flash-lite)`,
       );
     }
     for (const id of mapped) {
@@ -469,6 +487,60 @@ export function loadSpikeConfig(
       : {}),
     sessionTimezone: parsed.SESSION_TIMEZONE ?? DEFAULT_SESSION_TIMEZONE,
   };
+}
+
+export interface GeminiCliLimits {
+  readonly rpm: number;
+  readonly tpm: number;
+  readonly rpd: number;
+}
+
+function parseOptionalPositiveIntFlag(argv: readonly string[], flag: string): number | null {
+  let raw: string | null = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] ?? "";
+    if (arg.startsWith(`${flag}=`)) {
+      raw = arg.slice(flag.length + 1).trim();
+    } else if (arg === flag) {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("--")) {
+        throw new Error(`${flag} requires a positive integer`);
+      }
+      raw = next.trim();
+      i += 1;
+    }
+  }
+  if (raw === null) {
+    return null;
+  }
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`${flag} must be a positive integer`);
+  }
+  const num = Number(raw);
+  if (!Number.isSafeInteger(num) || num <= 0) {
+    throw new Error(`${flag} must be a positive integer`);
+  }
+  return num;
+}
+
+/**
+ * Reads required Gemini rate limits (`--gemini-rpm`, `--gemini-tpm`, `--gemini-rpd`).
+ * Throws if any of the three flags is missing.
+ */
+export function parseRequiredGeminiLimits(argv: readonly string[]): GeminiCliLimits {
+  const rpm = parseOptionalPositiveIntFlag(argv, "--gemini-rpm");
+  const tpm = parseOptionalPositiveIntFlag(argv, "--gemini-tpm");
+  const rpd = parseOptionalPositiveIntFlag(argv, "--gemini-rpd");
+  const missing: string[] = [];
+  if (rpm === null) missing.push("--gemini-rpm");
+  if (tpm === null) missing.push("--gemini-tpm");
+  if (rpd === null) missing.push("--gemini-rpd");
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing required Gemini limit flag(s): ${missing.join(", ")} (read from AI Studio)`,
+    );
+  }
+  return { rpm: rpm!, tpm: tpm!, rpd: rpd! };
 }
 
 export interface Task3dEnvConfig {

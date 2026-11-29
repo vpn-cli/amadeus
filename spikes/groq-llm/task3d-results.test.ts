@@ -4,6 +4,9 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   DailyQuotaError,
+  HttpStatusError,
+  RequestTimeoutError,
+  classifyTransportError,
   exitCodeForStopReason,
   serializeTask3dResults,
   writeJsonFileAtomic,
@@ -96,5 +99,20 @@ describe("task3d-results", () => {
     expect(err.name).toBe("DailyQuotaError");
     expect(err.model).toBe("qwen/qwen3.8-27b");
     expect(err.message).toContain("429");
+  });
+
+  it("classifies 429, 5xx, and timeout transport errors explicitly", () => {
+    expect(
+      classifyTransportError(new HttpStatusError(429, "models/gemini-3.5-flash-lite", "rate limit")),
+    ).toMatchObject({ errorClass: "http_429" });
+    expect(
+      classifyTransportError(new HttpStatusError(503, "models/gemini-3.5-flash-lite", "unavailable")),
+    ).toMatchObject({ errorClass: "http_5xx" });
+    expect(
+      classifyTransportError(new RequestTimeoutError("models/gemini-3.5-flash-lite", 30_000)),
+    ).toMatchObject({ errorClass: "timeout" });
+    expect(
+      classifyTransportError(new HttpStatusError(400, "models/gemini-3.5-flash-lite", "bad req")),
+    ).toBeNull();
   });
 });

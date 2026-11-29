@@ -22,6 +22,7 @@ import {
   SYSTEM_PROMPT,
   SYSTEM_PROMPT_V1,
   SYSTEM_PROMPT_V2,
+  TASK3D_DEFAULT_MODEL_IDS,
   TASK3D_MODEL_IDS,
   TIME_TOOL_PROMPT,
   TIME_TOOL_PROMPT_V2,
@@ -39,6 +40,7 @@ import {
   parseDotEnv,
   parseGeminiKeyAlias,
   parseGroqKeyAlias,
+  parseRequiredGeminiLimits,
   parseTask3dModelFilter,
   type GroqServiceTier,
   type OpenAiToolDefinition,
@@ -71,6 +73,9 @@ import {
 } from "./stream-parser.js";
 import {
   DailyQuotaError,
+  HttpStatusError,
+  RequestTimeoutError,
+  classifyTransportError,
   exitCodeForStopReason,
   serializeTask3dResults,
   writeJsonFileAtomic,
@@ -183,6 +188,7 @@ interface HostBaseline {
   readonly edgeRttMs: DistributionStats;
   readonly originRttMs: DistributionStats;
   readonly protocol: HttpProtocol;
+  readonly connectionSetup: RequestConnectionMetrics;
   readonly rateLimitHeaders: Record<string, string>;
 }
 
@@ -569,6 +575,10 @@ async function measureBaseline(
   try {
     // Pre-warm TCP+TLS+HTTP keep-alive before measuring warm origin RTT.
     const warmup = await listModels(baseUrl, apiKey, instr.agent);
+    const connectionSetup = buildConnectionMetrics(
+      instr.getConnectEventsSince(0),
+      instr.getLastProtocol(),
+    );
     const originSamples: number[] = [];
     let edgeLocation = warmup.cfRayLocation;
     let rateLimits = warmup.rateLimitHeaders;
@@ -588,11 +598,13 @@ async function measureBaseline(
       edgeRttMs: summarize(edgeSamples),
       originRttMs: summarize(originSamples),
       protocol: instr.getLastProtocol(),
+      connectionSetup,
       rateLimitHeaders: rateLimits,
     };
 
     console.log(
       `[Baseline:${label}] host=${host} edge=${edgeLocation ?? "none"} proto=${baseline.protocol} ` +
+        `connect(dns=${formatMs(connectionSetup.dnsMs)}, tcp=${formatMs(connectionSetup.tcpMs)}, tls=${formatMs(connectionSetup.tlsMs)}) ` +
         `edgeRTT(med=${formatMs(baseline.edgeRttMs.median)}, p90=${formatMs(baseline.edgeRttMs.p90)}) ` +
         `/models control-plane RTT (not the inference path)(med=${formatMs(baseline.originRttMs.median)}, p90=${formatMs(baseline.originRttMs.p90)})`,
     );
@@ -620,6 +632,7 @@ interface ChatRequestOptions {
   readonly instr: InstrumentedAgent;
   readonly maxTokens?: number;
   readonly abortOnFirstContent?: boolean;
+  readonly timeoutMs?: number;
 }
 
 interface ChatStreamOutcome {
@@ -740,255 +753,298 @@ function buildChatRequestBody(
   return bodyObj;
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
 async function runStreamingChat(opts: ChatRequestOptions): Promise<ChatStreamOutcome> {
   const controller = new AbortController();
   const bodyObj = buildChatRequestBody(opts);
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  let timedOut = false;
+  let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+  const armTimeout = (): void => {
+    if (timeoutHandle !== null) clearTimeout(timeoutHandle);
+    if (timeoutMs > 0) {
+      timeoutHandle = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+    }
+  };
+  const disarmTimeout = (): void => {
+    if (timeoutHandle !== null) {
+      clearTimeout(timeoutHandle);
+      timeoutHandle = null;
+    }
+  };
 
   let res: Response | null = null;
   let tStart = 0;
   let rateLimitWaitMs = 0;
   let connectEventsStartIdx = 0;
-  for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt += 1) {
-    connectEventsStartIdx = opts.instr.getConnectEventsCount();
-    tStart = performance.now();
-    res = await fetch(`${opts.baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${opts.apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(bodyObj),
-      dispatcher: opts.instr.agent,
-      signal: controller.signal,
-    });
+  try {
+    for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt += 1) {
+      connectEventsStartIdx = opts.instr.getConnectEventsCount();
+      tStart = performance.now();
+      armTimeout();
+      try {
+        res = await fetch(`${opts.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${opts.apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(bodyObj),
+          dispatcher: opts.instr.agent,
+          signal: controller.signal,
+        });
+      } catch (err) {
+        disarmTimeout();
+        if (timedOut) {
+          throw new RequestTimeoutError(opts.model, timeoutMs);
+        }
+        throw err;
+      }
 
-    if (res.status !== 429) {
-      break;
+      if (res.status !== 429) {
+        break;
+      }
+      disarmTimeout();
+      const errText = await res.text();
+      if (isDailyRateLimitBody(errText)) {
+        throw new DailyQuotaError(opts.model, errText);
+      }
+      if (attempt === MAX_RATE_LIMIT_RETRIES) {
+        throw new HttpStatusError(
+          429,
+          opts.model,
+          errText,
+          `POST ${opts.baseUrl}/chat/completions (${opts.model}) failed ${res.status}: ${errText}`,
+        );
+      }
+      const waitMs = computeRateLimitWaitMs(res, errText);
+      rateLimitWaitMs += waitMs;
+      console.warn(
+        `[RateLimit] 429 on ${opts.model} (attempt ${attempt + 1}/${MAX_RATE_LIMIT_RETRIES}), waiting ${waitMs} ms`,
+      );
+      await sleep(waitMs);
     }
-    const errText = await res.text();
-    if (isDailyRateLimitBody(errText)) {
-      throw new DailyQuotaError(opts.model, errText);
+
+    if (!res) {
+      throw new Error("Fetch did not return a response");
     }
-    if (attempt === MAX_RATE_LIMIT_RETRIES) {
-      throw new Error(
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new HttpStatusError(
+        res.status,
+        opts.model,
+        errText,
         `POST ${opts.baseUrl}/chat/completions (${opts.model}) failed ${res.status}: ${errText}`,
       );
     }
-    const waitMs = computeRateLimitWaitMs(res, errText);
-    rateLimitWaitMs += waitMs;
-    console.warn(
-      `[RateLimit] 429 on ${opts.model} (attempt ${attempt + 1}/${MAX_RATE_LIMIT_RETRIES}), waiting ${waitMs} ms`,
-    );
-    await sleep(waitMs);
-  }
+    if (!res.body) {
+      throw new Error("Response body was null");
+    }
 
-  if (!res) {
-    throw new Error("Fetch did not return a response");
-  }
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(
-      `POST ${opts.baseUrl}/chat/completions (${opts.model}) failed ${res.status}: ${errText}`,
-    );
-  }
-  if (!res.body) {
-    throw new Error("Response body was null");
-  }
+    const cfRayLocation = extractCfRayLocation(res.headers);
+    const groqRegion = extractGroqRegion(res.headers);
+    const serverTimingHeader = res.headers.get("server-timing");
+    const rateLimitHeaders = extractRateLimitHeaders(res.headers);
 
-  const cfRayLocation = extractCfRayLocation(res.headers);
-  const groqRegion = extractGroqRegion(res.headers);
-  const serverTimingHeader = res.headers.get("server-timing");
-  const rateLimitHeaders = extractRateLimitHeaders(res.headers);
+    const sse = new SseParser();
+    const acc = new GroqStreamAccumulator();
+    const splitter = new SentenceSplitter();
 
-  const sse = new SseParser();
-  const acc = new GroqStreamAccumulator();
-  const splitter = new SentenceSplitter();
+    let firstContentTimestampMs: number | null = null;
+    let firstReasoningMs: number | null = null;
+    let firstToolCallMs: number | null = null;
+    let firstAnyTokenMs: number | null = null;
+    let ttftMs: number | null = null;
+    let toolCallAssembledMs: number | null = null;
+    let lastToolDeltaTimestampMs: number | null = null;
+    let firstSentenceAbsMs: number | null = null;
+    let abortedAtMs: number | null = null;
+    let deltasAfterAbort = 0;
 
-  let firstContentTimestampMs: number | null = null;
-  let firstReasoningMs: number | null = null;
-  let firstToolCallMs: number | null = null;
-  let firstAnyTokenMs: number | null = null;
-  let ttftMs: number | null = null;
-  let toolCallAssembledMs: number | null = null;
-  let lastToolDeltaTimestampMs: number | null = null;
-  let firstSentenceAbsMs: number | null = null;
-  let abortedAtMs: number | null = null;
-  let deltasAfterAbort = 0;
-
-  const reader = res.body.getReader();
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const now = performance.now();
-      const events = sse.push(value);
-      for (const evt of events) {
-        if (abortedAtMs !== null) {
-          deltasAfterAbort += 1;
-          continue;
-        }
-        const step = acc.pushEventData(evt.data, evt.event);
-        if (step.done) continue;
-        if (firstReasoningMs === null && step.reasoningDelta.length > 0) {
-          firstReasoningMs = now - tStart;
-        }
-        if (firstToolCallMs === null && step.hasToolCallDelta) {
-          firstToolCallMs = now - tStart;
-        }
-        if (
-          firstAnyTokenMs === null &&
-          (step.reasoningDelta.length > 0 || step.isFirstContentDelta || step.hasToolCallDelta)
-        ) {
-          firstAnyTokenMs = now - tStart;
-        }
-        if (step.hasToolCallDelta) {
-          lastToolDeltaTimestampMs = now;
-        }
-        if (step.finishReason === "tool_calls" && toolCallAssembledMs === null) {
-          toolCallAssembledMs = now - tStart;
-        }
-        if (step.isFirstContentDelta && ttftMs === null) {
-          firstContentTimestampMs = now;
-          ttftMs = now - tStart;
-        }
-        if (step.contentDelta.length > 0) {
-          const sentences = splitter.push(step.contentDelta);
-          if (sentences.length > 0 && firstSentenceAbsMs === null) {
-            firstSentenceAbsMs = now - tStart;
+    const reader = res.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const now = performance.now();
+        const events = sse.push(value);
+        for (const evt of events) {
+          if (abortedAtMs !== null) {
+            deltasAfterAbort += 1;
+            continue;
+          }
+          const step = acc.pushEventData(evt.data, evt.event);
+          if (step.done) continue;
+          if (firstReasoningMs === null && step.reasoningDelta.length > 0) {
+            firstReasoningMs = now - tStart;
+          }
+          if (firstToolCallMs === null && step.hasToolCallDelta) {
+            firstToolCallMs = now - tStart;
+          }
+          if (
+            firstAnyTokenMs === null &&
+            (step.reasoningDelta.length > 0 || step.isFirstContentDelta || step.hasToolCallDelta)
+          ) {
+            firstAnyTokenMs = now - tStart;
+          }
+          if (step.hasToolCallDelta) {
+            lastToolDeltaTimestampMs = now;
+          }
+          if (step.finishReason === "tool_calls" && toolCallAssembledMs === null) {
+            toolCallAssembledMs = now - tStart;
+          }
+          if (step.isFirstContentDelta && ttftMs === null) {
+            firstContentTimestampMs = now;
+            ttftMs = now - tStart;
+          }
+          if (step.contentDelta.length > 0) {
+            const sentences = splitter.push(step.contentDelta);
+            if (sentences.length > 0 && firstSentenceAbsMs === null) {
+              firstSentenceAbsMs = now - tStart;
+            }
+          }
+          if (opts.abortOnFirstContent && step.isFirstContentDelta) {
+            abortedAtMs = now;
+            controller.abort();
+            break;
           }
         }
-        if (opts.abortOnFirstContent && step.isFirstContentDelta) {
-          abortedAtMs = now;
-          controller.abort();
+        if (abortedAtMs !== null) {
           break;
         }
       }
-      if (abortedAtMs !== null) {
-        break;
+    } catch (err) {
+      if (timedOut) {
+        throw new RequestTimeoutError(opts.model, timeoutMs);
       }
-    }
-  } catch (err) {
-    if (!(abortedAtMs !== null && err instanceof Error && err.name === "AbortError")) {
-      throw err;
-    }
-  } finally {
-    if (abortedAtMs !== null) {
-      await reader.cancel().catch(() => undefined);
-    } else {
-      const flushNow = performance.now();
-      for (const evt of sse.flush()) {
-        const step = acc.pushEventData(evt.data, evt.event);
-        if (step.done) continue;
-        if (firstReasoningMs === null && step.reasoningDelta.length > 0) {
-          firstReasoningMs = flushNow - tStart;
-        }
-        if (firstToolCallMs === null && step.hasToolCallDelta) {
-          firstToolCallMs = flushNow - tStart;
-        }
-        if (
-          firstAnyTokenMs === null &&
-          (step.reasoningDelta.length > 0 || step.isFirstContentDelta || step.hasToolCallDelta)
-        ) {
-          firstAnyTokenMs = flushNow - tStart;
-        }
-        if (step.hasToolCallDelta) {
-          lastToolDeltaTimestampMs = flushNow;
-        }
-        if (step.finishReason === "tool_calls" && toolCallAssembledMs === null) {
-          toolCallAssembledMs = flushNow - tStart;
-        }
-        if (step.isFirstContentDelta && ttftMs === null) {
-          firstContentTimestampMs = flushNow;
-          ttftMs = flushNow - tStart;
-        }
-        if (step.contentDelta.length > 0) {
-          const sentences = splitter.push(step.contentDelta);
-          if (sentences.length > 0 && firstSentenceAbsMs === null) {
-            firstSentenceAbsMs = flushNow - tStart;
+      if (!(abortedAtMs !== null && err instanceof Error && err.name === "AbortError")) {
+        throw err;
+      }
+    } finally {
+      if (abortedAtMs !== null || timedOut) {
+        await reader.cancel().catch(() => undefined);
+      } else {
+        const flushNow = performance.now();
+        for (const evt of sse.flush()) {
+          const step = acc.pushEventData(evt.data, evt.event);
+          if (step.done) continue;
+          if (firstReasoningMs === null && step.reasoningDelta.length > 0) {
+            firstReasoningMs = flushNow - tStart;
+          }
+          if (firstToolCallMs === null && step.hasToolCallDelta) {
+            firstToolCallMs = flushNow - tStart;
+          }
+          if (
+            firstAnyTokenMs === null &&
+            (step.reasoningDelta.length > 0 || step.isFirstContentDelta || step.hasToolCallDelta)
+          ) {
+            firstAnyTokenMs = flushNow - tStart;
+          }
+          if (step.hasToolCallDelta) {
+            lastToolDeltaTimestampMs = flushNow;
+          }
+          if (step.finishReason === "tool_calls" && toolCallAssembledMs === null) {
+            toolCallAssembledMs = flushNow - tStart;
+          }
+          if (step.isFirstContentDelta && ttftMs === null) {
+            firstContentTimestampMs = flushNow;
+            ttftMs = flushNow - tStart;
+          }
+          if (step.contentDelta.length > 0) {
+            const sentences = splitter.push(step.contentDelta);
+            if (sentences.length > 0 && firstSentenceAbsMs === null) {
+              firstSentenceAbsMs = flushNow - tStart;
+            }
           }
         }
-      }
-      const remaining = splitter.flush();
-      if (remaining.length > 0 && firstSentenceAbsMs === null && ttftMs !== null) {
-        firstSentenceAbsMs = performance.now() - tStart;
+        const remaining = splitter.flush();
+        if (remaining.length > 0 && firstSentenceAbsMs === null && ttftMs !== null) {
+          firstSentenceAbsMs = performance.now() - tStart;
+        }
       }
     }
-  }
 
-  const totalMs = performance.now() - tStart;
-  const parsed = acc.result();
-  if (toolCallAssembledMs === null && parsed.toolCalls.length > 0) {
-    toolCallAssembledMs =
-      lastToolDeltaTimestampMs !== null ? lastToolDeltaTimestampMs - tStart : totalMs;
-  }
-
-  const firstSentenceRelMs =
-    firstSentenceAbsMs !== null && ttftMs !== null ? firstSentenceAbsMs - ttftMs : null;
-  const connection = buildConnectionMetrics(
-    opts.instr.getConnectEventsSince(connectEventsStartIdx),
-    opts.instr.getLastProtocol(),
-  );
-
-  if (opts.baseUrl === GROQ_BASE_URL || opts.baseUrl === GEMINI_BASE_URL) {
-    const keyAlias =
-      opts.keyAlias ??
-      (opts.baseUrl === GEMINI_BASE_URL ? "gemini:1" : "groq:1");
-    if (
-      parsed.usage.totalTokens !== null ||
-      parsed.usage.promptTokens !== null ||
-      parsed.usage.completionTokens !== null
-    ) {
-      const promptTokens = parsed.usage.promptTokens ?? 0;
-      const completionTokens = parsed.usage.completionTokens ?? 0;
-      const totalTokens = parsed.usage.totalTokens ?? promptTokens + completionTokens;
-      appendUsageLedgerEntry(USAGE_LEDGER_PATH, {
-        ts: new Date().toISOString(),
-        keyAlias,
-        model: opts.model,
-        prompt_tokens: promptTokens,
-        completion_tokens: completionTokens,
-        total_tokens: totalTokens,
-      });
-    } else {
-      const est = estimateMedianTokensForModel(readUsageLedger(USAGE_LEDGER_PATH), opts.model);
-      appendUsageLedgerEntry(USAGE_LEDGER_PATH, {
-        ts: new Date().toISOString(),
-        keyAlias,
-        model: opts.model,
-        prompt_tokens: 0,
-        completion_tokens: 0,
-        total_tokens: est.tokens,
-        estimated: true,
-      });
+    const totalMs = performance.now() - tStart;
+    const parsed = acc.result();
+    if (toolCallAssembledMs === null && parsed.toolCalls.length > 0) {
+      toolCallAssembledMs =
+        lastToolDeltaTimestampMs !== null ? lastToolDeltaTimestampMs - tStart : totalMs;
     }
+
+    const firstSentenceRelMs =
+      firstSentenceAbsMs !== null && ttftMs !== null ? firstSentenceAbsMs - ttftMs : null;
+    const connection = buildConnectionMetrics(
+      opts.instr.getConnectEventsSince(connectEventsStartIdx),
+      opts.instr.getLastProtocol(),
+    );
+
+    if (opts.baseUrl === GROQ_BASE_URL || opts.baseUrl === GEMINI_BASE_URL) {
+      const keyAlias =
+        opts.keyAlias ??
+        (opts.baseUrl === GEMINI_BASE_URL ? "gemini:1" : "groq:1");
+      if (
+        parsed.usage.totalTokens !== null ||
+        parsed.usage.promptTokens !== null ||
+        parsed.usage.completionTokens !== null
+      ) {
+        const promptTokens = parsed.usage.promptTokens ?? 0;
+        const completionTokens = parsed.usage.completionTokens ?? 0;
+        const totalTokens = parsed.usage.totalTokens ?? promptTokens + completionTokens;
+        appendUsageLedgerEntry(USAGE_LEDGER_PATH, {
+          ts: new Date().toISOString(),
+          keyAlias,
+          model: opts.model,
+          prompt_tokens: promptTokens,
+          completion_tokens: completionTokens,
+          total_tokens: totalTokens,
+        });
+      } else {
+        const est = estimateMedianTokensForModel(readUsageLedger(USAGE_LEDGER_PATH), opts.model);
+        appendUsageLedgerEntry(USAGE_LEDGER_PATH, {
+          ts: new Date().toISOString(),
+          keyAlias,
+          model: opts.model,
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          total_tokens: est.tokens,
+          estimated: true,
+        });
+      }
+    }
+
+    const reasoningFormatSent: "parsed" | "not sent" =
+      bodyObj.reasoning_format === "parsed" ? "parsed" : "not sent";
+
+    return {
+      parsed,
+      startTimestampMs: tStart,
+      firstContentTimestampMs,
+      firstContentMs: ttftMs,
+      firstReasoningMs,
+      firstToolCallMs,
+      firstAnyTokenMs,
+      ttftMs,
+      reasoningFormatSent,
+      toolCallAssembledMs,
+      firstSentenceAbsMs,
+      firstSentenceRelMs,
+      totalMs,
+      rateLimitWaitMs,
+      deltasAfterAbort,
+      aborted: abortedAtMs !== null,
+      connection,
+      cfRayLocation,
+      groqRegion,
+      serverTimingHeader,
+      rateLimitHeaders,
+    };
+  } finally {
+    disarmTimeout();
   }
-
-  const reasoningFormatSent: "parsed" | "not sent" =
-    bodyObj.reasoning_format === "parsed" ? "parsed" : "not sent";
-
-  return {
-    parsed,
-    startTimestampMs: tStart,
-    firstContentTimestampMs,
-    firstContentMs: ttftMs,
-    firstReasoningMs,
-    firstToolCallMs,
-    firstAnyTokenMs,
-    ttftMs,
-    reasoningFormatSent,
-    toolCallAssembledMs,
-    firstSentenceAbsMs,
-    firstSentenceRelMs,
-    totalMs,
-    rateLimitWaitMs,
-    deltasAfterAbort,
-    aborted: abortedAtMs !== null,
-    connection,
-    cfRayLocation,
-    groqRegion,
-    serverTimingHeader,
-    rateLimitHeaders,
-  };
 }
 
 function executeLocalTool(
@@ -2521,6 +2577,10 @@ interface Task3dPromptSpec {
 
 interface Task3dModelSpec {
   readonly id: Task3dModelId;
+  readonly provider: "groq" | "gemini";
+  readonly keyAlias: string;
+  readonly apiKey: string;
+  readonly baseUrl: string;
   readonly label: string;
   readonly model: string;
   readonly probe: ModelProbeResult;
@@ -2765,9 +2825,61 @@ async function probeGroqServiceTiers(
   return { probes, latestHeaders };
 }
 
+function checkGeminiBudgetBlock(params: {
+  readonly keyAlias: string;
+  readonly model: string;
+  readonly plannedRequests: number;
+  readonly rpdLimit: number;
+  readonly rpmLimit: number;
+  readonly tpmLimit: number;
+  readonly ledgerPath?: string;
+}): GeminiBudgetEvaluation {
+  const ledgerPath = params.ledgerPath ?? USAGE_LEDGER_PATH;
+  const entries = readUsageLedger(ledgerPath);
+  const coverage = getLedgerCoverageInfo(entries);
+  const evaluation = evaluateGeminiBudget(entries, {
+    keyAlias: params.keyAlias,
+    model: params.model,
+    plannedRequests: params.plannedRequests,
+    rpdLimit: params.rpdLimit,
+    rpmLimit: params.rpmLimit,
+    tpmLimit: params.tpmLimit,
+  });
+
+  console.log(
+    `\n=== Gemini Budget Check (RPM=${evaluation.rpmLimit}, TPM=${evaluation.tpmLimit.toLocaleString("en-US")}, RPD=${evaluation.rpdLimit}) ===`,
+  );
+  console.log(`  Ledger: ${ledgerPath} (${entries.length} recorded requests)`);
+  if (coverage.isYoungerThan24h) {
+    if (coverage.ageMs === null) {
+      console.warn("  [WARN] Usage ledger is empty (younger than 24 h) — earlier usage is not tracked.");
+    } else {
+      const hours = (coverage.ageMs / 3_600_000).toFixed(1);
+      console.warn(
+        `  [WARN] Usage ledger is younger than 24 h (${hours} h since ${coverage.oldestTs}) — earlier usage in the 24 h window is not tracked.`,
+      );
+    }
+  }
+  console.log(
+    `  [${evaluation.keyAlias}] ${evaluation.model}: planned=${evaluation.plannedRequests} reqs | ` +
+      `used_24h=${evaluation.usedRequests24h} reqs (${evaluation.usedTokens24h} tok) | ` +
+      `remaining_rpd=${evaluation.remainingRpd}/${evaluation.rpdLimit} | ` +
+      `pacing=${evaluation.pacingMs} ms/req -> ${evaluation.withinRpdLimit ? "OK" : "STOP"}`,
+  );
+
+  if (!evaluation.withinRpdLimit) {
+    throw new Error(
+      `Stopping before live run (refusing to lower N silently): [${evaluation.keyAlias}] ${evaluation.model} planned=${evaluation.plannedRequests} exceeds remaining RPD=${evaluation.remainingRpd} (limit=${evaluation.rpdLimit}, used_24h=${evaluation.usedRequests24h})`,
+    );
+  }
+  return evaluation;
+}
+
 async function runTask3dExperiment(): Promise<void> {
   loadEnvFromRoot();
   const argv = process.argv.slice(2);
+  const dryRun = argv.includes("--dry-run");
+  const nTask3d = parseCliIntFlag(argv, "--n", N_TASK3D);
   const selectedIds = parseTask3dModelFilter(argv);
   const groqAlias = parseGroqKeyAlias(argv);
   const geminiAlias = parseGeminiKeyAlias(argv);
@@ -2775,11 +2887,12 @@ async function runTask3dExperiment(): Promise<void> {
   const runQwenLow = selectedIds.includes("qwen_low");
   const runQwen = runQwenNone || runQwenLow;
   const run120b = selectedIds.includes("gpt_oss_120b_low");
+  const runGemini = selectedIds.includes("gemini_flash_lite");
   const needGroq = runQwen || run120b;
 
   const cfg = loadTask3dEnvConfig(process.env, {
     needGroq,
-    needGemini: false,
+    needGemini: runGemini,
     groqAlias,
     geminiAlias,
   });
@@ -2787,14 +2900,19 @@ async function runTask3dExperiment(): Promise<void> {
   if (runQwen && !cfg.groqModelNoReason) {
     throw new Error("GROQ_MODEL_NOREASON is required when running qwen in --task3d");
   }
+  const geminiLimits = runGemini ? parseRequiredGeminiLimits(argv) : null;
+
   const groqApiKey = cfg.groqApiKey ?? "";
+  const geminiApiKey = cfg.geminiApiKey ?? "";
   const qwenModel = cfg.groqModelNoReason ?? "";
   const reliableModel = cfg.groqModelReliable;
+  const geminiModel = cfg.geminiModel;
 
-  const qwenNonePlanned = runQwenNone ? 2 * N_TASK3D + 2 * N_TASK3D + 3 * N_TASK3D : 0; // 70 max
-  const qwenLowPlanned = runQwenLow ? 2 * N_TASK3D + 2 * N_TASK3D + 3 * N_TASK3D : 0; // 70 max
+  const qwenNonePlanned = runQwenNone ? 7 * nTask3d : 0;
+  const qwenLowPlanned = runQwenLow ? 7 * nTask3d : 0;
   const qwenPlannedMax = qwenNonePlanned + qwenLowPlanned;
-  const reliableMatrixPlannedMax = run120b ? 2 * N_TASK3D + 2 * N_TASK3D + 3 * N_TASK3D : 0; // 70 max
+  const reliableMatrixPlannedMax = run120b ? 7 * nTask3d : 0;
+  const geminiPlannedMax = runGemini ? 7 * nTask3d : 0;
 
   const tokenPlans: PlannedModelRequests[] = [];
   if (runQwen) {
@@ -2812,15 +2930,78 @@ async function runTask3dExperiment(): Promise<void> {
       plannedRequests: reliableMatrixPlannedMax + 1 + GROQ_SERVICE_TIERS.length,
     });
   }
-  const assumedUsed = parseAssumeUsedArgs(argv);
-  const tokenBudget = checkGroqTokenBudget(tokenPlans, USAGE_LEDGER_PATH, assumedUsed);
 
-  const groqBase = await measureBaseline("Groq", GROQ_BASE_URL, groqApiKey);
-  const requiredModels = [
-    ...(runQwen ? [qwenModel] : []),
-    ...(run120b ? [reliableModel] : []),
-  ];
-  assertModelsPresent("Groq", requiredModels, groqBase.modelIds);
+  const assumedUsed = parseAssumeUsedArgs(argv);
+  const tokenBudget = needGroq
+    ? checkGroqTokenBudget(tokenPlans, USAGE_LEDGER_PATH, assumedUsed)
+    : [];
+  const geminiBudget =
+    runGemini && geminiLimits !== null
+      ? checkGeminiBudgetBlock({
+          keyAlias: cfg.geminiKeyAlias,
+          model: geminiModel,
+          plannedRequests: geminiPlannedMax,
+          rpdLimit: geminiLimits.rpd,
+          rpmLimit: geminiLimits.rpm,
+          tpmLimit: geminiLimits.tpm,
+          ledgerPath: USAGE_LEDGER_PATH,
+        })
+      : null;
+
+  console.log("\n=== Task 3d Planned Request Count (before probes and loops) ===");
+  console.log(
+    `  Matrix (voice-v2, tool_choice=auto, warm H2, N=${nTask3d}/cell, selected=${selectedIds.join(",")} x 5 prompts):`,
+  );
+  if (runQwen) {
+    const labelParts = [runQwenNone ? "none" : null, runQwenLow ? "low" : null]
+      .filter((v): v is string => v !== null)
+      .join(" + ");
+    console.log(`    - [${cfg.groqKeyAlias}] ${qwenModel} (${labelParts}): max ${qwenPlannedMax} reqs`);
+  }
+  if (run120b) {
+    console.log(
+      `    - [${cfg.groqKeyAlias}] ${reliableModel} (low): max ${reliableMatrixPlannedMax} reqs`,
+    );
+  }
+  if (runGemini) {
+    const gemEffort = cfg.geminiReasoningEffort ?? "minimal";
+    console.log(
+      `    - [${cfg.geminiKeyAlias}] ${geminiModel} (thinking=${gemEffort}): max ${geminiPlannedMax} reqs`,
+    );
+  }
+  console.log(
+    `  Total planned loop requests: ${qwenPlannedMax + reliableMatrixPlannedMax + geminiPlannedMax} max`,
+  );
+
+  if (dryRun) {
+    console.log("\n=== Task 3d Dry Run ===");
+    if (needGroq) {
+      console.log(`  Groq [${cfg.groqKeyAlias}]: probe skipped`);
+    }
+    if (runGemini) {
+      console.log(`  Gemini [${cfg.geminiKeyAlias}]: probe skipped`);
+    }
+    console.log("  probe skipped (0 live requests sent)");
+    return;
+  }
+
+  const groqBase = needGroq
+    ? await measureBaseline("Groq", GROQ_BASE_URL, groqApiKey)
+    : null;
+  if (groqBase) {
+    const requiredGroqModels = [
+      ...(runQwen ? [qwenModel] : []),
+      ...(run120b ? [reliableModel] : []),
+    ];
+    assertModelsPresent("Groq", requiredGroqModels, groqBase.modelIds);
+  }
+
+  const geminiBase = runGemini
+    ? await measureBaseline("Gemini", GEMINI_BASE_URL, geminiApiKey)
+    : null;
+  if (geminiBase) {
+    assertModelsPresent("Gemini", [geminiModel], geminiBase.modelIds);
+  }
 
   const qwenNoneProbe = runQwenNone
     ? await probeReasoningSettings(GROQ_BASE_URL, groqApiKey, qwenModel, "none", true, cfg.groqKeyAlias)
@@ -2876,41 +3057,21 @@ async function runTask3dExperiment(): Promise<void> {
     tiersToBenchmark = extraAllowedTiers.length > 0 ? allowedTiers : [];
   }
 
-  const serviceTierPlannedReqs = tiersToBenchmark.length * N_TASK3D;
+  const serviceTierPlannedReqs = tiersToBenchmark.length * nTask3d;
   const reliableTotalPlannedMax = reliableMatrixPlannedMax + serviceTierPlannedReqs;
-  const grandTotalPlannedMax = qwenPlannedMax + reliableTotalPlannedMax;
+  const grandTotalPlannedMax = qwenPlannedMax + reliableTotalPlannedMax + geminiPlannedMax;
 
-  console.log("\n=== Task 3d Planned Request Count (printed before matrix/tier loops) ===");
-  console.log(
-    `  Matrix (voice-v2, tool_choice=auto, warm H2, N=${N_TASK3D}/cell, selected=${selectedIds.join(",")} x 5 prompts):`,
-  );
-  if (runQwen) {
-    const labelParts = [runQwenNone ? "none" : null, runQwenLow ? "low" : null]
-      .filter((v): v is string => v !== null)
-      .join(" + ");
-    console.log(
-      `    - ${qwenModel} (${labelParts}): max ${qwenPlannedMax} reqs`,
-    );
-  }
   if (run120b) {
-    console.log(
-      `    - ${reliableModel} (low): max ${reliableMatrixPlannedMax} reqs (20+20+10+10+10)`,
-    );
     if (tiersToBenchmark.length === 0) {
       console.log(
-        `  Part 3b service_tier check on ${reliableModel}: free tier only permits default "on_demand" (auto/flex/performance rejected 400); skipping extra service_tier loop (0 reqs; default covered by Matrix Plain N=${N_TASK3D})`,
+        `  Part 3b service_tier check on ${reliableModel}: free tier only permits default "on_demand" (auto/flex/performance rejected 400); skipping extra service_tier loop (0 reqs; default covered by Matrix Plain N=${nTask3d})`,
       );
     } else {
       console.log(
-        `  Part 3b service_tier check on ${reliableModel}: ${tiersToBenchmark.length} allowed tiers (${tiersToBenchmark.join(", ")}) x N=${N_TASK3D} = ${serviceTierPlannedReqs} reqs`,
+        `  Part 3b service_tier check on ${reliableModel}: ${tiersToBenchmark.length} allowed tiers (${tiersToBenchmark.join(", ")}) x N=${nTask3d} = ${serviceTierPlannedReqs} reqs`,
       );
     }
   }
-  console.log(
-    `  Total planned loop requests: ${grandTotalPlannedMax} max` +
-      `${runQwen ? ` (${qwenModel}=${qwenPlannedMax})` : ""}` +
-      `${run120b ? ` (${reliableModel}=${reliableTotalPlannedMax})` : ""}`,
-  );
 
   const budgetCandidates: GroqCandidateSpec[] = [];
   const plannedMap = new Map<string, number>();
@@ -2947,17 +3108,24 @@ async function runTask3dExperiment(): Promise<void> {
     });
     plannedMap.set("reliable", reliableTotalPlannedMax);
   }
-  const budget = checkGroqRequestBudget(
-    groqBase.baseline.rateLimitHeaders,
-    budgetCandidates,
-    plannedMap,
-    `  Task 3d max loop requests: total=${grandTotalPlannedMax}`,
-  );
+  const budget =
+    groqBase !== null && budgetCandidates.length > 0
+      ? checkGroqRequestBudget(
+          groqBase.baseline.rateLimitHeaders,
+          budgetCandidates,
+          plannedMap,
+          `  Task 3d max loop requests: groq=${qwenPlannedMax + reliableTotalPlannedMax}, total=${grandTotalPlannedMax}`,
+        )
+      : null;
 
   const modelSpecs: Task3dModelSpec[] = [];
   if (qwenNoneProbe) {
     modelSpecs.push({
       id: "qwen_none",
+      provider: "groq",
+      keyAlias: cfg.groqKeyAlias,
+      apiKey: groqApiKey,
+      baseUrl: GROQ_BASE_URL,
       label: "qwen/qwen3.8-27b (reasoning=none)",
       model: qwenModel,
       probe: qwenNoneProbe.probe,
@@ -2967,6 +3135,10 @@ async function runTask3dExperiment(): Promise<void> {
   if (qwenLowProbe) {
     modelSpecs.push({
       id: "qwen_low",
+      provider: "groq",
+      keyAlias: cfg.groqKeyAlias,
+      apiKey: groqApiKey,
+      baseUrl: GROQ_BASE_URL,
       label: "qwen/qwen3.8-27b (reasoning=low)",
       model: qwenModel,
       probe: qwenLowProbe.probe,
@@ -2976,10 +3148,33 @@ async function runTask3dExperiment(): Promise<void> {
   if (reliableProbe) {
     modelSpecs.push({
       id: "gpt_oss_120b_low",
+      provider: "groq",
+      keyAlias: cfg.groqKeyAlias,
+      apiKey: groqApiKey,
+      baseUrl: GROQ_BASE_URL,
       label: "openai/gpt-oss-120b (reasoning=low)",
       model: reliableModel,
       probe: reliableProbe.probe,
       pacingMs: 3200,
+    });
+  }
+  if (runGemini && geminiBudget !== null) {
+    const gemEffort = cfg.geminiReasoningEffort ?? "minimal";
+    modelSpecs.push({
+      id: "gemini_flash_lite",
+      provider: "gemini",
+      keyAlias: cfg.geminiKeyAlias,
+      apiKey: geminiApiKey,
+      baseUrl: GEMINI_BASE_URL,
+      label: `${geminiModel} (thinking=${gemEffort})`,
+      model: geminiModel,
+      probe: {
+        model: geminiModel,
+        isReasoningModel: gemEffort !== "none",
+        reasoningEffort: gemEffort,
+        reasoningFormat: "default",
+      },
+      pacingMs: geminiBudget.pacingMs,
     });
   }
 
@@ -3032,10 +3227,15 @@ async function runTask3dExperiment(): Promise<void> {
     serviceTierRuns.set(tier, []);
   }
 
-  const outPath =
-    selectedIds.length === TASK3D_MODEL_IDS.length
-      ? TASK3D_RESULTS_PATH
-      : path.join(OUT_DIR, `task3d-${selectedIds.join("-")}-results.json`);
+  const isDefaultSelection =
+    selectedIds.length === TASK3D_DEFAULT_MODEL_IDS.length &&
+    selectedIds.every((id, idx) => id === TASK3D_DEFAULT_MODEL_IDS[idx]);
+  const outPath = isDefaultSelection
+    ? TASK3D_RESULTS_PATH
+    : path.join(OUT_DIR, `task3d-${selectedIds.join("-")}-results.json`);
+
+  let warmGroqConnSetup: RequestConnectionMetrics | null = null;
+  let warmGeminiConnSetup: RequestConnectionMetrics | null = null;
 
   const buildSnapshotData = () => {
     const cellSummaries = modelSpecs.flatMap((m) =>
@@ -3099,19 +3299,29 @@ async function runTask3dExperiment(): Promise<void> {
         },
         systemPrompt: SYSTEM_PROMPT_V2,
         tools: VOICE_TOOLS_V3,
-        nTask3d: N_TASK3D,
+        nTask3d,
         plannedRequestCounts: {
           qwenPlannedMax,
           reliableMatrixPlannedMax,
           serviceTierPlannedReqs,
           reliableTotalPlannedMax,
+          geminiPlannedMax,
           grandTotalPlannedMax,
         },
         tokenBudget,
+        geminiBudget,
         budget,
         baselines: {
-          groqControlPlane: groqBase.baseline,
+          groqControlPlane: groqBase?.baseline ?? null,
+          geminiControlPlane: geminiBase?.baseline ?? null,
+          warmH2ConnectionSetup: {
+            groq: warmGroqConnSetup,
+            gemini: warmGeminiConnSetup,
+          },
         },
+        geminiServerTimingNote: runGemini
+          ? "Gemini OpenAI-compatible stream usage provides no server-side queue_time/prompt_time; HTTP server-timing headers are recorded per request when present."
+          : null,
         matrixCells: cellSummaries,
         queueTime120b,
         serviceTierCheck: run120b
@@ -3139,131 +3349,189 @@ async function runTask3dExperiment(): Promise<void> {
   process.once("SIGINT", onSigint);
 
   try {
-    await listModels(GROQ_BASE_URL, groqApiKey, warmH2Instr.agent);
+    if (needGroq) {
+      const idx = warmH2Instr.getConnectEventsCount();
+      await listModels(GROQ_BASE_URL, groqApiKey, warmH2Instr.agent);
+      warmGroqConnSetup = buildConnectionMetrics(
+        warmH2Instr.getConnectEventsSince(idx),
+        warmH2Instr.getLastProtocol(),
+      );
+    }
+    if (runGemini) {
+      const idx = warmH2Instr.getConnectEventsCount();
+      await listModels(GEMINI_BASE_URL, geminiApiKey, warmH2Instr.agent);
+      warmGeminiConnSetup = buildConnectionMetrics(
+        warmH2Instr.getConnectEventsSince(idx),
+        warmH2Instr.getLastProtocol(),
+      );
+    }
 
-    for (let i = 0; i < N_TASK3D; i += 1) {
+    for (let i = 0; i < nTask3d; i += 1) {
       const iterStart = performance.now();
       for (const p of promptSpecs) {
         for (const m of modelSpecs) {
-          await pacer.waitForModel(m.model);
+          const pacerKey = `${m.provider}:${m.model}`;
+          await pacer.waitForModel(pacerKey);
           const key = `${m.id}:${p.id}`;
           const reasoningEffort =
             m.probe.reasoningEffort === "not_applicable" ? undefined : m.probe.reasoningEffort;
 
-          if (p.expectTool !== null && p.validate !== undefined) {
-            const toolSample = await runToolTurn(
-              groqApiKey,
-              m.probe,
-              warmH2Instr,
-              p.prompt,
-              p.validate,
-              `3d:${key}[${i}]`,
-              "auto",
-              {
-                keyAlias: cfg.groqKeyAlias,
+          try {
+            if (p.expectTool !== null && p.validate !== undefined) {
+              const toolSample = await runToolTurn(
+                m.apiKey,
+                m.probe,
+                warmH2Instr,
+                p.prompt,
+                p.validate,
+                `3d:${key}[${i}]`,
+                "auto",
+                {
+                  baseUrl: m.baseUrl,
+                  keyAlias: m.keyAlias,
+                  systemPrompt: SYSTEM_PROMPT_V2,
+                  tools: VOICE_TOOLS_V3,
+                  sessionTimezone: cfg.sessionTimezone,
+                },
+              );
+              const classified = classifyTask3dToolResult({
+                req1Content: toolSample.req1Content,
+                req1ToolCalls: toolSample.req1ToolCalls,
+                req1StreamError: toolSample.req1StreamError,
+                validation: toolSample,
+                ...(toolSample.req2Metrics !== null
+                  ? {
+                      req2Content: toolSample.req2Metrics.content,
+                      req2StreamError: toolSample.req2Metrics.streamError,
+                      req2Succeeded: toolSample.followupSucceeded,
+                    }
+                  : {}),
+              });
+              cellBuckets.get(key)?.push({
+                correct: classified.correct,
+                thinkLeak: classified.thinkLeak,
+                errorClass: classified.errorClass,
+                calledAnyTool: toolSample.calledAnyTool,
+                wrongOrUnwantedToolCall: classified.wrongOrUnwantedToolCall,
+                claimedToCheckWithoutToolCall: classified.claimedToCheckWithoutToolCall,
+                emittedPreToolFiller: toolSample.emittedContentBeforeToolCall,
+                followupSucceeded: toolSample.passed ? toolSample.followupSucceeded : null,
+                failureReason: classified.failureReason,
+                req1Content: toolSample.req1Content,
+                req1FinishReason: toolSample.req1FinishReason,
+                req1FirstAnyTokenMs: toolSample.req1FirstAnyTokenMs,
+                req1TtftMs: toolSample.req1TtftMs,
+                req1FirstContentMs: toolSample.req1Metrics.firstContentMs,
+                req1FirstReasoningMs: toolSample.req1Metrics.firstReasoningMs,
+                req1FirstToolCallMs: toolSample.req1Metrics.firstToolCallMs,
+                tToolCallMs: toolSample.tToolCallMs,
+                followupTtftMs: toolSample.followupTtftMs,
+                e2eMs: toolSample.e2eMs,
+                req1ServerQueueMs: toolSample.req1ServerQueueMs,
+                req2ServerQueueMs: toolSample.req2ServerQueueMs,
+                groqRegion: toolSample.groqRegion,
+                cfRayLocation: toolSample.cfRayLocation,
+                req1: toolSample.req1Metrics,
+                req2: toolSample.req2Metrics,
+              });
+              writeTask3dSnapshot(null);
+              pacer.recordRequests(pacerKey, toolSample.connectionReq2 ? 2 : 1, m.pacingMs);
+            } else {
+              const res = await runStreamingChat({
+                baseUrl: m.baseUrl,
+                apiKey: m.apiKey,
+                keyAlias: m.keyAlias,
+                model: m.model,
                 systemPrompt: SYSTEM_PROMPT_V2,
+                prompt: p.prompt,
                 tools: VOICE_TOOLS_V3,
-                sessionTimezone: cfg.sessionTimezone,
-              },
-            );
-            const classified = classifyTask3dToolResult({
-              req1Content: toolSample.req1Content,
-              req1ToolCalls: toolSample.req1ToolCalls,
-              req1StreamError: toolSample.req1StreamError,
-              validation: toolSample,
-              ...(toolSample.req2Metrics !== null
-                ? {
-                    req2Content: toolSample.req2Metrics.content,
-                    req2StreamError: toolSample.req2Metrics.streamError,
-                    req2Succeeded: toolSample.followupSucceeded,
-                  }
-                : {}),
-            });
+                toolChoice: "auto",
+                reasoningEffort,
+                reasoningFormat: m.probe.reasoningFormat,
+                instr: warmH2Instr,
+              });
+              if (m.provider === "groq") {
+                assertWarmConnection(`3d:${key}[${i}]`, res.connection);
+              }
+              const calledAnyTool = res.parsed.toolCalls.length > 0;
+              const classified = classifyTask3dPlainResult({
+                content: res.parsed.content,
+                toolCalls: res.parsed.toolCalls,
+                streamError: res.parsed.streamError,
+              });
+              const req1Metrics = toTask3dRequestMetrics(res);
+              cellBuckets.get(key)?.push({
+                correct: classified.correct,
+                thinkLeak: classified.thinkLeak,
+                errorClass: classified.errorClass,
+                calledAnyTool,
+                wrongOrUnwantedToolCall: classified.wrongOrUnwantedToolCall,
+                claimedToCheckWithoutToolCall: classified.claimedToCheckWithoutToolCall,
+                emittedPreToolFiller: res.parsed.emittedContentBeforeToolCall,
+                followupSucceeded: null,
+                failureReason: classified.failureReason,
+                req1Content: res.parsed.content,
+                req1FinishReason: res.parsed.finishReason,
+                req1FirstAnyTokenMs: res.firstAnyTokenMs,
+                req1TtftMs: res.ttftMs,
+                req1FirstContentMs: req1Metrics.firstContentMs,
+                req1FirstReasoningMs: req1Metrics.firstReasoningMs,
+                req1FirstToolCallMs: req1Metrics.firstToolCallMs,
+                tToolCallMs: null,
+                followupTtftMs: null,
+                e2eMs: null,
+                req1ServerQueueMs: res.parsed.usage.queueTimeMs,
+                req2ServerQueueMs: null,
+                groqRegion: res.groqRegion,
+                cfRayLocation: res.cfRayLocation,
+                req1: req1Metrics,
+                req2: null,
+              });
+              writeTask3dSnapshot(null);
+              pacer.recordRequests(pacerKey, 1, m.pacingMs);
+            }
+          } catch (err) {
+            if (err instanceof DailyQuotaError) {
+              throw err;
+            }
+            const transportErr = classifyTransportError(err);
+            if (transportErr === null) {
+              throw err;
+            }
             cellBuckets.get(key)?.push({
-              correct: classified.correct,
-              thinkLeak: classified.thinkLeak,
-              errorClass: classified.errorClass,
-              calledAnyTool: toolSample.calledAnyTool,
-              wrongOrUnwantedToolCall: classified.wrongOrUnwantedToolCall,
-              claimedToCheckWithoutToolCall: classified.claimedToCheckWithoutToolCall,
-              emittedPreToolFiller: toolSample.emittedContentBeforeToolCall,
-              followupSucceeded: toolSample.passed ? toolSample.followupSucceeded : null,
-              failureReason: classified.failureReason,
-              req1Content: toolSample.req1Content,
-              req1FinishReason: toolSample.req1FinishReason,
-              req1FirstAnyTokenMs: toolSample.req1FirstAnyTokenMs,
-              req1TtftMs: toolSample.req1TtftMs,
-              req1FirstContentMs: toolSample.req1Metrics.firstContentMs,
-              req1FirstReasoningMs: toolSample.req1Metrics.firstReasoningMs,
-              req1FirstToolCallMs: toolSample.req1Metrics.firstToolCallMs,
-              tToolCallMs: toolSample.tToolCallMs,
-              followupTtftMs: toolSample.followupTtftMs,
-              e2eMs: toolSample.e2eMs,
-              req1ServerQueueMs: toolSample.req1ServerQueueMs,
-              req2ServerQueueMs: toolSample.req2ServerQueueMs,
-              groqRegion: toolSample.groqRegion,
-              cfRayLocation: toolSample.cfRayLocation,
-              req1: toolSample.req1Metrics,
-              req2: toolSample.req2Metrics,
-            });
-            writeTask3dSnapshot(null);
-            pacer.recordRequests(m.model, toolSample.connectionReq2 ? 2 : 1, m.pacingMs);
-          } else {
-            const res = await runStreamingChat({
-              baseUrl: GROQ_BASE_URL,
-              apiKey: groqApiKey,
-              keyAlias: cfg.groqKeyAlias,
-              model: m.model,
-              systemPrompt: SYSTEM_PROMPT_V2,
-              prompt: p.prompt,
-              tools: VOICE_TOOLS_V3,
-              toolChoice: "auto",
-              reasoningEffort,
-              reasoningFormat: m.probe.reasoningFormat,
-              instr: warmH2Instr,
-            });
-            assertWarmConnection(`3d:${key}[${i}]`, res.connection);
-            const calledAnyTool = res.parsed.toolCalls.length > 0;
-            const classified = classifyTask3dPlainResult({
-              content: res.parsed.content,
-              toolCalls: res.parsed.toolCalls,
-              streamError: res.parsed.streamError,
-            });
-            const req1Metrics = toTask3dRequestMetrics(res);
-            cellBuckets.get(key)?.push({
-              correct: classified.correct,
-              thinkLeak: classified.thinkLeak,
-              errorClass: classified.errorClass,
-              calledAnyTool,
-              wrongOrUnwantedToolCall: classified.wrongOrUnwantedToolCall,
-              claimedToCheckWithoutToolCall: classified.claimedToCheckWithoutToolCall,
-              emittedPreToolFiller: res.parsed.emittedContentBeforeToolCall,
+              correct: false,
+              thinkLeak: false,
+              errorClass: transportErr.errorClass,
+              calledAnyTool: false,
+              wrongOrUnwantedToolCall: false,
+              claimedToCheckWithoutToolCall: false,
+              emittedPreToolFiller: false,
               followupSucceeded: null,
-              failureReason: classified.failureReason,
-              req1Content: res.parsed.content,
-              req1FinishReason: res.parsed.finishReason,
-              req1FirstAnyTokenMs: res.firstAnyTokenMs,
-              req1TtftMs: res.ttftMs,
-              req1FirstContentMs: req1Metrics.firstContentMs,
-              req1FirstReasoningMs: req1Metrics.firstReasoningMs,
-              req1FirstToolCallMs: req1Metrics.firstToolCallMs,
+              failureReason: `${transportErr.errorClass}: ${transportErr.message}`,
+              req1Content: "",
+              req1FinishReason: null,
+              req1FirstAnyTokenMs: null,
+              req1TtftMs: null,
+              req1FirstContentMs: null,
+              req1FirstReasoningMs: null,
+              req1FirstToolCallMs: null,
               tToolCallMs: null,
               followupTtftMs: null,
               e2eMs: null,
-              req1ServerQueueMs: res.parsed.usage.queueTimeMs,
+              req1ServerQueueMs: null,
               req2ServerQueueMs: null,
-              groqRegion: res.groqRegion,
-              cfRayLocation: res.cfRayLocation,
-              req1: req1Metrics,
+              groqRegion: null,
+              cfRayLocation: null,
+              req1: null,
               req2: null,
             });
             writeTask3dSnapshot(null);
-            pacer.recordRequests(m.model, 1, m.pacingMs);
+            pacer.recordRequests(pacerKey, 1, m.pacingMs);
           }
         }
       }
       const elapsedSec = ((performance.now() - iterStart) / 1000).toFixed(1);
-      console.log(`[Task3d:Matrix] completed iteration ${i + 1}/${N_TASK3D} in ${elapsedSec} s`);
+      console.log(`[Task3d:Matrix] completed iteration ${i + 1}/${nTask3d} in ${elapsedSec} s`);
     }
 
     if (run120b && tiersToBenchmark.length > 0 && reliableProbe) {
@@ -3271,9 +3539,9 @@ async function runTask3dExperiment(): Promise<void> {
         reliableProbe.probe.reasoningEffort === "not_applicable"
           ? undefined
           : reliableProbe.probe.reasoningEffort;
-      for (let i = 0; i < N_TASK3D; i += 1) {
+      for (let i = 0; i < nTask3d; i += 1) {
         for (const tier of tiersToBenchmark) {
-          await pacer.waitForModel(reliableModel);
+          await pacer.waitForModel(`groq:${reliableModel}`);
           const res = await runStreamingChat({
             baseUrl: GROQ_BASE_URL,
             apiKey: groqApiKey,
@@ -3291,9 +3559,9 @@ async function runTask3dExperiment(): Promise<void> {
           assertWarmConnection(`3d:service_tier=${tier}[${i}]`, res.connection);
           serviceTierRuns.get(tier)?.push(toPlainRunSample(res));
           writeTask3dSnapshot(null);
-          pacer.recordRequests(reliableModel, 1, 2500);
+          pacer.recordRequests(`groq:${reliableModel}`, 1, 2500);
         }
-        console.log(`[Task3d:ServiceTier] completed iteration ${i + 1}/${N_TASK3D}`);
+        console.log(`[Task3d:ServiceTier] completed iteration ${i + 1}/${nTask3d}`);
       }
     }
   } catch (err) {
@@ -3319,11 +3587,11 @@ async function runTask3dExperiment(): Promise<void> {
   }
 
   console.log(
-    `\n=== Task 3d Matrix Results (prompt=${PROMPT_VERSION_V2}, toolSchema=${TOOL_SCHEMA_VERSION_V3}, tool_choice=auto, warm H2, N=${N_TASK3D}, models=${selectedIds.join(",")}) ===`,
+    `\n=== Task 3d Matrix Results (prompt=${PROMPT_VERSION_V2}, toolSchema=${TOOL_SCHEMA_VERSION_V3}, tool_choice=auto, warm H2, N=${nTask3d}, models=${selectedIds.join(",")}) ===`,
   );
   const { cellSummaries, queueTime120b, serviceTierSummaries } = buildSnapshotData();
   for (const m of modelSpecs) {
-    console.log(`\n--- ${m.label} ---`);
+    console.log(`\n--- ${m.label} [${m.keyAlias}] ---`);
     for (const p of promptSpecs) {
       const summary = cellSummaries.find((c) => c.modelId === m.id && c.promptId === p.id);
       if (summary) {
@@ -3332,11 +3600,23 @@ async function runTask3dExperiment(): Promise<void> {
     }
   }
 
+  if (runGemini) {
+    console.log("\n=== Gemini Connection & Server-Side Timing Note ===");
+    if (warmGeminiConnSetup) {
+      console.log(
+        `  Warm H2 setup: proto=${warmGeminiConnSetup.protocol} dns=${formatMs(warmGeminiConnSetup.dnsMs)} tcp=${formatMs(warmGeminiConnSetup.tcpMs)} tls=${formatMs(warmGeminiConnSetup.tlsMs)} total=${formatMs(warmGeminiConnSetup.totalConnectMs)}`,
+      );
+    }
+    console.log(
+      "  Server-side timing: Gemini OpenAI-compatible stream usage provides no queue_time/prompt_time; HTTP server-timing headers are recorded per request when returned.",
+    );
+  }
+
   if (run120b && queueTime120b) {
     console.log(`\n=== Task 3d Part 3a: ${reliableModel} queue_time distribution ===`);
     for (const [label, q] of [
-      ["Matrix Plain (n=10)", queueTime120b.matrixPlain],
-      ["Matrix All req1 (5 prompts x 10)", queueTime120b.matrixAllReq1],
+      [`Matrix Plain (n=${nTask3d})`, queueTime120b.matrixPlain],
+      [`Matrix All req1 (5 prompts x ${nTask3d})`, queueTime120b.matrixAllReq1],
       ["Matrix All requests (req1 + req2)", queueTime120b.matrixAllRequests],
     ] as const) {
       console.log(
@@ -3344,7 +3624,7 @@ async function runTask3dExperiment(): Promise<void> {
       );
     }
 
-    console.log(`\n=== Task 3d Part 3b: ${reliableModel} service_tier Plain Warm H2 (N=${N_TASK3D}/tier) ===`);
+    console.log(`\n=== Task 3d Part 3b: ${reliableModel} service_tier Plain Warm H2 (N=${nTask3d}/tier) ===`);
     if (tiersToBenchmark.length === 0) {
       console.log(
         "  Skipped extra service_tier loop: Groq free tier only accepts default service_tier=\"on_demand\" (auto, flex, performance returned HTTP 400).",

@@ -1,5 +1,6 @@
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { Task3dErrorClass } from "./stream-parser.js";
 
 export type Task3dStopReason = "sigint" | "daily_quota" | "complete";
 
@@ -16,6 +17,58 @@ export class DailyQuotaError extends Error {
     this.model = model;
     this.bodyText = bodyText;
   }
+}
+
+/**
+ * Thrown when an HTTP request returns an unhandled non-OK status (e.g. 429 after retries, 5xx).
+ */
+export class HttpStatusError extends Error {
+  readonly status: number;
+  readonly model: string;
+  readonly bodyText: string;
+
+  constructor(status: number, model: string, bodyText: string, message?: string) {
+    super(message ?? `HTTP ${status} on ${model}: ${bodyText}`);
+    this.name = "HttpStatusError";
+    this.status = status;
+    this.model = model;
+    this.bodyText = bodyText;
+  }
+}
+
+/**
+ * Thrown when an HTTP streaming request exceeds its per-request timeout.
+ */
+export class RequestTimeoutError extends Error {
+  readonly timeoutMs: number;
+  readonly model: string;
+
+  constructor(model: string, timeoutMs: number) {
+    super(`Request timeout after ${timeoutMs} ms on ${model}`);
+    this.name = "RequestTimeoutError";
+    this.timeoutMs = timeoutMs;
+    this.model = model;
+  }
+}
+
+/**
+ * Classifies transport/HTTP errors into explicit Task 3d error classes (`http_429`, `http_5xx`, `timeout`).
+ */
+export function classifyTransportError(
+  err: unknown,
+): { readonly errorClass: Task3dErrorClass; readonly message: string } | null {
+  if (err instanceof RequestTimeoutError) {
+    return { errorClass: "timeout", message: err.message };
+  }
+  if (err instanceof HttpStatusError) {
+    if (err.status === 429) {
+      return { errorClass: "http_429", message: err.message };
+    }
+    if (err.status >= 500 && err.status < 600) {
+      return { errorClass: "http_5xx", message: err.message };
+    }
+  }
+  return null;
 }
 
 let tempCounter = 0;

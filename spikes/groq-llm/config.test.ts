@@ -29,6 +29,7 @@ import {
   parseDotEnv,
   parseGeminiKeyAlias,
   parseGroqKeyAlias,
+  parseRequiredGeminiLimits,
   parseTask3dModelFilter,
   resolveProviderApiKey,
   type ModelsFileConfig,
@@ -233,22 +234,43 @@ describe("config", () => {
     });
   });
 
-  it("parses --models filter for Task 3d runs", () => {
+  it("parses --models filter for Task 3d runs (excludes qwen_none from default, supports gemini_flash_lite)", () => {
     expect(parseTask3dModelFilter(["--task3d"])).toEqual([
-      "qwen_none",
       "qwen_low",
       "gpt_oss_120b_low",
+      "gemini_flash_lite",
     ]);
     expect(parseTask3dModelFilter(["--task3d", "--models=120b"])).toEqual(["gpt_oss_120b_low"]);
     expect(parseTask3dModelFilter(["--task3d", "--models", "qwen"])).toEqual([
       "qwen_none",
       "qwen_low",
     ]);
+    expect(parseTask3dModelFilter(["--models=qwen_low,gemini_flash_lite"])).toEqual([
+      "qwen_low",
+      "gemini_flash_lite",
+    ]);
     expect(parseTask3dModelFilter(["--models=openai/gpt-oss-120b,qwen_none"])).toEqual([
       "qwen_none",
       "gpt_oss_120b_low",
     ]);
     expect(() => parseTask3dModelFilter(["--models=bogus"])).toThrow(/Unknown --models target/);
+  });
+
+  it("parses required --gemini-rpm, --gemini-tpm, and --gemini-rpd limits", () => {
+    expect(
+      parseRequiredGeminiLimits([
+        "--gemini-rpm=10",
+        "--gemini-tpm=250000",
+        "--gemini-rpd=500",
+      ]),
+    ).toEqual({ rpm: 10, tpm: 250_000, rpd: 500 });
+
+    expect(() =>
+      parseRequiredGeminiLimits(["--gemini-rpm=10", "--gemini-tpm=250000"]),
+    ).toThrow(/--gemini-rpd/);
+    expect(() =>
+      parseRequiredGeminiLimits(["--gemini-tpm=250000", "--gemini-rpd=500"]),
+    ).toThrow(/--gemini-rpm/);
   });
 
   it("maps key aliases (--groq-key=1|2|3, --gemini-key=1|2|3|4) and defaults to 1", () => {
