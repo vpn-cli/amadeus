@@ -7,7 +7,7 @@ const rootEl = document.getElementById("root");
 if (rootEl) {
   createRoot(rootEl).render(
     <StrictMode>
-      <App />
+      <App echoMode={true} />
     </StrictMode>,
   );
 }
