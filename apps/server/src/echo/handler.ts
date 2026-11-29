@@ -1,56 +1,22 @@
 import {
   AGENT_AUDIO_KIND,
-  ClientJsonEventSchema,
   MIC_FRAME_BYTES,
   PROTOCOL_VERSION,
   encodeAgentAudioFrame,
   type PipelineStage,
-  type ServerJsonEvent,
 } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { WebSocket, type RawData } from "ws";
 import type { SessionStore } from "../session-store.js";
-import { rawDataToUint8Array, rawDataToUtf8 } from "./raw-data.js";
+import { rawDataToUint8Array } from "../ws/raw-data.js";
+import {
+  claimVoiceWsSession,
+  makeWsErrorEvent,
+  parseClientWsJson,
+  sendWsJson,
+  sendWsJsonAndClose,
+} from "../ws/validation.js";
 import { EchoUpsampler16kTo24k } from "./upsampler.js";
-
-function sendJson(socket: WebSocket, event: ServerJsonEvent): void {
-  if (socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify(event));
-  }
-}
-
-function sendJsonAndClose(
-  socket: WebSocket,
-  event: ServerJsonEvent,
-  closeCode: number,
-  closeReason: string,
-): void {
-  if (socket.readyState !== WebSocket.OPEN) {
-    return;
-  }
-  socket.send(JSON.stringify(event), () => {
-    if (
-      socket.readyState === WebSocket.OPEN ||
-      socket.readyState === WebSocket.CONNECTING
-    ) {
-      socket.close(closeCode, closeReason);
-    }
-  });
-}
-
-function makeErrorEvent(
-  code: string,
-  stage: PipelineStage,
-  message: string,
-): ServerJsonEvent {
-  return {
-    type: "error",
-    code,
-    stage,
-    message,
-    recoverable: false,
-  };
-}
 
 /**
  * Handles a /ws/voice connection in echo mode with full protocol validation.
@@ -61,34 +27,7 @@ export function handleEchoVoiceConnection(
   sessions: SessionStore,
   log: FastifyBaseLogger,
 ): void {
-  if (!sessionId) {
-    sendJsonAndClose(
-      socket,
-      makeErrorEvent("unknown_session", "ws", "Missing session_id query parameter"),
-      1008,
-      "unknown_session",
-    );
-    return;
-  }
-
-  const claimResult = sessions.claim(sessionId);
-  if (claimResult === "unknown") {
-    sendJsonAndClose(
-      socket,
-      makeErrorEvent("unknown_session", "ws", "Unknown or expired session_id"),
-      1008,
-      "unknown_session",
-    );
-    return;
-  }
-
-  if (claimResult === "in_use") {
-    sendJsonAndClose(
-      socket,
-      makeErrorEvent("session_in_use", "ws", "Session already has an active WebSocket"),
-      1008,
-      "session_in_use",
-    );
+  if (!claimVoiceWsSession(socket, sessionId, sessions)) {
     return;
   }
 
@@ -108,7 +47,12 @@ export function handleEchoVoiceConnection(
       return;
     }
     closing = true;
-    sendJsonAndClose(socket, makeErrorEvent(code, stage, message), closeCode, code);
+    sendWsJsonAndClose(
+      socket,
+      makeWsErrorEvent(code, stage, message),
+      closeCode,
+      code,
+    );
   };
 
   socket.on("close", () => {
@@ -148,7 +92,7 @@ export function handleEchoVoiceConnection(
 
       if (!audioStarted) {
         audioStarted = true;
-        sendJson(socket, {
+        sendWsJson(socket, {
           type: "audio_start",
           turn_id: 1,
           kind: "clip",
@@ -174,26 +118,13 @@ export function handleEchoVoiceConnection(
       return;
     }
 
-    let parsedJson: unknown;
-    try {
-      parsedJson = JSON.parse(rawDataToUtf8(data));
-    } catch {
-      failFatal("bad_message", "protocol", "Malformed JSON message", 1002);
+    const parsed = parseClientWsJson(data);
+    if (!parsed.ok) {
+      failFatal("bad_message", "protocol", parsed.message, 1002);
       return;
     }
 
-    const parsedEvent = ClientJsonEventSchema.safeParse(parsedJson);
-    if (!parsedEvent.success) {
-      failFatal(
-        "bad_message",
-        "protocol",
-        "Message failed ClientJsonEventSchema validation",
-        1002,
-      );
-      return;
-    }
-
-    const event = parsedEvent.data;
+    const event = parsed.event;
     switch (event.type) {
       case "session_start": {
         if (ready) {
@@ -209,13 +140,13 @@ export function handleEchoVoiceConnection(
           return;
         }
         ready = true;
-        sendJson(socket, {
+        sendWsJson(socket, {
           type: "session_ready",
           session_id: sessionId,
           protocol_version: PROTOCOL_VERSION,
           timezone: event.timezone,
         });
-        sendJson(socket, {
+        sendWsJson(socket, {
           type: "state",
           state: "LISTENING",
         });
@@ -223,7 +154,7 @@ export function handleEchoVoiceConnection(
       }
       case "end_call": {
         closing = true;
-        sendJsonAndClose(
+        sendWsJsonAndClose(
           socket,
           { type: "call_ended", reason: "user_end_call" },
           1000,
