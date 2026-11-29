@@ -1,11 +1,4 @@
-import {
-  createResampler,
-  float32ToPcm16LeBytes,
-  type StreamingResampler,
-} from "@amadeus/audio";
-
-const TARGET_SAMPLE_RATE = 16000;
-const FRAME_SAMPLES_16K = 320; // 20 ms at 16 kHz = 640 B PCM16LE
+import { CaptureFramer } from "./capture-framer.js";
 
 export type CaptureWorkletInboundMessage = {
   type: "stop";
@@ -25,11 +18,7 @@ export type CaptureWorkletOutboundMessage =
 
 class CaptureProcessor extends AudioWorkletProcessor {
   private readonly nativeSampleRate: number;
-  private readonly resampler: StreamingResampler;
-  private readonly frameBuffer = new Float32Array(FRAME_SAMPLES_16K);
-  private frameOffset = 0;
-  private nextSeq = 0;
-  private monoScratch = new Float32Array(128);
+  private readonly framer: CaptureFramer;
   private reportedChannels = -1;
   private stopped = false;
 
@@ -46,15 +35,12 @@ class CaptureProcessor extends AudioWorkletProcessor {
           : 48000;
 
     this.nativeSampleRate = rate;
-    this.resampler = createResampler({
-      inputRate: rate,
-      outputRate: TARGET_SAMPLE_RATE,
-    });
+    this.framer = new CaptureFramer(rate);
 
     this.port.onmessage = (event: MessageEvent<CaptureWorkletInboundMessage>) => {
       if (event.data?.type === "stop") {
         this.stopped = true;
-        this.frameOffset = 0;
+        this.framer.reset();
       }
     };
   }
@@ -75,8 +61,6 @@ class CaptureProcessor extends AudioWorkletProcessor {
     }
 
     const channelCount = input.length;
-    const quantumLength = firstChannel.length;
-
     if (channelCount !== this.reportedChannels) {
       this.reportedChannels = channelCount;
       const meta: CaptureWorkletOutboundMessage = {
@@ -87,46 +71,14 @@ class CaptureProcessor extends AudioWorkletProcessor {
       this.port.postMessage(meta);
     }
 
-    let mono: Float32Array;
-    if (channelCount === 1) {
-      mono = firstChannel;
-    } else {
-      if (this.monoScratch.length < quantumLength) {
-        this.monoScratch = new Float32Array(quantumLength);
-      }
-      for (let i = 0; i < quantumLength; i++) {
-        let sum = 0;
-        for (let ch = 0; ch < channelCount; ch++) {
-          sum += input[ch]?.[i] ?? 0;
-        }
-        this.monoScratch[i] = sum / channelCount;
-      }
-      mono = this.monoScratch.subarray(0, quantumLength);
-    }
-
-    const resampled = this.resampler.process(mono);
-    let readIdx = 0;
-    while (readIdx < resampled.length) {
-      const space = FRAME_SAMPLES_16K - this.frameOffset;
-      const toCopy = Math.min(space, resampled.length - readIdx);
-      this.frameBuffer.set(
-        resampled.subarray(readIdx, readIdx + toCopy),
-        this.frameOffset,
-      );
-      this.frameOffset += toCopy;
-      readIdx += toCopy;
-
-      if (this.frameOffset === FRAME_SAMPLES_16K) {
-        const pcm16Le = float32ToPcm16LeBytes(this.frameBuffer);
-        const seq = this.nextSeq++;
-        const msg: CaptureWorkletOutboundMessage = {
-          type: "frame",
-          seq,
-          pcm16Le,
-        };
-        this.port.postMessage(msg, [pcm16Le.buffer]);
-        this.frameOffset = 0;
-      }
+    const frames = this.framer.process(input);
+    for (const frame of frames) {
+      const msg: CaptureWorkletOutboundMessage = {
+        type: "frame",
+        seq: frame.seq,
+        pcm16Le: frame.pcm16Le,
+      };
+      this.port.postMessage(msg, [frame.pcm16Le.buffer]);
     }
 
     return true;
