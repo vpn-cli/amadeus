@@ -49,25 +49,29 @@ interface StepSpec {
 
 const stepSpecArb: fc.Arbitrary<StepSpec> = fc.record({
   choice: fc.integer({ min: 0, max: 999 }),
-  stalePerturb: fc.integer({ min: 0, max: 99 }).map((n) => n < 20),
+  stalePerturb: fc.integer({ min: 0, max: 99 }).map((n) => n < 12),
   staleOffset: fc.constantFrom<-1 | 1>(-1, 1),
   deltaAt: fc.integer({ min: 0, max: 700 }),
   textKind: fc.constantFrom<"empty" | "space" | "short" | "long">(
     "empty",
     "space",
     "short",
+    "short",
+    "short",
+    "long",
+    "long",
     "long",
   ),
-  fromFinalize: fc.boolean(),
+  fromFinalize: fc.integer({ min: 0, max: 99 }).map((n) => n < 70),
   badFrameLen: fc.integer({ min: 0, max: 99 }).map((n) => n < 2),
-  badProtocolVer: fc.integer({ min: 0, max: 99 }).map((n) => n < 5),
+  badProtocolVer: fc.integer({ min: 0, max: 99 }).map((n) => n < 2),
   playedMs: fc.integer({ min: 0, max: 3500 }),
   wsRttMs: fc.integer({ min: 10, max: 450 }),
   totalBytes: fc.constantFrom(48_000, 96_000, 169_920),
   speakableChars: fc.constantFrom(0, 0, 18, 42),
   callCount: fc.constantFrom<1 | 2>(1, 2),
   toolOk: fc.boolean(),
-  recoverable: fc.integer({ min: 0, max: 99 }).map((n) => n < 92),
+  recoverable: fc.integer({ min: 0, max: 99 }).map((n) => n < 96),
   preFirstToken: fc.boolean(),
   errorCode: fc.constantFrom<
     "tool_use_failed" | "llm_rate_limit" | "stt_error"
@@ -115,13 +119,15 @@ function materializeEvent(
   let wasPerturbedStale = false;
 
   const liveKeys = [...liveTimers.keys()];
+  const nonMaxKeys = liveKeys.filter((k) => k !== "max_call");
 
   const pickTimeout = (preferred?: TimeoutKey): ReducerEvent => {
+    const pool = nonMaxKeys.length > 0 ? nonMaxKeys : liveKeys;
     const key =
       preferred && liveTimers.has(preferred)
         ? preferred
-        : liveKeys.length > 0
-          ? liveKeys[c % liveKeys.length]!
+        : pool.length > 0
+          ? pool[c % pool.length]!
           : "silence";
     const live = liveTimers.get(key);
     const gen = live ? live.gen : state.timerGen[key];
@@ -137,16 +143,16 @@ function materializeEvent(
 
   if (state.state === "IDLE") {
     if (!state.prewarming) {
-      if (c < 700) {
+      if (c < 930) {
         event = {
           type: "SESSION_START",
           at,
           timezone: "Asia/Kolkata",
           protocolVersion: spec.badProtocolVer ? 2 : 1,
         };
-      } else if (c < 800) {
+      } else if (c < 945) {
         event = { type: "MIC_FRAME", at, byteLength: 640 };
-      } else if (c < 880) {
+      } else if (c < 970) {
         event = {
           type: "STAGE_ERROR",
           at,
@@ -155,15 +161,15 @@ function materializeEvent(
           message: spec.errorCode,
           recoverable: spec.recoverable,
         };
-      } else if (c < 940) {
+      } else if (c < 985) {
         event = { type: "END_CALL", at };
       } else {
         event = { type: "WS_CLOSE", at };
       }
     } else {
-      if (c < 750) {
+      if (c < 900) {
         event = { type: "PREWARM_DONE", at };
-      } else if (c < 850) {
+      } else if (c < 920) {
         event = {
           type: "PREWARM_FAILED",
           at,
@@ -171,14 +177,14 @@ function materializeEvent(
           code: "connect_failed",
           message: "connect failed",
         };
-      } else if (c < 900) {
+      } else if (c < 965) {
         event = {
           type: "SESSION_START",
           at,
           timezone: "UTC",
           protocolVersion: 1,
         };
-      } else if (c < 950) {
+      } else if (c < 985) {
         event = { type: "MIC_FRAME", at, byteLength: 640 };
       } else {
         event = { type: "END_CALL", at };
@@ -186,17 +192,19 @@ function materializeEvent(
     }
   } else if (state.state === "LISTENING") {
     if (state.captureTurnId === null) {
-      if (c < 220) {
+      if (c < 80) {
         event = {
           type: "MIC_FRAME",
           at,
           byteLength: spec.badFrameLen ? 320 : 640,
         };
-      } else if (c < 720) {
+      } else if (c < 850) {
         event = { type: "VAD_SPEECH_CONFIRM", at };
-      } else if (c < 820 && liveKeys.length > 0) {
-        event = pickTimeout();
-      } else if (c < 880) {
+      } else if (c < 880 && liveTimers.has("silence")) {
+        event = pickTimeout("silence");
+      } else if (c < 890 && liveTimers.has("max_call")) {
+        event = pickTimeout("max_call");
+      } else if (c < 930) {
         event = {
           type: "STAGE_ERROR",
           at,
@@ -205,83 +213,119 @@ function materializeEvent(
           message: spec.errorCode,
           recoverable: spec.recoverable,
         };
-      } else if (c < 920) {
+      } else if (c < 955) {
         event = { type: "STT_DROP", at, code: "stt_drop", message: "drop" };
-      } else if (c < 950) {
+      } else if (c < 972) {
         event = { type: "TTS_DROP", at, code: "tts_drop", message: "drop" };
-      } else if (c < 970) {
+      } else if (c < 990) {
         event = { type: "TTS_FLUSH_WARNING", at };
-      } else if (c < 985) {
+      } else if (c < 995) {
         event = { type: "END_CALL", at };
       } else {
         event = { type: "WS_CLOSE", at };
       }
     } else {
       const capId = state.captureTurnId;
-      if (c < 140) {
-        event = {
-          type: "MIC_FRAME",
-          at,
-          byteLength: spec.badFrameLen ? 320 : 640,
-        };
-      } else if (c < 240 && state.echoSuspect) {
+      if (state.echoSuspect && c < 280) {
         event = {
           type: "VOICED_AFTER_REF",
           at,
           captureTurnId: capId,
           voicedAfterMs: 110,
         };
-      } else if (c < 360) {
-        event = {
-          type: "STT_PARTIAL",
-          at,
-          turnId: capId,
-          text: pickText("short"),
-        };
-      } else if (c < 560 && state.speechInProgress) {
-        event = {
-          type: "VAD_END",
-          at,
-          turnId: capId,
-          t0Seq: state.micSeq,
-          vadEndMs: 576,
-          voicedAfterMs: 50,
-        };
-      } else if (c < 780) {
-        event = {
-          type: "STT_FINAL",
-          at,
-          turnId: capId,
-          text: pickText(spec.textKind),
-          fromFinalize: spec.fromFinalize,
-        };
-      } else if (c < 860 && liveTimers.has("stt_final")) {
-        event = pickTimeout("stt_final");
-      } else if (c < 900 && liveKeys.length > 0) {
-        event = pickTimeout();
-      } else if (c < 940) {
-        event = {
-          type: "STAGE_ERROR",
-          at,
-          turnId: capId,
-          stage: "stt",
-          code: spec.errorCode,
-          message: spec.errorCode,
-          recoverable: spec.recoverable,
-        };
-      } else if (c < 970) {
-        event = { type: "STT_DROP", at, code: "stt_drop", message: "drop" };
-      } else if (c < 985) {
-        event = { type: "END_CALL", at };
+      } else if (state.speechInProgress) {
+        if (c < 620) {
+          event = {
+            type: "VAD_END",
+            at,
+            turnId: capId,
+            t0Seq: state.micSeq,
+            vadEndMs: 576,
+            voicedAfterMs: 50,
+          };
+        } else if (c < 720) {
+          event = {
+            type: "STT_PARTIAL",
+            at,
+            turnId: capId,
+            text: pickText("short"),
+          };
+        } else if (c < 810) {
+          event = {
+            type: "STT_FINAL",
+            at,
+            turnId: capId,
+            text: pickText(spec.textKind),
+            fromFinalize: spec.fromFinalize,
+          };
+        } else if (c < 890) {
+          event = {
+            type: "MIC_FRAME",
+            at,
+            byteLength: spec.badFrameLen ? 320 : 640,
+          };
+        } else if (c < 940) {
+          event = {
+            type: "STAGE_ERROR",
+            at,
+            turnId: capId,
+            stage: "stt",
+            code: spec.errorCode,
+            message: spec.errorCode,
+            recoverable: spec.recoverable,
+          };
+        } else if (c < 978) {
+          event = { type: "STT_DROP", at, code: "stt_drop", message: "drop" };
+        } else if (c < 988 && liveTimers.has("max_call")) {
+          event = pickTimeout("max_call");
+        } else if (c < 994) {
+          event = { type: "END_CALL", at };
+        } else {
+          event = { type: "WS_CLOSE", at };
+        }
       } else {
-        event = { type: "WS_CLOSE", at };
+        if (c < 780) {
+          event = {
+            type: "STT_FINAL",
+            at,
+            turnId: capId,
+            text: pickText(spec.textKind),
+            fromFinalize: spec.fromFinalize,
+          };
+        } else if (c < 860 && liveTimers.has("stt_final")) {
+          event = pickTimeout("stt_final");
+        } else if (c < 910) {
+          event = {
+            type: "MIC_FRAME",
+            at,
+            byteLength: spec.badFrameLen ? 320 : 640,
+          };
+        } else if (c < 950) {
+          event = {
+            type: "STAGE_ERROR",
+            at,
+            turnId: capId,
+            stage: "stt",
+            code: spec.errorCode,
+            message: spec.errorCode,
+            recoverable: spec.recoverable,
+          };
+        } else if (c < 978) {
+          event = { type: "STT_DROP", at, code: "stt_drop", message: "drop" };
+        } else if (c < 988 && liveTimers.has("max_call")) {
+          event = pickTimeout("max_call");
+        } else if (c < 994) {
+          event = { type: "END_CALL", at };
+        } else {
+          event = { type: "WS_CLOSE", at };
+        }
       }
     }
   } else if (state.state === "THINKING") {
     const turnId = state.activeTurnId!;
     const reqGen = state.reqGen;
     if (state.pendingToolCallIds.length > 0) {
-      if (c < 450) {
+      if (c < 380) {
         event = {
           type: "TOOL_RESULT",
           at,
@@ -292,13 +336,23 @@ function materializeEvent(
           ok: spec.toolOk,
           durationMs: 4,
         };
-      } else if (c < 620 && liveTimers.has("tool")) {
+      } else if (c < 530) {
+        // Row 21: LLM_DONE with speakableChars = 0 while pendingToolCallIds is non-empty
+        event = {
+          type: "LLM_DONE",
+          at,
+          turnId,
+          reqGen,
+          speakableChars: 0,
+          hasToolCall: true,
+        };
+      } else if (c < 660 && liveTimers.has("tool")) {
         event = pickTimeout("tool");
-      } else if (c < 740 && liveTimers.has("ack_end")) {
+      } else if (c < 790 && liveTimers.has("ack_end")) {
         event = pickTimeout("ack_end");
-      } else if (c < 820) {
+      } else if (c < 850) {
         event = { type: "VAD_SPEECH_CONFIRM", at };
-      } else if (c < 890 && state.ackSentForTurn) {
+      } else if (c < 900 && state.ackSentForTurn) {
         event = {
           type: "INTERRUPT",
           at,
@@ -306,7 +360,7 @@ function materializeEvent(
           playedMs: spec.playedMs,
           detectToStopMs: 35,
         };
-      } else if (c < 940 && state.captureTurnId !== null) {
+      } else if (c < 945 && state.captureTurnId !== null) {
         event = {
           type: "STT_FINAL",
           at,
@@ -329,9 +383,9 @@ function materializeEvent(
           preFirstToken: spec.preFirstToken,
         };
       }
-    } else if (c < 140) {
+    } else if (c < 110) {
       event = { type: "LLM_FIRST_TOKEN", at, turnId, reqGen };
-    } else if (c < 260) {
+    } else if (c < 230) {
       event = {
         type: "AGENT_SENTENCE",
         at,
@@ -340,7 +394,7 @@ function materializeEvent(
         idx: state.sentences.length,
         text: "Your order 1042 has shipped.",
       };
-    } else if (c < 360) {
+    } else if (c < 350) {
       const calls =
         spec.callCount === 2
           ? [
@@ -349,9 +403,9 @@ function materializeEvent(
             ]
           : [{ callId: `c-${++callCounter.value}`, name: "get_current_time" }];
       event = { type: "LLM_TOOL_CALL", at, turnId, reqGen, calls };
-    } else if (c < 440) {
+    } else if (c < 450) {
       event = { type: "TTS_FIRST_FLUSH", at, turnId, reqGen };
-    } else if (c < 500) {
+    } else if (c < 510) {
       event = {
         type: "TTS_FLUSHED",
         at,
@@ -360,7 +414,7 @@ function materializeEvent(
         sentenceIdx: 0,
         audioMs: spec.audioMs,
       };
-    } else if (c < 580) {
+    } else if (c < 570) {
       event = {
         type: "LLM_DONE",
         at,
@@ -369,18 +423,26 @@ function materializeEvent(
         speakableChars: spec.speakableChars,
         hasToolCall: false,
       };
-    } else if (c < 720) {
+    } else if (c < 700) {
       event = { type: "FIRST_AUDIO", at, turnId, reqGen };
-    } else if (c < 800) {
-      event = { type: "VAD_SPEECH_CONFIRM", at };
-    } else if (c < 840 && state.captureTurnId !== null && state.echoSuspect) {
+    } else if (c < 810 && liveTimers.has("tts_first_audio")) {
+      event = pickTimeout("tts_first_audio");
+    } else if (c < 850 && liveTimers.has("llm_first_token")) {
+      event = pickTimeout("llm_first_token");
+    } else if (c < 885 && liveTimers.has("llm_budget")) {
+      event = pickTimeout("llm_budget");
+    } else if (c < 915 && liveTimers.has("ack_end")) {
+      event = pickTimeout("ack_end");
+    } else if (c < 935 && state.captureTurnId !== null && state.echoSuspect) {
       event = {
         type: "VOICED_AFTER_REF",
         at,
         captureTurnId: state.captureTurnId,
         voicedAfterMs: 80,
       };
-    } else if (c < 870 && state.captureTurnId !== null) {
+    } else if (c < 950) {
+      event = { type: "VAD_SPEECH_CONFIRM", at };
+    } else if (c < 965 && state.captureTurnId !== null) {
       event = {
         type: "VAD_END",
         at,
@@ -388,9 +450,7 @@ function materializeEvent(
         t0Seq: state.micSeq,
         vadEndMs: 576,
       };
-    } else if (c < 910 && liveKeys.length > 0) {
-      event = pickTimeout();
-    } else if (c < 950) {
+    } else if (c < 982) {
       event = {
         type: "STAGE_ERROR",
         at,
@@ -402,9 +462,9 @@ function materializeEvent(
         recoverable: spec.recoverable,
         preFirstToken: spec.preFirstToken,
       };
-    } else if (c < 970) {
+    } else if (c < 990) {
       event = { type: "TTS_DROP", at, code: "tts_drop", message: "drop" };
-    } else if (c < 985) {
+    } else if (c < 995) {
       event = { type: "STT_DROP", at, code: "stt_drop", message: "drop" };
     } else {
       event = { type: "TTS_FLUSH_WARNING", at };
@@ -412,76 +472,131 @@ function materializeEvent(
   } else if (state.state === "SPEAKING") {
     const turnId = state.activeTurnId!;
     const reqGen = state.reqGen;
-    if (c < 160 && state.activeTurnKind === "reply") {
-      event = { type: "TTS_AUDIO_CHUNK", at, turnId, reqGen };
-    } else if (c < 260 && state.activeTurnKind === "reply") {
-      event = {
-        type: "TTS_DONE",
-        at,
-        turnId,
-        reqGen,
-        totalBytes: spec.totalBytes,
-      };
-    } else if (c < 330 && state.activeTurnKind === "reply") {
-      event = {
-        type: "AGENT_SENTENCE",
-        at,
-        turnId,
-        reqGen,
-        idx: state.sentences.length,
-        text: "It arrives tomorrow.",
-      };
-    } else if (c < 530) {
-      event = {
-        type: "PLAYBACK_DONE",
-        at,
-        turnId,
-        playedMs: spec.playedMs,
-        wsRttMs: spec.wsRttMs,
-      };
-    } else if (c < 680) {
-      event = {
-        type: "INTERRUPT",
-        at,
-        turnId,
-        playedMs: spec.playedMs,
-        detectToStopMs: 40,
-      };
-    } else if (c < 760) {
-      event = { type: "VAD_SPEECH_CONFIRM", at };
-    } else if (c < 810 && state.captureTurnId !== null) {
-      event = {
-        type: "VAD_END",
-        at,
-        turnId: state.captureTurnId,
-        t0Seq: state.micSeq,
-        vadEndMs: 576,
-      };
-    } else if (c < 850 && state.captureTurnId !== null) {
-      event = {
-        type: "STT_FINAL",
-        at,
-        turnId: state.captureTurnId,
-        text: pickText(spec.textKind),
-        fromFinalize: spec.fromFinalize,
-      };
-    } else if (c < 910 && liveKeys.length > 0) {
-      event = pickTimeout();
-    } else if (c < 950) {
-      event = {
-        type: "STAGE_ERROR",
-        at,
-        turnId,
-        reqGen,
-        stage: "tts",
-        code: spec.errorCode,
-        message: spec.errorCode,
-        recoverable: spec.recoverable,
-      };
-    } else if (c < 975) {
-      event = { type: "TTS_DROP", at, code: "tts_drop", message: "drop" };
+    if (state.activeTurnKind === "reply") {
+      if (c < 260) {
+        event = { type: "TTS_AUDIO_CHUNK", at, turnId, reqGen };
+      } else if (c < 370) {
+        event = {
+          type: "TTS_DONE",
+          at,
+          turnId,
+          reqGen,
+          totalBytes: spec.totalBytes,
+        };
+      } else if (c < 450) {
+        event = {
+          type: "AGENT_SENTENCE",
+          at,
+          turnId,
+          reqGen,
+          idx: state.sentences.length,
+          text: "It arrives tomorrow.",
+        };
+      } else if (c < 540 && liveTimers.has("tts_stall")) {
+        event = pickTimeout("tts_stall");
+      } else if (c < 660) {
+        event = {
+          type: "PLAYBACK_DONE",
+          at,
+          turnId,
+          playedMs: spec.playedMs,
+          wsRttMs: spec.wsRttMs,
+        };
+      } else if (c < 750) {
+        event = {
+          type: "INTERRUPT",
+          at,
+          turnId,
+          playedMs: spec.playedMs,
+          detectToStopMs: 40,
+        };
+      } else if (c < 870) {
+        event = { type: "VAD_SPEECH_CONFIRM", at };
+      } else if (c < 915 && state.captureTurnId !== null) {
+        event = {
+          type: "VAD_END",
+          at,
+          turnId: state.captureTurnId,
+          t0Seq: state.micSeq,
+          vadEndMs: 576,
+        };
+      } else if (c < 950 && state.captureTurnId !== null) {
+        event = {
+          type: "STT_FINAL",
+          at,
+          turnId: state.captureTurnId,
+          text: pickText(spec.textKind),
+          fromFinalize: spec.fromFinalize,
+        };
+      } else if (c < 975) {
+        event = {
+          type: "STAGE_ERROR",
+          at,
+          turnId,
+          reqGen,
+          stage: "tts",
+          code: spec.errorCode,
+          message: spec.errorCode,
+          recoverable: spec.recoverable,
+        };
+      } else if (c < 990) {
+        event = { type: "TTS_DROP", at, code: "tts_drop", message: "drop" };
+      } else {
+        event = { type: "MIC_FRAME", at, byteLength: 640 };
+      }
     } else {
-      event = { type: "MIC_FRAME", at, byteLength: 640 };
+      if (c < 260 && liveTimers.has("goodbye_close")) {
+        event = pickTimeout("goodbye_close");
+      } else if (c < 540) {
+        event = {
+          type: "PLAYBACK_DONE",
+          at,
+          turnId,
+          playedMs: spec.playedMs,
+          wsRttMs: spec.wsRttMs,
+        };
+      } else if (c < 700) {
+        event = {
+          type: "INTERRUPT",
+          at,
+          turnId,
+          playedMs: spec.playedMs,
+          detectToStopMs: 40,
+        };
+      } else if (c < 850) {
+        event = { type: "VAD_SPEECH_CONFIRM", at };
+      } else if (c < 900 && state.captureTurnId !== null) {
+        event = {
+          type: "VAD_END",
+          at,
+          turnId: state.captureTurnId,
+          t0Seq: state.micSeq,
+          vadEndMs: 576,
+        };
+      } else if (c < 940 && state.captureTurnId !== null) {
+        event = {
+          type: "STT_FINAL",
+          at,
+          turnId: state.captureTurnId,
+          text: pickText(spec.textKind),
+          fromFinalize: spec.fromFinalize,
+        };
+      } else if (c < 970) {
+        event = {
+          type: "STAGE_ERROR",
+          at,
+          turnId,
+          reqGen,
+          stage: "tts",
+          code: spec.errorCode,
+          message: spec.errorCode,
+          recoverable: spec.recoverable,
+        };
+      } else if (c < 985) {
+        event = { type: "TTS_DROP", at, code: "tts_drop", message: "drop" };
+      } else {
+        event = { type: "MIC_FRAME", at, byteLength: 640 };
+      }
     }
   } else {
     // ENDED: exercise absorbing behavior with varied events
@@ -744,7 +859,7 @@ describe("session reducer — property invariants (G9)", () => {
   it("holds all 11 reducer invariants across state-aware random runs", () => {
     fc.assert(
       fc.property(
-        fc.array(stepSpecArb, { minLength: 15, maxLength: 55 }),
+        fc.array(stepSpecArb, { minLength: 20, maxLength: 60 }),
         (specs) => {
           let state = createInitialContext(
             "sess-prop",
@@ -757,8 +872,15 @@ describe("session reducer — property invariants (G9)", () => {
           const seenAbortPairs = new Set<string>();
           const liveTimers = new Map<TimeoutKey, LiveTimer>();
           const callCounter = { value: 0 };
+          let endedSteps = 0;
 
           for (const spec of specs) {
+            if (state.state === "ENDED") {
+              if (endedSteps >= 3) {
+                break;
+              }
+              endedSteps += 1;
+            }
             at += spec.deltaAt;
             const prevState = state;
             reachedStates.set(
