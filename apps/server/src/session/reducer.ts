@@ -1711,19 +1711,6 @@ function handleTimeout(
       if (state.state !== "LISTENING") {
         return ignored(state);
       }
-      if (state.goodbyeTurnId !== null) {
-        return {
-          state,
-          effects: [
-            {
-              type: "log",
-              level: "debug",
-              event: "goodbye_ignored",
-              details: { eventType: "TIMEOUT", key: "silence" },
-            },
-          ],
-        };
-      }
       return startGoodbyeClip(state, "silence_timeout", config);
     }
 
