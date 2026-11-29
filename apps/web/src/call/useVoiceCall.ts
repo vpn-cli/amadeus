@@ -92,6 +92,16 @@ const INITIAL_TELEMETRY: CallTelemetry = {
   maxWsBufferedAmount: 0,
 };
 
+export function computeDriftFrames(
+  highestWorkletSeq: number,
+  firstWorkletFrameAt: number,
+  now: number,
+): number {
+  const elapsedMs = Math.max(0, now - firstWorkletFrameAt);
+  const expectedFrames = Math.floor(elapsedMs / FRAME_MS) + 1;
+  return highestWorkletSeq + 1 - expectedFrames;
+}
+
 export function resolveClientTimezone(): string {
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -573,18 +583,28 @@ export function useVoiceCall(
 
         if (msg.type === "frame") {
           const now = performance.now();
-          if (rt.firstWorkletFrameAt === null) {
-            rt.firstWorkletFrameAt = now;
-            if (rt.startClickPerfMs !== null) {
-              rt.startDelayMs = now - rt.startClickPerfMs;
-            }
-          }
           if (msg.seq > rt.expectedWorkletSeq) {
             rt.captureSeqGaps += msg.seq - rt.expectedWorkletSeq;
           }
           rt.expectedWorkletSeq = msg.seq + 1;
           if (msg.seq > rt.highestWorkletSeq) {
             rt.highestWorkletSeq = msg.seq;
+          }
+
+          if (rt.firstWorkletFrameAt === null) {
+            rt.firstWorkletFrameAt = now;
+            if (rt.startClickPerfMs !== null) {
+              rt.startDelayMs = now - rt.startClickPerfMs;
+            }
+            const drift = computeDriftFrames(
+              rt.highestWorkletSeq,
+              rt.firstWorkletFrameAt,
+              now,
+            );
+            rt.driftFrames = drift;
+            rt.minDriftFrames = drift;
+            rt.maxDriftFrames = drift;
+            syncTelemetry();
           }
 
           // F5: Drop frames before session_ready and count them.
@@ -613,12 +633,11 @@ export function useVoiceCall(
           current.firstWorkletFrameAt !== null &&
           current.highestWorkletSeq >= 0
         ) {
-          const elapsedMs = Math.max(
-            0,
-            performance.now() - current.firstWorkletFrameAt,
+          const drift = computeDriftFrames(
+            current.highestWorkletSeq,
+            current.firstWorkletFrameAt,
+            performance.now(),
           );
-          const expectedFrames = Math.floor(elapsedMs / FRAME_MS);
-          const drift = current.highestWorkletSeq + 1 - expectedFrames;
           current.driftFrames = drift;
           if (
             current.minDriftFrames === null ||

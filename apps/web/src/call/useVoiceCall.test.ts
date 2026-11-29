@@ -616,7 +616,7 @@ describe("useVoiceCall", () => {
     expect(result.current.telemetry.startDelayMs).toBe(370);
   });
 
-  it("computes driftFrames as 0 when the first worklet frame arrives late because the anchor is the first worklet frame", async () => {
+  it("computes driftFrames as 0 at the first frame and at each 1 s sample even when the first frame arrives late (F16)", async () => {
     const harness = setupBrowserMocks();
     const { result } = renderHook(() => useVoiceCall({ echoMode: true }));
 
@@ -630,23 +630,31 @@ describe("useVoiceCall", () => {
       openAndReadySocket(ws);
     });
 
-    // Delay 500 ms before the first worklet frame (late start), then emit 25 frames
-    // at 20 ms pace up to t = 2000 ms (500 ms after first frame -> expected = 25).
+    // Delay 500 ms before the first worklet frame (late start): driftFrames must be 0 at frame 0.
     act(() => {
       vi.advanceTimersByTime(500);
-      for (let seq = 0; seq < 25; seq += 1) {
+      emitWorkletFrame(captureNode, 0);
+    });
+    expect(result.current.telemetry.startDelayMs).toBe(500);
+    expect(result.current.telemetry.driftFrames).toBe(0);
+    expect(result.current.telemetry.minDriftFrames).toBe(0);
+    expect(result.current.telemetry.maxDriftFrames).toBe(0);
+
+    // Emit 75 frames at 20 ms pace across the t = 2000 ms and t = 3000 ms 1 s ticks.
+    act(() => {
+      for (let seq = 1; seq <= 75; seq += 1) {
+        vi.advanceTimersByTime(19);
         emitWorkletFrame(captureNode, seq);
-        vi.advanceTimersByTime(20);
+        vi.advanceTimersByTime(1);
       }
     });
 
-    expect(result.current.telemetry.startDelayMs).toBe(500);
     expect(result.current.telemetry.driftFrames).toBe(0);
     expect(result.current.telemetry.minDriftFrames).toBe(0);
     expect(result.current.telemetry.maxDriftFrames).toBe(0);
   });
 
-  it("reports driftFrames -10 with matching min and max when 10 worklet frames are missing mid-run", async () => {
+  it("reports driftFrames -10 with matching min and max when 10 worklet frames are missing mid-run (F16)", async () => {
     const harness = setupBrowserMocks();
     const { result } = renderHook(() => useVoiceCall({ echoMode: true }));
 
@@ -658,13 +666,16 @@ describe("useVoiceCall", () => {
     const { captureNode } = getWorkletNodes(harness);
     act(() => {
       openAndReadySocket(ws);
+      emitWorkletFrame(captureNode, 0);
     });
+    expect(result.current.telemetry.driftFrames).toBe(0);
 
-    // Second 1 (0..1000 ms): 50 frames -> driftFrames = 0
+    // Second 1 (0..1000 ms): 50 more frames (seq 1..50 -> 51 total) -> driftFrames = 0
     act(() => {
-      for (let seq = 0; seq < 50; seq += 1) {
+      for (let seq = 1; seq <= 50; seq += 1) {
+        vi.advanceTimersByTime(19);
         emitWorkletFrame(captureNode, seq);
-        vi.advanceTimersByTime(20);
+        vi.advanceTimersByTime(1);
       }
     });
     expect(result.current.telemetry.driftFrames).toBe(0);
@@ -672,9 +683,10 @@ describe("useVoiceCall", () => {
     // Second 2 (1000..2000 ms): 200 ms gap (10 missing worklet frames), then 40 frames -> driftFrames = -10
     act(() => {
       vi.advanceTimersByTime(200);
-      for (let seq = 50; seq < 90; seq += 1) {
+      for (let seq = 51; seq <= 90; seq += 1) {
+        vi.advanceTimersByTime(19);
         emitWorkletFrame(captureNode, seq);
-        vi.advanceTimersByTime(20);
+        vi.advanceTimersByTime(1);
       }
     });
     expect(result.current.telemetry.driftFrames).toBe(-10);
@@ -683,9 +695,10 @@ describe("useVoiceCall", () => {
 
     // Second 3 (2000..3000 ms): 50 normal frames -> cumulative driftFrames stays -10
     act(() => {
-      for (let seq = 90; seq < 140; seq += 1) {
+      for (let seq = 91; seq <= 140; seq += 1) {
+        vi.advanceTimersByTime(19);
         emitWorkletFrame(captureNode, seq);
-        vi.advanceTimersByTime(20);
+        vi.advanceTimersByTime(1);
       }
     });
     expect(result.current.telemetry.driftFrames).toBe(-10);
