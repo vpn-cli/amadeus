@@ -770,9 +770,7 @@ export function useVoiceCall(
         void cleanupMediaAndAudio();
         if (mountedRef.current) {
           setConnectionStatus("disconnected");
-          if (!rt.userEnded) {
-            setServerState("ENDED");
-          }
+          setServerState("ENDED");
         }
         syncTelemetry();
       };

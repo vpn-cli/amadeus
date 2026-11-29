@@ -184,12 +184,56 @@ function setupBrowserMocks(): TestHarness {
   };
 }
 
+function getWorkletNodes(harness: TestHarness): {
+  captureNode: MockWorkletNodeInstance;
+  playbackNode: MockWorkletNodeInstance;
+} {
+  const captureNode = harness.workletNodes.find(
+    (n) => n.name === "capture-processor",
+  )!;
+  const playbackNode = harness.workletNodes.find(
+    (n) => n.name === "playback-processor",
+  )!;
+  return { captureNode, playbackNode };
+}
+
+function openAndReadySocket(ws: MockWebSocketInstance): void {
+  ws.readyState = 1;
+  ws.onopen?.(new Event("open"));
+  ws.onmessage?.({
+    data: JSON.stringify({
+      type: "session_ready",
+      session_id: "sess-123",
+      protocol_version: 1,
+      timezone: "UTC",
+    }),
+  } as MessageEvent<unknown>);
+  ws.onmessage?.({
+    data: JSON.stringify({ type: "state", state: "LISTENING" }),
+  } as MessageEvent<unknown>);
+}
+
+function emitWorkletFrame(
+  captureNode: MockWorkletNodeInstance,
+  seq: number,
+): void {
+  captureNode.port.onmessage?.({
+    data: {
+      type: "frame",
+      seq,
+      pcm16Le: new Uint8Array(MIC_FRAME_BYTES),
+    },
+  } as MessageEvent<unknown>);
+}
+
 describe("useVoiceCall", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.setSystemTime(1000);
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -210,7 +254,6 @@ describe("useVoiceCall", () => {
       pendingStart = result.current.startCall();
     });
 
-    // Both AudioContexts must already exist before getUserMedia settles.
     expect(harness.audioContexts).toHaveLength(2);
     expect(harness.audioContexts[0]?.sampleRate).toBe(48000);
     expect(harness.audioContexts[1]?.sampleRate).toBe(24000);
@@ -248,7 +291,7 @@ describe("useVoiceCall", () => {
     expect(result.current.errorMessage).toMatch(/suspended/i);
   });
 
-  it("handles echoMode mute default (F1), session_ready gate (F5), binaryType/bufferedAmount (F7), drift (F5), and playback turns (F2/F3)", async () => {
+  it("starts muted when echoMode is true and toggles playback gain between 0 and 1 (F1)", async () => {
     const harness = setupBrowserMocks();
     const { result } = renderHook(() => useVoiceCall({ echoMode: true }));
 
@@ -261,94 +304,224 @@ describe("useVoiceCall", () => {
     const playbackGain = harness.audioContexts[1]?.gains[0];
     expect(playbackGain?.gain.value).toBe(0);
 
-    const ws = harness.sockets[0]!;
-    expect(ws.binaryType).toBe("arraybuffer");
-
-    // Capture and playback worklets are registered.
-    const captureNode = harness.workletNodes.find((n) => n.name === "capture-processor")!;
-    const playbackNode = harness.workletNodes.find((n) => n.name === "playback-processor")!;
-    expect(captureNode).toBeDefined();
-    expect(playbackNode).toBeDefined();
-
-    // Frame emitted before session_ready must be dropped and counted (preReadyDropped).
-    act(() => {
-      captureNode.port.onmessage?.({
-        data: {
-          type: "frame",
-          seq: 0,
-          pcm16Le: new Uint8Array(MIC_FRAME_BYTES),
-        },
-      } as MessageEvent<unknown>);
-    });
-    expect(ws.sent).toHaveLength(0);
-
-    // Open socket -> client sends session_start with valid timezone and protocol_version.
-    act(() => {
-      ws.readyState = 1;
-      ws.onopen?.(new Event("open"));
-    });
-    expect(ws.sent).toHaveLength(1);
-    const startPayload = JSON.parse(ws.sent[0] as string) as {
-      type: string;
-      timezone: string;
-      protocol_version: number;
-    };
-    expect(startPayload.type).toBe("session_start");
-    expect(startPayload.protocol_version).toBe(PROTOCOL_VERSION);
-    expect(startPayload.timezone.length).toBeGreaterThan(0);
-
-    // Server sends session_ready and state(LISTENING).
-    act(() => {
-      ws.onmessage?.({
-        data: JSON.stringify({
-          type: "session_ready",
-          session_id: "sess-123",
-          protocol_version: 1,
-          timezone: "UTC",
-        }),
-      } as MessageEvent<unknown>);
-      ws.onmessage?.({
-        data: JSON.stringify({ type: "state", state: "LISTENING" }),
-      } as MessageEvent<unknown>);
-    });
-
-    expect(result.current.connectionStatus).toBe("connected");
-    expect(result.current.serverState).toBe("LISTENING");
-    expect(result.current.telemetry.preReadyDropped).toBe(1);
-
-    // Emit frame seq 1 after session_ready -> sent, bufferedAmount tracked.
-    ws.bufferedAmount = 1280;
-    act(() => {
-      captureNode.port.onmessage?.({
-        data: {
-          type: "frame",
-          seq: 1,
-          pcm16Le: new Uint8Array(MIC_FRAME_BYTES),
-        },
-      } as MessageEvent<unknown>);
-    });
-    expect(ws.sent).toHaveLength(2);
-
-    // Advance 1,000 ms to trigger live drift calculation.
-    act(() => {
-      vi.advanceTimersByTime(1000);
-    });
-    expect(result.current.telemetry.framesSent).toBe(1);
-    expect(result.current.telemetry.startDelayMs).not.toBeNull();
-    expect(result.current.telemetry.driftFrames).not.toBeNull();
-    expect(result.current.telemetry.minDriftFrames).not.toBeNull();
-    expect(result.current.telemetry.maxDriftFrames).not.toBeNull();
-    expect(result.current.telemetry.wsBufferedAmount).toBe(1280);
-    expect(result.current.telemetry.maxWsBufferedAmount).toBe(1280);
-
-    // Toggle unmute updates GainNode gain to 1.
     act(() => {
       result.current.toggleMute();
     });
     expect(result.current.outputMuted).toBe(false);
     expect(playbackGain?.gain.value).toBe(1);
 
-    // Receive audio_start(turn 1) + frame seq 0 + duplicate seq 0 + new turn 2 frame without audio_start.
+    act(() => {
+      result.current.toggleMute();
+    });
+    expect(result.current.outputMuted).toBe(true);
+    expect(playbackGain?.gain.value).toBe(0);
+  });
+
+  it("starts unmuted when echoMode is false and sets Disconnected when socket drops (F1)", async () => {
+    const harness = setupBrowserMocks();
+    const { result } = renderHook(() => useVoiceCall({ echoMode: false }));
+
+    expect(result.current.outputMuted).toBe(false);
+
+    await act(async () => {
+      await result.current.startCall();
+    });
+
+    const playbackGain = harness.audioContexts[1]?.gains[0];
+    expect(playbackGain?.gain.value).toBe(1);
+
+    const ws = harness.sockets[0]!;
+    act(() => {
+      openAndReadySocket(ws);
+    });
+    expect(result.current.connectionStatus).toBe("connected");
+
+    act(() => {
+      ws.readyState = 3;
+      ws.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+    });
+
+    expect(result.current.connectionStatus).toBe("disconnected");
+    expect(result.current.serverState).toBe("ENDED");
+  });
+
+  it("sends session_start with protocol_version 1 and the resolved IANA timezone", async () => {
+    const harness = setupBrowserMocks();
+    const originalDateTimeFormat = Intl.DateTimeFormat;
+    vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (
+      this: unknown,
+      locales?: Intl.LocalesArgument,
+      options?: Intl.DateTimeFormatOptions,
+    ) {
+      if (!locales && !options) {
+        return {
+          resolvedOptions: () => ({ timeZone: "Asia/Kolkata" }),
+        } as unknown as Intl.DateTimeFormat;
+      }
+      return new originalDateTimeFormat(locales, options);
+    } as unknown as typeof Intl.DateTimeFormat);
+
+    const { result } = renderHook(() => useVoiceCall({ echoMode: true }));
+    await act(async () => {
+      await result.current.startCall();
+    });
+
+    const ws = harness.sockets[0]!;
+    act(() => {
+      ws.readyState = 1;
+      ws.onopen?.(new Event("open"));
+    });
+
+    expect(ws.sent).toHaveLength(1);
+    expect(JSON.parse(ws.sent[0] as string)).toEqual({
+      type: "session_start",
+      timezone: "Asia/Kolkata",
+      protocol_version: PROTOCOL_VERSION,
+    });
+  });
+
+  it("falls back to UTC timezone in session_start when resolvedOptions().timeZone is empty", async () => {
+    const harness = setupBrowserMocks();
+    const originalDateTimeFormat = Intl.DateTimeFormat;
+    vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (
+      this: unknown,
+      locales?: Intl.LocalesArgument,
+      options?: Intl.DateTimeFormatOptions,
+    ) {
+      if (!locales && !options) {
+        return {
+          resolvedOptions: () => ({ timeZone: "" }),
+        } as unknown as Intl.DateTimeFormat;
+      }
+      return new originalDateTimeFormat(locales, options);
+    } as unknown as typeof Intl.DateTimeFormat);
+
+    const { result } = renderHook(() => useVoiceCall({ echoMode: true }));
+    await act(async () => {
+      await result.current.startCall();
+    });
+
+    const ws = harness.sockets[0]!;
+    act(() => {
+      ws.readyState = 1;
+      ws.onopen?.(new Event("open"));
+    });
+
+    expect(JSON.parse(ws.sent[0] as string)).toEqual({
+      type: "session_start",
+      timezone: "UTC",
+      protocol_version: PROTOCOL_VERSION,
+    });
+  });
+
+  it("falls back to UTC timezone in session_start when resolvedOptions().timeZone is invalid", async () => {
+    const harness = setupBrowserMocks();
+    const originalDateTimeFormat = Intl.DateTimeFormat;
+    vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (
+      this: unknown,
+      locales?: Intl.LocalesArgument,
+      options?: Intl.DateTimeFormatOptions,
+    ) {
+      if (!locales && !options) {
+        return {
+          resolvedOptions: () => ({ timeZone: "Mars/Olympus" }),
+        } as unknown as Intl.DateTimeFormat;
+      }
+      return new originalDateTimeFormat(locales, options);
+    } as unknown as typeof Intl.DateTimeFormat);
+
+    const { result } = renderHook(() => useVoiceCall({ echoMode: true }));
+    await act(async () => {
+      await result.current.startCall();
+    });
+
+    const ws = harness.sockets[0]!;
+    act(() => {
+      ws.readyState = 1;
+      ws.onopen?.(new Event("open"));
+    });
+
+    expect(JSON.parse(ws.sent[0] as string)).toEqual({
+      type: "session_start",
+      timezone: "UTC",
+      protocol_version: PROTOCOL_VERSION,
+    });
+  });
+
+  it("drops frames before session_ready without sending them and counts preReadyDropped (F5)", async () => {
+    const harness = setupBrowserMocks();
+    const { result } = renderHook(() => useVoiceCall({ echoMode: true }));
+
+    await act(async () => {
+      await result.current.startCall();
+    });
+
+    const ws = harness.sockets[0]!;
+    const { captureNode } = getWorkletNodes(harness);
+
+    act(() => {
+      emitWorkletFrame(captureNode, 0);
+      emitWorkletFrame(captureNode, 1);
+      emitWorkletFrame(captureNode, 2);
+    });
+    expect(ws.sent).toHaveLength(0);
+
+    act(() => {
+      openAndReadySocket(ws);
+    });
+    expect(result.current.telemetry.preReadyDropped).toBe(3);
+    expect(result.current.telemetry.framesSent).toBe(0);
+
+    act(() => {
+      emitWorkletFrame(captureNode, 3);
+    });
+    expect(ws.sent).toHaveLength(2);
+    expect(ws.sent[1]).toBeInstanceOf(Uint8Array);
+  });
+
+  it("sets ws.binaryType to arraybuffer and tracks current and max ws.bufferedAmount (F7)", async () => {
+    const harness = setupBrowserMocks();
+    const { result } = renderHook(() => useVoiceCall({ echoMode: true }));
+
+    await act(async () => {
+      await result.current.startCall();
+    });
+
+    const ws = harness.sockets[0]!;
+    expect(ws.binaryType).toBe("arraybuffer");
+
+    const { captureNode } = getWorkletNodes(harness);
+    act(() => {
+      openAndReadySocket(ws);
+      ws.bufferedAmount = 1920;
+      emitWorkletFrame(captureNode, 0);
+      ws.bufferedAmount = 640;
+      emitWorkletFrame(captureNode, 1);
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+
+    expect(result.current.telemetry.framesSent).toBe(2);
+    expect(result.current.telemetry.wsBufferedAmount).toBe(640);
+    expect(result.current.telemetry.maxWsBufferedAmount).toBe(1920);
+  });
+
+  it("flushes playback on audio_start turn_id, drops duplicate seq, and flushes on new turn_id in frame header (F2, F3)", async () => {
+    const harness = setupBrowserMocks();
+    const { result } = renderHook(() => useVoiceCall({ echoMode: true }));
+
+    await act(async () => {
+      await result.current.startCall();
+    });
+
+    const ws = harness.sockets[0]!;
+    const { playbackNode } = getWorkletNodes(harness);
+    act(() => {
+      openAndReadySocket(ws);
+    });
+
     const pcm24k = new Uint8Array(960);
     const frame1 = encodeAgentAudioFrame(
       { kind: AGENT_AUDIO_KIND, version: PROTOCOL_VERSION, turn_id: 1, seq: 0 },
@@ -364,7 +537,7 @@ describe("useVoiceCall", () => {
         data: JSON.stringify({ type: "audio_start", turn_id: 1, kind: "clip", seq: 0 }),
       } as MessageEvent<unknown>);
       ws.onmessage?.({ data: frame1.buffer.slice(0) } as MessageEvent<unknown>);
-      ws.onmessage?.({ data: frame1.buffer.slice(0) } as MessageEvent<unknown>); // dup
+      ws.onmessage?.({ data: frame1.buffer.slice(0) } as MessageEvent<unknown>);
       ws.onmessage?.({ data: frame2Turn2.buffer.slice(0) } as MessageEvent<unknown>);
     });
 
@@ -377,54 +550,146 @@ describe("useVoiceCall", () => {
       turnId: 2,
     });
 
-    // End Call sends end_call and closes cleanly.
-    act(() => {
-      result.current.endCall();
-    });
-    expect(JSON.parse(ws.sent[2] as string)).toEqual({ type: "end_call" });
+    const pushCalls = playbackNode.port.postMessage.mock.calls.filter(
+      (call) => (call[0] as { type?: string } | undefined)?.type === "push",
+    );
+    expect(pushCalls).toHaveLength(2);
 
     act(() => {
-      vi.advanceTimersByTime(350);
+      vi.advanceTimersByTime(1000);
     });
-    expect(ws.close).toHaveBeenCalledWith(1000, "user_end_call");
-    expect(result.current.connectionStatus).toBe("disconnected");
+    expect(result.current.telemetry.playbackDuplicates).toBe(1);
+    expect(result.current.telemetry.playbackFramesReceived).toBe(2);
   });
 
-  it("starts unmuted when echoMode is false (F1) and sets Disconnected when socket drops", async () => {
+  it("sends end_call on End Call, closes socket with 1000, stops playback, and sets Disconnected and ENDED", async () => {
     const harness = setupBrowserMocks();
-    const { result } = renderHook(() => useVoiceCall({ echoMode: false }));
-
-    expect(result.current.outputMuted).toBe(false);
+    const { result } = renderHook(() => useVoiceCall({ echoMode: true }));
 
     await act(async () => {
       await result.current.startCall();
     });
 
-    const playbackGain = harness.audioContexts[1]?.gains[0];
-    expect(playbackGain?.gain.value).toBe(1);
-
     const ws = harness.sockets[0]!;
+    const { playbackNode } = getWorkletNodes(harness);
     act(() => {
-      ws.readyState = 1;
-      ws.onopen?.(new Event("open"));
-      ws.onmessage?.({
-        data: JSON.stringify({
-          type: "session_ready",
-          session_id: "sess-123",
-          protocol_version: 1,
-          timezone: "UTC",
-        }),
-      } as MessageEvent<unknown>);
+      openAndReadySocket(ws);
     });
     expect(result.current.connectionStatus).toBe("connected");
+    expect(result.current.serverState).toBe("LISTENING");
 
-    // Simulate unexpected WS drop.
-    act(() => {
-      ws.readyState = 3;
-      ws.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+    await act(async () => {
+      result.current.endCall();
     });
 
+    expect(JSON.parse(ws.sent[1] as string)).toEqual({ type: "end_call" });
+    expect(playbackNode.port.postMessage).toHaveBeenCalledWith({ type: "stop" });
+    expect(playbackNode.disconnect).toHaveBeenCalledTimes(1);
+    expect(harness.audioContexts[1]?.close).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+
+    expect(ws.close).toHaveBeenCalledWith(1000, "user_end_call");
     expect(result.current.connectionStatus).toBe("disconnected");
     expect(result.current.serverState).toBe("ENDED");
+  });
+
+  it("computes startDelayMs with a fake clock as first worklet frame time minus Start Call click time", async () => {
+    const harness = setupBrowserMocks();
+    const { result } = renderHook(() => useVoiceCall({ echoMode: true }));
+
+    await act(async () => {
+      await result.current.startCall();
+    });
+
+    const ws = harness.sockets[0]!;
+    const { captureNode } = getWorkletNodes(harness);
+    act(() => {
+      openAndReadySocket(ws);
+      vi.advanceTimersByTime(370);
+      emitWorkletFrame(captureNode, 0);
+      vi.advanceTimersByTime(630);
+    });
+
+    expect(result.current.telemetry.startDelayMs).toBe(370);
+  });
+
+  it("computes driftFrames as 0 when the first worklet frame arrives late because the anchor is the first worklet frame", async () => {
+    const harness = setupBrowserMocks();
+    const { result } = renderHook(() => useVoiceCall({ echoMode: true }));
+
+    await act(async () => {
+      await result.current.startCall();
+    });
+
+    const ws = harness.sockets[0]!;
+    const { captureNode } = getWorkletNodes(harness);
+    act(() => {
+      openAndReadySocket(ws);
+    });
+
+    // Delay 500 ms before the first worklet frame (late start), then emit 25 frames
+    // at 20 ms pace up to t = 2000 ms (500 ms after first frame -> expected = 25).
+    act(() => {
+      vi.advanceTimersByTime(500);
+      for (let seq = 0; seq < 25; seq += 1) {
+        emitWorkletFrame(captureNode, seq);
+        vi.advanceTimersByTime(20);
+      }
+    });
+
+    expect(result.current.telemetry.startDelayMs).toBe(500);
+    expect(result.current.telemetry.driftFrames).toBe(0);
+    expect(result.current.telemetry.minDriftFrames).toBe(0);
+    expect(result.current.telemetry.maxDriftFrames).toBe(0);
+  });
+
+  it("reports driftFrames -10 with matching min and max when 10 worklet frames are missing mid-run", async () => {
+    const harness = setupBrowserMocks();
+    const { result } = renderHook(() => useVoiceCall({ echoMode: true }));
+
+    await act(async () => {
+      await result.current.startCall();
+    });
+
+    const ws = harness.sockets[0]!;
+    const { captureNode } = getWorkletNodes(harness);
+    act(() => {
+      openAndReadySocket(ws);
+    });
+
+    // Second 1 (0..1000 ms): 50 frames -> driftFrames = 0
+    act(() => {
+      for (let seq = 0; seq < 50; seq += 1) {
+        emitWorkletFrame(captureNode, seq);
+        vi.advanceTimersByTime(20);
+      }
+    });
+    expect(result.current.telemetry.driftFrames).toBe(0);
+
+    // Second 2 (1000..2000 ms): 200 ms gap (10 missing worklet frames), then 40 frames -> driftFrames = -10
+    act(() => {
+      vi.advanceTimersByTime(200);
+      for (let seq = 50; seq < 90; seq += 1) {
+        emitWorkletFrame(captureNode, seq);
+        vi.advanceTimersByTime(20);
+      }
+    });
+    expect(result.current.telemetry.driftFrames).toBe(-10);
+    expect(result.current.telemetry.minDriftFrames).toBe(-10);
+    expect(result.current.telemetry.maxDriftFrames).toBe(0);
+
+    // Second 3 (2000..3000 ms): 50 normal frames -> cumulative driftFrames stays -10
+    act(() => {
+      for (let seq = 90; seq < 140; seq += 1) {
+        emitWorkletFrame(captureNode, seq);
+        vi.advanceTimersByTime(20);
+      }
+    });
+    expect(result.current.telemetry.driftFrames).toBe(-10);
+    expect(result.current.telemetry.minDriftFrames).toBe(-10);
+    expect(result.current.telemetry.maxDriftFrames).toBe(0);
   });
 });
