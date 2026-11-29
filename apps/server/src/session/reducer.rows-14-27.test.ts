@@ -635,6 +635,45 @@ describe("session reducer — rows 14–27", () => {
     },
   );
 
+  it("#24 TTS_AUDIO_CHUNK SPEAKING logs out_of_order_event after TTS_DONE and ignores clip turns (L1)", () => {
+    const afterDone = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      reqGen: 1,
+      replyAudioMsTotal: 1000,
+    });
+    const res1 = reduceWithState(
+      afterDone,
+      ev.ttsAudioChunk({ turnId: 1, reqGen: 1, at: 2450 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res1.state).toBe(afterDone);
+    expect(res1.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "out_of_order_event",
+        turnId: 1,
+        details: { eventType: "TTS_AUDIO_CHUNK", turnId: 1, reqGen: 1 },
+      },
+    ]);
+
+    const clipCtx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 2,
+      activeTurnKind: "clip",
+      reqGen: 1,
+    });
+    const res2 = reduceWithState(
+      clipCtx,
+      ev.ttsAudioChunk({ turnId: 2, reqGen: 1, at: 2450 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res2.state).toBe(clipCtx);
+    expect(res2.effects).toEqual([]);
+  });
+
   // Row 25: TTS_DONE
   it("#25 TTS_DONE SPEAKING cancels tts_stall, computes replyAudioMsTotal, emits agent_audio_end (no total_bytes)", () => {
     const ctx = makeContext({

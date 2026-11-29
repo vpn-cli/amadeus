@@ -14,6 +14,7 @@ import {
   enterFallbackClip,
   ignored,
   isListeningIdle,
+  isReplyPlaybackOpen,
   joinTextParts,
   promoteOrContinueCapture,
   scheduleTimeout,
@@ -1204,10 +1205,28 @@ function handleTtsAudioChunk(
   state: SessionContext,
   config: SessionConfig,
 ): ReduceResult {
-  if (state.state !== "SPEAKING") {
+  if (state.state !== "SPEAKING" || state.activeTurnKind !== "reply") {
     return ignored(state);
   }
   const turnId = state.activeTurnId!;
+  if (!isReplyPlaybackOpen(state)) {
+    return {
+      state,
+      effects: [
+        {
+          type: "log",
+          level: "warn",
+          event: "out_of_order_event",
+          turnId,
+          details: {
+            eventType: "TTS_AUDIO_CHUNK",
+            turnId,
+            reqGen: state.reqGen,
+          },
+        },
+      ],
+    };
+  }
   const cancelPrev = cancelReplyPlaybackTimers(state, turnId);
   const stallTimer = scheduleTimeout(
     state,
