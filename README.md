@@ -4,7 +4,7 @@ Real-time voice agent that connects a browser microphone to Silero VAD, streamin
 
 ## LLM choice
 
-The server fails over through this ordered `llmModels` chain:
+The ordered failover chain is configured in `SessionConfig.llmModels` (`apps/server/src/session/config.ts`):
 
 1. `groq` `qwen/qwen3.8-27b` (`reasoningEffort: "low"`, `reasoningFormat: "parsed"`)
 2. `groq` `openai/gpt-oss-120b` (`reasoningEffort: "low"`, `reasoningFormat: "parsed"`)
@@ -15,8 +15,9 @@ The server fails over through this ordered `llmModels` chain:
 
 - Tool correctness was `30/30` on `C-time` and `30/30` on `C-order`.
 - `Plain`, `Near-miss 1`, and `Near-miss 2` each scored `30/30` with zero tool calls, zero unwanted calls, zero claimed checks, and zero `<think>` leaks.
-- Median first content latency was `182–193 ms` (`192–218 ms` p90), compared to `~447 ms` TTFT on `openai/gpt-oss-120b`.
-- Groq median queue time was `~57 ms` (`n = 10` audit run), compared to `318 ms` on `openai/gpt-oss-120b`.
+- Tool turns (first request, tool call, follow-up first token) took `434–553 ms` median end-to-end (`478–653 ms` p90).
+- Median first content latency was `182–193 ms` (`192–218 ms` p90), compared to about `447 ms` TTFT on `openai/gpt-oss-120b` in an earlier spike run, where Groq queue time was about `318 ms` of that.
+- Groq queue time for `qwen/qwen3.8-27b` was about `57 ms` median (`n = 10`). Queue time changes with Groq load.
 
 Every entry in `llmModels` requires `reasoningEffort`. With `reasoning_effort: "none"` (`n = 10`), `qwen/qwen3.8-27b` dropped to `2/10` on `C-time` and `2/10` on `C-order`, and gave `3/10` `ClaimedCheckNoTool` errors with invented delivery status on `C-order`.
 
@@ -25,5 +26,7 @@ The Gemini entry (`models/gemini-3.5-flash-lite`, `reasoningEffort: "minimal"`) 
 Run this spike command to check the chain again:
 
 ```powershell
-pnpm --dir spikes/groq-llm task3d -- --models=qwen_low --n=30 --groq-key=<alias>
+pnpm --dir spikes/groq-llm task3d -- --models=qwen_low --n=30 --groq-key=1
 ```
+
+Alias `1` reads `GROQ_API_KEY`. Alias `N` reads `GROQ_API_KEY_N`.
