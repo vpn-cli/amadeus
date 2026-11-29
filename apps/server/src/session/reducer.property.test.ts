@@ -370,6 +370,20 @@ function materializeEvent(
         };
       } else if (c < 970) {
         event = { type: "TTS_DROP", at, code: "tts_drop", message: "drop" };
+      } else if (c < 990) {
+        event = {
+          type: "STAGE_ERROR",
+          at,
+          turnId,
+          reqGen,
+          stage: "llm",
+          code: spec.errorCode,
+          message: spec.errorCode,
+          recoverable: spec.recoverable,
+          preFirstToken: spec.preFirstToken,
+        };
+      } else if (liveTimers.has("max_call")) {
+        event = pickTimeout("max_call");
       } else {
         event = {
           type: "STAGE_ERROR",
@@ -450,7 +464,7 @@ function materializeEvent(
         t0Seq: state.micSeq,
         vadEndMs: 576,
       };
-    } else if (c < 982) {
+    } else if (c < 975) {
       event = {
         type: "STAGE_ERROR",
         at,
@@ -462,10 +476,14 @@ function materializeEvent(
         recoverable: spec.recoverable,
         preFirstToken: spec.preFirstToken,
       };
-    } else if (c < 990) {
+    } else if (c < 980) {
       event = { type: "TTS_DROP", at, code: "tts_drop", message: "drop" };
-    } else if (c < 995) {
+    } else if (c < 985) {
       event = { type: "STT_DROP", at, code: "stt_drop", message: "drop" };
+    } else if (c < 990) {
+      event = { type: "TTS_FLUSH_WARNING", at };
+    } else if (liveTimers.has("max_call")) {
+      event = pickTimeout("max_call");
     } else {
       event = { type: "TTS_FLUSH_WARNING", at };
     }
@@ -528,7 +546,7 @@ function materializeEvent(
           text: pickText(spec.textKind),
           fromFinalize: spec.fromFinalize,
         };
-      } else if (c < 975) {
+      } else if (c < 970) {
         event = {
           type: "STAGE_ERROR",
           at,
@@ -539,8 +557,12 @@ function materializeEvent(
           message: spec.errorCode,
           recoverable: spec.recoverable,
         };
-      } else if (c < 990) {
+      } else if (c < 980) {
         event = { type: "TTS_DROP", at, code: "tts_drop", message: "drop" };
+      } else if (c < 990) {
+        event = { type: "MIC_FRAME", at, byteLength: 640 };
+      } else if (liveTimers.has("max_call")) {
+        event = pickTimeout("max_call");
       } else {
         event = { type: "MIC_FRAME", at, byteLength: 640 };
       }
@@ -581,7 +603,7 @@ function materializeEvent(
           text: pickText(spec.textKind),
           fromFinalize: spec.fromFinalize,
         };
-      } else if (c < 970) {
+      } else if (c < 965) {
         event = {
           type: "STAGE_ERROR",
           at,
@@ -592,8 +614,12 @@ function materializeEvent(
           message: spec.errorCode,
           recoverable: spec.recoverable,
         };
-      } else if (c < 985) {
+      } else if (c < 978) {
         event = { type: "TTS_DROP", at, code: "tts_drop", message: "drop" };
+      } else if (c < 990) {
+        event = { type: "MIC_FRAME", at, byteLength: 640 };
+      } else if (liveTimers.has("max_call")) {
+        event = pickTimeout("max_call");
       } else {
         event = { type: "MIC_FRAME", at, byteLength: 640 };
       }
@@ -848,6 +874,7 @@ const TIMER_SCOPE_CHECK: Readonly<
 describe("session reducer — property invariants (G9)", () => {
   const reachedStates = new Map<SessionState, number>();
   const reachedRows = new Map<number, number>();
+  const reachedCells = new Map<string, number>();
   let totalSteps = 0;
   let staleCount = 0;
 
@@ -858,8 +885,18 @@ describe("session reducer — property invariants (G9)", () => {
     const rowsObj = Object.fromEntries(
       [...reachedRows.entries()].sort((a, b) => a[0] - b[0]),
     );
+    const sortedCells = [...reachedCells.entries()].sort((a, b) => {
+      const [rowA, stateA] = a[0].split(":");
+      const [rowB, stateB] = b[0].split(":");
+      const diff = Number(rowA) - Number(rowB);
+      return diff !== 0 ? diff : (stateA ?? "").localeCompare(stateB ?? "");
+    });
+    const cellsObj = Object.fromEntries(sortedCells);
+    const lowHitCellsObj = Object.fromEntries(
+      sortedCells.filter(([, count]) => count < 20),
+    );
     console.log(
-      `[property-summary] seed=${FC_SEED_VALUE} runs=${FC_RUNS_VALUE} totalSteps=${totalSteps} staleEvents=${staleCount} states=${JSON.stringify(statesObj)} rowsReached=${reachedRows.size}/44 rows=${JSON.stringify(rowsObj)}`,
+      `[property-summary] seed=${FC_SEED_VALUE} runs=${FC_RUNS_VALUE} totalSteps=${totalSteps} staleEvents=${staleCount} states=${JSON.stringify(statesObj)} rowsReached=${reachedRows.size}/44 rows=${JSON.stringify(rowsObj)} cellsReached=${reachedCells.size} lowHitCells=${JSON.stringify(lowHitCellsObj)} cells=${JSON.stringify(cellsObj)}`,
     );
   });
 
@@ -990,6 +1027,8 @@ describe("session reducer — property invariants (G9)", () => {
             } else {
               const row = classifyRow(prevState, event);
               reachedRows.set(row, (reachedRows.get(row) ?? 0) + 1);
+              const cellKey = `${row}:${prevState.state}`;
+              reachedCells.set(cellKey, (reachedCells.get(cellKey) ?? 0) + 1);
             }
 
             // Invariant 8: At most one current-generation timer per key
