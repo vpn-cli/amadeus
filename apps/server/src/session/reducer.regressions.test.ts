@@ -433,4 +433,55 @@ describe("session reducer — regressions (G7–G9)", () => {
     expect(afterStageError.reqGen).toBe(2);
     expect(afterStageError.toolUseRetried).toBe(false);
   });
+
+  it("during goodbye, TIMEOUT(silence) with an old gen leaves state unchanged and writes stale_event", () => {
+    let step = 0;
+    const result = runSequenceWithInvariants((s) => {
+      step += 1;
+      switch (step) {
+        case 1:
+          return ev.sessionStart({ at: 1000 });
+        case 2:
+          return ev.prewarmDone(1100);
+        case 3:
+          return ev.vadSpeechConfirm({ at: 1200 });
+        case 4:
+          return ev.vadEnd({ turnId: s.captureTurnId!, at: 1300 });
+        case 5:
+          return ev.sttFinal({
+            turnId: s.captureTurnId!,
+            text: "   ",
+            fromFinalize: true,
+            at: 1400,
+          });
+        case 6:
+          return ev.timeout({
+            key: "max_call",
+            gen: s.timerGen.max_call,
+            at: 1500,
+          });
+        default:
+          return null;
+      }
+    });
+
+    expect(result.state.state).toBe("SPEAKING");
+    expect(result.state.goodbyeTurnId).not.toBeNull();
+    expect(result.state.timerGen.silence).toBe(2);
+
+    const res = reduceWithState(
+      result.state,
+      ev.timeout({ key: "silence", gen: 1, at: 1600 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(result.state);
+    expect(res.effects).toEqual([
+      {
+        type: "log",
+        level: "debug",
+        event: "stale_event",
+        details: { eventType: "TIMEOUT" },
+      },
+    ]);
+  });
 });

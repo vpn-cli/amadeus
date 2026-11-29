@@ -895,6 +895,13 @@ describe("session reducer — property invariants (G9)", () => {
     const lowHitCellsObj = Object.fromEntries(
       sortedCells.filter(([, count]) => count < 20),
     );
+    for (const [rowKey, rowCount] of Object.entries(rowsObj)) {
+      const cellSum = sortedCells
+        .filter(([cellKey]) => cellKey.startsWith(`${rowKey}:`))
+        .reduce((sum, [, count]) => sum + count, 0);
+      expect(cellSum).toBe(rowCount);
+    }
+    expect(reachedCells.size).toBe(Object.keys(cellsObj).length);
     console.log(
       `[property-summary] seed=${FC_SEED_VALUE} runs=${FC_RUNS_VALUE} totalSteps=${totalSteps} staleEvents=${staleCount} states=${JSON.stringify(statesObj)} rowsReached=${reachedRows.size}/44 rows=${JSON.stringify(rowsObj)} cellsReached=${reachedCells.size} lowHitCells=${JSON.stringify(lowHitCellsObj)} cells=${JSON.stringify(cellsObj)}`,
     );
