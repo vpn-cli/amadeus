@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+import { TurnTimer } from "./turn-timer.js";
+
+describe("TurnTimer", () => {
+  it("computes stage metrics for a plain turn from t0_seq to sink reply send", () => {
+    const timer = new TurnTimer();
+    timer.recordMicFrame(10, 200);
+    timer.recordVadEnd(1, 10, 776, 576);
+    timer.recordSttFinal(1, 856);
+    timer.recordLlmProvider(1, "groq/qwen");
+    timer.recordLlmFirstToken(1, 956, false);
+    timer.recordFirstSentenceToTts(1, 960);
+    timer.recordFirstFlushSent(1, 962);
+    timer.recordFirstReplySent(1, 1062);
+
+    expect(timer.buildMetrics(1, "ok", false)).toEqual({
+      turn_id: 1,
+      t0_seq: 10,
+      vad_end_ms: 576,
+      stt_final_ms: 80,
+      llm_first_token_ms: 100,
+      first_sentence_ms: 4,
+      tool_ms: null,
+      ack_audio_ms: null,
+      tts_first_audio_ms: 100,
+      total_ms: 862,
+      total_client_ms: null,
+      client_latency_source: null,
+      llm_provider: "groq/qwen",
+      outcome: "ok",
+      interrupted: false,
+    });
+  });
+
+  it("computes tool_ms, ack_audio_ms, and excludes ack from tts_first_audio_ms/total_ms", () => {
+    const timer = new TurnTimer();
+    timer.recordMicFrame(20, 1000);
+    timer.recordVadEnd(2, 20, 1576, 576);
+    timer.recordSttFinal(2, 1656);
+    timer.recordLlmProvider(2, "fake/model");
+    timer.recordLlmToolCall(2, 1756, false);
+    timer.recordFirstAckSent(2, 1760);
+    timer.recordToolComplete(2, 1776);
+    timer.recordLlmFirstToken(2, 1876, true);
+    timer.recordFirstSentenceToTts(2, 1880);
+    timer.recordFirstFlushSent(2, 1882);
+    timer.recordFirstReplySent(2, 1982);
+
+    const metrics = timer.buildMetrics(2, "ok", false);
+    expect(metrics.ack_audio_ms).toBe(760);
+    expect(metrics.tool_ms).toBe(100);
+    expect(metrics.tts_first_audio_ms).toBe(100);
+    expect(metrics.total_ms).toBe(982);
+  });
+
+  it("supports nullT0Seq for pre-VAD_END failures", () => {
+    const timer = new TurnTimer();
+    const metrics = timer.buildMetrics(3, "failed", false, { nullT0Seq: true });
+    expect(metrics.t0_seq).toBeNull();
+    expect(metrics.vad_end_ms).toBeNull();
+    expect(metrics.outcome).toBe("failed");
+  });
+
+  it("tracks median of last 5 WS RTT samples and falls back to wsRttCapMs", () => {
+    const timer = new TurnTimer();
+    expect(timer.getWsRttMs(300)).toBe(300);
+
+    for (const rtt of [100, 40, 20, 80, 60, 200]) {
+      timer.recordWsRtt(rtt);
+    }
+    // Window of last 5: [40, 20, 80, 60, 200] -> sorted [20, 40, 60, 80, 200] -> median 60
+    expect(timer.getWsRttMs(300)).toBe(60);
+  });
+});

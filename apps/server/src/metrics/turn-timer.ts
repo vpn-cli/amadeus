@@ -1,0 +1,247 @@
+import type { TurnMetricsEvent, TurnOutcome } from "@amadeus/protocol";
+
+interface TurnTimingEntry {
+  t0Seq: number | null;
+  t0Server: number | null;
+  tVadEnd: number | null;
+  vadEndMs: number | null;
+  tSttFinal: number | null;
+  sttFinalMs: number | null;
+  tLlmFirstContentOrTool: number | null;
+  tLlmFirstContent: number | null;
+  llmFirstTokenMs: number | null;
+  firstSentenceMs: number | null;
+  tToolComplete: number | null;
+  toolMs: number | null;
+  ackAudioMs: number | null;
+  tFirstFlushSent: number | null;
+  ttsFirstAudioMs: number | null;
+  totalMs: number | null;
+  llmProvider: string | null;
+}
+
+const MAX_RECV_TIMESTAMPS = 1024;
+const WS_RTT_WINDOW_SIZE = 5;
+
+function createEmptyEntry(): TurnTimingEntry {
+  return {
+    t0Seq: null,
+    t0Server: null,
+    tVadEnd: null,
+    vadEndMs: null,
+    tSttFinal: null,
+    sttFinalMs: null,
+    tLlmFirstContentOrTool: null,
+    tLlmFirstContent: null,
+    llmFirstTokenMs: null,
+    firstSentenceMs: null,
+    tToolComplete: null,
+    toolMs: null,
+    ackAudioMs: null,
+    tFirstFlushSent: null,
+    ttsFirstAudioMs: null,
+    totalMs: null,
+    llmProvider: null,
+  };
+}
+
+/**
+ * Computes the median of a non-empty numeric list without mutating it.
+ */
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return sorted[mid]!;
+  }
+  return (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/**
+ * Tracks monotonic per-turn stage timestamps and WS RTTs per DESIGN.md §5.2 & H7/H8.
+ */
+export class TurnTimer {
+  readonly #micRecvAt = new Map<number, number>();
+  readonly #turns = new Map<number, TurnTimingEntry>();
+  readonly #wsRtts: number[] = [];
+
+  recordMicFrame(seq: number, at: number): void {
+    this.#micRecvAt.set(seq, at);
+    if (this.#micRecvAt.size > MAX_RECV_TIMESTAMPS) {
+      const oldestKey = this.#micRecvAt.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.#micRecvAt.delete(oldestKey);
+      }
+    }
+  }
+
+  recordWsRtt(rttMs: number): void {
+    if (!Number.isFinite(rttMs) || rttMs < 0) {
+      return;
+    }
+    this.#wsRtts.push(rttMs);
+    if (this.#wsRtts.length > WS_RTT_WINDOW_SIZE) {
+      this.#wsRtts.shift();
+    }
+  }
+
+  getWsRttMs(fallbackCapMs: number): number {
+    if (this.#wsRtts.length === 0) {
+      return fallbackCapMs;
+    }
+    return median(this.#wsRtts);
+  }
+
+  get wsRttSamples(): readonly number[] {
+    return this.#wsRtts;
+  }
+
+  private getOrCreate(turnId: number): TurnTimingEntry {
+    let entry = this.#turns.get(turnId);
+    if (!entry) {
+      entry = createEmptyEntry();
+      this.#turns.set(turnId, entry);
+    }
+    return entry;
+  }
+
+  recordVadEnd(
+    turnId: number,
+    t0Seq: number,
+    at: number,
+    fallbackVadEndMs: number,
+  ): void {
+    const entry = this.getOrCreate(turnId);
+    const t0Server = this.#micRecvAt.get(t0Seq) ?? null;
+    entry.t0Seq = t0Seq;
+    entry.t0Server = t0Server;
+    entry.tVadEnd = at;
+    entry.vadEndMs =
+      t0Server !== null ? Math.max(0, at - t0Server) : fallbackVadEndMs;
+  }
+
+  recordSttFinal(turnId: number, at: number): void {
+    const entry = this.getOrCreate(turnId);
+    entry.tSttFinal = at;
+    if (entry.tVadEnd !== null) {
+      entry.sttFinalMs = Math.max(0, at - entry.tVadEnd);
+    }
+  }
+
+  recordLlmProvider(turnId: number, providerLabel: string): void {
+    const entry = this.getOrCreate(turnId);
+    entry.llmProvider = providerLabel;
+  }
+
+  recordLlmFirstToken(
+    turnId: number,
+    at: number,
+    isFollowUp: boolean,
+  ): void {
+    const entry = this.getOrCreate(turnId);
+    if (isFollowUp) {
+      if (entry.tToolComplete !== null && entry.toolMs === null) {
+        entry.toolMs = Math.max(0, at - entry.tToolComplete);
+      }
+    } else if (entry.tLlmFirstContentOrTool === null) {
+      entry.tLlmFirstContentOrTool = at;
+      if (entry.tSttFinal !== null) {
+        entry.llmFirstTokenMs = Math.max(0, at - entry.tSttFinal);
+      }
+    }
+    if (entry.tLlmFirstContent === null) {
+      entry.tLlmFirstContent = at;
+    }
+  }
+
+  recordLlmToolCall(turnId: number, at: number, isFollowUp: boolean): void {
+    const entry = this.getOrCreate(turnId);
+    if (isFollowUp) {
+      if (entry.tToolComplete !== null && entry.toolMs === null) {
+        entry.toolMs = Math.max(0, at - entry.tToolComplete);
+      }
+    } else if (entry.tLlmFirstContentOrTool === null) {
+      entry.tLlmFirstContentOrTool = at;
+      if (entry.tSttFinal !== null) {
+        entry.llmFirstTokenMs = Math.max(0, at - entry.tSttFinal);
+      }
+    }
+  }
+
+  recordToolComplete(turnId: number, at: number): void {
+    const entry = this.getOrCreate(turnId);
+    entry.tToolComplete = at;
+  }
+
+  recordFirstSentenceToTts(turnId: number, at: number): void {
+    const entry = this.getOrCreate(turnId);
+    if (entry.firstSentenceMs === null && entry.tLlmFirstContent !== null) {
+      entry.firstSentenceMs = Math.max(0, at - entry.tLlmFirstContent);
+    }
+  }
+
+  recordFirstFlushSent(turnId: number, at: number): void {
+    const entry = this.getOrCreate(turnId);
+    if (entry.tFirstFlushSent === null) {
+      entry.tFirstFlushSent = at;
+    }
+  }
+
+  /**
+   * Records ack_audio_ms when the first ack frame is written to WS ([DECIDED G16h]).
+   */
+  recordFirstAckSent(turnId: number, at: number): void {
+    const entry = this.getOrCreate(turnId);
+    if (entry.ackAudioMs === null && entry.t0Server !== null) {
+      entry.ackAudioMs = Math.max(0, at - entry.t0Server);
+    }
+  }
+
+  /**
+   * Records t1_server, tts_first_audio_ms, and total_ms when the first reply frame
+   * is written to WS (DESIGN §5.1, H7).
+   */
+  recordFirstReplySent(turnId: number, at: number): void {
+    const entry = this.getOrCreate(turnId);
+    if (entry.totalMs !== null) {
+      return;
+    }
+    if (entry.tFirstFlushSent !== null) {
+      entry.ttsFirstAudioMs = Math.max(0, at - entry.tFirstFlushSent);
+    }
+    if (entry.t0Server !== null) {
+      entry.totalMs = Math.max(0, at - entry.t0Server);
+    }
+  }
+
+  buildMetrics(
+    turnId: number,
+    outcome: TurnOutcome,
+    interrupted: boolean,
+    opts?: { readonly nullT0Seq?: boolean },
+  ): Omit<TurnMetricsEvent, "type"> {
+    const entry = this.#turns.get(turnId) ?? createEmptyEntry();
+    const nullT0 = opts?.nullT0Seq === true;
+    return {
+      turn_id: turnId,
+      t0_seq: nullT0 ? null : entry.t0Seq,
+      vad_end_ms: nullT0 ? null : entry.vadEndMs,
+      stt_final_ms: entry.sttFinalMs,
+      llm_first_token_ms: entry.llmFirstTokenMs,
+      first_sentence_ms: entry.firstSentenceMs,
+      tool_ms: entry.toolMs,
+      ack_audio_ms: entry.ackAudioMs,
+      tts_first_audio_ms: entry.ttsFirstAudioMs,
+      total_ms: entry.totalMs,
+      total_client_ms: null,
+      client_latency_source: null,
+      llm_provider: entry.llmProvider,
+      outcome,
+      interrupted,
+    };
+  }
+
+  deleteTurn(turnId: number): void {
+    this.#turns.delete(turnId);
+  }
+}
