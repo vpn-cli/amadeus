@@ -1,0 +1,184 @@
+import { describe, expect, it } from "vitest";
+import {
+  PREBUFFER_SAMPLES,
+  PlaybackRingBuffer,
+  PlaybackStreamGate,
+  RING_CAPACITY_SAMPLES,
+} from "./jitter-buffer.js";
+
+function makeSamples(count: number, fillValue: number): Float32Array {
+  const out = new Float32Array(count);
+  out.fill(fillValue);
+  return out;
+}
+
+describe("PlaybackStreamGate (F2 no-reorder & F3 turn flush)", () => {
+  it("plays in-order frames on the echo audio_start -> frames path without flushing mid-turn", () => {
+    const gate = new PlaybackStreamGate();
+
+    const start = gate.onAudioStart(1, 0);
+    expect(start).toEqual({ action: "flush", turnId: 1 });
+
+    const f0 = gate.onAudioFrame(1, 0, makeSamples(480, 0.1));
+    const f1 = gate.onAudioFrame(1, 1, makeSamples(480, 0.2));
+    expect(f0).toMatchObject({ action: "play", turnId: 1, flushed: false, gap: 0 });
+    expect(f1).toMatchObject({ action: "play", turnId: 1, flushed: false, gap: 0 });
+
+    // Second audio_start on the same turn_id (e.g. ack -> reply) must not flush.
+    const sameTurnStart = gate.onAudioStart(1, 2);
+    expect(sameTurnStart).toEqual({ action: "keep", turnId: 1 });
+
+    const f2 = gate.onAudioFrame(1, 2, makeSamples(480, 0.3));
+    expect(f2).toMatchObject({ action: "play", turnId: 1, flushed: false, gap: 0 });
+    expect(gate.getCounters()).toMatchObject({
+      activeTurnId: 1,
+      nextSeq: 3,
+      framesAccepted: 3,
+      duplicates: 0,
+      seqGaps: 0,
+      flushes: 1,
+    });
+  });
+
+  it("drops seq < nextSeq as duplicate and plays seq > nextSeq immediately while counting gaps", () => {
+    const gate = new PlaybackStreamGate();
+    gate.onAudioStart(1, 0);
+
+    expect(gate.onAudioFrame(1, 0, makeSamples(480, 0.1))).toMatchObject({
+      action: "play",
+      gap: 0,
+    });
+    // seq 0 repeated -> duplicate drop
+    expect(gate.onAudioFrame(1, 0, makeSamples(480, 0.9))).toMatchObject({
+      action: "drop_duplicate",
+      flushed: false,
+    });
+    // seq 3 arrives next (seq 1 and 2 skipped) -> gap=2, play at once, nextSeq=4
+    expect(gate.onAudioFrame(1, 3, makeSamples(480, 0.4))).toMatchObject({
+      action: "play",
+      gap: 2,
+      flushed: false,
+    });
+    // Late seq 2 arrives after seq 3 -> dropped as duplicate, never reordered
+    expect(gate.onAudioFrame(1, 2, makeSamples(480, 0.2))).toMatchObject({
+      action: "drop_duplicate",
+      flushed: false,
+    });
+
+    expect(gate.getCounters()).toMatchObject({
+      nextSeq: 4,
+      framesAccepted: 2,
+      duplicates: 2,
+      seqGaps: 2,
+    });
+  });
+
+  it("flushes when a new turn_id arrives in a binary frame header before audio_start", () => {
+    const gate = new PlaybackStreamGate();
+    gate.onAudioStart(1, 0);
+    gate.onAudioFrame(1, 0, makeSamples(480, 0.1));
+
+    // Turn 2 frame arrives before audio_start(2)
+    const f2 = gate.onAudioFrame(2, 0, makeSamples(480, 0.5));
+    expect(f2).toMatchObject({ action: "play", turnId: 2, flushed: true, gap: 0 });
+
+    // Following audio_start(2) does not flush again
+    expect(gate.onAudioStart(2, 1)).toEqual({ action: "keep", turnId: 2 });
+
+    // Stale turn 1 frame is dropped
+    expect(gate.onAudioFrame(1, 1, makeSamples(480, 0.1))).toEqual({
+      action: "drop_stale",
+      turnId: 1,
+    });
+  });
+
+  it("drops frames and audio_start for interrupted turns", () => {
+    const gate = new PlaybackStreamGate();
+    gate.onAudioStart(3, 0);
+    gate.markInterrupted(3);
+
+    expect(gate.onAudioFrame(3, 0, makeSamples(480, 0.2))).toEqual({
+      action: "drop_stale",
+      turnId: 3,
+    });
+    expect(gate.onAudioStart(3, 0)).toEqual({
+      action: "drop_stale",
+      turnId: 3,
+    });
+  });
+});
+
+describe("PlaybackRingBuffer (60 ms pre-buffer, per-turn playedSamples, overflow drop)", () => {
+  it("has default 2,000 ms capacity and 60 ms pre-buffer constants", () => {
+    expect(RING_CAPACITY_SAMPLES).toBe(48000);
+    expect(PREBUFFER_SAMPLES).toBe(1440);
+  });
+
+  it("waits for 60 ms pre-buffer before rendering and tracks playedSamples per turn_id", () => {
+    const ring = new PlaybackRingBuffer(4800, 1440);
+    const out = new Float32Array(128);
+
+    // 960 samples (< 1440) -> outputs silence while pre-buffering
+    ring.push(1, makeSamples(960, 0.5));
+    expect(ring.renderQuantum(out)).toBe(0);
+    expect(out[0]).toBe(0);
+    expect(ring.getStats().underruns).toBe(0);
+
+    // Push 480 more -> 1440 samples -> primed and renders
+    ring.push(1, makeSamples(480, 0.5));
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(out[0]).toBe(0.5);
+    expect(ring.getPlayedSamples(1)).toBe(128);
+    expect(ring.getStats()).toMatchObject({
+      turnId: 1,
+      playedSamples: 128,
+      bufferedSamples: 1440 - 128,
+      underruns: 0,
+    });
+
+    // Turn 2 flushes turn 1 buffer immediately and tracks turn 2 separately
+    ring.push(2, makeSamples(1440, -0.25));
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(out[0]).toBe(-0.25);
+    expect(ring.getPlayedSamples(1)).toBe(128);
+    expect(ring.getPlayedSamples(2)).toBe(128);
+    expect(ring.getStats().turnId).toBe(2);
+  });
+
+  it("drops oldest samples and counts overflows when ring capacity is exceeded (F4)", () => {
+    const ring = new PlaybackRingBuffer(1000, 200);
+    ring.push(1, makeSamples(700, 0.1));
+    ring.push(1, makeSamples(500, 0.8)); // 1200 > 1000 -> drops oldest 200 (0.1)
+
+    expect(ring.getStats()).toMatchObject({
+      bufferedSamples: 1000,
+      overflows: 1,
+    });
+
+    // First 500 samples remaining are 0.1, next 500 are 0.8
+    const chunk = new Float32Array(500);
+    ring.renderQuantum(chunk);
+    expect(chunk[0]).toBeCloseTo(0.1, 6);
+    expect(chunk[499]).toBeCloseTo(0.1, 6);
+
+    ring.renderQuantum(chunk);
+    expect(chunk[0]).toBeCloseTo(0.8, 6);
+    expect(chunk[499]).toBeCloseTo(0.8, 6);
+  });
+
+  it("counts underruns when primed ring runs dry", () => {
+    const ring = new PlaybackRingBuffer(1000, 100);
+    ring.push(1, makeSamples(150, 0.3));
+    const out = new Float32Array(128);
+
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(ring.getStats().underruns).toBe(0);
+
+    // Only 22 samples left -> partial render + underrun
+    expect(ring.renderQuantum(out)).toBe(22);
+    expect(out[21]).toBeCloseTo(0.3, 6);
+    expect(out[22]).toBe(0);
+    expect(ring.getStats().underruns).toBe(1);
+    expect(ring.getPlayedSamples(1)).toBe(150);
+  });
+});
