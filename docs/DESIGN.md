@@ -547,24 +547,30 @@ export type ReducerEvent =
 
 ### 3.3 Guard Rule & Full Transition Table (`State × Event`)
 
-**Event & Timer Scope Guard Rule (`[DECIDED R3, R7, R14, N4]`):**
-- **Capture-scoped (`event.turnId === captureTurnId`):** `VAD_SPEECH_CONFIRM` (when `captureTurnId === null`, allocates `nextTurnId++` or reuses `activeTurnId` per `[DECIDED R3, N5]`; if `turnId` supplied on open capture, checks `event.turnId === captureTurnId`), `VAD_END`, `VOICED_AFTER_REF` (`event.captureTurnId === captureTurnId`), `STT_PARTIAL`, and `STT_FINAL`.
-- **Active-turn-scoped (`event.turnId === activeTurnId`):** `PLAYBACK_DONE` and `INTERRUPT`.
-- **Active-turn + `reqGen`-scoped (`event.turnId === activeTurnId && event.reqGen === reqGen`):** `LLM_FIRST_TOKEN`, `AGENT_SENTENCE`, `LLM_TOOL_CALL`, `TOOL_RESULT`, `TTS_FIRST_FLUSH`, `TTS_FLUSHED`, `LLM_DONE`, `FIRST_AUDIO`, `TTS_AUDIO_CHUNK`, and `TTS_DONE`.
-- **Timers:** Turn-scoped timers carry `{ turnId, gen }` (`stt_final` checks `turnId === captureTurnId && timerGen.stt_final === gen`; `llm_first_token`, `llm_budget`, `tool`, `tts_first_audio`, `tts_stall`, `ack_end` check `turnId === activeTurnId && timerGen[key] === gen`). Session-scoped timers (`silence`, `max_call`, `goodbye_close`) check `timerGen[key] === gen`. The reducer increments `timerGen[key]` on every schedule.
-- **Session-scoped (no `turnId`):** `SESSION_START`, `PREWARM_DONE`, `PREWARM_FAILED`, `MIC_FRAME`, `TTS_FLUSH_WARNING`, `STT_DROP`, `TTS_DROP`, `END_CALL`, `WS_CLOSE`, and `STAGE_ERROR` (when `turnId`/`reqGen` omitted; if `turnId` present, checks `activeTurnId` or `captureTurnId`, and if `reqGen` present, checks `reqGen === state.reqGen`).
-- **Stale events (`[DECIDED R14]`):** Any ID, `reqGen`, or `timerGen` mismatch leaves state unchanged and emits at most one debug `log(stale_event)`.
+**Event & Timer Scope Guard Rule (`[DECIDED R3, R7, R14, N4, G15]`):**
+- **One owner ID per event type (`[DECIDED G15]`):** Each guarded event type has one owner (`capture`, `request`, `playback`, or `session`). If an event agrees only with an ID that is not its owner, it is stale: keep the state unchanged and emit at most one debug `log(stale_event)`.
+- **Capture-scoped (`captureTurnId`):** `VAD_SPEECH_CONFIRM` (when `captureTurnId === null`, allocates `nextTurnId++` or reuses `activeTurnId` per `[DECIDED R3, N5]`; if `turnId` supplied, checks `event.turnId === captureTurnId`), `VAD_END`, `VOICED_AFTER_REF` (`event.captureTurnId === captureTurnId`), `STT_PARTIAL`, `STT_FINAL`, and `STAGE_ERROR` with `stage === "stt"` (when `turnId` supplied, `event.turnId === captureTurnId`; when `turnId` omitted, valid and G10 decides its scope).
+- **Playback-scoped (`activeTurnId`):** `PLAYBACK_DONE` and `INTERRUPT`.
+- **Request-scoped (`activeTurnId` + `reqGen`):** `LLM_FIRST_TOKEN`, `AGENT_SENTENCE`, `LLM_TOOL_CALL`, `TOOL_RESULT`, `TTS_FIRST_FLUSH`, `TTS_FLUSHED`, `LLM_DONE`, `FIRST_AUDIO`, `TTS_AUDIO_CHUNK`, `TTS_DONE`, and `STAGE_ERROR` with `stage` in `"llm" | "tool" | "tts"` (when `turnId` supplied, `event.turnId === activeTurnId`; when `reqGen` supplied, `event.reqGen === reqGen`; when both omitted, session-scoped for Row 38 fatal errors).
+- **Timers:** Turn-scoped timers carry `{ turnId, gen }` (`stt_final` has owner `capture`: `turnId === captureTurnId && timerGen.stt_final === gen`; `llm_first_token`, `llm_budget`, `tool`, `tts_first_audio`, `ack_end` have owner `request` and `tts_stall` has owner `playback`: `turnId === activeTurnId && timerGen[key] === gen`). Session-scoped timers (`silence`, `max_call`, `goodbye_close`) check `timerGen[key] === gen`. The reducer increments `timerGen[key]` on every schedule.
+- **Session-scoped (no `turnId`):** `SESSION_START`, `PREWARM_DONE`, `PREWARM_FAILED`, `MIC_FRAME`, `TTS_FLUSH_WARNING`, `STT_DROP`, `TTS_DROP`, `END_CALL`, `WS_CLOSE`, and `STAGE_ERROR` with `stage` in `"vad" | "protocol" | "ws" | "session"` (if `turnId` or `reqGen` supplied, stale).
+- **Stale events (`[DECIDED R14, G15]`):** Any ID, `reqGen`, `timerGen`, or owner mismatch leaves state unchanged and emits at most one debug `log(stale_event)`.
 
-| Event | Scope Class | Guard / Generation Key |
+| Event | Owner | Required ID / Generation Fields |
 | --- | --- | --- |
-| `VAD_SPEECH_CONFIRM`, `VAD_END`, `VOICED_AFTER_REF`, `STT_PARTIAL`, `STT_FINAL` | Capture-scoped | `captureTurnId` (`VAD_SPEECH_CONFIRM` allocates/reuses when `null`) |
-| `PLAYBACK_DONE`, `INTERRUPT` | Active-turn-scoped | `event.turnId === activeTurnId` |
-| `LLM_FIRST_TOKEN`, `AGENT_SENTENCE`, `LLM_TOOL_CALL`, `TOOL_RESULT`, `TTS_FIRST_FLUSH`, `TTS_FLUSHED`, `LLM_DONE`, `FIRST_AUDIO`, `TTS_AUDIO_CHUNK`, `TTS_DONE` | Active-turn + `reqGen`-scoped | `event.turnId === activeTurnId && event.reqGen === state.reqGen` `[DECIDED R3]` |
-| `TIMEOUT(stt_final)` | Turn-scoped timer | `turnId === captureTurnId && gen === timerGen.stt_final` `[DECIDED R7]` |
-| `TIMEOUT(llm_first_token)`, `TIMEOUT(llm_budget)`, `TIMEOUT(tool)`, `TIMEOUT(tts_first_audio)`, `TIMEOUT(tts_stall)`, `TIMEOUT(ack_end)` | Turn-scoped timer | `turnId === activeTurnId && gen === timerGen[key]` `[DECIDED R7, N4]` |
-| `TIMEOUT(silence)`, `TIMEOUT(max_call)`, `TIMEOUT(goodbye_close)` | Session-scoped timer | `gen === timerGen[key]` `[DECIDED R7]` |
-| `SESSION_START`, `PREWARM_DONE`, `PREWARM_FAILED`, `MIC_FRAME`, `TTS_FLUSH_WARNING`, `STT_DROP`, `TTS_DROP`, `END_CALL`, `WS_CLOSE` | Session-scoped | No `turnId` |
-| `STAGE_ERROR` | Optional turn / `reqGen` / session | If `turnId` set: `activeTurnId` or `captureTurnId` (and `reqGen` if set); else session |
+| `VAD_SPEECH_CONFIRM` | `capture` | If `turnId` set: `event.turnId === captureTurnId` (`null` allocates/reuses when `turnId` omitted) |
+| `VOICED_AFTER_REF` | `capture` | `captureTurnId !== null && event.captureTurnId === captureTurnId` |
+| `VAD_END`, `STT_PARTIAL`, `STT_FINAL` | `capture` | `captureTurnId !== null && event.turnId === captureTurnId` |
+| `STAGE_ERROR` (`stage === "stt"`) | `capture` | If `turnId` set: `captureTurnId !== null && event.turnId === captureTurnId` (no `turnId`: G10 scope) |
+| `PLAYBACK_DONE`, `INTERRUPT` | `playback` | `activeTurnId !== null && event.turnId === activeTurnId` |
+| `LLM_FIRST_TOKEN`, `AGENT_SENTENCE`, `LLM_TOOL_CALL`, `TOOL_RESULT`, `TTS_FIRST_FLUSH`, `TTS_FLUSHED`, `LLM_DONE`, `FIRST_AUDIO`, `TTS_AUDIO_CHUNK`, `TTS_DONE` | `request` | `activeTurnId !== null && event.turnId === activeTurnId && event.reqGen === state.reqGen` `[DECIDED R3]` |
+| `STAGE_ERROR` (`stage` in `"llm" \| "tool" \| "tts"`) | `request` | If `turnId` set: `activeTurnId !== null && event.turnId === activeTurnId`; if `reqGen` set: `event.reqGen === state.reqGen` |
+| `TIMEOUT(stt_final)` | `capture` | `captureTurnId !== null && event.turnId === captureTurnId && event.gen === timerGen.stt_final` `[DECIDED R7]` |
+| `TIMEOUT(llm_first_token)`, `TIMEOUT(llm_budget)`, `TIMEOUT(tool)`, `TIMEOUT(tts_first_audio)`, `TIMEOUT(ack_end)` | `request` | `activeTurnId !== null && event.turnId === activeTurnId && event.gen === timerGen[key]` `[DECIDED R7, N4]` |
+| `TIMEOUT(tts_stall)` | `playback` | `activeTurnId !== null && event.turnId === activeTurnId && event.gen === timerGen.tts_stall` `[DECIDED R7]` |
+| `TIMEOUT(silence)`, `TIMEOUT(max_call)`, `TIMEOUT(goodbye_close)` | `session` | `event.gen === timerGen[key]` `[DECIDED R7]` |
+| `SESSION_START`, `PREWARM_DONE`, `PREWARM_FAILED`, `MIC_FRAME`, `TTS_FLUSH_WARNING`, `STT_DROP`, `TTS_DROP`, `END_CALL`, `WS_CLOSE` | `session` | No `turnId` or `reqGen` |
+| `STAGE_ERROR` (`stage` in `"vad" \| "protocol" \| "ws" \| "session"`) | `session` | No `turnId` or `reqGen` |
 
 Every cell below either transitions (`→ STATE` + effects) or is explicitly `ignored (reason)`. Per `[DECIDED R12, N7]`, table cells omit `emit(state)`; the outer wrapper emits `state` once on state-name change (suppressed on `silentEnd` protocol violations and `WS_CLOSE`), inserting `state(ENDED)` before `call_ended`/`close` on graceful ends and appending `state(next)` after other send effects otherwise. Per `[DECIDED G8]`, rows omit explicit `silence` schedule/cancel effects; the derived silence rule appends `schedule_timeout(silence)` or `cancel_timeout(silence)` after row effects and before `send_state` (`ENDED` keeps its cancel-all cleanup, and `TIMEOUT(silence)` does not cancel itself). Per `[DECIDED N8]`, transitions ending the active turn cancel all its turn-scoped timers (including `ack_end`), and every transition into `ENDED` flushes `outcome="aborted"` for an in-flight reply turn or an unpromoted capture with non-empty `turnUserText`.
 
