@@ -352,7 +352,31 @@ function materializeEvent(
         };
       } else if (c < 660 && liveTimers.has("tool")) {
         event = pickTimeout("tool");
-      } else if (c < 790 && liveTimers.has("ack_end")) {
+      } else if (
+        c < 735 &&
+        state.ackPlaying &&
+        state.ackSource === "model" &&
+        state.ackAudioMs === null
+      ) {
+        event =
+          state.firstAckByteAt === null && c < 700
+            ? {
+                type: "TTS_AUDIO_CHUNK",
+                at,
+                turnId,
+                reqGen,
+                segment: "ack",
+              }
+            : {
+                type: "TTS_FLUSHED",
+                at,
+                turnId,
+                reqGen,
+                segment: "ack",
+                sentenceIdx: 0,
+                audioMs: spec.audioMs,
+              };
+      } else if (c < 800 && liveTimers.has("ack_end")) {
         event = pickTimeout("ack_end");
       } else if (c < 850) {
         event = { type: "VAD_SPEECH_CONFIRM", at };
@@ -919,6 +943,20 @@ describe("session reducer — property invariants (G9)", () => {
   const reachedCells = new Map<string, number>();
   let totalSteps = 0;
   let staleCount = 0;
+  const branchCounts = {
+    modelAckStarted: 0,
+    clipAckStarted: 0,
+    toolCallAfterReplyTextThinking: 0,
+    toolCallAfterReplyTextSpeaking: 0,
+    ackSuppressed: 0,
+    provisionalAckEndReplaced: 0,
+    provisionalAckEndFired: 0,
+    fallbackPendingSetRow37: 0,
+    fallbackPendingSetRow39: 0,
+    deferredClipAtVadEnd: 0,
+    fallbackPendingClearedWithoutClip: 0,
+    secondErrorDuringPending: 0,
+  };
 
   afterAll(() => {
     const statesObj = Object.fromEntries(
@@ -947,6 +985,9 @@ describe("session reducer — property invariants (G9)", () => {
     console.log(
       `[property-summary] seed=${FC_SEED_VALUE} runs=${FC_RUNS_VALUE} totalSteps=${totalSteps} staleEvents=${staleCount} states=${JSON.stringify(statesObj)} rowsReached=${reachedRows.size}/44 rows=${JSON.stringify(rowsObj)} cellsReached=${reachedCells.size} lowHitCells=${JSON.stringify(lowHitCellsObj)} cells=${JSON.stringify(cellsObj)}`,
     );
+    console.log(
+      `[property-branches] seed=${FC_SEED_VALUE} ${JSON.stringify(branchCounts)}`,
+    );
   });
 
   it("holds all 15 reducer invariants across state-aware random runs", () => {
@@ -967,6 +1008,7 @@ describe("session reducer — property invariants (G9)", () => {
           const callCounter = { value: 0 };
           let seenTurnAcks = 0;
           let ackTurnId: number | null = null;
+          let provisionalAckEndGen: number | null = null;
           let endedSteps = 0;
 
           for (const spec of specs) {
@@ -1169,6 +1211,98 @@ describe("session reducer — property invariants (G9)", () => {
               res1.state.speechInProgress
             ) {
               expect(res1.state.captureOrigin).toBe("playback");
+            }
+
+            // C1 branch counters
+            if (!isStaleLog) {
+              if (event.type === "LLM_TOOL_CALL") {
+                if (res1.effects.some((e) => e.type === "speak_ack_text")) {
+                  branchCounts.modelAckStarted += 1;
+                  const ackTimer = res1.effects.find(
+                    (e) =>
+                      e.type === "schedule_timeout" && e.key === "ack_end",
+                  );
+                  if (ackTimer && ackTimer.type === "schedule_timeout") {
+                    provisionalAckEndGen = ackTimer.gen;
+                  }
+                }
+                if (
+                  res1.effects.some(
+                    (e) => e.type === "send_clip" && e.clip === "ack",
+                  )
+                ) {
+                  branchCounts.clipAckStarted += 1;
+                }
+                if (
+                  res1.effects.some(
+                    (e) =>
+                      e.type === "log" &&
+                      e.event === "tool_call_after_reply_text",
+                  )
+                ) {
+                  if (prevState.state === "THINKING") {
+                    branchCounts.toolCallAfterReplyTextThinking += 1;
+                  } else if (prevState.state === "SPEAKING") {
+                    branchCounts.toolCallAfterReplyTextSpeaking += 1;
+                  }
+                }
+              }
+
+              if (
+                res1.effects.some(
+                  (e) => e.type === "log" && e.event === "ack_suppressed",
+                )
+              ) {
+                branchCounts.ackSuppressed += 1;
+              }
+
+              if (
+                event.type === "TIMEOUT" &&
+                event.key === "ack_end" &&
+                provisionalAckEndGen !== null &&
+                event.gen === provisionalAckEndGen
+              ) {
+                branchCounts.provisionalAckEndFired += 1;
+                provisionalAckEndGen = null;
+              } else if (
+                res1.effects.some(
+                  (e) => e.type === "cancel_timeout" && e.key === "ack_end",
+                )
+              ) {
+                if (
+                  event.type === "TTS_FLUSHED" &&
+                  provisionalAckEndGen !== null
+                ) {
+                  branchCounts.provisionalAckEndReplaced += 1;
+                }
+                provisionalAckEndGen = null;
+              } else if (res1.state.state !== "THINKING") {
+                provisionalAckEndGen = null;
+              }
+
+              if (!prevState.fallbackPending && res1.state.fallbackPending) {
+                if (event.type === "STAGE_ERROR") {
+                  branchCounts.fallbackPendingSetRow37 += 1;
+                } else if (event.type === "STT_DROP") {
+                  branchCounts.fallbackPendingSetRow39 += 1;
+                }
+              }
+
+              if (prevState.fallbackPending) {
+                const playedFallback = res1.effects.some(
+                  (e) => e.type === "send_clip" && e.clip === "fallback",
+                );
+                if (event.type === "VAD_END" && playedFallback) {
+                  branchCounts.deferredClipAtVadEnd += 1;
+                } else if (!res1.state.fallbackPending && !playedFallback) {
+                  branchCounts.fallbackPendingClearedWithoutClip += 1;
+                } else if (
+                  res1.state.fallbackPending &&
+                  (event.type === "STAGE_ERROR" || event.type === "STT_DROP")
+                ) {
+                  branchCounts.secondErrorDuringPending += 1;
+                }
+              }
             }
 
             state = res1.state;

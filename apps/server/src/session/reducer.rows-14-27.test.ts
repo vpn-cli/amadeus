@@ -421,6 +421,27 @@ describe("session reducer — rows 14–27", () => {
     ]);
   });
 
+  it("#16 LLM_TOOL_CALL (A14) SPEAKING non-reply turn matching activeTurnId and reqGen is ignored", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 2,
+      activeTurnKind: "clip",
+      reqGen: 1,
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.llmToolCall({
+        turnId: 2,
+        reqGen: 1,
+        calls: [{ callId: "c1", name: "get_current_time" }],
+        at: 1760,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toBe(ctx);
+    expect(res.effects).toEqual([]);
+  });
+
   // Row 17: TOOL_RESULT
   it("#17 TOOL_RESULT THINKING (first of two) updates pendingToolCallIds without starting follow-up LLM", () => {
     const ctx = makeContext({
