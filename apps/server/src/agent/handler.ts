@@ -46,6 +46,7 @@ export interface AgentHandlerOptions {
     readonly clock: Clock;
     readonly scheduler: TimerScheduler;
     readonly config: SessionConfig;
+    readonly onTtsFlushWarning?: (at: number) => void;
   }) => AgentAdaptersBundle;
   readonly onSessionCreated?: (handle: AgentSessionHandle) => void;
 }
@@ -88,8 +89,16 @@ export function handleAgentVoiceConnection(
     : new NodeTimerScheduler();
   const turnStore = new InMemoryTurnStore();
   const turnTimer = new TurnTimer();
+  const runtimeRef: { current?: SessionRuntime } = {};
   const adapters = options.createAdapters
-    ? options.createAdapters({ sessionId, clock, scheduler, config })
+    ? options.createAdapters({
+        sessionId,
+        clock,
+        scheduler,
+        config,
+        onTtsFlushWarning: (at) =>
+          runtimeRef.current?.enqueue({ type: "TTS_FLUSH_WARNING", at }),
+      })
     : createDefaultFakeAdapters({ scheduler, config });
 
   let pendingSends = 0;
@@ -151,6 +160,7 @@ export function handleAgentVoiceConnection(
     turnTimer,
     transport,
   });
+  runtimeRef.current = runtime;
 
   options.onSessionCreated?.({
     sessionId,

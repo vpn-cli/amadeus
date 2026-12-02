@@ -1595,4 +1595,145 @@ describe("SessionRuntime", () => {
     expect(rt2.isClosed).toBe(true);
     expect(scheduler.liveCount).toBe(0);
   });
+
+  it("wires PreRollRing burst, streaming G16b + G17 spoken-form, and VOICED_AFTER_REF", async () => {
+    const clock = new VirtualClock(1000);
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+    };
+
+    const sttTurns = [
+      { text: "check order 1042", latencyMs: 5 },
+      { text: "keep talking", latencyMs: 5 },
+    ];
+    const startedSttTurns: number[] = [];
+    const pushedAudioCountByOpenTurn: number[] = [];
+
+    const sttAdapter = new FakeSttAdapter({ scheduler, turns: sttTurns });
+    const wrappedStt = {
+      name: "fake-stt-spy",
+      capabilities: sttAdapter.capabilities,
+      open: async (cfg: Parameters<typeof sttAdapter.open>[0]) => {
+        const inner = await sttAdapter.open(cfg);
+        return {
+          get events() {
+            return inner.events;
+          },
+          startTurn: (turnId: number) => {
+            startedSttTurns.push(turnId);
+            pushedAudioCountByOpenTurn.push(0);
+            inner.startTurn(turnId);
+          },
+          push: (pcm: Uint8Array) => {
+            if (pushedAudioCountByOpenTurn.length > 0) {
+              pushedAudioCountByOpenTurn[pushedAudioCountByOpenTurn.length - 1]! += 1;
+            }
+            inner.push(pcm);
+          },
+          keepAlive: () => inner.keepAlive(),
+          finalize: (turnId: number) => inner.finalize(turnId),
+          close: () => inner.close(),
+        };
+      },
+    };
+
+    // Custom LlmAdapter streaming two sentences with order ID 1042 (triggers G16b + G17)
+    const streamingLlm: import("../adapters/types.js").LlmAdapter = {
+      name: "groq",
+      model: "qwen/qwen3.8-27b",
+      async *stream(_msgs, _tools, signal) {
+        if (signal.aborted) {
+          yield { type: "done", finishReason: "abort" };
+          return;
+        }
+        yield { type: "token", text: "Your order 1042 has shipped. " };
+        yield { type: "token", text: "It arrives tomorrow." };
+        yield { type: "done", finishReason: "stop" };
+      },
+    };
+
+    const sentJson: ServerJsonEvent[] = [];
+    const ttsAdapter = new FakeTtsAdapter({
+      scheduler,
+      turns: [
+        { durationMs: 60, firstAudioLatencyMs: 5 },
+        { durationMs: 60, firstAudioLatencyMs: 5 },
+      ],
+    });
+    const turnStore = new InMemoryTurnStore();
+    const runtime = new SessionRuntime({
+      sessionId: "sess-5b-wire",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [
+          { index: 1, startMs: 200, endMs: 500, text: "first" },
+          { index: 2, startMs: 1120, endMs: 2200, text: "overlap continuing past playback" },
+        ],
+      }),
+      sttAdapter: wrappedStt,
+      llmAdapters: [streamingLlm],
+      ttsAdapter,
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore,
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: (ev) => sentJson.push(ev),
+        sendBinary: () => {},
+        close: () => {},
+        getBufferedAmount: () => 0,
+      },
+    });
+
+    runtime.startSession("Asia/Kolkata", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    // Feed 0..1080 ms -> Label 1 confirms at 450ms (preroll bursts start-100ms..confirm) & ends at 1050ms
+    for (let i = 0; i <= 54; i += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 40);
+
+    expect(startedSttTurns).toContain(1);
+    expect(pushedAudioCountByOpenTurn[0]!).toBeGreaterThanOrEqual(6);
+    // Display caption retains raw "1042", while TTS receives spoken "1 0 4 2"
+    expect(
+      sentJson.some(
+        (e) =>
+          e.type === "agent_text" &&
+          e.text === "Your order 1042 has shipped.",
+      ),
+    ).toBe(true);
+    expect(ttsAdapter.sessions[0]!.pushedTexts).toContain(
+      "Your order 1 0 4 2 has shipped.",
+    );
+
+    // Feed up to 1400 ms so Label 2 confirms DURING SPEAKING before PLAYBACK_DONE
+    for (let i = 0; i < 16; i += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await flushMicrotasks();
+    runtime.handlePlaybackDone(runtime.state.activeTurnId!, 100);
+    expect(runtime.state.echoSuspect).toBe(true);
+
+    // Feed >= 250 ms of continuous speech -> VOICED_AFTER_REF clears echoSuspect
+    for (let i = 0; i < 14; i += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await flushMicrotasks();
+    expect(runtime.state.echoSuspect).toBe(false);
+
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
+  });
 });

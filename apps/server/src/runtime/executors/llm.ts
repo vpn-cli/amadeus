@@ -1,11 +1,32 @@
 import type { LlmMessage } from "../../adapters/types.js";
+import { G16bLookahead } from "../../pipeline/lookahead.js";
 import {
   emitStageError,
   getOrCreateAbortController,
   makeRequestKey,
   type RuntimeExecutorContext,
+  type TurnReplyStream,
   type TurnToolContext,
 } from "./context.js";
+import { flushReplyBufferedSentences, runFlushChunker } from "./tts.js";
+
+function getOrCreateReplyStream(
+  ctx: RuntimeExecutorContext,
+  key: string,
+): TurnReplyStream {
+  let stream = ctx.replyStreams.get(key);
+  if (!stream) {
+    stream = {
+      bufferedSentences: [],
+      ttsTurn: null,
+      nextSentenceIdx: 0,
+      startedTts: false,
+      endedTts: false,
+    };
+    ctx.replyStreams.set(key, stream);
+  }
+  return stream;
+}
 
 /**
  * Builds the prompt message list for a turn, including prior history and tool follow-ups.
@@ -28,7 +49,7 @@ export function buildLlmMessages(
 }
 
 /**
- * Starts streaming an LLM completion for `(turnId, reqGen)` using the selected model.
+ * Starts streaming an LLM completion for `(turnId, reqGen)` using the exact `modelIndex`.
  */
 export function runStartLlm(
   ctx: RuntimeExecutorContext,
@@ -36,26 +57,37 @@ export function runStartLlm(
   reqGen: number,
   modelIndex: number,
 ): void {
-  const adapter = ctx.llmAdapters[modelIndex] ?? ctx.llmAdapters[0];
+  const adapter = ctx.llmAdapters[modelIndex];
   if (!adapter) {
-    emitStageError(ctx, "llm", new Error("No LLM adapter configured"), {
-      turnId,
-      reqGen,
-      preFirstToken: true,
-    });
+    emitStageError(
+      ctx,
+      "llm",
+      new Error(`No LLM adapter configured at index ${modelIndex}`),
+      {
+        turnId,
+        reqGen,
+        preFirstToken: true,
+      },
+    );
     return;
   }
 
+  const key = makeRequestKey(turnId, reqGen);
   const ac = getOrCreateAbortController(ctx, turnId, reqGen);
   const toolCtx = ctx.toolContexts.get(turnId);
   const isFollowUp = toolCtx?.hasFollowUp === true;
   const messages = buildLlmMessages(ctx, turnId);
   ctx.turnTimer.recordLlmProvider(turnId, `${adapter.name}:${adapter.model}`);
 
-  let receivedToken = false;
+  const lookahead = new G16bLookahead();
+  let releasedFirstToken = false;
+  let speakableChars = 0;
+
   void (async () => {
     try {
-      let contentText = "";
+      let preToolText = "";
+      let handledToolLookahead = false;
+      let lateToolAfterReply = false;
       const toolCalls: Array<{
         readonly id: string;
         readonly name: string;
@@ -73,9 +105,33 @@ export function runStartLlm(
           return;
         }
         if (ev.type === "token") {
-          receivedToken = true;
-          contentText += ev.text;
+          const released = lookahead.pushToken(ev.text);
+          if (released.length > 0) {
+            const stream = getOrCreateReplyStream(ctx, key);
+            for (const s of released) {
+              speakableChars += s.length;
+              stream.bufferedSentences.push(s);
+            }
+            if (!releasedFirstToken) {
+              releasedFirstToken = true;
+              const tokenAt = ctx.clock.now();
+              ctx.turnTimer.recordLlmFirstToken(turnId, tokenAt, isFollowUp);
+              ctx.enqueue({
+                type: "LLM_FIRST_TOKEN",
+                at: tokenAt,
+                turnId,
+                reqGen,
+              });
+            }
+            flushReplyBufferedSentences(ctx, turnId, reqGen, stream);
+          }
         } else if (ev.type === "tool_call") {
+          if (!handledToolLookahead) {
+            handledToolLookahead = true;
+            const outcome = lookahead.onToolCall();
+            preToolText = outcome.preToolText;
+            lateToolAfterReply = outcome.alreadyReleased;
+          }
           toolCalls.push({
             id: ev.id,
             name: ev.name,
@@ -96,11 +152,11 @@ export function runStartLlm(
           messages: [],
           pendingCalls: new Map(),
           resultsByCallId: new Map(),
-          preToolText: contentText,
+          preToolText,
           lastAssistantCalls: [],
           hasFollowUp: false,
         };
-        nextToolCtx.preToolText = contentText;
+        nextToolCtx.preToolText = preToolText;
         nextToolCtx.lastAssistantCalls = toolCalls;
         for (const tc of toolCalls) {
           nextToolCtx.pendingCalls.set(tc.id, {
@@ -111,7 +167,7 @@ export function runStartLlm(
         }
         nextToolCtx.messages.push({
           role: "assistant",
-          content: contentText.length > 0 ? contentText : null,
+          content: preToolText.length > 0 ? preToolText : null,
           tool_calls: toolCalls,
         });
         ctx.toolContexts.set(turnId, nextToolCtx);
@@ -123,25 +179,35 @@ export function runStartLlm(
           turnId,
           reqGen,
           calls: toolCalls.map((c) => ({ callId: c.id, name: c.name })),
-          preToolText: contentText,
+          preToolText,
         });
+        if (lateToolAfterReply) {
+          runFlushChunker(ctx, turnId, reqGen);
+        }
         return;
       }
 
-      if (contentText.trim().length > 0) {
-        const key = makeRequestKey(turnId, reqGen);
-        ctx.pendingReplyTexts.set(key, contentText);
-        ctx.turnTimer.recordLlmFirstToken(turnId, now, isFollowUp);
-        ctx.enqueue({ type: "LLM_FIRST_TOKEN", at: now, turnId, reqGen });
-        return;
+      const finalSentences = lookahead.finish();
+      if (finalSentences.length > 0) {
+        const stream = getOrCreateReplyStream(ctx, key);
+        for (const s of finalSentences) {
+          speakableChars += s.length;
+          stream.bufferedSentences.push(s);
+        }
+        if (!releasedFirstToken) {
+          releasedFirstToken = true;
+          ctx.turnTimer.recordLlmFirstToken(turnId, now, isFollowUp);
+          ctx.enqueue({ type: "LLM_FIRST_TOKEN", at: now, turnId, reqGen });
+        }
+        flushReplyBufferedSentences(ctx, turnId, reqGen, stream);
       }
 
       ctx.enqueue({
         type: "LLM_DONE",
-        at: now,
+        at: ctx.clock.now(),
         turnId,
         reqGen,
-        speakableChars: 0,
+        speakableChars,
         hasToolCall: false,
       });
     } catch (err) {
@@ -151,7 +217,7 @@ export function runStartLlm(
       emitStageError(ctx, "llm", err, {
         turnId,
         reqGen,
-        preFirstToken: !receivedToken,
+        preFirstToken: !releasedFirstToken,
       });
     }
   })();

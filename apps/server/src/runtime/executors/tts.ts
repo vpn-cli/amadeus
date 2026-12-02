@@ -1,14 +1,87 @@
+import { toSpokenForm } from "../../pipeline/spoken-form.js";
 import {
   emitStageError,
   getOrCreateAbortController,
   makeRequestKey,
   type RuntimeExecutorContext,
+  type TurnReplyStream,
 } from "./context.js";
 
 const PCM_BYTES_PER_MS = 48;
 
+function pushSentenceToTts(
+  ctx: RuntimeExecutorContext,
+  turnId: number,
+  reqGen: number,
+  stream: TurnReplyStream,
+  sentenceText: string,
+): void {
+  if (!stream.ttsTurn) {
+    return;
+  }
+  const now = ctx.clock.now();
+  const idx = stream.nextSentenceIdx;
+  stream.nextSentenceIdx += 1;
+
+  ctx.enqueue({
+    type: "AGENT_SENTENCE",
+    at: now,
+    turnId,
+    reqGen,
+    idx,
+    text: sentenceText,
+  });
+
+  const knownIds = Array.from(ctx.knownIdsByTurn.get(turnId) ?? []);
+  const spoken = toSpokenForm(sentenceText, knownIds).spoken;
+  stream.ttsTurn.push(spoken);
+}
+
 /**
- * Streams reply text into the TTS turn, forwards chunks to AudioSink, and emits TTS events.
+ * Flushes any queued reply sentences from `TurnReplyStream` into the open `TtsTurn`.
+ */
+export function flushReplyBufferedSentences(
+  ctx: RuntimeExecutorContext,
+  turnId: number,
+  reqGen: number,
+  stream: TurnReplyStream,
+): void {
+  if (!stream.startedTts || !stream.ttsTurn || stream.endedTts) {
+    return;
+  }
+  while (stream.bufferedSentences.length > 0) {
+    const nextSentence = stream.bufferedSentences.shift()!;
+    pushSentenceToTts(ctx, turnId, reqGen, stream, nextSentence);
+  }
+}
+
+/**
+ * Ends the active reply TTS turn after flushing any remaining buffered sentences.
+ */
+export function runFlushChunker(
+  ctx: RuntimeExecutorContext,
+  turnId: number,
+  reqGen: number,
+): void {
+  const key = makeRequestKey(turnId, reqGen);
+  const stream = ctx.replyStreams.get(key);
+  if (!stream) {
+    return;
+  }
+  flushReplyBufferedSentences(ctx, turnId, reqGen, stream);
+  if (stream.ttsTurn && !stream.endedTts) {
+    stream.endedTts = true;
+    try {
+      stream.ttsTurn.end();
+    } catch (err) {
+      emitStageError(ctx, "tts", err, { turnId, reqGen });
+    }
+  }
+}
+
+/**
+ * Opens a reply TTS turn, forwards buffered/streamed sentences in spoken form,
+ * and consumes TTS PCM chunks into AudioSink.
  */
 export function runStreamLlmTokens(
   ctx: RuntimeExecutorContext,
@@ -16,8 +89,19 @@ export function runStreamLlmTokens(
   reqGen: number,
 ): void {
   const key = makeRequestKey(turnId, reqGen);
-  const text = ctx.pendingReplyTexts.get(key) ?? "";
-  ctx.pendingReplyTexts.delete(key);
+  let stream = ctx.replyStreams.get(key);
+  if (!stream) {
+    const legacyText = ctx.pendingReplyTexts.get(key) ?? "";
+    ctx.pendingReplyTexts.delete(key);
+    stream = {
+      bufferedSentences: legacyText.length > 0 ? [legacyText] : [],
+      ttsTurn: null,
+      nextSentenceIdx: 0,
+      startedTts: false,
+      endedTts: false,
+    };
+    ctx.replyStreams.set(key, stream);
+  }
 
   const tts = ctx.getTtsSession();
   if (!tts) {
@@ -29,15 +113,6 @@ export function runStreamLlmTokens(
   }
 
   const now = ctx.clock.now();
-  ctx.enqueue({
-    type: "AGENT_SENTENCE",
-    at: now,
-    turnId,
-    reqGen,
-    idx: 0,
-    text,
-  });
-
   const ac = getOrCreateAbortController(ctx, turnId, reqGen);
   ctx.activeReplyKeyByTurn.set(turnId, key);
 
@@ -46,25 +121,19 @@ export function runStreamLlmTokens(
     ctx.turnTimer.recordFirstSentenceToTts(turnId, now);
     ctx.turnTimer.recordFirstFlushSent(turnId, now);
     ttsTurn = tts.startTurn(turnId, ac.signal);
-    ttsTurn.push(text);
-    ttsTurn.end();
+    stream.ttsTurn = ttsTurn;
+    stream.startedTts = true;
+    flushReplyBufferedSentences(ctx, turnId, reqGen, stream);
   } catch (err) {
     emitStageError(ctx, "tts", err, { turnId, reqGen });
     return;
   }
 
   ctx.enqueue({ type: "TTS_FIRST_FLUSH", at: now, turnId, reqGen });
-  ctx.enqueue({
-    type: "LLM_DONE",
-    at: now,
-    turnId,
-    reqGen,
-    speakableChars: text.length,
-    hasToolCall: false,
-  });
 
   void (async () => {
     let totalReplyBytes = 0;
+    let emittedFirstFlushed = false;
     try {
       for await (const chunk of ttsTurn.audio) {
         if (ctx.isClosed() || ac.signal.aborted) {
@@ -81,7 +150,8 @@ export function runStreamLlmTokens(
             segment: "reply",
           });
           ctx.audioSink.enqueuePcm(turnId, "reply", chunk.pcm24k);
-        } else if (chunk.type === "flushed") {
+        } else if (chunk.type === "flushed" && !emittedFirstFlushed) {
+          emittedFirstFlushed = true;
           ctx.enqueue({
             type: "TTS_FLUSHED",
             at: chunkAt,
@@ -117,7 +187,7 @@ export function runStreamLlmTokens(
 }
 
 /**
- * Synthesizes spoken pre-tool ack text on the active TTS session.
+ * Synthesizes spoken pre-tool ack text on the active TTS session using G17 spoken form.
  */
 export function runAckTts(
   ctx: RuntimeExecutorContext,
@@ -134,10 +204,13 @@ export function runAckTts(
     return;
   }
   const ac = getOrCreateAbortController(ctx, turnId, reqGen);
+  const knownIds = Array.from(ctx.knownIdsByTurn.get(turnId) ?? []);
+  const spokenText = toSpokenForm(text, knownIds).spoken;
+
   let ttsTurn;
   try {
     ttsTurn = tts.startTurn(turnId, ac.signal);
-    ttsTurn.push(text);
+    ttsTurn.push(spokenText);
     ttsTurn.end();
   } catch (err) {
     emitStageError(ctx, "tts", err, { turnId, reqGen });

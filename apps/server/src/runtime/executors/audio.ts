@@ -3,6 +3,7 @@ import type {
   SttSession,
   VadSegmentEvent,
 } from "../../adapters/types.js";
+import { computePrerollStartSeq } from "../../vad/preroll.js";
 import {
   emitStageError,
   toStageErrorDetails,
@@ -112,8 +113,11 @@ export function runFeedVad(
   }
 }
 
+const ECHO_VOICED_THRESHOLD_MS = 250;
+
 /**
- * Enqueues VAD_SPEECH_CONFIRM and VAD_END events produced by VadSegmenter.
+ * Enqueues VAD_SPEECH_CONFIRM, VAD_END, and provisional echo carry-over
+ * VOICED_AFTER_REF events produced during frame processing.
  */
 export function emitVadEvents(
   ctx: RuntimeExecutorContext,
@@ -126,10 +130,14 @@ export function emitVadEvents(
     }
     return;
   }
+  let hasSpeechEnd = false;
   for (const ev of events) {
     if (ev.type === "speech_confirm") {
+      ctx.setLastSpeechStartSeq(ev.startSeq);
       ctx.enqueue({ type: "VAD_SPEECH_CONFIRM", at });
     } else {
+      hasSpeechEnd = true;
+      ctx.setEchoRefAt(null);
       const turnId = ctx.getState().captureTurnId;
       if (turnId !== null) {
         ctx.enqueue({
@@ -141,6 +149,50 @@ export function emitVadEvents(
         });
       }
     }
+  }
+
+  if (!hasSpeechEnd) {
+    const echoRefAt = ctx.getEchoRefAt();
+    if (echoRefAt !== null) {
+      const st = ctx.getState();
+      if (st.echoSuspect && st.captureTurnId !== null && st.speechInProgress) {
+        const voicedAfterMs = at - echoRefAt;
+        if (voicedAfterMs >= ECHO_VOICED_THRESHOLD_MS) {
+          ctx.setEchoRefAt(null);
+          ctx.enqueue({
+            type: "VOICED_AFTER_REF",
+            at,
+            captureTurnId: st.captureTurnId,
+            voicedAfterMs,
+          });
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Opens an STT turn and bursts buffered `(start - 100 ms)..confirm` pre-roll
+ * frames from the ring into the STT session.
+ */
+export function runBurstSttPreroll(
+  ctx: RuntimeExecutorContext,
+  turnId: number,
+): void {
+  const stt = ctx.getSttSession();
+  if (!stt) {
+    return;
+  }
+  const startSeq = ctx.getLastSpeechStartSeq();
+  const fromSeq = startSeq !== null ? computePrerollStartSeq(startSeq) : 0;
+  const frames = ctx.burstPrerollFrom(fromSeq);
+  try {
+    stt.startTurn(turnId);
+    for (const entry of frames) {
+      stt.push(entry.frame);
+    }
+  } catch (err) {
+    emitStageError(ctx, "stt", err, { turnId });
   }
 }
 

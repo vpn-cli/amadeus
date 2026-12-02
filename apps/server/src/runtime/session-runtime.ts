@@ -14,10 +14,12 @@ import type {
   SessionConfig,
   SessionContext,
 } from "../session/types.js";
+import { PreRollRing } from "../vad/preroll.js";
 import { PacedAudioSink } from "./audio-sink.js";
 import type { Clock } from "./clock.js";
 import { EventQueue } from "./event-queue.js";
 import {
+  runBurstSttPreroll,
   runFeedStt,
   runFeedVad,
   runSttFinalize,
@@ -30,6 +32,7 @@ import {
   type RuntimeExecutorContext,
   type SessionRuntimeOptions,
   type SessionTransport,
+  type TurnReplyStream,
   type TurnToolContext,
 } from "./executors/context.js";
 import {
@@ -43,7 +46,11 @@ import {
 import { runStartLlm } from "./executors/llm.js";
 import { executeStoreEffect } from "./executors/store.js";
 import { runFailPendingTools, runTools } from "./executors/tools.js";
-import { runAckTts, runStreamLlmTokens } from "./executors/tts.js";
+import {
+  runAckTts,
+  runFlushChunker,
+  runStreamLlmTokens,
+} from "./executors/tts.js";
 import { executeWsEffect } from "./executors/ws.js";
 import type { TimerScheduler } from "./timers.js";
 
@@ -81,15 +88,20 @@ export class SessionRuntime {
   #sttSession: SttSession | null = null;
   #ttsSession: TtsSession | null = null;
 
+  readonly #preRollRing = new PreRollRing();
   readonly #micFrames = new Map<number, Uint8Array>();
   readonly #abortControllers = new Map<string, AbortController>();
   readonly #pendingReplyTexts = new Map<string, string>();
+  readonly #replyStreams = new Map<string, TurnReplyStream>();
+  readonly #knownIdsByTurn = new Map<number, Set<string>>();
   readonly #toolContexts = new Map<number, TurnToolContext>();
   readonly #replyFirstSent = new Set<string>();
   readonly #pendingTtsDone = new Map<string, number>();
   readonly #activeReplyKeyByTurn = new Map<number, string>();
   readonly #deferredEndJson: ServerJsonEvent[] = [];
 
+  #lastSpeechStartSeq: number | null = null;
+  #echoRefAt: number | null = null;
   #cancelPing: (() => void) | null = null;
   #lastPingSentAt: number | null = null;
 
@@ -166,6 +178,8 @@ export class SessionRuntime {
       systemPrompt: options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
       abortControllers: this.#abortControllers,
       pendingReplyTexts: this.#pendingReplyTexts,
+      replyStreams: this.#replyStreams,
+      knownIdsByTurn: this.#knownIdsByTurn,
       toolContexts: this.#toolContexts,
       replyFirstSent: this.#replyFirstSent,
       pendingTtsDone: this.#pendingTtsDone,
@@ -175,6 +189,15 @@ export class SessionRuntime {
       getState: () => this.#state,
       enqueue: (event) => this.enqueue(event),
       getMicFrame: (seq) => this.#micFrames.get(seq),
+      burstPrerollFrom: (fromSeq) => this.#preRollRing.burstFrom(fromSeq),
+      getLastSpeechStartSeq: () => this.#lastSpeechStartSeq,
+      setLastSpeechStartSeq: (seq) => {
+        this.#lastSpeechStartSeq = seq;
+      },
+      getEchoRefAt: () => this.#echoRefAt,
+      setEchoRefAt: (at) => {
+        this.#echoRefAt = at;
+      },
       isLastSilentEnd: () => this.#lastSilentEnd,
       getEndReason: () => this.#endReason,
       setEndReason: (reason) => {
@@ -244,6 +267,7 @@ export class SessionRuntime {
     ) {
       const seq = this.#state.micSeq;
       this.#micFrames.set(seq, frameBytes);
+      this.#preRollRing.push(seq, frameBytes);
       if (this.#micFrames.size > MAX_MIC_FRAMES_CACHED) {
         const oldest = this.#micFrames.keys().next().value;
         if (oldest !== undefined) {
@@ -340,6 +364,9 @@ export class SessionRuntime {
     const result = reduceWithState(this.#state, event, this.#config);
     this.#state = result.state;
     this.#lastSilentEnd = result.silentEnd === true;
+    if (!this.#state.echoSuspect && this.#echoRefAt !== null) {
+      this.#echoRefAt = null;
+    }
 
     for (const effect of result.effects) {
       this.#log.debug({ effect }, "reducer_effect");
@@ -412,6 +439,11 @@ export class SessionRuntime {
       case "abort_turn":
         abortTurnRequests(this.#ctx, effect.turnId);
         this.#audioSink.abortTurn(effect.turnId);
+        for (const streamKey of this.#replyStreams.keys()) {
+          if (streamKey.startsWith(`${effect.turnId}:`)) {
+            this.#replyStreams.delete(streamKey);
+          }
+        }
         return;
 
       case "feed_vad":
@@ -423,7 +455,7 @@ export class SessionRuntime {
         return;
 
       case "burst_stt_preroll":
-        // Full 500 ms Silero pre-roll buffer arrives in Task 5b.
+        runBurstSttPreroll(this.#ctx, effect.turnId);
         return;
 
       case "stt_finalize":
@@ -431,7 +463,7 @@ export class SessionRuntime {
         return;
 
       case "set_echo_reference":
-        // Provisional echo carry-over (VOICED_AFTER_REF) arrives in Task 5b.
+        this.#echoRefAt = effect.refAt;
         return;
 
       case "start_llm":
@@ -443,7 +475,7 @@ export class SessionRuntime {
         return;
 
       case "flush_chunker":
-        // Non-streaming 5a pushes full reply and ends TTS in stream_llm_tokens.
+        runFlushChunker(this.#ctx, effect.turnId, effect.reqGen);
         return;
 
       case "run_tools":

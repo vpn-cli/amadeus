@@ -1,3 +1,4 @@
+import { extractKnownIdsFromToolResult } from "../../pipeline/spoken-form.js";
 import type { ToolCallRef } from "../../session/types.js";
 import {
   getOrCreateAbortController,
@@ -46,6 +47,19 @@ export function runTools(
 
       const doneAt = ctx.clock.now();
       const resultJson = JSON.stringify(resultPayload);
+      if (ok) {
+        const extractedIds = extractKnownIdsFromToolResult(resultPayload);
+        if (extractedIds.length > 0) {
+          let knownSet = ctx.knownIdsByTurn.get(turnId);
+          if (!knownSet) {
+            knownSet = new Set<string>();
+            ctx.knownIdsByTurn.set(turnId, knownSet);
+          }
+          for (const id of extractedIds) {
+            knownSet.add(id);
+          }
+        }
+      }
       if (toolCtx) {
         toolCtx.resultsByCallId.set(call.callId, {
           name: call.name,

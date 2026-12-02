@@ -15,6 +15,7 @@ import {
   type ToolExecutor,
   type TtsAdapter,
   type TtsSession,
+  type TtsTurn,
   type VadSegmenter,
   type VadSegmenterAdapter,
 } from "../../adapters/types.js";
@@ -102,6 +103,14 @@ export interface TurnToolContext {
   hasFollowUp: boolean;
 }
 
+export interface TurnReplyStream {
+  readonly bufferedSentences: string[];
+  ttsTurn: TtsTurn | null;
+  nextSentenceIdx: number;
+  startedTts: boolean;
+  endedTts: boolean;
+}
+
 export interface RuntimeExecutorContext {
   readonly sessionId: string;
   readonly config: SessionConfig;
@@ -122,6 +131,8 @@ export interface RuntimeExecutorContext {
 
   readonly abortControllers: Map<string, AbortController>;
   readonly pendingReplyTexts: Map<string, string>;
+  readonly replyStreams: Map<string, TurnReplyStream>;
+  readonly knownIdsByTurn: Map<number, Set<string>>;
   readonly toolContexts: Map<number, TurnToolContext>;
   readonly replyFirstSent: Set<string>;
   readonly pendingTtsDone: Map<string, number>;
@@ -132,6 +143,14 @@ export interface RuntimeExecutorContext {
   getState(): SessionContext;
   enqueue(event: ReducerEvent): void;
   getMicFrame(seq: number): Uint8Array | undefined;
+  burstPrerollFrom(fromSeq: number): readonly {
+    readonly seq: number;
+    readonly frame: Uint8Array;
+  }[];
+  getLastSpeechStartSeq(): number | null;
+  setLastSpeechStartSeq(seq: number | null): void;
+  getEchoRefAt(): number | null;
+  setEchoRefAt(at: number | null): void;
   isLastSilentEnd(): boolean;
   getEndReason(): EndReason | null;
   setEndReason(reason: EndReason): void;
