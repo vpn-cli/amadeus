@@ -690,7 +690,7 @@ export class AdapterError extends Error {
 
 ### 4.2 Core Interfaces (Call-Scoped Sessions Containing Turns)
 
-*(H5 amends §4.2: the runtime depends only on `VadSegmenter`; `SttEvent` `final` includes `fromFinalize`; `ToolExecutor` runs tool calls.)*
+*(H5 amends §4.2: the runtime depends only on `VadSegmenter`; `SttEvent` `final` includes `fromFinalize`; `ToolExecutor` runs tool calls. I8 adds `startSeq` on `VadSegmentEvent` `"speech_confirm"` and `startTurn(turnId)` on `SttSession`. I12 sets one error rule: adapters throw or emit `AdapterError(stage, retryable)`, and the runtime maps it to `STAGE_ERROR(stage, recoverable)`.)*
 
 ```ts
 import type { z } from "zod";
@@ -708,7 +708,11 @@ export interface VadAdapter {
 }
 
 export type VadSegmentEvent =
-  | { readonly type: "speech_confirm"; readonly seq: number }
+  | {
+      readonly type: "speech_confirm";
+      readonly seq: number;
+      readonly startSeq: number;
+    }
   | {
       readonly type: "speech_end";
       readonly seq: number;
@@ -748,6 +752,7 @@ export interface SttSessionConfig {
 }
 
 export interface SttSession {
+  startTurn(turnId: number): void;
   push(pcm16Frame640B: Uint8Array): void;
   finalize(turnId: number): Promise<void>;
   readonly events: AsyncIterable<SttEvent>;
@@ -1150,8 +1155,8 @@ export interface GetSessionResponse {
 On `session_start`, `src/runtime/` pre-warms all providers in parallel while staying in `IDLE` (retrying once on failure before `PREWARM_FAILED` emits `error` + `call_ended(internal_error)` with zero audio played); on completion, `PREWARM_DONE` transitions `IDLE → LISTENING` and emits `session_ready`. The runtime also sends a client WS `ping` every `5 s` (maintaining the median of the last `5` RTTs as `wsRttMs` for provisional echo carry-over).
 
 1. **STT (`wss://api.in.deepgram.com/v1/listen`):**
-   - Query: `model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&smart_format=true&endpointing=false`.
-   - Keepalive: send Deepgram JSON `{"type":"KeepAlive"}` every `~5 s` between speech turns to prevent 10 s idle timeout; send `{"type":"Finalize"}` on `VAD_END`; send `{"type":"CloseStream"}` on session end.
+   - Query: `model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&smart_format=true&numerals=true&endpointing=false`.
+   - Keepalive: send Deepgram JSON `{"type":"KeepAlive"}` every `~5 s` between speech turns to prevent 10 s idle timeout; send `{"type":"Finalize"}` on `VAD_END`; send `{"type":"CloseStream"}` on session end. On an unexpected socket close, emit `STT_DROP` and let the runtime decide the next step.
 2. **TTS (`wss://api.in.deepgram.com/v1/speak`):**
    - Query: `model=aura-2-thalia-en&encoding=linear16&sample_rate=24000`.
    - **One pre-warmed socket per call:** kept alive between turns with **WebSocket protocol `ping` frames every ~20 s** (verified `300.00 s` idle survival). **NEVER send `{"type":"KeepAlive"}` on `/v1/speak`** — Deepgram closes `/v1/speak` immediately with `1008 DATA-0000`.
@@ -1163,6 +1168,12 @@ On `session_start`, `src/runtime/` pre-warms all providers in parallel while sta
    - Prompt `voice-v2`, tools `tools-v3` (`get_current_time {}`, `get_order_status { order_id }`), history capped at `≤ 1,500` estimated prompt tokens (oldest dropped first; system prompt + tools always kept).
 4. **Pre-rendered local audio clips (`apps/server/src/assets/clips/`):**
    - `24 kHz` mono `PCM16LE` clips loaded into memory at server boot (`fallback.pcm`, `goodbye.pcm`, `one-moment.pcm`) so error fallbacks, goodbyes, and tool acknowledgments require zero network/TTS calls.
+5. **Adapter selection (`[DECIDED I9]`):**
+   - `VOICE_ADAPTERS` (`"fake" | "real"`, default `"fake"`) selects fake or real adapters.
+   - `VAD_PROVIDER` (`"fake" | "silero"`), `STT_PROVIDER` (`"fake" | "deepgram"`), `LLM_PROVIDER` (`"fake" | "groq"`), and `TTS_PROVIDER` (`"fake" | "deepgram"`) override `VOICE_ADAPTERS` for their stage.
+   - Only `adapters/factory.ts` reads `VOICE_ADAPTERS` and `*_PROVIDER` values.
+   - In agent mode, a real stage with an empty API key stops the server at startup, names the missing env var, and never prints its value.
+   - `adapters/factory.ts` filters out unimplemented entries (such as `gemini` in 5b) from `SessionConfig.llmModels` in one place and logs the skipped entries once at startup.
 
 ---
 
@@ -1189,11 +1200,13 @@ amadeus/
 │  ├─ server/src/
 │  │  ├─ main.ts                  # Fastify boot, POST /sessions, GET /sessions/:id, WS /ws/voice
 │  │  ├─ config.ts                # Zod-validated env
+│  │  ├─ session-store.ts         # Pre-claim session map and TTL cleanup
+│  │  ├─ agent/handler.ts         # /ws/voice agent connection wiring
 │  │  ├─ session/                 # reducer.ts (pure), emit-state.ts, heard.ts, config.ts
-│  │  ├─ runtime/                 # session runtime, event queue, timers, audio sink, turn store
-│  │  ├─ pipeline/                # turn-controller.ts, chunker.ts (pure), spoken-form.ts, history.ts, prompt.ts
-│  │  ├─ vad/                     # silero.ts (ONNX), segmenter.ts (pure)
-│  │  ├─ adapters/                # types.ts (human-owned), factory.ts, stt/, llm/, tts/, fakes/
+│  │  ├─ runtime/                 # session-runtime.ts, executors/, event-queue.ts, timers.ts, audio-sink.ts, turn-store.ts
+│  │  ├─ pipeline/                # chunker.ts (pure), spoken-form.ts (pure), lookahead.ts (pure)
+│  │  ├─ vad/                     # segmenter.ts (pure), preroll.ts (pure)
+│  │  ├─ adapters/                # types.ts (human-owned), factory.ts, vad/, stt/, llm/, tts/, clips/, fakes/
 │  │  ├─ tools/                   # registry.ts, order-status.ts, current-time.ts
 │  │  ├─ metrics/                 # turn-timer.ts
 │  │  ├─ db/                      # schema.ts, repo.ts
