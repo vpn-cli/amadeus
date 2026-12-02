@@ -141,6 +141,17 @@ describe("adapter factory (I9)", () => {
       "groq:openai/gpt-oss-120b",
       "groq:openai/gpt-oss-20b",
     ]);
+
+    const ttsOnly = prepareAgentAdapters({
+      env: { TTS_PROVIDER: "deepgram", DEEPGRAM_API_KEY: "dg-key" },
+    });
+    const ttsBundle = ttsOnly.createAdapters({
+      sessionId: "s-5",
+      clock,
+      scheduler,
+      config: ttsOnly.sessionConfig,
+    });
+    expect(ttsBundle.ttsAdapter.name).toBe("deepgram-aura-2");
   });
 
   it("stops buildApp at startup when a real stage lacks its API key", async () => {

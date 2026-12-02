@@ -1,0 +1,340 @@
+import { createServer, type IncomingMessage } from "node:http";
+import { afterEach, describe, expect, it } from "vitest";
+import { WebSocketServer, type RawData, type WebSocket } from "ws";
+import { AdapterError, type TtsAudioChunk } from "../types.js";
+import { DeepgramTtsAdapter, buildDeepgramTtsUrl } from "./deepgram.js";
+
+interface MockTtsServer {
+  readonly url: string;
+  readonly sockets: WebSocket[];
+  readonly requests: IncomingMessage[];
+  close(): Promise<void>;
+}
+
+async function startMockTtsServer(): Promise<MockTtsServer> {
+  const server = createServer();
+  const wss = new WebSocketServer({ server });
+  const sockets: WebSocket[] = [];
+  const requests: IncomingMessage[] = [];
+
+  wss.on("connection", (ws, req) => {
+    sockets.push(ws);
+    requests.push(req);
+  });
+
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("Expected numeric listen address");
+  }
+
+  return {
+    url: `ws://127.0.0.1:${addr.port}/v1/speak`,
+    sockets,
+    requests,
+    close: async () => {
+      for (const ws of sockets) {
+        if (ws.readyState === ws.OPEN) {
+          ws.terminate();
+        }
+      }
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+function rawToText(data: RawData): string {
+  return Buffer.isBuffer(data) ? data.toString("utf8") : String(data);
+}
+
+const DEFAULT_TTS_CFG = {
+  sampleRate: 24000 as const,
+  channels: 1 as const,
+  encoding: "linear16" as const,
+};
+
+describe("DeepgramTtsAdapter", () => {
+  const servers: MockTtsServer[] = [];
+
+  afterEach(async () => {
+    for (const s of servers.splice(0)) {
+      await s.close();
+    }
+  });
+
+  it("builds Aura-2 India URL with required 24 kHz linear16 params", () => {
+    const url = new URL(buildDeepgramTtsUrl(DEFAULT_TTS_CFG));
+    expect(url.origin).toBe("wss://api.in.deepgram.com");
+    expect(url.pathname).toBe("/v1/speak");
+    expect(url.searchParams.get("model")).toBe("aura-2-thalia-en");
+    expect(url.searchParams.get("encoding")).toBe("linear16");
+    expect(url.searchParams.get("sample_rate")).toBe("24000");
+  });
+
+  it("flushes sentence 1 immediately, streams tail, and ends with one final Flush", async () => {
+    const srv = await startMockTtsServer();
+    servers.push(srv);
+
+    const adapter = new DeepgramTtsAdapter({
+      apiKey: "dg-secret",
+      baseUrl: srv.url,
+      pingIntervalMs: 0,
+    });
+    const session = await adapter.open(DEFAULT_TTS_CFG);
+    const serverWs = srv.sockets[0]!;
+    expect(srv.requests[0]!.headers.authorization).toBe("Token dg-secret");
+
+    const receivedTexts: string[] = [];
+    serverWs.on("message", (data, isBinary) => {
+      if (!isBinary) {
+        receivedTexts.push(rawToText(data));
+      }
+    });
+
+    const turn = session.startTurn(1, new AbortController().signal);
+    const chunks: TtsAudioChunk[] = [];
+    const reader = (async () => {
+      for await (const c of turn.audio) {
+        chunks.push(c);
+      }
+    })();
+
+    turn.push("First sentence.");
+    turn.push("Second sentence.");
+    turn.end();
+
+    await new Promise((r) => setTimeout(r, 30));
+    serverWs.send(new Uint8Array(960), { binary: true });
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 1 }));
+    serverWs.send(new Uint8Array(480), { binary: true });
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 2 }));
+
+    await reader;
+    await session.close();
+
+    expect(receivedTexts).toEqual([
+      '{"type":"Speak","text":"First sentence."}',
+      '{"type":"Flush"}',
+      '{"type":"Speak","text":"Second sentence."}',
+      '{"type":"Flush"}',
+      '{"type":"Close"}',
+    ]);
+    expect(chunks.map((c) => c.type)).toEqual([
+      "audio",
+      "flushed",
+      "audio",
+      "flushed",
+    ]);
+  });
+
+  it("sends Clear on abort, discards stale pre-Cleared audio, and keeps socket open", async () => {
+    const srv = await startMockTtsServer();
+    servers.push(srv);
+
+    const adapter = new DeepgramTtsAdapter({
+      apiKey: "dg-secret",
+      baseUrl: srv.url,
+      pingIntervalMs: 0,
+    });
+    const session = await adapter.open(DEFAULT_TTS_CFG);
+    const serverWs = srv.sockets[0]!;
+
+    const receivedTexts: string[] = [];
+    serverWs.on("message", (data, isBinary) => {
+      if (!isBinary) {
+        receivedTexts.push(rawToText(data));
+      }
+    });
+
+    const ac1 = new AbortController();
+    const turn1 = session.startTurn(1, ac1.signal);
+    turn1.push("Interrupted reply.");
+    ac1.abort();
+
+    // Send stale audio + Flushed BEFORE Cleared, then Cleared
+    serverWs.send(new Uint8Array(480), { binary: true });
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 1 }));
+    serverWs.send(JSON.stringify({ type: "Cleared", sequence_id: 1 }));
+    await new Promise((r) => setTimeout(r, 30));
+
+    // New turn on the same open socket succeeds without stale bytes
+    const turn2 = session.startTurn(2, new AbortController().signal);
+    const turn2Chunks: TtsAudioChunk[] = [];
+    const reader2 = (async () => {
+      for await (const c of turn2.audio) {
+        turn2Chunks.push(c);
+      }
+    })();
+
+    turn2.push("Fresh turn.");
+    turn2.end();
+    await new Promise((r) => setTimeout(r, 25));
+    serverWs.send(new Uint8Array(640), { binary: true });
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 2 }));
+    await reader2;
+    await session.close();
+
+    expect(receivedTexts).toContain('{"type":"Clear"}');
+    expect(turn2Chunks).toHaveLength(2);
+    expect(turn2Chunks[0]?.pcm24k?.byteLength).toBe(640);
+  });
+
+  it("sends WS ping frames and never sends KeepAlive text", async () => {
+    const srv = await startMockTtsServer();
+    servers.push(srv);
+
+    const adapter = new DeepgramTtsAdapter({
+      apiKey: "dg-secret",
+      baseUrl: srv.url,
+      pingIntervalMs: 35,
+    });
+    const session = await adapter.open(DEFAULT_TTS_CFG);
+    const serverWs = srv.sockets[0]!;
+
+    let pingCount = 0;
+    const textMessages: string[] = [];
+    serverWs.on("ping", () => {
+      pingCount += 1;
+    });
+    serverWs.on("message", (data, isBinary) => {
+      if (!isBinary) {
+        textMessages.push(rawToText(data));
+      }
+    });
+
+    session.ping?.();
+    await new Promise((r) => setTimeout(r, 90));
+    await session.close();
+
+    expect(pingCount).toBeGreaterThanOrEqual(2);
+    expect(textMessages.some((m) => m.includes("KeepAlive"))).toBe(false);
+  });
+
+  it("degrades Sentence 1 Flush for 60 s on Flush Warning and invokes onFlushWarning", async () => {
+    const srv = await startMockTtsServer();
+    servers.push(srv);
+
+    let nowMs = 1_000_000;
+    const warnings: Array<{ at: number; code: string }> = [];
+    const adapter = new DeepgramTtsAdapter({
+      apiKey: "dg-secret",
+      baseUrl: srv.url,
+      pingIntervalMs: 0,
+      now: () => nowMs,
+      onFlushWarning: (at, info) => warnings.push({ at, code: info.code }),
+    });
+    const session = await adapter.open(DEFAULT_TTS_CFG);
+    const serverWs = srv.sockets[0]!;
+
+    const sent: string[] = [];
+    serverWs.on("message", (data, isBinary) => {
+      if (!isBinary) {
+        sent.push(rawToText(data));
+      }
+    });
+
+    // Server sends Flush-limit Warning
+    serverWs.send(
+      JSON.stringify({
+        type: "Warning",
+        code: "WARN-FLUSH",
+        description: "Too many Flush messages in 60s window",
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Turn inside 60s degraded window sends 1 Flush only (at end())
+    const t1 = session.startTurn(1, new AbortController().signal);
+    const r1 = (async () => {
+      for await (const c of t1.audio) {
+        void c;
+      }
+    })();
+    t1.push("One.");
+    t1.push("Two.");
+    t1.end();
+    await new Promise((r) => setTimeout(r, 20));
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 1 }));
+    await r1;
+
+    expect(sent.filter((m) => m === '{"type":"Flush"}')).toHaveLength(1);
+    expect(warnings).toEqual([{ at: 1_000_000, code: "WARN-FLUSH" }]);
+
+    // After 60 s, early Flush is re-enabled
+    sent.length = 0;
+    nowMs += 61_000;
+    const t2 = session.startTurn(2, new AbortController().signal);
+    const r2 = (async () => {
+      for await (const c of t2.audio) {
+        void c;
+      }
+    })();
+    t2.push("Three.");
+    t2.push("Four.");
+    t2.end();
+    await new Promise((r) => setTimeout(r, 20));
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 2 }));
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 3 }));
+    await r2;
+    await session.close();
+
+    expect(sent.filter((m) => m === '{"type":"Flush"}')).toHaveLength(2);
+  });
+
+  it("fails active turn with retryable AdapterError(tts) on unexpected close and non-retryable on 401", async () => {
+    const srv = await startMockTtsServer();
+    servers.push(srv);
+
+    const adapter = new DeepgramTtsAdapter({
+      apiKey: "dg-secret",
+      baseUrl: srv.url,
+      pingIntervalMs: 0,
+    });
+    const session = await adapter.open(DEFAULT_TTS_CFG);
+    const serverWs = srv.sockets[0]!;
+
+    const turn = session.startTurn(1, new AbortController().signal);
+    turn.push("Hello.");
+
+    setTimeout(() => serverWs.close(1008, "unexpected"), 20);
+
+    try {
+      for await (const c of turn.audio) {
+        void c;
+      }
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(AdapterError);
+      expect((err as AdapterError).stage).toBe("tts");
+      expect((err as AdapterError).code).toBe("tts_drop");
+      expect((err as AdapterError).retryable).toBe(true);
+    }
+
+    // Also verify HTTP 401 handshake rejection -> non-retryable AdapterError("tts")
+    const authServer = createServer((_req, res) => {
+      res.writeHead(401, { "content-type": "text/plain" });
+      res.end("Unauthorized");
+    });
+    await new Promise<void>((r) => authServer.listen(0, "127.0.0.1", () => r()));
+    const addr = authServer.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    try {
+      const badAdapter = new DeepgramTtsAdapter({
+        apiKey: "bad-key",
+        baseUrl: `ws://127.0.0.1:${port}/v1/speak`,
+      });
+      await badAdapter.open(DEFAULT_TTS_CFG);
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(AdapterError);
+      expect((err as AdapterError).stage).toBe("tts");
+      expect((err as AdapterError).retryable).toBe(false);
+    } finally {
+      await new Promise<void>((r) => authServer.close(() => r()));
+    }
+  });
+});

@@ -1,0 +1,656 @@
+import type { IncomingMessage } from "node:http";
+import WebSocket, { type RawData } from "ws";
+import {
+  AdapterError,
+  type TtsAdapter,
+  type TtsAudioChunk,
+  type TtsSession,
+  type TtsSessionConfig,
+  type TtsTurn,
+} from "../types.js";
+
+const DEFAULT_TTS_BASE_URL = "wss://api.in.deepgram.com/v1/speak";
+const DEFAULT_TTS_MODEL = "aura-2-thalia-en";
+const DEFAULT_PING_INTERVAL_MS = 20_000;
+const FLUSH_DEGRADE_WINDOW_MS = 60_000;
+
+export interface DeepgramTtsWarningInfo {
+  readonly code: string;
+  readonly description: string;
+}
+
+export interface DeepgramTtsAdapterOptions {
+  readonly apiKey: string;
+  readonly model?: string;
+  readonly baseUrl?: string;
+  readonly pingIntervalMs?: number;
+  readonly now?: () => number;
+  readonly onFlushWarning?: (at: number, info: DeepgramTtsWarningInfo) => void;
+}
+
+class AsyncAudioQueue implements AsyncIterable<TtsAudioChunk> {
+  readonly #items: TtsAudioChunk[] = [];
+  readonly #waiters: Array<{
+    readonly resolve: (res: IteratorResult<TtsAudioChunk>) => void;
+    readonly reject: (err: unknown) => void;
+  }> = [];
+  #closed = false;
+  #error: unknown = null;
+
+  push(item: TtsAudioChunk): void {
+    if (this.#closed) {
+      return;
+    }
+    const waiter = this.#waiters.shift();
+    if (waiter) {
+      waiter.resolve({ value: item, done: false });
+      return;
+    }
+    this.#items.push(item);
+  }
+
+  close(): void {
+    if (this.#closed) {
+      return;
+    }
+    this.#closed = true;
+    while (this.#waiters.length > 0) {
+      this.#waiters.shift()!.resolve({ value: undefined, done: true });
+    }
+  }
+
+  fail(err: unknown): void {
+    if (this.#closed) {
+      return;
+    }
+    this.#closed = true;
+    this.#error = err;
+    while (this.#waiters.length > 0) {
+      this.#waiters.shift()!.reject(err);
+    }
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<TtsAudioChunk> {
+    return {
+      next: () => {
+        if (this.#items.length > 0) {
+          return Promise.resolve({
+            value: this.#items.shift()!,
+            done: false,
+          });
+        }
+        if (this.#error !== null) {
+          const err = this.#error;
+          this.#error = null;
+          return Promise.reject(err);
+        }
+        if (this.#closed) {
+          return Promise.resolve({ value: undefined, done: true });
+        }
+        return new Promise((resolve, reject) => {
+          this.#waiters.push({ resolve, reject });
+        });
+      },
+    };
+  }
+}
+
+function toUint8Array(data: RawData): Uint8Array {
+  if (data instanceof Uint8Array) {
+    return data;
+  }
+  if (Array.isArray(data)) {
+    return Buffer.concat(data);
+  }
+  return new Uint8Array(data);
+}
+
+function rawDataToUtf8(data: RawData): string {
+  if (typeof data === "string") {
+    return data;
+  }
+  if (Buffer.isBuffer(data)) {
+    return data.toString("utf8");
+  }
+  if (Array.isArray(data)) {
+    return Buffer.concat(data).toString("utf8");
+  }
+  return Buffer.from(data).toString("utf8");
+}
+
+function isFlushRateLimitNotice(code: string, description: string): boolean {
+  const haystack = `${code} ${description}`.toLowerCase();
+  return (
+    /flush/.test(haystack) &&
+    /(limit|many|20|60|cannot process|window|rate|throttl)/.test(haystack)
+  );
+}
+
+function isAuthErrorNotice(code: string, description: string): boolean {
+  return /401|403|unauth|invalid.*key|forbidden|permission/i.test(
+    `${code} ${description}`,
+  );
+}
+
+/**
+ * Builds the Deepgram Aura-2 streaming TTS WebSocket URL.
+ */
+export function buildDeepgramTtsUrl(
+  cfg: TtsSessionConfig,
+  options: { readonly model?: string; readonly baseUrl?: string } = {},
+): string {
+  const url = new URL(options.baseUrl ?? DEFAULT_TTS_BASE_URL);
+  url.searchParams.set("model", options.model ?? DEFAULT_TTS_MODEL);
+  url.searchParams.set("encoding", cfg.encoding);
+  url.searchParams.set("sample_rate", String(cfg.sampleRate));
+  return url.toString();
+}
+
+interface ActiveTurnState {
+  readonly turnId: number;
+  readonly queue: AsyncAudioQueue;
+  readonly signal: AbortSignal;
+  readonly abortHandler: () => void;
+  charsPushed: number;
+  sentFlushes: number;
+  receivedFlushes: number;
+  firstPushSent: boolean;
+  spokenSinceLastFlush: boolean;
+  ended: boolean;
+  aborted: boolean;
+}
+
+/**
+ * Call-scoped Deepgram Aura-2 WebSocket TTS session.
+ * Maintains one socket per call, pings via WS frames (never `KeepAlive`),
+ * sends `Clear` on abort while dropping stale audio until `Cleared`, and
+ * degrades Sentence 1 `Flush` for 60 s on a Flush-limit `Warning`.
+ */
+export class DeepgramTtsSession implements TtsSession {
+  readonly #ws: WebSocket;
+  readonly #now: () => number;
+  readonly #onFlushWarning:
+    | ((at: number, info: DeepgramTtsWarningInfo) => void)
+    | undefined;
+  #pingTimer: ReturnType<typeof setInterval> | null = null;
+  #flushDegradedUntil = 0;
+  #pendingClears = 0;
+  #activeTurn: ActiveTurnState | null = null;
+  #closing = false;
+  #closed = false;
+
+  constructor(
+    ws: WebSocket,
+    options: {
+      readonly pingIntervalMs?: number;
+      readonly now?: () => number;
+      readonly onFlushWarning?: (at: number, info: DeepgramTtsWarningInfo) => void;
+    } = {},
+  ) {
+    this.#ws = ws;
+    this.#now = options.now ?? (() => Date.now());
+    this.#onFlushWarning = options.onFlushWarning;
+
+    ws.on("message", (data: RawData, isBinary: boolean) => {
+      if (this.#closed) {
+        return;
+      }
+      if (isBinary) {
+        this.handleBinary(toUint8Array(data));
+        return;
+      }
+      this.handleControlMessage(rawDataToUtf8(data));
+    });
+
+    ws.on("close", (code: number, reasonBuf: Buffer) => {
+      this.#closed = true;
+      this.stopPingTimer();
+      const turn = this.#activeTurn;
+      this.#activeTurn = null;
+      if (turn) {
+        turn.signal.removeEventListener("abort", turn.abortHandler);
+        if (this.#closing) {
+          turn.queue.close();
+        } else {
+          const reason = reasonBuf.toString("utf8");
+          turn.queue.fail(
+            new AdapterError({
+              stage: "tts",
+              code: "tts_drop",
+              message: `Deepgram TTS WebSocket closed unexpectedly (code=${code}${reason ? `, reason=${reason}` : ""})`,
+              retryable: true,
+            }),
+          );
+        }
+      }
+    });
+
+    ws.on("error", (err: Error) => {
+      if (this.#closed || this.#closing) {
+        return;
+      }
+      const turn = this.#activeTurn;
+      if (turn) {
+        turn.signal.removeEventListener("abort", turn.abortHandler);
+        this.#activeTurn = null;
+        turn.queue.fail(
+          new AdapterError({
+            stage: "tts",
+            code: "tts_ws_error",
+            message: err.message,
+            retryable: true,
+            cause: err,
+          }),
+        );
+      }
+    });
+
+    const pingMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
+    if (pingMs > 0) {
+      this.#pingTimer = setInterval(() => {
+        this.ping();
+      }, pingMs);
+      this.#pingTimer.unref?.();
+    }
+  }
+
+  ping(): void {
+    if (this.#closed || this.#closing || this.#ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    this.#ws.ping();
+  }
+
+  startTurn(turnId: number, signal: AbortSignal): TtsTurn {
+    if (this.#closed || this.#closing || this.#ws.readyState !== WebSocket.OPEN) {
+      throw new AdapterError({
+        stage: "tts",
+        code: "tts_not_open",
+        message: "Deepgram TTS WebSocket is not open",
+        retryable: true,
+      });
+    }
+
+    if (this.#activeTurn) {
+      const prev = this.#activeTurn;
+      prev.signal.removeEventListener("abort", prev.abortHandler);
+      prev.aborted = true;
+      prev.queue.close();
+      this.#activeTurn = null;
+    }
+
+    const queue = new AsyncAudioQueue();
+    const state: ActiveTurnState = {
+      turnId,
+      queue,
+      signal,
+      abortHandler: () => this.abortTurn(state),
+      charsPushed: 0,
+      sentFlushes: 0,
+      receivedFlushes: 0,
+      firstPushSent: false,
+      spokenSinceLastFlush: false,
+      ended: false,
+      aborted: false,
+    };
+
+    if (signal.aborted) {
+      state.aborted = true;
+      queue.close();
+      return {
+        push: () => {},
+        end: () => {},
+        audio: queue,
+      };
+    }
+
+    signal.addEventListener("abort", state.abortHandler, { once: true });
+    this.#activeTurn = state;
+
+    return {
+      push: (text: string) => this.pushText(state, text),
+      end: () => this.endTurn(state),
+      audio: queue,
+    };
+  }
+
+  async close(): Promise<void> {
+    if (this.#closed || this.#closing) {
+      return;
+    }
+    this.#closing = true;
+    this.stopPingTimer();
+
+    const turn = this.#activeTurn;
+    this.#activeTurn = null;
+    if (turn) {
+      turn.signal.removeEventListener("abort", turn.abortHandler);
+      turn.queue.close();
+    }
+
+    if (this.#ws.readyState === WebSocket.OPEN) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = (): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          if (this.#ws.readyState !== WebSocket.CLOSED) {
+            this.#ws.terminate();
+          }
+          done();
+        }, 250);
+        this.#ws.once("close", done);
+        try {
+          this.#ws.send(JSON.stringify({ type: "Close" }), () => {
+            if (this.#ws.readyState === WebSocket.OPEN) {
+              this.#ws.close(1000, "session_closed");
+            } else {
+              done();
+            }
+          });
+        } catch {
+          if (this.#ws.readyState === WebSocket.OPEN) {
+            this.#ws.close(1000, "session_closed");
+          } else {
+            done();
+          }
+        }
+      });
+    } else if (this.#ws.readyState === WebSocket.CONNECTING) {
+      this.#ws.terminate();
+    }
+    this.#closed = true;
+  }
+
+  private pushText(turn: ActiveTurnState, text: string): void {
+    if (
+      turn.ended ||
+      turn.aborted ||
+      this.#closed ||
+      this.#closing ||
+      this.#activeTurn !== turn
+    ) {
+      return;
+    }
+    if (text.length === 0) {
+      return;
+    }
+    if (this.#ws.readyState !== WebSocket.OPEN) {
+      throw new AdapterError({
+        stage: "tts",
+        code: "tts_not_open",
+        message: "Deepgram TTS WebSocket is not open",
+        retryable: true,
+      });
+    }
+
+    const isFirstPush = !turn.firstPushSent;
+    turn.firstPushSent = true;
+    turn.charsPushed += text.length;
+    this.#ws.send(JSON.stringify({ type: "Speak", text }));
+
+    const degraded = this.#now() < this.#flushDegradedUntil;
+    if (isFirstPush && !degraded) {
+      this.#ws.send(JSON.stringify({ type: "Flush" }));
+      turn.sentFlushes += 1;
+      turn.spokenSinceLastFlush = false;
+    } else {
+      turn.spokenSinceLastFlush = true;
+    }
+  }
+
+  private endTurn(turn: ActiveTurnState): void {
+    if (
+      turn.ended ||
+      turn.aborted ||
+      this.#closed ||
+      this.#closing ||
+      this.#activeTurn !== turn
+    ) {
+      return;
+    }
+    turn.ended = true;
+
+    if (turn.charsPushed === 0 && turn.sentFlushes === 0) {
+      turn.signal.removeEventListener("abort", turn.abortHandler);
+      this.#activeTurn = null;
+      turn.queue.close();
+      return;
+    }
+
+    if (turn.spokenSinceLastFlush || turn.sentFlushes === 0) {
+      if (this.#ws.readyState === WebSocket.OPEN) {
+        this.#ws.send(JSON.stringify({ type: "Flush" }));
+        turn.sentFlushes += 1;
+        turn.spokenSinceLastFlush = false;
+      }
+    }
+
+    if (turn.receivedFlushes >= turn.sentFlushes) {
+      turn.signal.removeEventListener("abort", turn.abortHandler);
+      this.#activeTurn = null;
+      turn.queue.close();
+    }
+  }
+
+  private abortTurn(turn: ActiveTurnState): void {
+    if (turn.aborted) {
+      return;
+    }
+    turn.aborted = true;
+    if (this.#activeTurn === turn) {
+      this.#activeTurn = null;
+    }
+    turn.queue.close();
+
+    if (!this.#closed && !this.#closing && this.#ws.readyState === WebSocket.OPEN) {
+      this.#pendingClears += 1;
+      this.#ws.send(JSON.stringify({ type: "Clear" }));
+    }
+  }
+
+  private handleBinary(pcm24k: Uint8Array): void {
+    if (this.#pendingClears > 0) {
+      return;
+    }
+    const turn = this.#activeTurn;
+    if (!turn || turn.aborted) {
+      return;
+    }
+    turn.queue.push({ type: "audio", pcm24k });
+  }
+
+  private handleControlMessage(rawText: string): void {
+    let parsed: Record<string, unknown>;
+    try {
+      const obj = JSON.parse(rawText) as unknown;
+      if (typeof obj !== "object" || obj === null || Array.isArray(obj)) {
+        return;
+      }
+      parsed = obj as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const msgType = typeof parsed.type === "string" ? parsed.type : "";
+    if (msgType === "Cleared") {
+      if (this.#pendingClears > 0) {
+        this.#pendingClears -= 1;
+      }
+      return;
+    }
+
+    if (msgType === "Flushed") {
+      if (this.#pendingClears > 0) {
+        return;
+      }
+      const turn = this.#activeTurn;
+      if (!turn || turn.aborted) {
+        return;
+      }
+      turn.receivedFlushes += 1;
+      turn.queue.push({ type: "flushed", flushedChars: turn.charsPushed });
+      if (
+        turn.ended &&
+        !turn.spokenSinceLastFlush &&
+        turn.receivedFlushes >= turn.sentFlushes
+      ) {
+        turn.signal.removeEventListener("abort", turn.abortHandler);
+        this.#activeTurn = null;
+        turn.queue.close();
+      }
+      return;
+    }
+
+    if (msgType === "Warning") {
+      const code = String(parsed.code ?? parsed.warn_code ?? "WARNING");
+      const description = String(
+        parsed.description ?? parsed.warn_msg ?? parsed.message ?? "",
+      );
+      if (isFlushRateLimitNotice(code, description)) {
+        const at = this.#now();
+        this.#flushDegradedUntil = at + FLUSH_DEGRADE_WINDOW_MS;
+        this.#onFlushWarning?.(at, { code, description });
+      }
+      return;
+    }
+
+    if (msgType === "Error") {
+      const code = String(parsed.code ?? parsed.err_code ?? "TTS_ERROR");
+      const description = String(
+        parsed.description ?? parsed.err_msg ?? parsed.message ?? "Deepgram TTS error",
+      );
+      const turn = this.#activeTurn;
+      if (turn) {
+        turn.signal.removeEventListener("abort", turn.abortHandler);
+        this.#activeTurn = null;
+        turn.queue.fail(
+          new AdapterError({
+            stage: "tts",
+            code,
+            message: description || code,
+            retryable: !isAuthErrorNotice(code, description),
+          }),
+        );
+      }
+    }
+  }
+
+  private stopPingTimer(): void {
+    if (this.#pingTimer !== null) {
+      clearInterval(this.#pingTimer);
+      this.#pingTimer = null;
+    }
+  }
+}
+
+/**
+ * Deepgram Aura-2 streaming TTS adapter (`wss://api.in.deepgram.com/v1/speak`).
+ */
+export class DeepgramTtsAdapter implements TtsAdapter {
+  readonly name = "deepgram-aura-2" as const;
+  readonly capabilities = {
+    streamingInput: true,
+    supportsClear: true,
+  } as const;
+
+  readonly #apiKey: string;
+  readonly #model: string | undefined;
+  readonly #baseUrl: string | undefined;
+  readonly #pingIntervalMs: number | undefined;
+  readonly #now: (() => number) | undefined;
+  readonly #onFlushWarning:
+    | ((at: number, info: DeepgramTtsWarningInfo) => void)
+    | undefined;
+
+  constructor(options: DeepgramTtsAdapterOptions) {
+    this.#apiKey = options.apiKey;
+    this.#model = options.model;
+    this.#baseUrl = options.baseUrl;
+    this.#pingIntervalMs = options.pingIntervalMs;
+    this.#now = options.now;
+    this.#onFlushWarning = options.onFlushWarning;
+  }
+
+  async open(cfg: TtsSessionConfig): Promise<TtsSession> {
+    const url = buildDeepgramTtsUrl(cfg, {
+      ...(this.#model !== undefined ? { model: this.#model } : {}),
+      ...(this.#baseUrl !== undefined ? { baseUrl: this.#baseUrl } : {}),
+    });
+
+    const ws = await new Promise<WebSocket>((resolve, reject) => {
+      const socket = new WebSocket(url, {
+        headers: {
+          Authorization: `Token ${this.#apiKey}`,
+        },
+      });
+      let settled = false;
+      let rejectedStatusCode: number | undefined;
+
+      socket.once("unexpected-response", (_req, res: IncomingMessage) => {
+        rejectedStatusCode = res.statusCode ?? 502;
+        if (settled) {
+          return;
+        }
+        settled = true;
+        socket.terminate();
+        const retryable =
+          rejectedStatusCode !== 401 &&
+          rejectedStatusCode !== 403 &&
+          rejectedStatusCode !== 404;
+        reject(
+          new AdapterError({
+            stage: "tts",
+            code: retryable ? "tts_connect_failed" : "tts_auth_error",
+            message: `Deepgram TTS handshake rejected (${rejectedStatusCode})`,
+            retryable,
+            statusCode: rejectedStatusCode,
+          }),
+        );
+      });
+
+      socket.once("open", () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolve(socket);
+      });
+
+      socket.once("error", (err: Error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        reject(
+          new AdapterError({
+            stage: "tts",
+            code: "tts_connect_failed",
+            message: err.message,
+            retryable: rejectedStatusCode === undefined,
+            ...(rejectedStatusCode !== undefined
+              ? { statusCode: rejectedStatusCode }
+              : {}),
+            cause: err,
+          }),
+        );
+      });
+    });
+
+    return new DeepgramTtsSession(ws, {
+      ...(this.#pingIntervalMs !== undefined
+        ? { pingIntervalMs: this.#pingIntervalMs }
+        : {}),
+      ...(this.#now !== undefined ? { now: this.#now } : {}),
+      ...(this.#onFlushWarning !== undefined
+        ? { onFlushWarning: this.#onFlushWarning }
+        : {}),
+    });
+  }
+}

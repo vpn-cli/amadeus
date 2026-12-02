@@ -9,6 +9,7 @@ import { FakeLlmAdapter } from "./fakes/fake-llm.js";
 import { FakeSttAdapter } from "./fakes/fake-stt.js";
 import { createGroqHttpAgent, GroqLlmAdapter } from "./llm/groq.js";
 import { DeepgramSttAdapter } from "./stt/deepgram.js";
+import { DeepgramTtsAdapter } from "./tts/deepgram.js";
 import { FakeToolExecutor } from "./fakes/fake-tools.js";
 import { FakeTtsAdapter } from "./fakes/fake-tts.js";
 import { FakeVadAdapter } from "./fakes/fake-vad.js";
@@ -59,6 +60,7 @@ export interface AdapterFactoryContext {
   readonly clock: Clock;
   readonly scheduler: TimerScheduler;
   readonly config: SessionConfig;
+  readonly onTtsFlushWarning?: (at: number) => void;
 }
 
 export interface PreparedAgentAdapters {
@@ -206,12 +208,13 @@ export function prepareAgentAdapters(options: {
       const ttsAdapter: TtsAdapter =
         selection.tts === "fake"
           ? new FakeTtsAdapter({ scheduler: ctx.scheduler })
-          : (() => {
-              void deepgramApiKey;
-              throw new Error(
-                "Deepgram TTS adapter is not implemented in Commit 5",
-              );
-            })();
+          : new DeepgramTtsAdapter({
+              apiKey: deepgramApiKey!,
+              now: () => ctx.clock.now(),
+              ...(ctx.onTtsFlushWarning !== undefined
+                ? { onFlushWarning: (at) => ctx.onTtsFlushWarning!(at) }
+                : {}),
+            });
 
       return {
         vadAdapter,
