@@ -419,6 +419,50 @@ describe("computeHeardPrefix (§7.2, N3, G5, G16, A10)", () => {
         heardEstimated: false,
       },
     },
+    {
+      name: "G17 spoken-form cut inside order ID excludes ID from heard text",
+      input: {
+        sentences: THREE_SENTENCES,
+        sentence1AudioMs: null,
+        replyAudioMsTotal: null,
+        playedMs: 900, // spoken "Your order 1 0 4 2 has shipped." = 31 chars -> 2015 ms -> floor(13.8) = 13 chars -> inside ID
+        ackSentForTurn: false,
+        ackSource: null,
+        modelAckText: null,
+        ackAudioMs: null,
+        ackClipBytes: 28_800,
+        msPerChar: 65,
+      },
+      expected: {
+        text: "Your order...",
+        ackText: "",
+        replyText: "Your order...",
+        replyPlayedMs: 900,
+        heardEstimated: true,
+      },
+    },
+    {
+      name: "G17 model ack with order ID spoken-form cut",
+      input: {
+        sentences: [],
+        sentence1AudioMs: null,
+        replyAudioMsTotal: null,
+        playedMs: 1100, // "Checking order 1 0 4 2 now." (27 spoken chars * 65 = 1755 ms) -> floor(27*1100/1755) = 16 -> inside ID
+        ackSentForTurn: true,
+        ackSource: "model",
+        modelAckText: "Checking order 1042 now.",
+        ackAudioMs: null,
+        ackClipBytes: 28_800,
+        msPerChar: 65,
+      },
+      expected: {
+        text: "Checking order...",
+        ackText: "Checking order...",
+        replyText: "",
+        replyPlayedMs: 0,
+        heardEstimated: true,
+      },
+    },
   ])("$name", ({ input, expected }) => {
     expect(computeHeardPrefix(input)).toEqual(expected);
   });
