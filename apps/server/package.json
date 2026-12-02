@@ -8,6 +8,7 @@
     "start": "tsx src/main.ts",
     "smoke:echo": "tsx src/echo/smoke.ts",
     "smoke:live": "tsx scripts/smoke-live.ts",
+    "gen:clips": "tsx scripts/gen-clips.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
