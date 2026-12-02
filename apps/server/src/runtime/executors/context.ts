@@ -1,0 +1,276 @@
+import type {
+  AudioStartKind,
+  EndReason,
+  PipelineStage,
+  ServerJsonEvent,
+} from "@amadeus/protocol";
+import type { FastifyBaseLogger } from "fastify";
+import {
+  AdapterError,
+  type ClipSource,
+  type LlmAdapter,
+  type LlmMessage,
+  type SttAdapter,
+  type SttSession,
+  type ToolExecutor,
+  type TtsAdapter,
+  type TtsSession,
+  type VadSegmenter,
+  type VadSegmenterAdapter,
+} from "../../adapters/types.js";
+import type { TurnTimer } from "../../metrics/turn-timer.js";
+import type {
+  ReducerEvent,
+  SessionConfig,
+  SessionContext,
+} from "../../session/types.js";
+import type { Clock } from "../clock.js";
+import type { TimerScheduler } from "../timers.js";
+import type { TurnStore } from "../turn-store.js";
+
+export const DEFAULT_SYSTEM_PROMPT =
+  "You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.";
+
+export interface SessionTransport {
+  sendJson(event: ServerJsonEvent): void;
+  sendBinary(frame: Uint8Array): void;
+  close(code: number, reason: string): void;
+  ping?(): void;
+  getBufferedAmount?(): number;
+}
+
+export interface AudioSinkCallbacks {
+  readonly onFirstFrameSent: (
+    turnId: number,
+    kind: AudioStartKind,
+    at: number,
+  ) => void;
+}
+
+export interface AudioSinkPort {
+  sendAudioStart(turnId: number, kind: AudioStartKind): void;
+  enqueuePcm(turnId: number, kind: AudioStartKind, pcm24k: Uint8Array): void;
+  endTurn(turnId: number): void;
+  abortTurn(turnId: number): void;
+  drainUnpaced(): void;
+  dropAll(): void;
+  hasPending(): boolean;
+  getTelemetry(): {
+    readonly bufferedAmount: number;
+    readonly maxBufferedAmount: number;
+  };
+}
+
+export interface SessionRuntimeOptions {
+  readonly sessionId: string;
+  readonly config: SessionConfig;
+  readonly clock: Clock;
+  readonly scheduler: TimerScheduler;
+  readonly logger: FastifyBaseLogger;
+  readonly vadAdapter: VadSegmenterAdapter;
+  readonly sttAdapter: SttAdapter;
+  readonly llmAdapters: readonly LlmAdapter[];
+  readonly ttsAdapter: TtsAdapter;
+  readonly toolExecutor: ToolExecutor;
+  readonly clipSource: ClipSource;
+  readonly turnStore: TurnStore;
+  readonly turnTimer: TurnTimer;
+  readonly transport: SessionTransport;
+  readonly createAudioSink?: (callbacks: AudioSinkCallbacks) => AudioSinkPort;
+  readonly systemPrompt?: string;
+}
+
+export interface PendingToolCall {
+  readonly callId: string;
+  readonly name: string;
+  readonly argumentsJson: string;
+}
+
+export interface TurnToolContext {
+  readonly messages: LlmMessage[];
+  readonly pendingCalls: Map<string, PendingToolCall>;
+  readonly resultsByCallId: Map<
+    string,
+    { readonly name: string; readonly json: string }
+  >;
+  preToolText: string;
+  lastAssistantCalls: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly argumentsJson: string;
+  }[];
+  hasFollowUp: boolean;
+}
+
+export interface RuntimeExecutorContext {
+  readonly sessionId: string;
+  readonly config: SessionConfig;
+  readonly clock: Clock;
+  readonly scheduler: TimerScheduler;
+  readonly log: FastifyBaseLogger;
+  readonly vadAdapter: VadSegmenterAdapter;
+  readonly sttAdapter: SttAdapter;
+  readonly llmAdapters: readonly LlmAdapter[];
+  readonly ttsAdapter: TtsAdapter;
+  readonly toolExecutor: ToolExecutor;
+  readonly clipSource: ClipSource;
+  readonly turnStore: TurnStore;
+  readonly turnTimer: TurnTimer;
+  readonly transport: SessionTransport;
+  readonly audioSink: AudioSinkPort;
+  readonly systemPrompt: string;
+
+  readonly abortControllers: Map<string, AbortController>;
+  readonly pendingReplyTexts: Map<string, string>;
+  readonly toolContexts: Map<number, TurnToolContext>;
+  readonly replyFirstSent: Set<string>;
+  readonly pendingTtsDone: Map<string, number>;
+  readonly activeReplyKeyByTurn: Map<number, string>;
+  readonly deferredEndJson: ServerJsonEvent[];
+
+  isClosed(): boolean;
+  getState(): SessionContext;
+  enqueue(event: ReducerEvent): void;
+  getMicFrame(seq: number): Uint8Array | undefined;
+  isLastSilentEnd(): boolean;
+  getEndReason(): EndReason | null;
+  setEndReason(reason: EndReason): void;
+  getVadSession(): VadSegmenter | null;
+  getSttSession(): SttSession | null;
+  getTtsSession(): TtsSession | null;
+  setSessions(
+    vad: VadSegmenter,
+    stt: SttSession,
+    tts: TtsSession,
+  ): void;
+  clearSessions(): {
+    readonly vad: VadSegmenter | null;
+    readonly stt: SttSession | null;
+    readonly tts: TtsSession | null;
+  };
+  isProvidersClosed(): boolean;
+  markProvidersClosed(): void;
+  setLastPingSentAt(at: number): void;
+  getCancelPing(): (() => void) | null;
+  setCancelPing(cancel: (() => void) | null): void;
+}
+
+/**
+ * Builds the composite map key used for per-request abort controllers and reply buffers.
+ */
+export function makeRequestKey(turnId: number, reqGen: number): string {
+  return `${turnId}:${reqGen}`;
+}
+
+/**
+ * Normalizes an unknown stage error into a structured STAGE_ERROR payload.
+ */
+export function toStageErrorDetails(
+  err: unknown,
+  defaultStage: PipelineStage,
+): {
+  readonly stage: PipelineStage;
+  readonly code: string;
+  readonly message: string;
+  readonly recoverable: boolean;
+} {
+  if (err instanceof AdapterError) {
+    return {
+      stage: err.stage,
+      code: err.code,
+      message: err.message,
+      recoverable: err.retryable,
+    };
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  return {
+    stage: defaultStage,
+    code: `${defaultStage}_error`,
+    message: message || "Unexpected stage error",
+    recoverable: true,
+  };
+}
+
+/**
+ * Returns an existing AbortController for `(turnId, reqGen)` or creates one.
+ */
+export function getOrCreateAbortController(
+  ctx: RuntimeExecutorContext,
+  turnId: number,
+  reqGen: number,
+): AbortController {
+  const key = makeRequestKey(turnId, reqGen);
+  let ac = ctx.abortControllers.get(key);
+  if (!ac) {
+    ac = new AbortController();
+    ctx.abortControllers.set(key, ac);
+  }
+  return ac;
+}
+
+/**
+ * Enqueues a normalized STAGE_ERROR event for the active or capture turn.
+ */
+export function emitStageError(
+  ctx: RuntimeExecutorContext,
+  defaultStage: PipelineStage,
+  err: unknown,
+  ids?: {
+    readonly turnId?: number | undefined;
+    readonly reqGen?: number | undefined;
+    readonly preFirstToken?: boolean | undefined;
+  },
+): void {
+  const details = toStageErrorDetails(err, defaultStage);
+  const at = ctx.clock.now();
+  const state = ctx.getState();
+
+  if (
+    details.stage === "llm" ||
+    details.stage === "tool" ||
+    details.stage === "tts"
+  ) {
+    const turnId = ids?.turnId ?? state.activeTurnId;
+    const reqGen = ids?.reqGen ?? state.reqGen;
+    if (turnId === null) {
+      return;
+    }
+    ctx.enqueue({
+      type: "STAGE_ERROR",
+      at,
+      turnId,
+      reqGen,
+      stage: details.stage,
+      code: details.code,
+      message: details.message,
+      recoverable: details.recoverable,
+      ...(ids?.preFirstToken !== undefined
+        ? { preFirstToken: ids.preFirstToken }
+        : {}),
+    });
+    return;
+  }
+
+  if (details.stage === "stt") {
+    const turnId = ids?.turnId ?? state.captureTurnId ?? undefined;
+    ctx.enqueue({
+      type: "STAGE_ERROR",
+      at,
+      ...(turnId !== undefined ? { turnId } : {}),
+      stage: "stt",
+      code: details.code,
+      message: details.message,
+      recoverable: details.recoverable,
+    });
+    return;
+  }
+
+  ctx.enqueue({
+    type: "STAGE_ERROR",
+    at,
+    stage: details.stage,
+    code: details.code,
+    message: details.message,
+    recoverable: details.recoverable,
+  });
+}
