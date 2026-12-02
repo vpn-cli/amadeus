@@ -141,6 +141,10 @@ describe("adapter factory (I9)", () => {
       "groq:openai/gpt-oss-120b",
       "groq:openai/gpt-oss-20b",
     ]);
+    expect(llmBundle.toolExecutor.definitions.map((d) => d.name)).toEqual([
+      "get_order_status",
+      "get_current_time",
+    ]);
 
     const ttsOnly = prepareAgentAdapters({
       env: { TTS_PROVIDER: "deepgram", DEEPGRAM_API_KEY: "dg-key" },

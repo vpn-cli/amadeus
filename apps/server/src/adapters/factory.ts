@@ -4,6 +4,7 @@ import type { Clock } from "../runtime/clock.js";
 import type { TimerScheduler } from "../runtime/timers.js";
 import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import type { SessionConfig } from "../session/types.js";
+import { AppToolExecutor } from "../tools/registry.js";
 import { ToneClipSource } from "./fakes/clip-source.js";
 import { FakeLlmAdapter } from "./fakes/fake-llm.js";
 import { FakeSttAdapter } from "./fakes/fake-stt.js";
@@ -221,7 +222,10 @@ export function prepareAgentAdapters(options: {
         sttAdapter,
         llmAdapters,
         ttsAdapter,
-        toolExecutor: new FakeToolExecutor({ scheduler: ctx.scheduler }),
+        toolExecutor:
+          selection.llm === "fake"
+            ? new FakeToolExecutor({ scheduler: ctx.scheduler })
+            : new AppToolExecutor({ wallNow: () => ctx.clock.wallNow() }),
         clipSource: new ToneClipSource(ctx.config.clips),
       };
     },
