@@ -7,6 +7,7 @@ import type { SessionConfig } from "../session/types.js";
 import { ToneClipSource } from "./fakes/clip-source.js";
 import { FakeLlmAdapter } from "./fakes/fake-llm.js";
 import { FakeSttAdapter } from "./fakes/fake-stt.js";
+import { createGroqHttpAgent, GroqLlmAdapter } from "./llm/groq.js";
 import { DeepgramSttAdapter } from "./stt/deepgram.js";
 import { FakeToolExecutor } from "./fakes/fake-tools.js";
 import { FakeTtsAdapter } from "./fakes/fake-tts.js";
@@ -169,6 +170,9 @@ export function prepareAgentAdapters(options: {
     llmModels: effectiveModels,
   };
 
+  const groqDispatcher =
+    selection.llm === "groq" ? createGroqHttpAgent() : undefined;
+
   return {
     selection,
     sessionConfig,
@@ -186,12 +190,18 @@ export function prepareAgentAdapters(options: {
       const llmAdapters: readonly LlmAdapter[] =
         selection.llm === "fake"
           ? [new FakeLlmAdapter({ scheduler: ctx.scheduler })]
-          : (() => {
-              void groqApiKey;
-              throw new Error(
-                "Groq LLM adapter is not implemented in Commit 5",
-              );
-            })();
+          : sessionConfig.llmModels.map(
+              (entry) =>
+                new GroqLlmAdapter({
+                  apiKey: groqApiKey!,
+                  model: entry.model,
+                  reasoningEffort: entry.reasoningEffort,
+                  ...(entry.reasoningFormat !== undefined
+                    ? { reasoningFormat: entry.reasoningFormat }
+                    : {}),
+                  dispatcher: groqDispatcher!,
+                }),
+            );
 
       const ttsAdapter: TtsAdapter =
         selection.tts === "fake"

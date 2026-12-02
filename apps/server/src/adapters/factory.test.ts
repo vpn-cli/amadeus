@@ -126,6 +126,21 @@ describe("adapter factory (I9)", () => {
       config: sttOnly.sessionConfig,
     });
     expect(sttBundle.sttAdapter.name).toBe("deepgram-nova-3");
+
+    const llmOnly = prepareAgentAdapters({
+      env: { LLM_PROVIDER: "groq", GROQ_API_KEY: "groq-key" },
+    });
+    const llmBundle = llmOnly.createAdapters({
+      sessionId: "s-4",
+      clock,
+      scheduler,
+      config: llmOnly.sessionConfig,
+    });
+    expect(llmBundle.llmAdapters.map((a) => `${a.name}:${a.model}`)).toEqual([
+      "groq:qwen/qwen3.8-27b",
+      "groq:openai/gpt-oss-120b",
+      "groq:openai/gpt-oss-20b",
+    ]);
   });
 
   it("stops buildApp at startup when a real stage lacks its API key", async () => {
