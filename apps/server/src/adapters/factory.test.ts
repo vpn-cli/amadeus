@@ -106,6 +106,15 @@ describe("adapter factory (I9)", () => {
     expect(bundle.sttAdapter.name).toBe("fake-stt");
     expect(bundle.llmAdapters[0]?.name).toBe("fake-llm");
     expect(bundle.ttsAdapter.name).toBe("fake-tts");
+
+    const sileroOnly = prepareAgentAdapters({ env: { VAD_PROVIDER: "silero" } });
+    const sileroBundle = sileroOnly.createAdapters({
+      sessionId: "s-2",
+      clock,
+      scheduler,
+      config: sileroOnly.sessionConfig,
+    });
+    expect(sileroBundle.vadAdapter.name).toBe("silero-vad");
   });
 
   it("stops buildApp at startup when a real stage lacks its API key", async () => {

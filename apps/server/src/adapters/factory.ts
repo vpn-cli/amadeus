@@ -10,6 +10,7 @@ import { FakeSttAdapter } from "./fakes/fake-stt.js";
 import { FakeToolExecutor } from "./fakes/fake-tools.js";
 import { FakeTtsAdapter } from "./fakes/fake-tts.js";
 import { FakeVadAdapter } from "./fakes/fake-vad.js";
+import { SileroVadSegmenterAdapter } from "./vad/silero.js";
 import type {
   ClipSource,
   LlmAdapter,
@@ -174,11 +175,7 @@ export function prepareAgentAdapters(options: {
       const vadAdapter: VadSegmenterAdapter =
         selection.vad === "fake"
           ? new FakeVadAdapter({ labels: [] })
-          : (() => {
-              throw new Error(
-                "Silero VAD adapter is not implemented in Commit 5",
-              );
-            })();
+          : new SileroVadSegmenterAdapter();
 
       const sttAdapter: SttAdapter =
         selection.stt === "fake"
