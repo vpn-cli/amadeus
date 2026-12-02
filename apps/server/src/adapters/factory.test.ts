@@ -115,6 +115,17 @@ describe("adapter factory (I9)", () => {
       config: sileroOnly.sessionConfig,
     });
     expect(sileroBundle.vadAdapter.name).toBe("silero-vad");
+
+    const sttOnly = prepareAgentAdapters({
+      env: { STT_PROVIDER: "deepgram", DEEPGRAM_API_KEY: "dg-key" },
+    });
+    const sttBundle = sttOnly.createAdapters({
+      sessionId: "s-3",
+      clock,
+      scheduler,
+      config: sttOnly.sessionConfig,
+    });
+    expect(sttBundle.sttAdapter.name).toBe("deepgram-nova-3");
   });
 
   it("stops buildApp at startup when a real stage lacks its API key", async () => {

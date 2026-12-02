@@ -7,6 +7,7 @@ import type { SessionConfig } from "../session/types.js";
 import { ToneClipSource } from "./fakes/clip-source.js";
 import { FakeLlmAdapter } from "./fakes/fake-llm.js";
 import { FakeSttAdapter } from "./fakes/fake-stt.js";
+import { DeepgramSttAdapter } from "./stt/deepgram.js";
 import { FakeToolExecutor } from "./fakes/fake-tools.js";
 import { FakeTtsAdapter } from "./fakes/fake-tts.js";
 import { FakeVadAdapter } from "./fakes/fake-vad.js";
@@ -180,12 +181,7 @@ export function prepareAgentAdapters(options: {
       const sttAdapter: SttAdapter =
         selection.stt === "fake"
           ? new FakeSttAdapter({ scheduler: ctx.scheduler })
-          : (() => {
-              void deepgramApiKey;
-              throw new Error(
-                "Deepgram STT adapter is not implemented in Commit 5",
-              );
-            })();
+          : new DeepgramSttAdapter({ apiKey: deepgramApiKey! });
 
       const llmAdapters: readonly LlmAdapter[] =
         selection.llm === "fake"
