@@ -1,20 +1,13 @@
 import type { ServerJsonEvent } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { WebSocket, type RawData } from "ws";
+import type { AgentAdaptersBundle } from "../adapters/factory.js";
 import { ToneClipSource } from "../adapters/fakes/clip-source.js";
 import { FakeLlmAdapter } from "../adapters/fakes/fake-llm.js";
 import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
 import { FakeToolExecutor } from "../adapters/fakes/fake-tools.js";
 import { FakeTtsAdapter } from "../adapters/fakes/fake-tts.js";
 import { FakeVadAdapter } from "../adapters/fakes/fake-vad.js";
-import type {
-  ClipSource,
-  LlmAdapter,
-  SttAdapter,
-  ToolExecutor,
-  TtsAdapter,
-  VadSegmenterAdapter,
-} from "../adapters/types.js";
 import { TurnTimer } from "../metrics/turn-timer.js";
 import { SystemClock, type Clock } from "../runtime/clock.js";
 import { SessionRuntime, type SessionTransport } from "../runtime/session-runtime.js";
@@ -32,14 +25,7 @@ import {
   sendWsJsonAndClose,
 } from "../ws/validation.js";
 
-export interface AgentAdaptersBundle {
-  readonly vadAdapter: VadSegmenterAdapter;
-  readonly sttAdapter: SttAdapter;
-  readonly llmAdapters: readonly LlmAdapter[];
-  readonly ttsAdapter: TtsAdapter;
-  readonly toolExecutor: ToolExecutor;
-  readonly clipSource?: ClipSource;
-}
+export type { AgentAdaptersBundle };
 
 export interface AgentSessionHandle {
   readonly sessionId: string;
@@ -52,6 +38,7 @@ export interface AgentSessionHandle {
 
 export interface AgentHandlerOptions {
   readonly sessionConfig?: Partial<SessionConfig>;
+  readonly env?: Record<string, string | undefined>;
   readonly createClock?: () => Clock;
   readonly createScheduler?: (clock: Clock) => TimerScheduler;
   readonly createAdapters?: (ctx: {

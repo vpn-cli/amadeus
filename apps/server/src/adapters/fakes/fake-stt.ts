@@ -72,6 +72,7 @@ export class FakeSttSession implements SttSession {
   #closed = false;
   #pushedFrames = 0;
   #keepAliveCount = 0;
+  readonly startedTurnIds: number[] = [];
   readonly finalizedTurnIds: number[] = [];
 
   constructor(
@@ -98,6 +99,12 @@ export class FakeSttSession implements SttSession {
 
   get closed(): boolean {
     return this.#closed;
+  }
+
+  startTurn(turnId: number): void {
+    if (!this.#closed) {
+      this.startedTurnIds.push(turnId);
+    }
   }
 
   push(_pcm16Frame640B: Uint8Array): void {

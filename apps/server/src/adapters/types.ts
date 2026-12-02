@@ -48,7 +48,11 @@ export interface VadAdapter {
 }
 
 export type VadSegmentEvent =
-  | { readonly type: "speech_confirm"; readonly seq: number }
+  | {
+      readonly type: "speech_confirm";
+      readonly seq: number;
+      readonly startSeq: number;
+    }
   | {
       readonly type: "speech_end";
       readonly seq: number;
@@ -93,6 +97,7 @@ export interface SttSessionConfig {
 }
 
 export interface SttSession {
+  startTurn(turnId: number): void;
   push(pcm16Frame640B: Uint8Array): void;
   finalize(turnId: number): Promise<void>;
   readonly events: AsyncIterable<SttEvent>;

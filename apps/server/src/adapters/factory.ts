@@ -1,0 +1,223 @@
+import type { FastifyBaseLogger } from "fastify";
+import { z } from "zod";
+import type { Clock } from "../runtime/clock.js";
+import type { TimerScheduler } from "../runtime/timers.js";
+import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
+import type { SessionConfig } from "../session/types.js";
+import { ToneClipSource } from "./fakes/clip-source.js";
+import { FakeLlmAdapter } from "./fakes/fake-llm.js";
+import { FakeSttAdapter } from "./fakes/fake-stt.js";
+import { FakeToolExecutor } from "./fakes/fake-tools.js";
+import { FakeTtsAdapter } from "./fakes/fake-tts.js";
+import { FakeVadAdapter } from "./fakes/fake-vad.js";
+import type {
+  ClipSource,
+  LlmAdapter,
+  SttAdapter,
+  ToolExecutor,
+  TtsAdapter,
+  VadSegmenterAdapter,
+} from "./types.js";
+
+export const VoiceAdaptersModeSchema = z.enum(["fake", "real"]);
+export type VoiceAdaptersMode = z.infer<typeof VoiceAdaptersModeSchema>;
+
+export const VadProviderSchema = z.enum(["fake", "silero"]);
+export type VadProvider = z.infer<typeof VadProviderSchema>;
+
+export const SttProviderSchema = z.enum(["fake", "deepgram"]);
+export type SttProvider = z.infer<typeof SttProviderSchema>;
+
+export const LlmProviderSettingSchema = z.enum(["fake", "groq"]);
+export type LlmProviderSetting = z.infer<typeof LlmProviderSettingSchema>;
+
+export const TtsProviderSchema = z.enum(["fake", "deepgram"]);
+export type TtsProvider = z.infer<typeof TtsProviderSchema>;
+
+export interface AdapterSelection {
+  readonly mode: VoiceAdaptersMode;
+  readonly vad: VadProvider;
+  readonly stt: SttProvider;
+  readonly llm: LlmProviderSetting;
+  readonly tts: TtsProvider;
+}
+
+export interface AgentAdaptersBundle {
+  readonly vadAdapter: VadSegmenterAdapter;
+  readonly sttAdapter: SttAdapter;
+  readonly llmAdapters: readonly LlmAdapter[];
+  readonly ttsAdapter: TtsAdapter;
+  readonly toolExecutor: ToolExecutor;
+  readonly clipSource?: ClipSource;
+}
+
+export interface AdapterFactoryContext {
+  readonly sessionId: string;
+  readonly clock: Clock;
+  readonly scheduler: TimerScheduler;
+  readonly config: SessionConfig;
+}
+
+export interface PreparedAgentAdapters {
+  readonly selection: AdapterSelection;
+  readonly sessionConfig: SessionConfig;
+  readonly createAdapters: (ctx: AdapterFactoryContext) => AgentAdaptersBundle;
+}
+
+function emptyToUndefined(value: string | undefined): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? undefined : trimmed;
+}
+
+const AdapterEnvSchema = z.object({
+  VOICE_ADAPTERS: VoiceAdaptersModeSchema.default("fake"),
+  VAD_PROVIDER: VadProviderSchema.optional(),
+  STT_PROVIDER: SttProviderSchema.optional(),
+  LLM_PROVIDER: LlmProviderSettingSchema.optional(),
+  TTS_PROVIDER: TtsProviderSchema.optional(),
+});
+
+/**
+ * Resolves global VOICE_ADAPTERS and per-stage *_PROVIDER overrides.
+ */
+export function resolveAdapterSelection(
+  env: Record<string, string | undefined> = process.env,
+): AdapterSelection {
+  const parsed = AdapterEnvSchema.parse({
+    VOICE_ADAPTERS: emptyToUndefined(env.VOICE_ADAPTERS),
+    VAD_PROVIDER: emptyToUndefined(env.VAD_PROVIDER),
+    STT_PROVIDER: emptyToUndefined(env.STT_PROVIDER),
+    LLM_PROVIDER: emptyToUndefined(env.LLM_PROVIDER),
+    TTS_PROVIDER: emptyToUndefined(env.TTS_PROVIDER),
+  });
+
+  const isReal = parsed.VOICE_ADAPTERS === "real";
+  return {
+    mode: parsed.VOICE_ADAPTERS,
+    vad: parsed.VAD_PROVIDER ?? (isReal ? "silero" : "fake"),
+    stt: parsed.STT_PROVIDER ?? (isReal ? "deepgram" : "fake"),
+    llm: parsed.LLM_PROVIDER ?? (isReal ? "groq" : "fake"),
+    tts: parsed.TTS_PROVIDER ?? (isReal ? "deepgram" : "fake"),
+  };
+}
+
+function requireEnvKey(
+  env: Record<string, string | undefined>,
+  envVarName: string,
+): string {
+  const value = emptyToUndefined(env[envVarName]);
+  if (value === undefined) {
+    throw new Error(`Missing required environment variable: ${envVarName}`);
+  }
+  return value;
+}
+
+/**
+ * Validates required provider keys, filters unsupported llmModels entries once,
+ * and returns a per-session adapter factory.
+ */
+export function prepareAgentAdapters(options: {
+  readonly env?: Record<string, string | undefined>;
+  readonly baseConfig?: Partial<SessionConfig>;
+  readonly logger?: FastifyBaseLogger;
+} = {}): PreparedAgentAdapters {
+  const env = options.env ?? process.env;
+  const selection = resolveAdapterSelection(env);
+  const rawConfig: SessionConfig = {
+    ...DEFAULT_SESSION_CONFIG,
+    ...options.baseConfig,
+  };
+
+  let deepgramApiKey: string | undefined;
+  let groqApiKey: string | undefined;
+
+  if (selection.stt === "deepgram" || selection.tts === "deepgram") {
+    deepgramApiKey = requireEnvKey(env, "DEEPGRAM_API_KEY");
+  }
+  if (selection.llm === "groq") {
+    groqApiKey = requireEnvKey(env, "GROQ_API_KEY");
+  }
+
+  let effectiveModels = rawConfig.llmModels;
+  if (selection.llm === "groq") {
+    const groqOnly = rawConfig.llmModels.filter((m) => m.provider === "groq");
+    const skipped = rawConfig.llmModels.filter((m) => m.provider !== "groq");
+    if (skipped.length > 0) {
+      options.logger?.warn(
+        {
+          skippedModels: skipped.map((m) => ({
+            provider: m.provider,
+            model: m.model,
+          })),
+        },
+        "skipped_unsupported_llm_models",
+      );
+    }
+    if (groqOnly.length === 0) {
+      throw new Error("No Groq entries configured in SessionConfig.llmModels");
+    }
+    effectiveModels = groqOnly;
+  }
+
+  const sessionConfig: SessionConfig = {
+    ...rawConfig,
+    llmModels: effectiveModels,
+  };
+
+  return {
+    selection,
+    sessionConfig,
+    createAdapters: (ctx: AdapterFactoryContext): AgentAdaptersBundle => {
+      const vadAdapter: VadSegmenterAdapter =
+        selection.vad === "fake"
+          ? new FakeVadAdapter({ labels: [] })
+          : (() => {
+              throw new Error(
+                "Silero VAD adapter is not implemented in Commit 5",
+              );
+            })();
+
+      const sttAdapter: SttAdapter =
+        selection.stt === "fake"
+          ? new FakeSttAdapter({ scheduler: ctx.scheduler })
+          : (() => {
+              void deepgramApiKey;
+              throw new Error(
+                "Deepgram STT adapter is not implemented in Commit 5",
+              );
+            })();
+
+      const llmAdapters: readonly LlmAdapter[] =
+        selection.llm === "fake"
+          ? [new FakeLlmAdapter({ scheduler: ctx.scheduler })]
+          : (() => {
+              void groqApiKey;
+              throw new Error(
+                "Groq LLM adapter is not implemented in Commit 5",
+              );
+            })();
+
+      const ttsAdapter: TtsAdapter =
+        selection.tts === "fake"
+          ? new FakeTtsAdapter({ scheduler: ctx.scheduler })
+          : (() => {
+              void deepgramApiKey;
+              throw new Error(
+                "Deepgram TTS adapter is not implemented in Commit 5",
+              );
+            })();
+
+      return {
+        vadAdapter,
+        sttAdapter,
+        llmAdapters,
+        ttsAdapter,
+        toolExecutor: new FakeToolExecutor({ scheduler: ctx.scheduler }),
+        clipSource: new ToneClipSource(ctx.config.clips),
+      };
+    },
+  };
+}

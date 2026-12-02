@@ -108,6 +108,7 @@ export class FakeVadAdapter implements VadSegmenterAdapter {
 }
 
 interface ScheduledLabel {
+  readonly startSeq: number;
   readonly confirmSeq: number;
   readonly endSeq: number;
   readonly t0Seq: number;
@@ -130,11 +131,13 @@ export class FakeVadSession implements VadSegmenter {
     this.#vadEndMs = vadEndMs;
     this.#frameErrorAtSeq = frameErrorAtSeq;
     this.#items = labels.map((label) => {
+      const startSeq = Math.floor(label.startMs / FRAME_MS);
       const confirmSeq = Math.ceil((label.startMs + onsetConfirmMs) / FRAME_MS);
       const endSeq = Math.ceil((label.endMs + vadEndMs) / FRAME_MS);
       const endSample = Math.max(1, Math.round(label.endMs * SAMPLES_PER_MS));
       const t0Seq = Math.floor((endSample - 1) / SAMPLES_PER_FRAME);
       return {
+        startSeq,
         confirmSeq,
         endSeq,
         t0Seq,
@@ -168,7 +171,7 @@ export class FakeVadSession implements VadSegmenter {
     for (const item of this.#items) {
       if (!item.confirmEmitted && seq >= item.confirmSeq) {
         item.confirmEmitted = true;
-        events.push({ type: "speech_confirm", seq });
+        events.push({ type: "speech_confirm", seq, startSeq: item.startSeq });
       }
       if (!item.endEmitted && seq >= item.endSeq) {
         item.endEmitted = true;

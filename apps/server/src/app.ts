@@ -4,6 +4,7 @@ import Fastify, {
   type FastifyInstance,
   type FastifyServerOptions,
 } from "fastify";
+import { prepareAgentAdapters } from "./adapters/factory.js";
 import {
   handleAgentVoiceConnection,
   type AgentHandlerOptions,
@@ -43,6 +44,26 @@ export async function buildApp(
           }
         : options.logger,
   });
+
+  const preparedAgent = options.agentOptions?.createAdapters
+    ? null
+    : prepareAgentAdapters({
+        ...(options.agentOptions?.env !== undefined
+          ? { env: options.agentOptions.env }
+          : {}),
+        ...(options.agentOptions?.sessionConfig !== undefined
+          ? { baseConfig: options.agentOptions.sessionConfig }
+          : {}),
+        logger: app.log,
+      });
+
+  const resolvedAgentOptions: AgentHandlerOptions | undefined = preparedAgent
+    ? {
+        ...options.agentOptions,
+        sessionConfig: preparedAgent.sessionConfig,
+        createAdapters: preparedAgent.createAdapters,
+      }
+    : options.agentOptions;
 
   await app.register(websocket, {
     options: {
@@ -103,7 +124,7 @@ export async function buildApp(
           sessionId,
           sessions,
           app.log,
-          options.agentOptions,
+          resolvedAgentOptions,
         );
         return;
       }

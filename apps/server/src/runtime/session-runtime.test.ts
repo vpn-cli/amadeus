@@ -874,7 +874,7 @@ describe("SessionRuntime", () => {
     const vadSession = {
       feedFrame: async (_frame: Uint8Array, seq: number) => {
         if (seq === 5 || seq === 26) {
-          return [{ type: "speech_confirm" as const, seq }];
+          return [{ type: "speech_confirm" as const, seq, startSeq: Math.max(0, seq - 2) }];
         }
         if (seq === 20) {
           return [{ type: "speech_end" as const, seq, t0Seq: 18, vadEndMs: 576 }];
@@ -1097,6 +1097,7 @@ describe("SessionRuntime", () => {
         name: "err-stt",
         capabilities: { streaming: true, partials: true },
         open: async () => ({
+          startTurn: () => {},
           push: () => {
             throw new Error("push_fail");
           },
@@ -1439,7 +1440,7 @@ describe("SessionRuntime", () => {
     const vadSession1 = {
       feedFrame: (_frame: Uint8Array, seq: number) => {
         if (seq === 2 || seq === 20) {
-          return [{ type: "speech_confirm" as const, seq }];
+          return [{ type: "speech_confirm" as const, seq, startSeq: Math.max(0, seq - 2) }];
         }
         if (seq === 10) {
           return [{ type: "speech_end" as const, seq, t0Seq: 8, vadEndMs: 576 }];
@@ -1525,7 +1526,7 @@ describe("SessionRuntime", () => {
     const vadSession2 = {
       feedFrame: (_frame: Uint8Array, seq: number) => {
         if (seq === 2) {
-          return [{ type: "speech_confirm" as const, seq }];
+          return [{ type: "speech_confirm" as const, seq, startSeq: Math.max(0, seq - 2) }];
         }
         if (seq === 10) {
           return [{ type: "speech_end" as const, seq, t0Seq: 8, vadEndMs: 576 }];

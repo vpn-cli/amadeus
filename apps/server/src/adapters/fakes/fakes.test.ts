@@ -83,7 +83,12 @@ describe("fake adapters", () => {
     const adapter = new FakeVadAdapter({ labelFilePath: SPEECH_NORMAL_LABELS });
     const vad = await adapter.open();
     const frame = new Uint8Array(640);
-    const emitted: Array<{ seq: number; type: string; t0Seq?: number }> = [];
+    const emitted: Array<{
+      seq: number;
+      type: string;
+      startSeq?: number;
+      t0Seq?: number;
+    }> = [];
 
     for (let seq = 0; seq < 665; seq += 1) {
       const events = await vad.feedFrame(frame, seq);
@@ -91,19 +96,20 @@ describe("fake adapters", () => {
         emitted.push({
           seq: ev.seq,
           type: ev.type,
+          ...(ev.type === "speech_confirm" ? { startSeq: ev.startSeq } : {}),
           ...(ev.type === "speech_end" ? { t0Seq: ev.t0Seq } : {}),
         });
       }
     }
 
     expect(emitted).toEqual([
-      { seq: 94, type: "speech_confirm" },
+      { seq: 94, type: "speech_confirm", startSeq: 80 },
       { seq: 227, type: "speech_end", t0Seq: 197 },
-      { seq: 285, type: "speech_confirm" },
+      { seq: 285, type: "speech_confirm", startSeq: 271 },
       { seq: 361, type: "speech_end", t0Seq: 331 },
-      { seq: 406, type: "speech_confirm" },
+      { seq: 406, type: "speech_confirm", startSeq: 392 },
       { seq: 488, type: "speech_end", t0Seq: 458 },
-      { seq: 532, type: "speech_confirm" },
+      { seq: 532, type: "speech_confirm", startSeq: 518 },
       { seq: 587, type: "speech_end", t0Seq: 557 },
     ]);
 
@@ -153,8 +159,10 @@ describe("fake adapters", () => {
       }
     })();
 
+    session.startTurn(1);
     session.push(new Uint8Array(640));
     session.push(new Uint8Array(640));
+    expect(session.startedTurnIds).toEqual([1]);
     expect(session.pushedFrames).toBe(2);
 
     await session.finalize(1);
