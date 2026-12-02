@@ -1355,4 +1355,243 @@ describe("SessionRuntime", () => {
     expect(rt9.isClosed).toBe(true);
     expect(scheduler.liveCount).toBe(0);
   });
+
+  it("defers state(ENDED) and call_ended until queued goodbye audio drains on PLAYBACK_DONE", async () => {
+    const clock = new VirtualClock();
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+    const wireOrder: string[] = [];
+    const sentBinary: Uint8Array[] = [];
+    const closedWith: Array<{ code: number; reason: string }> = [];
+
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      silenceMs: 100,
+      clips: {
+        ack: { bytes: 960 },
+        fallback: { bytes: 960 },
+        goodbye: { bytes: 72_000 },
+      },
+    };
+
+    const runtime = new SessionRuntime({
+      sessionId: "sess-deferred-end",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({ labels: [] }),
+      sttAdapter: new FakeSttAdapter({ scheduler }),
+      llmAdapters: [new FakeLlmAdapter({ scheduler })],
+      ttsAdapter: new FakeTtsAdapter({ scheduler }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: (ev) => wireOrder.push(`json:${ev.type}`),
+        sendBinary: (buf) => {
+          sentBinary.push(buf);
+          wireOrder.push("bin:frame");
+        },
+        close: (code, reason) => {
+          closedWith.push({ code, reason });
+          wireOrder.push(`close:${code}`);
+        },
+        getBufferedAmount: () => 0,
+      },
+    });
+
+    runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    // Silence timeout sends 25 frames immediately and queues 50 frames.
+    await advanceVirtual(scheduler, 100);
+    expect(sentBinary.length).toBeLessThan(75);
+    const goodbyeTurnId = runtime.state.activeTurnId!;
+
+    // Trigger PLAYBACK_DONE while 50 frames remain queued -> defers state(ENDED) & call_ended.
+    runtime.handlePlaybackDone(goodbyeTurnId, 1500);
+    expect(sentBinary).toHaveLength(75);
+    expect(wireOrder.slice(-4)).toEqual([
+      "json:agent_audio_end",
+      "json:state",
+      "json:call_ended",
+      "close:1000",
+    ]);
+    expect(closedWith).toEqual([{ code: 1000, reason: "silence_timeout" }]);
+    expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("excludes aborted turn from history on THINKING barge-in (Row 8) and cleans pendingTtsDone on END_CALL", async () => {
+    const clock = new VirtualClock();
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+    const sentJson: ServerJsonEvent[] = [];
+
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      ackEndGraceMs: 20,
+      llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+    };
+
+    // Part 1: Row 8 (VAD_SPEECH_CONFIRM in THINKING with !ackPlaying && ackSentForTurn) -> excludeFromHistory
+    const vadSession1 = {
+      feedFrame: (_frame: Uint8Array, seq: number) => {
+        if (seq === 2 || seq === 20) {
+          return [{ type: "speech_confirm" as const, seq }];
+        }
+        if (seq === 10) {
+          return [{ type: "speech_end" as const, seq, t0Seq: 8, vadEndMs: 576 }];
+        }
+        return [];
+      },
+      reset: () => {},
+      close: async () => {},
+    };
+
+    const turnStore1 = new InMemoryTurnStore();
+    const rt1 = new SessionRuntime({
+      sessionId: "sess-thinking-row8",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: { name: "sync-vad-1", open: async () => vadSession1 },
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [{ text: "check order", latencyMs: 5 }],
+      }),
+      llmAdapters: [
+        new FakeLlmAdapter({
+          scheduler,
+          responses: [
+            {
+              kind: "tool_call",
+              preToolText: "Checking now.",
+              calls: [{ id: "c1", name: "get_current_time", argumentsJson: "{}" }],
+              latencyMs: 5,
+            },
+            { kind: "reply", text: "It is 3 PM.", latencyMs: 300 },
+          ],
+        }),
+      ],
+      ttsAdapter: new FakeTtsAdapter({
+        scheduler,
+        turns: [{ durationMs: 40, firstAudioLatencyMs: 2 }],
+      }),
+      toolExecutor: new FakeToolExecutor({
+        scheduler,
+        behaviors: { get_current_time: { latencyMs: 150 } },
+      }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: turnStore1,
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: (ev) => sentJson.push(ev),
+        sendBinary: () => {},
+        close: () => {},
+        getBufferedAmount: () => 0,
+      },
+    });
+
+    rt1.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    for (let i = 0; i <= 10; i += 1) {
+      clock.advance(20);
+      rt1.handleMicFrame(frame);
+    }
+    // Advance 100 ms so ack finishes (40 ms + 20 ms grace -> ackPlaying=false) while follow-up LLM (300 ms) is still pending.
+    await advanceVirtual(scheduler, 100);
+    expect(rt1.state.state).toBe("THINKING");
+    expect(rt1.state.ackPlaying).toBe(false);
+    expect(rt1.state.ackSentForTurn).toBe(true);
+
+    for (let i = 11; i <= 20; i += 1) {
+      clock.advance(20);
+      rt1.handleMicFrame(frame);
+    }
+    await flushMicrotasks();
+
+    expect(rt1.state.state).toBe("LISTENING");
+    expect(turnStore1.metrics[0]?.outcome).toBe("aborted");
+    expect(turnStore1.getLlmHistory()).toEqual([]);
+    expect(sentJson.some((e) => e.type === "error")).toBe(false);
+    rt1.close();
+
+    // Part 2: END_CALL while reply TTS_DONE is deferred in pendingTtsDone behind long ack
+    const vadSession2 = {
+      feedFrame: (_frame: Uint8Array, seq: number) => {
+        if (seq === 2) {
+          return [{ type: "speech_confirm" as const, seq }];
+        }
+        if (seq === 10) {
+          return [{ type: "speech_end" as const, seq, t0Seq: 8, vadEndMs: 576 }];
+        }
+        return [];
+      },
+      reset: () => {},
+      close: async () => {},
+    };
+    const rt2 = new SessionRuntime({
+      sessionId: "sess-endcall-pending-tts",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: { name: "sync-vad-2", open: async () => vadSession2 },
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [{ text: "check order", latencyMs: 5 }],
+      }),
+      llmAdapters: [
+        new FakeLlmAdapter({
+          scheduler,
+          responses: [
+            {
+              kind: "tool_call",
+              preToolText: "Checking now.",
+              calls: [{ id: "c1", name: "get_current_time", argumentsJson: "{}" }],
+              latencyMs: 5,
+            },
+            { kind: "reply", text: "It is 3 PM.", latencyMs: 5 },
+          ],
+        }),
+      ],
+      ttsAdapter: new FakeTtsAdapter({
+        scheduler,
+        turns: [
+          { durationMs: 600, firstAudioLatencyMs: 2 },
+          { durationMs: 80, firstAudioLatencyMs: 2 },
+        ],
+      }),
+      toolExecutor: new FakeToolExecutor({
+        scheduler,
+        behaviors: { get_current_time: { latencyMs: 5 } },
+      }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: () => {},
+        sendBinary: () => {},
+        close: () => {},
+        getBufferedAmount: () => 0,
+      },
+    });
+
+    rt2.startSession("UTC", 1);
+    await flushMicrotasks();
+    for (let i = 0; i <= 10; i += 1) {
+      clock.advance(20);
+      rt2.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 40);
+    expect(rt2.state.state).toBe("THINKING");
+    rt2.handleEndCall();
+    expect(rt2.isClosed).toBe(true);
+    expect(scheduler.liveCount).toBe(0);
+  });
 });
