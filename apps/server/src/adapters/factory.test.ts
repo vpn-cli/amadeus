@@ -16,6 +16,7 @@ import {
   prepareAgentAdapters,
   resolveAdapterSelection,
   resolveTtsVoice,
+  TtsVoiceSchema,
 } from "./factory.js";
 import { DEFAULT_TTS_MODEL, DeepgramTtsAdapter } from "./tts/deepgram.js";
 
@@ -333,5 +334,15 @@ describe("adapter factory (I9)", () => {
     expect(customGen.model).toBe(
       (customBundle.ttsAdapter as DeepgramTtsAdapter).model,
     );
+  });
+
+  it("validates TTS_VOICE with Zod (non-empty, starts with aura-2-, ends with -en)", () => {
+    expect(TtsVoiceSchema.parse("aura-2-luna-en")).toBe("aura-2-luna-en");
+    expect(() => TtsVoiceSchema.parse("")).toThrow();
+    expect(() => TtsVoiceSchema.parse("   ")).toThrow();
+    expect(() => resolveTtsVoice({ TTS_VOICE: "aura-1-luna-en" })).toThrow();
+    expect(() => resolveTtsVoice({ TTS_VOICE: "aura-2-luna-es" })).toThrow();
+    expect(() => resolveTtsVoice({ TTS_VOICE: "luna" })).toThrow();
+    expect(() => resolveAdapterSelection({ TTS_VOICE: "bad-voice" })).toThrow();
   });
 });

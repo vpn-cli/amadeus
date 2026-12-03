@@ -41,6 +41,14 @@ export type LlmProviderSetting = z.infer<typeof LlmProviderSettingSchema>;
 export const TtsProviderSchema = z.enum(["fake", "deepgram"]);
 export type TtsProvider = z.infer<typeof TtsProviderSchema>;
 
+export const TtsVoiceSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .refine((v) => v.startsWith("aura-2-") && v.endsWith("-en"), {
+    message: 'TTS_VOICE must start with "aura-2-" and end with "-en"',
+  });
+
 export interface AdapterSelection {
   readonly mode: VoiceAdaptersMode;
   readonly vad: VadProvider;
@@ -86,6 +94,7 @@ const AdapterEnvSchema = z.object({
   STT_PROVIDER: SttProviderSchema.optional(),
   LLM_PROVIDER: LlmProviderSettingSchema.optional(),
   TTS_PROVIDER: TtsProviderSchema.optional(),
+  TTS_VOICE: TtsVoiceSchema.optional(),
 });
 
 /**
@@ -100,6 +109,7 @@ export function resolveAdapterSelection(
     STT_PROVIDER: emptyToUndefined(env.STT_PROVIDER),
     LLM_PROVIDER: emptyToUndefined(env.LLM_PROVIDER),
     TTS_PROVIDER: emptyToUndefined(env.TTS_PROVIDER),
+    TTS_VOICE: emptyToUndefined(env.TTS_VOICE),
   });
 
   const isReal = parsed.VOICE_ADAPTERS === "real";
@@ -118,7 +128,11 @@ export function resolveAdapterSelection(
 export function resolveTtsVoice(
   env: Record<string, string | undefined> = process.env,
 ): string {
-  return emptyToUndefined(env.TTS_VOICE) ?? DEFAULT_TTS_MODEL;
+  const voice = emptyToUndefined(env.TTS_VOICE);
+  if (voice === undefined) {
+    return DEFAULT_TTS_MODEL;
+  }
+  return TtsVoiceSchema.parse(voice);
 }
 
 function requireEnvKey(
