@@ -24,6 +24,7 @@ export interface FakeSttOptions {
   readonly turns?: readonly ScriptedSttTurn[];
   readonly openErrors?: readonly (AdapterError | null)[];
   readonly defaultLatencyMs?: number;
+  readonly defaultText?: string;
 }
 
 const DEFAULT_STT_LATENCY_MS = 80;
@@ -38,6 +39,7 @@ export class FakeSttAdapter implements SttAdapter {
   readonly #turns: ScriptedSttTurn[];
   readonly #openErrors: Array<AdapterError | null>;
   readonly #defaultLatencyMs: number;
+  readonly #defaultText: string;
   readonly sessions: FakeSttSession[] = [];
 
   constructor(options: FakeSttOptions) {
@@ -45,6 +47,7 @@ export class FakeSttAdapter implements SttAdapter {
     this.#turns = [...(options.turns ?? [])];
     this.#openErrors = [...(options.openErrors ?? [])];
     this.#defaultLatencyMs = options.defaultLatencyMs ?? DEFAULT_STT_LATENCY_MS;
+    this.#defaultText = options.defaultText ?? "";
   }
 
   async open(_cfg: SttSessionConfig): Promise<FakeSttSession> {
@@ -57,6 +60,7 @@ export class FakeSttAdapter implements SttAdapter {
       this.#scheduler,
       this.#turns,
       this.#defaultLatencyMs,
+      this.#defaultText,
     );
     this.sessions.push(session);
     return session;
@@ -67,6 +71,7 @@ export class FakeSttSession implements SttSession {
   readonly #scheduler: AdapterScheduler;
   readonly #turns: ScriptedSttTurn[];
   readonly #defaultLatencyMs: number;
+  readonly #defaultText: string;
   readonly #events = new AsyncEventQueue<SttEvent>();
   readonly #cancels = new Set<() => void>();
   #closed = false;
@@ -79,10 +84,12 @@ export class FakeSttSession implements SttSession {
     scheduler: AdapterScheduler,
     turns: ScriptedSttTurn[],
     defaultLatencyMs: number,
+    defaultText = "",
   ) {
     this.#scheduler = scheduler;
     this.#turns = turns;
     this.#defaultLatencyMs = defaultLatencyMs;
+    this.#defaultText = defaultText;
   }
 
   get events(): AsyncIterable<SttEvent> {
@@ -132,7 +139,7 @@ export class FakeSttSession implements SttSession {
       return;
     }
     this.finalizedTurnIds.push(turnId);
-    const script = this.#turns.shift() ?? { text: "" };
+    const script = this.#turns.shift() ?? { text: this.#defaultText };
 
     if (script.throwSync && script.error) {
       throw script.error;

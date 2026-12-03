@@ -187,7 +187,10 @@ export function prepareAgentAdapters(options: {
 
       const sttAdapter: SttAdapter =
         selection.stt === "fake"
-          ? new FakeSttAdapter({ scheduler: ctx.scheduler })
+          ? new FakeSttAdapter({
+              scheduler: ctx.scheduler,
+              defaultText: "Hello.",
+            })
           : new DeepgramSttAdapter({ apiKey: deepgramApiKey! });
 
       const llmAdapters: readonly LlmAdapter[] =

@@ -1,8 +1,16 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseWav } from "@amadeus/audio";
+import { MIC_FRAME_BYTES } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.js";
+import { TurnTimer } from "../metrics/turn-timer.js";
 import { SystemClock } from "../runtime/clock.js";
+import { SessionRuntime } from "../runtime/session-runtime.js";
 import { NodeTimerScheduler } from "../runtime/timers.js";
+import { InMemoryTurnStore } from "../runtime/turn-store.js";
 import { prepareAgentAdapters, resolveAdapterSelection } from "./factory.js";
 
 function createTestLogger() {
@@ -167,4 +175,98 @@ describe("adapter factory (I9)", () => {
       }),
     ).rejects.toThrow(/DEEPGRAM_API_KEY/);
   });
+
+  it("completes a turn when VAD_PROVIDER=silero runs with factory fake STT/LLM/TTS (J1.1)", async () => {
+    const __dirname = path.dirname(fileURLToPath(import.meta.url));
+    const wavPath = path.resolve(
+      __dirname,
+      "../../../../fixtures/audio/speech-normal.wav",
+    );
+    const wav = parseWav(new Uint8Array(await readFile(wavPath)));
+    const pcm = new Uint8Array(wav.samples.byteLength);
+    const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    for (let i = 0; i < wav.samples.length; i += 1) {
+      view.setInt16(i * 2, wav.samples[i] ?? 0, true);
+    }
+
+    const prepared = prepareAgentAdapters({
+      env: {
+        VOICE_ADAPTERS: "fake",
+        VAD_PROVIDER: "silero",
+      },
+    });
+    const clock = new SystemClock();
+    const scheduler = new NodeTimerScheduler();
+    const turnStore = new InMemoryTurnStore();
+    const bundle = prepared.createAdapters({
+      sessionId: "s-silero-fake-stt",
+      clock,
+      scheduler,
+      config: prepared.sessionConfig,
+    });
+
+    const sentAudioEndTurnIds: number[] = [];
+    const logger = {
+      level: "silent",
+      child: () => logger,
+      debug: () => {},
+      info: () => {},
+      warn: () => {},
+      error: () => {},
+    } as unknown as FastifyBaseLogger;
+
+    const runtime = new SessionRuntime({
+      sessionId: "s-silero-fake-stt",
+      config: prepared.sessionConfig,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: bundle.vadAdapter,
+      sttAdapter: bundle.sttAdapter,
+      llmAdapters: bundle.llmAdapters,
+      ttsAdapter: bundle.ttsAdapter,
+      toolExecutor: bundle.toolExecutor,
+      clipSource: bundle.clipSource!,
+      turnStore,
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: (ev) => {
+          if (ev.type === "agent_audio_end") {
+            sentAudioEndTurnIds.push(ev.turn_id);
+            runtime.handlePlaybackDone(ev.turn_id, ev.total_bytes / 48);
+          }
+        },
+        sendBinary: () => {},
+        close: () => {},
+        getBufferedAmount: () => 0,
+      },
+    });
+
+    runtime.startSession("UTC", 1);
+    const waitUntil = async (pred: () => boolean, timeoutMs = 5000) => {
+      const start = Date.now();
+      while (!pred()) {
+        if (Date.now() - start > timeoutMs) {
+          throw new Error("Timed out waiting for condition");
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+
+    await waitUntil(() => runtime.state.state === "LISTENING");
+
+    // Stream frames 0..240 (0..4800 ms) covering utterance 1 (1619..3950 ms + 576 ms VAD end).
+    for (let seq = 0; seq < 240; seq += 1) {
+      runtime.handleMicFrame(
+        pcm.subarray(seq * MIC_FRAME_BYTES, (seq + 1) * MIC_FRAME_BYTES),
+      );
+      await new Promise((r) => setTimeout(r, 2));
+    }
+
+    await waitUntil(() => turnStore.metrics.length === 1);
+    expect(sentAudioEndTurnIds).toHaveLength(1);
+    expect(turnStore.turns.some((t) => t.role === "user" && t.text === "Hello.")).toBe(true);
+    expect(turnStore.metrics[0]?.outcome).toBe("ok");
+    runtime.close();
+  }, 15_000);
 });

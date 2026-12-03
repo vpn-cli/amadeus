@@ -57,7 +57,10 @@ function createDefaultFakeAdapters(ctx: {
 }): AgentAdaptersBundle {
   return {
     vadAdapter: new FakeVadAdapter({ labels: [] }),
-    sttAdapter: new FakeSttAdapter({ scheduler: ctx.scheduler }),
+    sttAdapter: new FakeSttAdapter({
+      scheduler: ctx.scheduler,
+      defaultText: "Hello.",
+    }),
     llmAdapters: [new FakeLlmAdapter({ scheduler: ctx.scheduler })],
     ttsAdapter: new FakeTtsAdapter({ scheduler: ctx.scheduler }),
     toolExecutor: new FakeToolExecutor({ scheduler: ctx.scheduler }),
