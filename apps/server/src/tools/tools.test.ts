@@ -1,4 +1,17 @@
+import type { ServerJsonEvent } from "@amadeus/protocol";
+import type { FastifyBaseLogger } from "fastify";
 import { describe, expect, it } from "vitest";
+import { ToneClipSource } from "../adapters/fakes/clip-source.js";
+import { FakeLlmAdapter } from "../adapters/fakes/fake-llm.js";
+import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
+import { FakeTtsAdapter } from "../adapters/fakes/fake-tts.js";
+import { FakeVadAdapter } from "../adapters/fakes/fake-vad.js";
+import { TurnTimer } from "../metrics/turn-timer.js";
+import { VirtualClock } from "../runtime/clock.js";
+import { SessionRuntime } from "../runtime/session-runtime.js";
+import { VirtualTimerScheduler } from "../runtime/timers.js";
+import { InMemoryTurnStore } from "../runtime/turn-store.js";
+import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import { SEEDED_ORDERS } from "./order-status.js";
 import { AppToolExecutor, TOOLS_V3_DEFINITIONS } from "./registry.js";
 
@@ -75,5 +88,113 @@ describe("tools-v3 registry", () => {
       status: "not_found",
       message: "Order 9999 was not found.",
     });
+  });
+
+  it("passes not_found to follow-up LLM without STAGE_ERROR in SessionRuntime (J4)", async () => {
+    const clock = new VirtualClock(1000);
+    const scheduler = new VirtualTimerScheduler(clock);
+    const turnStore = new InMemoryTurnStore();
+    const sentJson: ServerJsonEvent[] = [];
+    const logger = {
+      level: "silent",
+      child: () => logger,
+      debug: () => {},
+      info: () => {},
+      warn: () => {},
+      error: () => {},
+    } as unknown as FastifyBaseLogger;
+
+    const llm = new FakeLlmAdapter({
+      scheduler,
+      responses: [
+        {
+          kind: "tool_call",
+          preToolText: "",
+          calls: [
+            {
+              id: "call_unknown",
+              name: "get_order_status",
+              argumentsJson: '{"order_id":"9999"}',
+            },
+          ],
+          latencyMs: 5,
+        },
+        {
+          kind: "reply",
+          text: "I could not find order 9999.",
+          latencyMs: 5,
+        },
+      ],
+    });
+
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+    };
+    const runtime = new SessionRuntime({
+      sessionId: "sess-tools-not-found",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [{ index: 1, startMs: 100, endMs: 300, text: "order" }],
+      }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [{ text: "Check order 9999", latencyMs: 5 }],
+      }),
+      llmAdapters: [llm],
+      ttsAdapter: new FakeTtsAdapter({
+        scheduler,
+        turns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
+      }),
+      toolExecutor: new AppToolExecutor({ wallNow: () => clock.wallNow() }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore,
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: (ev) => sentJson.push(ev),
+        sendBinary: () => {},
+        close: () => {},
+        getBufferedAmount: () => 0,
+      },
+    });
+
+    runtime.startSession("UTC", 1);
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+    }
+
+    const frame = new Uint8Array(640);
+    for (let seq = 0; seq <= 46; seq += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+
+    for (let step = 0; step < 20; step += 1) {
+      scheduler.advanceBy(10);
+      for (let i = 0; i < 20; i += 1) {
+        await Promise.resolve();
+      }
+    }
+
+    expect(llm.recordedCalls).toHaveLength(2);
+    expect(llm.recordedCalls[1]!.messages).toContainEqual({
+      role: "tool",
+      tool_call_id: "call_unknown",
+      content: JSON.stringify({
+        found: false,
+        order_id: "9999",
+        status: "not_found",
+        message: "Order 9999 was not found.",
+      }),
+    });
+    expect(turnStore.errors).toEqual([]);
+    expect(sentJson.some((e) => e.type === "error")).toBe(false);
+    expect(turnStore.toolCalls[0]?.ok).toBe(true);
+
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
   });
 });
