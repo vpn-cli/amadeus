@@ -6,6 +6,7 @@ export interface StoredTurn {
   readonly role: "user" | "agent";
   readonly kind: "reply" | "clip";
   text: string;
+  readonly spokenText: string | null;
   readonly ackText: string | null;
   readonly replyText: string | null;
   readonly playedMs: number | null;
@@ -42,10 +43,15 @@ export interface StoredSessionEnd {
 }
 
 export interface TurnStore {
+  createSession?(params: {
+    readonly timezone: string;
+    readonly startedAt: number;
+  }): void;
   upsertUserTurn(turnId: number, text: string, createdAt: number): void;
   commitAgentTurn(params: {
     readonly turnId: number;
     readonly text: string;
+    readonly spokenText?: string | null;
     readonly ackText: string;
     readonly replyText: string;
     readonly playedMs: number;
@@ -128,6 +134,7 @@ export class InMemoryTurnStore implements TurnStore {
       role: "user",
       kind: "reply",
       text,
+      spokenText: null,
       ackText: null,
       replyText: null,
       playedMs: null,
@@ -145,6 +152,7 @@ export class InMemoryTurnStore implements TurnStore {
   commitAgentTurn(params: {
     readonly turnId: number;
     readonly text: string;
+    readonly spokenText?: string | null;
     readonly ackText: string;
     readonly replyText: string;
     readonly playedMs: number;
@@ -157,6 +165,7 @@ export class InMemoryTurnStore implements TurnStore {
       role: "agent",
       kind: "reply",
       text: params.text,
+      spokenText: params.spokenText ?? null,
       ackText: params.ackText,
       replyText: params.replyText,
       playedMs: params.playedMs,
@@ -188,6 +197,7 @@ export class InMemoryTurnStore implements TurnStore {
       role: "agent",
       kind: "clip",
       text: params.text,
+      spokenText: null,
       ackText: null,
       replyText: null,
       playedMs: null,

@@ -76,6 +76,7 @@ export interface AdapterFactoryContext {
 
 export interface PreparedAgentAdapters {
   readonly selection: AdapterSelection;
+  readonly ttsVoice: string;
   readonly sessionConfig: SessionConfig;
   readonly createAdapters: (ctx: AdapterFactoryContext) => AgentAdaptersBundle;
 }
@@ -206,6 +207,7 @@ export function prepareAgentAdapters(options: {
 
   return {
     selection,
+    ttsVoice,
     sessionConfig,
     createAdapters: (ctx: AdapterFactoryContext): AgentAdaptersBundle => {
       const vadAdapter: VadSegmenterAdapter =

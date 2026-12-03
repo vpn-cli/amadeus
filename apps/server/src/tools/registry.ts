@@ -14,6 +14,8 @@ import {
   createOrderStatusTool,
 } from "./order-status.js";
 
+export const TOOL_SCHEMA_VERSION = "tools-v3" as const;
+
 export const TOOLS_V3_DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: "get_order_status",

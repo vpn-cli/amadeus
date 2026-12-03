@@ -391,6 +391,10 @@ export class SessionRuntime {
   private executeEffect(effect: Effect): void {
     switch (effect.type) {
       case "start_prewarm":
+        this.#ctx.turnStore.createSession?.({
+          timezone: this.#state.timezone,
+          startedAt: this.#clock.wallNow(),
+        });
         runPrewarm(this.#ctx);
         return;
 

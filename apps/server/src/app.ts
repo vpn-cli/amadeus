@@ -9,7 +9,9 @@ import {
   handleAgentVoiceConnection,
   type AgentHandlerOptions,
 } from "./agent/handler.js";
-import { loadConfig, loadVoiceMode, type ServerConfig } from "./config.js";
+import { loadConfig, loadDatabasePath, loadVoiceMode, type ServerConfig } from "./config.js";
+import { openDatabase, type DatabaseHandle } from "./db/client.js";
+import { TurnRepository } from "./db/repo.js";
 import { handleEchoVoiceConnection } from "./echo/handler.js";
 import { SessionStore } from "./session-store.js";
 
@@ -17,6 +19,7 @@ const MAX_WS_PAYLOAD_BYTES = 64 * 1024; // 64 KiB
 
 export interface BuildAppOptions {
   readonly config?: Partial<ServerConfig>;
+  readonly databasePath?: string;
   readonly voiceMode?: SessionMode;
   readonly agentOptions?: AgentHandlerOptions;
   readonly logger?: FastifyServerOptions["logger"];
@@ -33,6 +36,17 @@ export async function buildApp(
     ...baseConfig,
     ...options.config,
   };
+  const databasePath =
+    options.databasePath ??
+    (process.env.DATABASE_PATH !== undefined &&
+    process.env.DATABASE_PATH.trim() !== ""
+      ? loadDatabasePath()
+      : process.env.VITEST
+        ? ":memory:"
+        : loadDatabasePath());
+  const dbHandle: DatabaseHandle = openDatabase(databasePath);
+  const turnRepository = new TurnRepository(dbHandle.db);
+
   const defaultVoiceMode = options.voiceMode ?? loadVoiceMode();
   const sessions = new SessionStore(config.sessionConnectTtlMs);
 
@@ -57,13 +71,19 @@ export async function buildApp(
         logger: app.log,
       });
 
-  const resolvedAgentOptions: AgentHandlerOptions | undefined = preparedAgent
+  const resolvedAgentOptions: AgentHandlerOptions = preparedAgent
     ? {
         ...options.agentOptions,
+        turnRepository: options.agentOptions?.turnRepository ?? turnRepository,
+        adapterSelection: preparedAgent.selection,
+        ttsVoice: preparedAgent.ttsVoice,
         sessionConfig: preparedAgent.sessionConfig,
         createAdapters: preparedAgent.createAdapters,
       }
-    : options.agentOptions;
+    : {
+        ...options.agentOptions,
+        turnRepository: options.agentOptions?.turnRepository ?? turnRepository,
+      };
 
   await app.register(websocket, {
     options: {
@@ -86,6 +106,7 @@ export async function buildApp(
 
   app.addHook("onClose", async () => {
     sessions.clear();
+    dbHandle.close();
   });
 
   app.get("/healthz", async () => {

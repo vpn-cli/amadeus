@@ -1,3 +1,4 @@
+import { toSpokenForm } from "../../pipeline/spoken-form.js";
 import type { Effect } from "../../session/types.js";
 import type { RuntimeExecutorContext } from "./context.js";
 
@@ -33,10 +34,16 @@ export function executeStoreEffect(
       );
       return;
 
-    case "commit_agent_turn":
+    case "commit_agent_turn": {
+      const knownIds = Array.from(ctx.knownIdsByTurn.get(effect.turnId) ?? []);
+      const spokenText =
+        effect.text.length > 0
+          ? toSpokenForm(effect.text, knownIds).spoken
+          : null;
       ctx.turnStore.commitAgentTurn({
         turnId: effect.turnId,
         text: effect.text,
+        spokenText,
         ackText: effect.ackText,
         replyText: effect.replyText,
         playedMs: effect.playedMs,
@@ -45,6 +52,7 @@ export function executeStoreEffect(
         createdAt: ctx.clock.wallNow(),
       });
       return;
+    }
 
     case "store_clip_turn":
       ctx.turnStore.storeClipTurn({

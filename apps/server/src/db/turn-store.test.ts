@@ -1,0 +1,223 @@
+import type { ServerJsonEvent } from "@amadeus/protocol";
+import type { FastifyBaseLogger } from "fastify";
+import { afterEach, describe, expect, it } from "vitest";
+import { ToneClipSource } from "../adapters/fakes/clip-source.js";
+import { FakeLlmAdapter } from "../adapters/fakes/fake-llm.js";
+import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
+import { FakeToolExecutor } from "../adapters/fakes/fake-tools.js";
+import { FakeTtsAdapter } from "../adapters/fakes/fake-tts.js";
+import { FakeVadAdapter } from "../adapters/fakes/fake-vad.js";
+import { TurnTimer } from "../metrics/turn-timer.js";
+import { SystemClock } from "../runtime/clock.js";
+import { SessionRuntime, type SessionTransport } from "../runtime/session-runtime.js";
+import { NodeTimerScheduler } from "../runtime/timers.js";
+import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
+import { openDatabase, type DatabaseHandle } from "./client.js";
+import { TurnRepository } from "./repo.js";
+import { DbTurnStore, buildSessionConfigSnapshot } from "./turn-store.js";
+
+function createTestLogger() {
+  const debugLogs: Array<{ obj: unknown; msg?: string | undefined }> = [];
+  const errorLogs: Array<{ obj: unknown; msg?: string | undefined }> = [];
+  const noop = () => {};
+  const logger = {
+    level: "debug",
+    debug: (obj: unknown, msg?: string) => {
+      debugLogs.push({ obj, msg });
+    },
+    error: (obj: unknown, msg?: string) => {
+      errorLogs.push({ obj, msg });
+    },
+    info: noop,
+    warn: noop,
+    fatal: noop,
+    trace: noop,
+    silent: noop,
+    child: () => logger,
+  } as unknown as FastifyBaseLogger;
+
+  return { logger, debugLogs, errorLogs };
+}
+
+describe("DbTurnStore", () => {
+  const handles: DatabaseHandle[] = [];
+
+  afterEach(() => {
+    for (const handle of handles.splice(0)) {
+      handle.close();
+    }
+  });
+
+  function setup(sessionId = "33333333-3333-4333-8333-333333333333") {
+    const handle = openDatabase(":memory:");
+    handles.push(handle);
+    const repo = new TurnRepository(handle.db);
+    const { logger, debugLogs, errorLogs } = createTestLogger();
+    const store = new DbTurnStore({
+      sessionId,
+      repository: repo,
+      sessionConfig: buildSessionConfigSnapshot({
+        mode: "agent",
+        config: DEFAULT_SESSION_CONFIG,
+      }),
+      logger,
+      clock: new SystemClock(),
+    });
+    return { handle, repo, store, logger, debugLogs, errorLogs, sessionId };
+  }
+
+  it("defers DB writes until turn flush, logs flush duration at debug, and flushes aborted turns on session end", () => {
+    const { repo, store, debugLogs, errorLogs, sessionId } = setup();
+
+    // Before createSession, nothing exists in DB
+    expect(repo.getSession(sessionId)).toBeNull();
+
+    store.createSession({ timezone: "Asia/Kolkata", startedAt: 1000 });
+    store.upsertUserTurn(1, "Hello", 1100);
+    // Not flushed before commit
+    expect(repo.getSession(sessionId)!.transcript).toHaveLength(0);
+
+    store.commitAgentTurn({
+      turnId: 1,
+      text: "Hi there!",
+      spokenText: "Hi there!",
+      ackText: "",
+      replyText: "Hi there!",
+      playedMs: 500,
+      interrupted: false,
+      heardEstimated: false,
+      createdAt: 1200,
+    });
+    store.flushTurnMetrics({
+      turn_id: 1,
+      t0_seq: 5,
+      vad_end_ms: 576,
+      stt_final_ms: 40,
+      llm_first_token_ms: 20,
+      first_sentence_ms: 10,
+      tool_ms: null,
+      ack_audio_ms: null,
+      tts_first_audio_ms: 30,
+      total_ms: 676,
+      total_client_ms: null,
+      client_latency_source: null,
+      llm_provider: "fake",
+      outcome: "ok",
+      interrupted: false,
+    });
+
+    const flushLog = debugLogs.find((l) => l.msg === "turn_db_flush");
+    expect(flushLog).toBeDefined();
+    expect(
+      (flushLog!.obj as { durationMs?: number }).durationMs,
+    ).toBeGreaterThanOrEqual(0);
+
+    // Turn 2 stays open when session ends -> flushed as aborted
+    store.upsertUserTurn(2, "Unfinished question", 1500);
+    store.persistSessionEnd("ws_drop", 2000);
+
+    const loaded = repo.getSession(sessionId)!;
+    expect(loaded.session.ended_at).toBe(2000);
+    expect(loaded.session.end_reason).toBe("ws_drop");
+    expect(loaded.transcript).toHaveLength(3);
+    expect(loaded.metrics).toHaveLength(2);
+    expect(loaded.metrics[1]!.outcome).toBe("aborted");
+    expect(errorLogs).toHaveLength(0);
+  });
+
+  it("logs an error and does not end or break the call when a database write fails", async () => {
+    const { handle, repo, store, errorLogs, logger, sessionId } = setup();
+    const scheduler = new NodeTimerScheduler();
+    const sentEvents: ServerJsonEvent[] = [];
+    let closedByTransport = false;
+
+    const transport: SessionTransport = {
+      sendJson(ev) {
+        sentEvents.push(ev);
+      },
+      sendBinary() {},
+      close() {
+        closedByTransport = true;
+      },
+    };
+
+    const sttAdapter = new FakeSttAdapter({
+      scheduler,
+      turns: [{ text: "First turn", latencyMs: 5 }, { text: "Second turn", latencyMs: 5 }],
+    });
+    const llmAdapter = new FakeLlmAdapter({
+      scheduler,
+      responses: [
+        { kind: "reply", text: "First reply.", latencyMs: 5 },
+        { kind: "reply", text: "Second reply.", latencyMs: 5 },
+      ],
+    });
+    const ttsAdapter = new FakeTtsAdapter({
+      scheduler,
+      turns: [
+        { durationMs: 40, firstAudioLatencyMs: 5 },
+        { durationMs: 40, firstAudioLatencyMs: 5 },
+      ],
+    });
+
+    const runtime = new SessionRuntime({
+      sessionId,
+      config: DEFAULT_SESSION_CONFIG,
+      clock: new SystemClock(),
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [
+          { index: 1, startMs: 40, endMs: 320, text: "First turn" },
+          { index: 2, startMs: 600, endMs: 880, text: "Second turn" },
+        ],
+      }),
+      sttAdapter,
+      llmAdapters: [llmAdapter],
+      ttsAdapter,
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(DEFAULT_SESSION_CONFIG.clips),
+      turnStore: store,
+      turnTimer: new TurnTimer(),
+      transport,
+    });
+
+    runtime.startSession("UTC", 1);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(runtime.state.state).toBe("LISTENING");
+    expect(repo.getSession(sessionId)).not.toBeNull();
+
+    // Force DB error by closing the underlying SQLite handle mid-call
+    handle.close();
+
+    // Turn 1 runs and triggers DB flush failure (FakeVad emits speech_end at endMs + 576ms)
+    const silenceFrame = new Uint8Array(640);
+    for (let i = 0; i < 50; i += 1) {
+      runtime.handleMicFrame(silenceFrame);
+    }
+    await new Promise((r) => setTimeout(r, 120));
+
+    expect(closedByTransport).toBe(false);
+    expect(runtime.isClosed).toBe(false);
+    expect(runtime.state.state).toBe("SPEAKING");
+
+    const audioEnd1 = sentEvents.find(
+      (e): e is Extract<ServerJsonEvent, { type: "agent_audio_end" }> =>
+        e.type === "agent_audio_end" && e.turn_id === 1,
+    );
+    expect(audioEnd1).toBeDefined();
+    runtime.handlePlaybackDone(1, audioEnd1!.total_bytes / 48);
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Call remains alive in LISTENING and error was logged instead of crashing
+    expect(runtime.state.state).toBe("LISTENING");
+    expect(closedByTransport).toBe(false);
+    expect(errorLogs.some((e) => e.msg === "db_flush_turn_failed")).toBe(true);
+    expect(store.getLlmHistory()).toEqual([
+      { role: "user", content: "First turn" },
+      { role: "assistant", content: "First reply." },
+    ]);
+
+    runtime.close();
+  });
+});

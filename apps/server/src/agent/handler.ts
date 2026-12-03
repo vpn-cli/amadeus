@@ -1,13 +1,21 @@
 import type { ServerJsonEvent } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { WebSocket, type RawData } from "ws";
-import type { AgentAdaptersBundle } from "../adapters/factory.js";
+import type {
+  AdapterSelection,
+  AgentAdaptersBundle,
+} from "../adapters/factory.js";
 import { ToneClipSource } from "../adapters/fakes/clip-source.js";
 import { FakeLlmAdapter } from "../adapters/fakes/fake-llm.js";
 import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
 import { FakeToolExecutor } from "../adapters/fakes/fake-tools.js";
 import { FakeTtsAdapter } from "../adapters/fakes/fake-tts.js";
 import { FakeVadAdapter } from "../adapters/fakes/fake-vad.js";
+import type { TurnRepository } from "../db/repo.js";
+import {
+  DbTurnStore,
+  buildSessionConfigSnapshot,
+} from "../db/turn-store.js";
 import { TurnTimer } from "../metrics/turn-timer.js";
 import { SystemClock, type Clock } from "../runtime/clock.js";
 import { SessionRuntime, type SessionTransport } from "../runtime/session-runtime.js";
@@ -27,10 +35,13 @@ import {
 
 export type { AgentAdaptersBundle };
 
+export type InspectableTurnStore = InMemoryTurnStore | DbTurnStore;
+
 export interface AgentSessionHandle {
   readonly sessionId: string;
   readonly runtime: SessionRuntime;
-  readonly turnStore: InMemoryTurnStore;
+  readonly turnStore: InspectableTurnStore;
+  readonly turnRepository?: TurnRepository;
   readonly turnTimer: TurnTimer;
   readonly scheduler: TimerScheduler;
   readonly adapters: AgentAdaptersBundle;
@@ -39,6 +50,9 @@ export interface AgentSessionHandle {
 export interface AgentHandlerOptions {
   readonly sessionConfig?: Partial<SessionConfig>;
   readonly env?: Record<string, string | undefined>;
+  readonly turnRepository?: TurnRepository;
+  readonly adapterSelection?: AdapterSelection;
+  readonly ttsVoice?: string;
   readonly createClock?: () => Clock;
   readonly createScheduler?: (clock: Clock) => TimerScheduler;
   readonly createAdapters?: (ctx: {
@@ -90,7 +104,6 @@ export function handleAgentVoiceConnection(
   const scheduler = options.createScheduler
     ? options.createScheduler(clock)
     : new NodeTimerScheduler();
-  const turnStore = new InMemoryTurnStore();
   const turnTimer = new TurnTimer();
   const runtimeRef: { current?: SessionRuntime } = {};
   const adapters = options.createAdapters
@@ -103,6 +116,26 @@ export function handleAgentVoiceConnection(
           runtimeRef.current?.enqueue({ type: "TTS_FLUSH_WARNING", at }),
       })
     : createDefaultFakeAdapters({ scheduler, config });
+
+  const turnStore: InspectableTurnStore = options.turnRepository
+    ? new DbTurnStore({
+        sessionId,
+        repository: options.turnRepository,
+        sessionConfig: buildSessionConfigSnapshot({
+          mode: "agent",
+          config,
+          ...(options.adapterSelection !== undefined
+            ? { selection: options.adapterSelection }
+            : {}),
+          ...(options.ttsVoice !== undefined
+            ? { ttsVoice: options.ttsVoice }
+            : {}),
+          adapters,
+        }),
+        logger: log,
+        clock,
+      })
+    : new InMemoryTurnStore();
 
   let pendingSends = 0;
   let pendingClose: { readonly code: number; readonly reason: string } | null =
@@ -169,6 +202,9 @@ export function handleAgentVoiceConnection(
     sessionId,
     runtime,
     turnStore,
+    ...(options.turnRepository !== undefined
+      ? { turnRepository: options.turnRepository }
+      : {}),
     turnTimer,
     scheduler,
     adapters,
