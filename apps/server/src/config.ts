@@ -1,5 +1,11 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { SessionModeSchema, type SessionMode } from "@amadeus/protocol";
 import { z } from "zod";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "../../..");
+export const DEFAULT_DATABASE_PATH = "apps/server/data/amadeus.db";
 
 export const LogLevelSchema = z.enum([
   "fatal",
@@ -62,4 +68,27 @@ export function loadVoiceMode(
   return VoiceModeEnvSchema.parse({
     VOICE_MODE: env.VOICE_MODE === "" ? undefined : env.VOICE_MODE,
   }).VOICE_MODE;
+}
+
+const DatabasePathEnvSchema = z.object({
+  DATABASE_PATH: z.string().trim().min(1).default(DEFAULT_DATABASE_PATH),
+});
+
+/**
+ * Resolves DATABASE_PATH from environment variables relative to the repository root.
+ */
+export function loadDatabasePath(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const raw = DatabasePathEnvSchema.parse({
+    DATABASE_PATH:
+      env.DATABASE_PATH === undefined || env.DATABASE_PATH.trim() === ""
+        ? undefined
+        : env.DATABASE_PATH,
+  }).DATABASE_PATH;
+
+  if (raw === ":memory:" || raw.startsWith("file::memory:")) {
+    return raw;
+  }
+  return path.isAbsolute(raw) ? raw : path.resolve(REPO_ROOT, raw);
 }

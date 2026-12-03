@@ -4,7 +4,11 @@ export default defineConfig({
   test: {
     coverage: {
       provider: "v8",
-      include: ["src/session/**/*.ts", "src/runtime/**/*.ts"],
+      include: [
+        "src/session/**/*.ts",
+        "src/runtime/**/*.ts",
+        "src/db/**/*.ts",
+      ],
       exclude: [
         "src/**/*.test.ts",
         "src/session/__test__/**",

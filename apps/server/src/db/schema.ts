@@ -1,0 +1,114 @@
+import {
+  index,
+  integer,
+  real,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
+
+export const sessions = sqliteTable("sessions", {
+  id: text("id").primaryKey(),
+  startedAt: integer("started_at").notNull(),
+  endedAt: integer("ended_at"),
+  endReason: text("end_reason"),
+  timezone: text("timezone").notNull(),
+  configJson: text("config_json").notNull(),
+});
+
+export const turns = sqliteTable(
+  "turns",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    turnId: integer("turn_id").notNull(),
+    role: text("role", { enum: ["user", "agent"] }).notNull(),
+    kind: text("kind", { enum: ["reply", "clip"] }).notNull(),
+    text: text("text").notNull(),
+    spokenText: text("spoken_text"),
+    playedMs: real("played_ms"),
+    interrupted: integer("interrupted", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    heardEstimated: integer("heard_estimated", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("turns_session_turn_role_idx").on(
+      table.sessionId,
+      table.turnId,
+      table.role,
+    ),
+  ],
+);
+
+export const toolCalls = sqliteTable(
+  "tool_calls",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    turnId: integer("turn_id").notNull(),
+    name: text("name").notNull(),
+    argsJson: text("args_json").notNull(),
+    resultJson: text("result_json"),
+    ok: integer("ok", { mode: "boolean" }).notNull(),
+    durationMs: real("duration_ms").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [
+    index("tool_calls_session_turn_idx").on(table.sessionId, table.turnId),
+  ],
+);
+
+export const turnMetrics = sqliteTable(
+  "turn_metrics",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    turnId: integer("turn_id").notNull(),
+    t0Seq: integer("t0_seq"),
+    vadEndMs: real("vad_end_ms"),
+    sttFinalMs: real("stt_final_ms"),
+    llmFirstTokenMs: real("llm_first_token_ms"),
+    firstSentenceMs: real("first_sentence_ms"),
+    toolMs: real("tool_ms"),
+    ackAudioMs: real("ack_audio_ms"),
+    ttsFirstAudioMs: real("tts_first_audio_ms"),
+    totalMs: real("total_ms"),
+    totalClientMs: real("total_client_ms"),
+    clientLatencySource: text("client_latency_source"),
+    llmProvider: text("llm_provider"),
+    outcome: text("outcome").notNull(),
+  },
+  (table) => [
+    uniqueIndex("turn_metrics_session_turn_idx").on(
+      table.sessionId,
+      table.turnId,
+    ),
+  ],
+);
+
+export const errors = sqliteTable(
+  "errors",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    turnId: integer("turn_id"),
+    stage: text("stage").notNull(),
+    code: text("code").notNull(),
+    message: text("message").notNull(),
+    recoverable: integer("recoverable", { mode: "boolean" }).notNull(),
+    at: integer("at").notNull(),
+  },
+  (table) => [index("errors_session_idx").on(table.sessionId)],
+);

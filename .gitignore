@@ -20,6 +20,7 @@ coverage/
 *.sqlite3
 *.db-wal
 *.db-shm
+apps/server/data/
 
 # Spike generated audio / downloaded models
 spikes/**/out/
