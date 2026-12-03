@@ -1023,14 +1023,14 @@ export interface ToolExecutor {
 
 ### 8.1 Drizzle Schema (`apps/server/src/db/schema.ts`)
 
-Covers all fields in `Technical Assignment.pdf` §3 (*"Data saved per session"*) plus Phase 0 latency/barge-in fields:
+Covers all fields in `Technical Assignment.pdf` §3 (*"Data saved per session"*) plus Phase 0 latency/barge-in fields. Uses Node's built-in `node:sqlite` (`DatabaseSync`) with `drizzle-orm/node-sqlite` (zero install scripts); SQL migrations live in `apps/server/src/db/migrations/` and run at server startup. Database location comes from `DATABASE_PATH` (default `apps/server/data/amadeus.db`, resolved from repo root; `:memory:` in tests).
 
 ```ts
 // Drizzle/SQLite tables (sketch)
 // sessions:
 //   id TEXT PK, started_at INTEGER NOT NULL, ended_at INTEGER,
 //   end_reason TEXT, timezone TEXT NOT NULL,
-//   config_json TEXT NOT NULL (providers, prompt_version, tool_schema_version, vad/timeouts)
+//   config_json TEXT NOT NULL (mode, providers, prompt_version, tool_schema_version, vad/timeouts)
 //
 // turns:
 //   id INTEGER PK AUTOINCREMENT,
@@ -1086,12 +1086,13 @@ Covers all fields in `Technical Assignment.pdf` §3 (*"Data saved per session"*)
 ```
 
 - **Timestamp clock rule (`[DECIDED]`):** Use **wall-clock epoch ms** (`Date.now()`) for `started_at`, `ended_at`, `created_at` (and `errors.at`), and **monotonic ms** (`performance.now()`) **only** for latency/duration deltas (`vad_end_ms`, `stt_final_ms`, ..., `duration_ms`).
-- **Write & flush rule (`[PROPOSED]`):** Enqueue DB writes per event off the audio/streaming hot path via a per-session write queue and **flush per turn** (on `PLAYBACK_DONE`, `INTERRUPT`, or once at turn failure with `outcome = "fallback" | "failed"` and `null`s for unreached stages) as well as on `call_ended` / `WS_CLOSE`, so `GET /sessions/:id` returns up-to-date turns, tool calls, metrics, and errors during a live call. Clip turns (`kind = "clip"`) write their `turns` display text row and produce **no** `turn_metrics` row or event. A turn flushed `"aborted"` whose text was carried forward keeps its DB row as is (no new column) and is never appended to the in-memory LLM history (`[DECIDED G4]`).
+- **`sessions` row & `config_json` (`[DECIDED]`):** Insert the `sessions` row at `session_start` (when `timezone` is known), not at `POST /sessions`, with `started_at` set to wall-clock ms (`Date.now()`). Sessions that never send `session_start` are not persisted. `config_json` stores `mode`, `providers` (including the effective LLM chain after the Gemini filter and the TTS provider with its voice), `prompt_version`, `tool_schema_version`, VAD settings, and timeouts.
+- **Write & flush rule (`[PROPOSED]`):** Enqueue DB writes per event off the audio frame path via a per-session write queue and **flush per turn** (on `PLAYBACK_DONE`, `INTERRUPT`, or once at turn failure with `outcome = "fallback" | "failed"` and `null`s for unreached stages) as well as on `call_ended` / `WS_CLOSE` (and any `silentEnd`), so `GET /sessions/:id` returns up-to-date turns, tool calls, metrics, and errors during a live call. At call end, write `ended_at` and `end_reason`, and flush every open turn as `outcome = "aborted"`. Measure each turn flush duration and log it at `debug` level; a database error logs an `error` entry and does not end the call. Clip turns (`kind = "clip"`) write their `turns` display text row and produce **no** `turn_metrics` row or event. A turn flushed `"aborted"` whose text was carried forward keeps its DB row as is (no new column) and is never appended to the in-memory LLM history (`[DECIDED G4]`).
 - **THINKING continuation update (`[PROPOSED]`):** When a `THINKING` interruption merges additional speech under the same `turn_id`, update the existing user row in `turns` (`text`, `created_at`) rather than inserting a duplicate user turn row.
 
 ### 8.2 `GET /sessions/:id` Response Shape (`[PROPOSED]`)
 
-Works both during an active live call and after call end. Strict superset of spec §4 (`-> { transcript, metrics }`):
+Reads from SQLite and works both during an active live call and after call end (including ended sessions). Returns `400` for malformed session IDs (invalid UUID) and `404` for unknown or unstarted session IDs. Strict superset of spec §4 (`-> { transcript, metrics }`):
 
 ```ts
 export interface GetSessionResponse {
