@@ -606,6 +606,33 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
       expect(handle.scheduler.liveCount).toBe(0);
       expect((handle.adapters.sttAdapter as FakeSttAdapter).sessions[0]!.closed).toBe(true);
       expect((handle.adapters.ttsAdapter as FakeTtsAdapter).sessions[0]!.closed).toBe(true);
+
+      // 9. Persisted session verification through repository (L5)
+      expect(handle.turnRepository).toBeDefined();
+      const persisted = handle.turnRepository!.getSession(session_id);
+      expect(persisted).not.toBeNull();
+      expect(persisted!.session.ended_at).not.toBeNull();
+      expect(persisted!.session.end_reason).toBe("user_end_call");
+      expect(persisted!.transcript.filter((t) => t.role === "user")).toHaveLength(4);
+      expect(persisted!.transcript.filter((t) => t.role === "agent")).toHaveLength(4);
+      const persistedToolCalls = persisted!.transcript.flatMap((t) => t.tool_calls);
+      expect(persistedToolCalls).toHaveLength(2);
+      expect(persistedToolCalls.every((tc) => tc.ok)).toBe(true);
+      expect(persisted!.metrics).toHaveLength(4);
+      for (const m of persisted!.metrics) {
+        expect(m.total_ms).not.toBeNull();
+      }
+      expect(persisted!.errors).toHaveLength(0);
+
+      const flushDurationsMs = logEntries
+        .filter(
+          (entry) =>
+            entry.msg === "turn_db_flush" &&
+            typeof entry.durationMs === "number",
+        )
+        .map((entry) => entry.durationMs as number);
+      expect(flushDurationsMs).toHaveLength(4);
+      console.info("[turn_db_flush]", JSON.stringify(flushDurationsMs));
     },
     30_000,
   );

@@ -838,6 +838,16 @@ async function main(): Promise<void> {
     if (errors.length > 0) {
       console.log("Errors:", JSON.stringify(errors));
     }
+
+    console.log(`session_id=${session_id}`);
+    const persisted = (
+      sessionHandle as AgentSessionHandle | null
+    )?.turnRepository?.getSession(session_id);
+    if (persisted) {
+      console.log(
+        `persisted: turns=${persisted.transcript.length} metrics=${persisted.metrics.length}`,
+      );
+    }
   } finally {
     await new Promise<void>((resolve) => eventsStream.end(() => resolve()));
     await app.close();
