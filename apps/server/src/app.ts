@@ -4,6 +4,7 @@ import Fastify, {
   type FastifyInstance,
   type FastifyServerOptions,
 } from "fastify";
+import { z } from "zod";
 import { prepareAgentAdapters } from "./adapters/factory.js";
 import {
   handleAgentVoiceConnection,
@@ -16,6 +17,9 @@ import { handleEchoVoiceConnection } from "./echo/handler.js";
 import { SessionStore } from "./session-store.js";
 
 const MAX_WS_PAYLOAD_BYTES = 64 * 1024; // 64 KiB
+const SessionIdParamsSchema = z.object({
+  id: z.string().uuid(),
+});
 
 export interface BuildAppOptions {
   readonly config?: Partial<ServerConfig>;
@@ -125,6 +129,27 @@ export async function buildApp(
     const session = sessions.create(mode);
     return reply.code(201).send({ session_id: session.id });
   });
+
+  app.get<{ Params: { id: string } }>(
+    "/sessions/:id",
+    async (request, reply) => {
+      const parsed = SessionIdParamsSchema.safeParse(request.params);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: "bad_request",
+          message: "Malformed session id",
+        });
+      }
+      const record = turnRepository.getSession(parsed.data.id);
+      if (!record) {
+        return reply.code(404).send({
+          error: "not_found",
+          message: "Session not found",
+        });
+      }
+      return reply.code(200).send(record);
+    },
+  );
 
   app.get<{ Querystring: { session_id?: string } }>(
     "/ws/voice",

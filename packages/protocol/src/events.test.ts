@@ -502,6 +502,76 @@ describe("protocol JSON event schemas", () => {
     }
   });
 
+  it("rejects invalid GetSessionResponse payloads", () => {
+    const base: GetSessionResponse = {
+      session: {
+        id: "11111111-1111-4111-8111-111111111111",
+        started_at: 1000,
+        ended_at: null,
+        end_reason: null,
+        timezone: "UTC",
+        config: {},
+      },
+      transcript: [],
+      metrics: [],
+      errors: [],
+    };
+
+    expect(
+      GetSessionResponseSchema.safeParse({
+        ...base,
+        session: { ...base.session, id: "" },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      GetSessionResponseSchema.safeParse({
+        ...base,
+        session: { ...base.session, started_at: -1 },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      GetSessionResponseSchema.safeParse({
+        ...base,
+        metrics: [
+          {
+            turn_id: 1,
+            t0_seq: null,
+            vad_end_ms: null,
+            stt_final_ms: null,
+            llm_first_token_ms: null,
+            first_sentence_ms: null,
+            tool_ms: null,
+            ack_audio_ms: null,
+            tts_first_audio_ms: null,
+            total_ms: null,
+            total_client_ms: null,
+            client_latency_source: null,
+            llm_provider: null,
+            outcome: "invalid_outcome",
+          },
+        ],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      GetSessionResponseSchema.safeParse({
+        ...base,
+        errors: [
+          {
+            turn_id: 0,
+            stage: "llm",
+            code: "err",
+            message: "bad",
+            recoverable: true,
+            at: 100,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
   it("validates SessionModeSchema and CreateSessionBodySchema", () => {
     expect(SessionModeSchema.parse("echo")).toBe("echo");
     expect(SessionModeSchema.parse("agent")).toBe("agent");
