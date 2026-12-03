@@ -103,6 +103,15 @@ export interface TurnToolContext {
   hasFollowUp: boolean;
 }
 
+export interface LlmEmptyDiagnostics {
+  readonly contentChars: number;
+  readonly reasoningChars: number;
+  readonly toolCallCount: number;
+  readonly finishReason: string | null;
+  readonly model: string;
+  readonly reqGen: number;
+}
+
 export interface TurnReplyStream {
   readonly bufferedSentences: string[];
   ttsTurn: TtsTurn | null;
@@ -137,6 +146,7 @@ export interface RuntimeExecutorContext {
   readonly replyFirstSent: Set<string>;
   readonly pendingTtsDone: Map<string, number>;
   readonly activeReplyKeyByTurn: Map<number, string>;
+  readonly llmEmptyDiagnostics: Map<number, LlmEmptyDiagnostics>;
   readonly deferredEndJson: ServerJsonEvent[];
 
   isClosed(): boolean;

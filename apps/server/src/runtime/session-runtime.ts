@@ -29,6 +29,7 @@ import {
   makeRequestKey,
   type AudioSinkCallbacks,
   type AudioSinkPort,
+  type LlmEmptyDiagnostics,
   type RuntimeExecutorContext,
   type SessionRuntimeOptions,
   type SessionTransport,
@@ -98,6 +99,7 @@ export class SessionRuntime {
   readonly #replyFirstSent = new Set<string>();
   readonly #pendingTtsDone = new Map<string, number>();
   readonly #activeReplyKeyByTurn = new Map<number, string>();
+  readonly #llmEmptyDiagnostics = new Map<number, LlmEmptyDiagnostics>();
   readonly #deferredEndJson: ServerJsonEvent[] = [];
 
   #lastSpeechStartSeq: number | null = null;
@@ -184,6 +186,7 @@ export class SessionRuntime {
       replyFirstSent: this.#replyFirstSent,
       pendingTtsDone: this.#pendingTtsDone,
       activeReplyKeyByTurn: this.#activeReplyKeyByTurn,
+      llmEmptyDiagnostics: this.#llmEmptyDiagnostics,
       deferredEndJson: this.#deferredEndJson,
       isClosed: () => this.#closed,
       getState: () => this.#state,

@@ -1736,4 +1736,199 @@ describe("SessionRuntime", () => {
     runtime.close();
     expect(scheduler.liveCount).toBe(0);
   });
+
+  it("tests all J1.2 llm_empty candidates and logs content/reasoning/tool/finish/model/reqGen fields", async () => {
+    const clock = new VirtualClock(1000);
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger, entries } = createTestLogger();
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+    };
+
+    const scriptedStreams: Array<() => AsyncIterable<import("../adapters/types.js").LlmStreamEvent> & {
+      getDiagnostics?: () => {
+        readonly contentChars: number;
+        readonly reasoningChars: number;
+        readonly toolCallCount: number;
+        readonly finishReason: string | null;
+      };
+    }> = [
+      // Candidate 1: reasoning-only response -> llm_empty
+      () => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "done", finishReason: "length" };
+        },
+        getDiagnostics: () => ({
+          contentChars: 0,
+          reasoningChars: 180,
+          toolCallCount: 0,
+          finishReason: "length",
+        }),
+      }),
+      // Candidate 2: <think> filter removes all content -> llm_empty
+      () => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "done", finishReason: "stop" };
+        },
+        getDiagnostics: () => ({
+          contentChars: 42,
+          reasoningChars: 0,
+          toolCallCount: 0,
+          finishReason: "stop",
+        }),
+      }),
+      // Candidate 3 & 4 & 5: tool_call with no content + finishReason="tool_calls" -> executes tool, no llm_empty
+      () => ({
+        async *[Symbol.asyncIterator]() {
+          yield {
+            type: "tool_call",
+            id: "tc-no-text",
+            name: "get_current_time",
+            argumentsJson: "{}",
+          };
+          yield { type: "done", finishReason: "tool_calls" };
+        },
+      }),
+      // Follow-up reply for candidate 3/4/5
+      () => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "token", text: "It is 3 PM." };
+          yield { type: "done", finishReason: "stop" };
+        },
+      }),
+      // Candidate 5 edge: finishReason="tool_calls" with 0 tool_calls -> llm_empty
+      () => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "done", finishReason: "tool_calls" };
+        },
+        getDiagnostics: () => ({
+          contentChars: 0,
+          reasoningChars: 12,
+          toolCallCount: 0,
+          finishReason: "tool_calls",
+        }),
+      }),
+    ];
+
+    const customLlm: import("../adapters/types.js").LlmAdapter = {
+      name: "groq",
+      model: "qwen/qwen3.8-27b",
+      stream: () => scriptedStreams.shift()!(),
+    };
+
+    const labels = [
+      { index: 1, startMs: 100, endMs: 300, text: "u1" },
+      { index: 2, startMs: 2500, endMs: 2700, text: "u2" },
+      { index: 3, startMs: 5000, endMs: 5200, text: "u3" },
+      { index: 4, startMs: 7500, endMs: 7700, text: "u4" },
+    ];
+    const sentJson: ServerJsonEvent[] = [];
+    const transport: SessionTransport = {
+      sendJson: (ev) => sentJson.push(ev),
+      sendBinary: () => {},
+      close: () => {},
+      getBufferedAmount: () => 0,
+    };
+    const runtime = new SessionRuntime({
+      sessionId: "sess-j12-candidates",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({ labels }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [
+          { text: "turn 1", latencyMs: 5 },
+          { text: "turn 2", latencyMs: 5 },
+          { text: "turn 3", latencyMs: 5 },
+          { text: "turn 4", latencyMs: 5 },
+        ],
+      }),
+      llmAdapters: [customLlm],
+      ttsAdapter: new FakeTtsAdapter({
+        scheduler,
+        turns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
+      }),
+      toolExecutor: new FakeToolExecutor({ scheduler, defaultLatencyMs: 5 }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport,
+      createAudioSink: (cb) => new MockSink(cb, clock, transport),
+    });
+
+    runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    const runUtterance = async (startSeq: number, endSeq: number) => {
+      for (let seq = startSeq; seq <= endSeq; seq += 1) {
+        clock.advance(20);
+        runtime.handleMicFrame(frame);
+      }
+      await advanceVirtual(scheduler, 150);
+      expect(runtime.state.state).toBe("SPEAKING");
+      runtime.handlePlaybackDone(runtime.state.activeTurnId!, 100);
+      await flushMicrotasks();
+    };
+
+    // Utterances 1..4 span 0..400 ms, 2400..2900 ms, 4900..5400 ms, 7400..7900 ms
+    await runUtterance(0, 46); // ~940 ms (past label 1 end + 576 ms)
+    for (let s = 47; s < 120; s += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await runUtterance(120, 166);
+    for (let s = 167; s < 245; s += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await runUtterance(245, 291);
+    for (let s = 292; s < 370; s += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await runUtterance(370, 416);
+
+    const llmEmptyLogs = entries
+      .filter((e) => e.msg === "llm_empty")
+      .map((e) => e.obj as Record<string, unknown>);
+
+    expect(llmEmptyLogs).toHaveLength(3);
+    expect(llmEmptyLogs[0]).toMatchObject({
+      event: "llm_empty",
+      contentChars: 0,
+      reasoningChars: 180,
+      toolCallCount: 0,
+      finishReason: "length",
+      model: "qwen/qwen3.8-27b",
+      reqGen: 1,
+    });
+    expect(llmEmptyLogs[1]).toMatchObject({
+      event: "llm_empty",
+      contentChars: 42,
+      reasoningChars: 0,
+      toolCallCount: 0,
+      finishReason: "stop",
+      model: "qwen/qwen3.8-27b",
+      reqGen: 3,
+    });
+    expect(llmEmptyLogs[2]).toMatchObject({
+      event: "llm_empty",
+      contentChars: 0,
+      reasoningChars: 12,
+      toolCallCount: 0,
+      finishReason: "tool_calls",
+      model: "qwen/qwen3.8-27b",
+      reqGen: 7,
+    });
+    expect(
+      sentJson.some((e) => e.type === "agent_text" && e.text === "It is 3 PM."),
+    ).toBe(true);
+
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
+  });
 });

@@ -323,4 +323,181 @@ describe("GroqLlmAdapter", () => {
       { type: "done", finishReason: "abort" },
     ]);
   });
+
+  it("handles reasoning-only responses, <think>-only think_leak logs, and finish_reason=tool_calls edge cases (J1.2, J5)", async () => {
+    let scenario: "reasoning_only" | "think_only" | "null_tool_fields" | "empty_tool_calls_finish" =
+      "reasoning_only";
+
+    const srv = await startMockGroqServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      if (scenario === "reasoning_only") {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  reasoning: "step1 ",
+                  reasoning_content: "step2 ",
+                  thought: "step3 ",
+                  thinking: "step4",
+                  content: "",
+                },
+                finish_reason: "length",
+              },
+            ],
+          })}\n\n`,
+        );
+      } else if (scenario === "think_only") {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: { content: "<think>private reasoning</think>" },
+                finish_reason: "stop",
+              },
+            ],
+          })}\n\n`,
+        );
+      } else if (scenario === "null_tool_fields") {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_9",
+                      function: { name: "get_current_time", arguments: "{}" },
+                    },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                finish_reason: "tool_calls",
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: null, function: { name: null, arguments: null } },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`,
+        );
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: {}, finish_reason: "tool_calls" }],
+          })}\n\n`,
+        );
+      }
+      res.end("data: [DONE]\n\n");
+    });
+    servers.push(srv);
+
+    const warnLogs: Array<{ obj: Record<string, unknown>; msg: string }> = [];
+    const dispatcher = new Agent({ allowH2: false });
+    agents.push(dispatcher);
+    const adapter = new GroqLlmAdapter({
+      apiKey: "groq-secret",
+      model: "qwen/qwen3.8-27b",
+      baseUrl: srv.baseUrl,
+      dispatcher,
+      logger: {
+        warn: (obj, msg) => warnLogs.push({ obj, msg }),
+      },
+    });
+
+    // 1. Reasoning-only -> 0 tokens, 0 tool_calls, diagnostics capture reasoningChars
+    const stream1 = adapter.stream(
+      [{ role: "user", content: "Hi" }],
+      [],
+      new AbortController().signal,
+    );
+    const ev1: LlmStreamEvent[] = [];
+    for await (const ev of stream1) {
+      ev1.push(ev);
+    }
+    expect(ev1).toEqual([{ type: "done", finishReason: "length" }]);
+    expect(stream1.getDiagnostics()).toEqual({
+      contentChars: 0,
+      reasoningChars: 23,
+      toolCallCount: 0,
+      finishReason: "length",
+    });
+
+    // 2. <think> strips all content -> 0 tokens + think_leak warn log
+    scenario = "think_only";
+    const stream2 = adapter.stream(
+      [{ role: "user", content: "Hi" }],
+      [],
+      new AbortController().signal,
+    );
+    const ev2: LlmStreamEvent[] = [];
+    for await (const ev of stream2) {
+      ev2.push(ev);
+    }
+    expect(ev2).toEqual([{ type: "done", finishReason: "stop" }]);
+    expect(stream2.getDiagnostics()).toEqual({
+      contentChars: 32,
+      reasoningChars: 0,
+      toolCallCount: 0,
+      finishReason: "stop",
+    });
+    expect(warnLogs).toEqual([
+      {
+        msg: "think_leak",
+        obj: {
+          event: "think_leak",
+          model: "qwen/qwen3.8-27b",
+          strippedChars: 32,
+        },
+      },
+    ]);
+
+    // 3. Tool call with no pre-tool text and null chunk fields -> clean tool_call
+    scenario = "null_tool_fields";
+    const ev3: LlmStreamEvent[] = [];
+    for await (const ev of adapter.stream(
+      [{ role: "user", content: "Time?" }],
+      [],
+      new AbortController().signal,
+    )) {
+      ev3.push(ev);
+    }
+    expect(ev3).toEqual([
+      {
+        type: "tool_call",
+        id: "call_9",
+        name: "get_current_time",
+        argumentsJson: "{}",
+      },
+      { type: "done", finishReason: "tool_calls" },
+    ]);
+
+    // 4. finish_reason="tool_calls" with 0 tool_calls
+    scenario = "empty_tool_calls_finish";
+    const stream4 = adapter.stream(
+      [{ role: "user", content: "Time?" }],
+      [],
+      new AbortController().signal,
+    );
+    const ev4: LlmStreamEvent[] = [];
+    for await (const ev of stream4) {
+      ev4.push(ev);
+    }
+    expect(ev4).toEqual([{ type: "done", finishReason: "tool_calls" }]);
+    expect(stream4.getDiagnostics()).toEqual({
+      contentChars: 0,
+      reasoningChars: 0,
+      toolCallCount: 0,
+      finishReason: "tool_calls",
+    });
+  });
 });

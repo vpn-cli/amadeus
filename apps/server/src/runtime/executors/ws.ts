@@ -143,15 +143,24 @@ export function executeWsEffect(
       return;
     }
 
-    case "log":
+    case "log": {
+      const llmEmptyDetails =
+        effect.event === "llm_empty" && effect.turnId !== undefined
+          ? ctx.llmEmptyDiagnostics.get(effect.turnId)
+          : undefined;
+      if (llmEmptyDetails !== undefined && effect.turnId !== undefined) {
+        ctx.llmEmptyDiagnostics.delete(effect.turnId);
+      }
       ctx.log[effect.level](
         {
           event: effect.event,
           ...(effect.turnId !== undefined ? { turnId: effect.turnId } : {}),
           ...(effect.details ?? {}),
+          ...(llmEmptyDetails ?? {}),
         },
         effect.event,
       );
       return;
+    }
   }
 }

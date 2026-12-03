@@ -73,6 +73,7 @@ export function runStartLlm(
   }
 
   const key = makeRequestKey(turnId, reqGen);
+  ctx.llmEmptyDiagnostics.delete(turnId);
   const ac = getOrCreateAbortController(ctx, turnId, reqGen);
   const toolCtx = ctx.toolContexts.get(turnId);
   const isFollowUp = toolCtx?.hasFollowUp === true;
@@ -82,6 +83,8 @@ export function runStartLlm(
   const lookahead = new G16bLookahead();
   let releasedFirstToken = false;
   let speakableChars = 0;
+  let visibleContentChars = 0;
+  let lastFinishReason: string | null = null;
 
   void (async () => {
     try {
@@ -105,6 +108,7 @@ export function runStartLlm(
           return;
         }
         if (ev.type === "token") {
+          visibleContentChars += ev.text.length;
           const released = lookahead.pushToken(ev.text);
           if (released.length > 0) {
             const stream = getOrCreateReplyStream(ctx, key);
@@ -137,8 +141,11 @@ export function runStartLlm(
             name: ev.name,
             argumentsJson: ev.argumentsJson,
           });
-        } else if (ev.type === "done" && ev.finishReason === "abort") {
-          return;
+        } else if (ev.type === "done") {
+          lastFinishReason = ev.finishReason;
+          if (ev.finishReason === "abort") {
+            return;
+          }
         }
       }
 
@@ -200,6 +207,29 @@ export function runStartLlm(
           ctx.enqueue({ type: "LLM_FIRST_TOKEN", at: now, turnId, reqGen });
         }
         flushReplyBufferedSentences(ctx, turnId, reqGen, stream);
+      }
+
+      if (speakableChars === 0) {
+        const maybeDiag = iterable as {
+          getDiagnostics?: () => {
+            readonly contentChars: number;
+            readonly reasoningChars: number;
+            readonly toolCallCount: number;
+            readonly finishReason: string | null;
+          };
+        };
+        const diag =
+          typeof maybeDiag.getDiagnostics === "function"
+            ? maybeDiag.getDiagnostics()
+            : undefined;
+        ctx.llmEmptyDiagnostics.set(turnId, {
+          contentChars: diag?.contentChars ?? visibleContentChars,
+          reasoningChars: diag?.reasoningChars ?? 0,
+          toolCallCount: diag?.toolCallCount ?? toolCalls.length,
+          finishReason: diag?.finishReason ?? lastFinishReason,
+          model: adapter.model,
+          reqGen,
+        });
       }
 
       ctx.enqueue({

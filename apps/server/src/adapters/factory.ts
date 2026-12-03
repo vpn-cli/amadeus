@@ -206,6 +206,9 @@ export function prepareAgentAdapters(options: {
                     ? { reasoningFormat: entry.reasoningFormat }
                     : {}),
                   dispatcher: groqDispatcher!,
+                  ...(options.logger !== undefined
+                    ? { logger: options.logger }
+                    : {}),
                 }),
             );
 

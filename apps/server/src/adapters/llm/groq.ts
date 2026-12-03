@@ -9,6 +9,17 @@ import {
 
 const DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1";
 
+export interface GroqStreamLogger {
+  warn(obj: Record<string, unknown>, msg: string): void;
+}
+
+export interface GroqStreamDiagnostics {
+  readonly contentChars: number;
+  readonly reasoningChars: number;
+  readonly toolCallCount: number;
+  readonly finishReason: string | null;
+}
+
 export interface GroqLlmAdapterOptions {
   readonly apiKey: string;
   readonly model: string;
@@ -18,6 +29,7 @@ export interface GroqLlmAdapterOptions {
   readonly dispatcher?: Dispatcher;
   readonly maxTokens?: number;
   readonly temperature?: number;
+  readonly logger?: GroqStreamLogger;
 }
 
 interface SseEvent {
@@ -143,6 +155,11 @@ class IncrementalSseParser {
 class ThinkTagFilter {
   #inThink = false;
   #carry = "";
+  #strippedChars = 0;
+
+  get strippedChars(): number {
+    return this.#strippedChars;
+  }
 
   push(chunk: string): string {
     let text = this.#carry + chunk;
@@ -154,9 +171,11 @@ class ThinkTagFilter {
         const closeIdx = text.indexOf("</think>");
         if (closeIdx === -1) {
           const keep = Math.min(text.length, 7);
+          this.#strippedChars += text.length - keep;
           this.#carry = text.slice(text.length - keep);
           return out;
         }
+        this.#strippedChars += closeIdx + "</think>".length;
         text = text.slice(closeIdx + "</think>".length);
         this.#inThink = false;
         continue;
@@ -175,6 +194,7 @@ class ThinkTagFilter {
       }
 
       out += text.slice(0, openIdx);
+      this.#strippedChars += "<think>".length;
       text = text.slice(openIdx + "<think>".length);
       this.#inThink = true;
     }
@@ -183,7 +203,12 @@ class ThinkTagFilter {
   }
 
   flush(): string {
-    const rest = this.#inThink ? "" : this.#carry;
+    if (this.#inThink) {
+      this.#strippedChars += this.#carry.length;
+      this.#carry = "";
+      return "";
+    }
+    const rest = this.#carry;
     this.#carry = "";
     return rest;
   }
@@ -381,6 +406,7 @@ export class GroqLlmAdapter implements LlmAdapter {
   readonly #dispatcher: Dispatcher;
   readonly #maxTokens: number;
   readonly #temperature: number;
+  readonly #logger: GroqStreamLogger | undefined;
 
   constructor(options: GroqLlmAdapterOptions) {
     this.#apiKey = options.apiKey;
@@ -394,255 +420,326 @@ export class GroqLlmAdapter implements LlmAdapter {
     this.#dispatcher = options.dispatcher ?? createGroqHttpAgent();
     this.#maxTokens = options.maxTokens ?? 200;
     this.#temperature = options.temperature ?? 0.2;
+    this.#logger = options.logger;
   }
 
-  async *stream(
+  stream(
     messages: readonly LlmMessage[],
     tools: readonly ToolDefinition[],
     signal: AbortSignal,
-  ): AsyncIterable<LlmStreamEvent> {
-    if (signal.aborted) {
-      yield { type: "done", finishReason: "abort" };
-      return;
-    }
-
-    const body: Record<string, unknown> = {
-      model: this.model,
-      messages: serializeMessages(messages),
-      stream: true,
-      stream_options: { include_usage: true },
-      temperature: this.#temperature,
-      max_tokens: this.#maxTokens,
+  ): AsyncIterable<LlmStreamEvent> & {
+    getDiagnostics(): GroqStreamDiagnostics;
+  } {
+    let diagnostics: GroqStreamDiagnostics = {
+      contentChars: 0,
+      reasoningChars: 0,
+      toolCallCount: 0,
+      finishReason: null,
     };
-    if (tools.length > 0) {
-      body.tools = serializeTools(tools);
-      body.tool_choice = "auto";
-    }
-    if (this.#reasoningEffort !== undefined) {
-      body.reasoning_effort = this.#reasoningEffort;
-    }
-    if (this.#reasoningFormat !== undefined) {
-      body.reasoning_format = this.#reasoningFormat;
-    }
 
-    let response: Awaited<ReturnType<typeof undiciFetch>>;
-    try {
-      response = await undiciFetch(`${this.#baseUrl}/chat/completions`, {
-        method: "POST",
-        dispatcher: this.#dispatcher,
-        signal,
-        headers: {
-          authorization: `Bearer ${this.#apiKey}`,
-          "content-type": "application/json",
-          accept: "text/event-stream",
-        },
-        body: JSON.stringify(body),
-      });
-    } catch (err) {
-      if (isAbortError(err, signal)) {
+    const run = async function* (
+      self: GroqLlmAdapter,
+    ): AsyncGenerator<LlmStreamEvent> {
+      if (signal.aborted) {
+        diagnostics = { ...diagnostics, finishReason: "abort" };
         yield { type: "done", finishReason: "abort" };
         return;
       }
-      throw new AdapterError({
-        stage: "llm",
-        code: "llm_network_error",
-        message: err instanceof Error ? err.message : String(err),
-        retryable: true,
-        cause: err,
-      });
-    }
 
-    if (!response.ok) {
-      const errText = await response.text().catch(() => "");
-      throw mapHttpError(response.status, errText);
-    }
-
-    if (!response.body) {
-      throw new AdapterError({
-        stage: "llm",
-        code: "llm_empty_body",
-        message: "Groq response body was empty",
-        retryable: true,
-      });
-    }
-
-    const reader = response.body.getReader();
-    const sse = new IncrementalSseParser();
-    const thinkFilter = new ThinkTagFilter();
-    const assembledToolCalls = new Map<number, MutableToolCall>();
-    let rawFinishReason: string | null = null;
-    let promptTokens: number | undefined;
-    let completionTokens: number | undefined;
-    let queueTimeMs: number | undefined;
-
-    const processEvents = function* (
-      events: readonly SseEvent[],
-    ): Generator<LlmStreamEvent> {
-      for (const evt of events) {
-        const trimmed = evt.data.trim();
-        if (trimmed === "[DONE]") {
-          continue;
-        }
-
-        let chunk: RawGroqChunk;
-        try {
-          chunk = JSON.parse(trimmed) as RawGroqChunk;
-        } catch (err) {
-          if (evt.event === "error") {
-            throw new AdapterError({
-              stage: "llm",
-              code: "llm_stream_error",
-              message: trimmed || "Groq SSE error",
-              retryable: true,
-            });
-          }
-          throw new AdapterError({
-            stage: "llm",
-            code: "llm_malformed_sse",
-            message: "Malformed JSON in Groq SSE chunk",
-            retryable: true,
-            cause: err,
-          });
-        }
-
-        if (chunk.error !== undefined || evt.event === "error") {
-          const errObj =
-            typeof chunk.error === "object" && chunk.error !== null
-              ? chunk.error
-              : undefined;
-          const rawCode =
-            typeof errObj?.code === "string" ? errObj.code : undefined;
-          const msg =
-            typeof errObj?.message === "string"
-              ? errObj.message
-              : typeof chunk.error === "string"
-                ? chunk.error
-                : "Groq stream error";
-          throw new AdapterError({
-            stage: "llm",
-            code:
-              rawCode === "tool_use_failed"
-                ? "llm_tool_use_failed"
-                : "llm_stream_error",
-            message: msg,
-            retryable: true,
-          });
-        }
-
-        const usageSrc = chunk.usage ?? chunk.x_groq?.usage;
-        if (usageSrc !== undefined) {
-          if (typeof usageSrc.prompt_tokens === "number") {
-            promptTokens = usageSrc.prompt_tokens;
-          }
-          if (typeof usageSrc.completion_tokens === "number") {
-            completionTokens = usageSrc.completion_tokens;
-          }
-          if (typeof usageSrc.queue_time === "number") {
-            queueTimeMs = Math.round(usageSrc.queue_time * 1000);
-          }
-        }
-
-        const choice = chunk.choices?.[0];
-        if (!choice) {
-          continue;
-        }
-        if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
-          rawFinishReason = choice.finish_reason;
-        }
-
-        const delta = choice.delta;
-        // Ignore reasoning fields (reasoning, reasoning_content, thought, thinking); only emit content.
-        if (typeof delta?.content === "string" && delta.content.length > 0) {
-          const visible = thinkFilter.push(delta.content);
-          if (visible.length > 0) {
-            yield { type: "token", text: visible };
-          }
-        }
-
-        if (delta?.tool_calls !== undefined) {
-          for (const tc of delta.tool_calls) {
-            const idx = tc.index ?? 0;
-            let entry = assembledToolCalls.get(idx);
-            if (!entry) {
-              entry = { index: idx, id: "", name: "", argumentsJson: "" };
-              assembledToolCalls.set(idx, entry);
-            }
-            if (tc.id !== undefined) {
-              entry.id += tc.id;
-            }
-            if (tc.function?.name !== undefined) {
-              entry.name += tc.function.name;
-            }
-            if (tc.function?.arguments !== undefined) {
-              entry.argumentsJson += tc.function.arguments;
-            }
-          }
-        }
+      const body: Record<string, unknown> = {
+        model: self.model,
+        messages: serializeMessages(messages),
+        stream: true,
+        stream_options: { include_usage: true },
+        temperature: self.#temperature,
+        max_tokens: self.#maxTokens,
+      };
+      if (tools.length > 0) {
+        body.tools = serializeTools(tools);
+        body.tool_choice = "auto";
       }
-    };
+      if (self.#reasoningEffort !== undefined) {
+        body.reasoning_effort = self.#reasoningEffort;
+      }
+      if (self.#reasoningFormat !== undefined) {
+        body.reasoning_format = self.#reasoningFormat;
+      }
 
-    try {
-      while (true) {
-        if (signal.aborted) {
-          await reader.cancel().catch(() => {});
+      let response: Awaited<ReturnType<typeof undiciFetch>>;
+      try {
+        response = await undiciFetch(`${self.#baseUrl}/chat/completions`, {
+          method: "POST",
+          dispatcher: self.#dispatcher,
+          signal,
+          headers: {
+            authorization: `Bearer ${self.#apiKey}`,
+            "content-type": "application/json",
+            accept: "text/event-stream",
+          },
+          body: JSON.stringify(body),
+        });
+      } catch (err) {
+        if (isAbortError(err, signal)) {
+          diagnostics = { ...diagnostics, finishReason: "abort" };
           yield { type: "done", finishReason: "abort" };
           return;
         }
-        const { value, done } = await reader.read();
-        if (done) {
-          break;
-        }
-        if (value !== undefined) {
-          yield* processEvents(sse.push(value));
-        }
+        throw new AdapterError({
+          stage: "llm",
+          code: "llm_network_error",
+          message: err instanceof Error ? err.message : String(err),
+          retryable: true,
+          cause: err,
+        });
       }
-      yield* processEvents(sse.flush());
-    } catch (err) {
-      if (isAbortError(err, signal)) {
-        yield { type: "done", finishReason: "abort" };
-        return;
+
+      if (!response.ok) {
+        const errText = await response.text().catch(() => "");
+        throw mapHttpError(response.status, errText);
       }
-      if (err instanceof AdapterError) {
-        throw err;
+
+      if (!response.body) {
+        throw new AdapterError({
+          stage: "llm",
+          code: "llm_empty_body",
+          message: "Groq response body was empty",
+          retryable: true,
+        });
       }
-      throw new AdapterError({
-        stage: "llm",
-        code: "llm_stream_error",
-        message: err instanceof Error ? err.message : String(err),
-        retryable: true,
-        cause: err,
-      });
-    }
 
-    const tailText = thinkFilter.flush();
-    if (tailText.length > 0) {
-      yield { type: "token", text: tailText };
-    }
+      const reader = response.body.getReader();
+      const sse = new IncrementalSseParser();
+      const thinkFilter = new ThinkTagFilter();
+      const assembledToolCalls = new Map<number, MutableToolCall>();
+      let rawFinishReason: string | null = null;
+      let rawContentChars = 0;
+      let reasoningChars = 0;
+      let promptTokens: number | undefined;
+      let completionTokens: number | undefined;
+      let queueTimeMs: number | undefined;
 
-    const sortedCalls = Array.from(assembledToolCalls.values()).sort(
-      (a, b) => a.index - b.index,
-    );
-    for (const tc of sortedCalls) {
-      yield {
-        type: "tool_call",
-        id: tc.id || `call_${tc.index}`,
-        name: tc.name,
-        argumentsJson: tc.argumentsJson || "{}",
-      };
-    }
-
-    yield {
-      type: "done",
-      finishReason: mapFinishReason(rawFinishReason, sortedCalls.length > 0),
-      ...(promptTokens !== undefined && completionTokens !== undefined
-        ? {
-            usage: {
-              promptTokens,
-              completionTokens,
-              ...(queueTimeMs !== undefined ? { queueTimeMs } : {}),
-            },
+      const processEvents = function* (
+        events: readonly SseEvent[],
+      ): Generator<LlmStreamEvent> {
+        for (const evt of events) {
+          const trimmed = evt.data.trim();
+          if (trimmed === "[DONE]") {
+            continue;
           }
-        : {}),
+
+          let chunk: RawGroqChunk;
+          try {
+            chunk = JSON.parse(trimmed) as RawGroqChunk;
+          } catch (err) {
+            if (evt.event === "error") {
+              throw new AdapterError({
+                stage: "llm",
+                code: "llm_stream_error",
+                message: trimmed || "Groq SSE error",
+                retryable: true,
+              });
+            }
+            throw new AdapterError({
+              stage: "llm",
+              code: "llm_malformed_sse",
+              message: "Malformed JSON in Groq SSE chunk",
+              retryable: true,
+              cause: err,
+            });
+          }
+
+          if (chunk.error !== undefined || evt.event === "error") {
+            const errObj =
+              typeof chunk.error === "object" && chunk.error !== null
+                ? chunk.error
+                : undefined;
+            const rawCode =
+              typeof errObj?.code === "string" ? errObj.code : undefined;
+            const msg =
+              typeof errObj?.message === "string"
+                ? errObj.message
+                : typeof chunk.error === "string"
+                  ? chunk.error
+                  : "Groq stream error";
+            throw new AdapterError({
+              stage: "llm",
+              code:
+                rawCode === "tool_use_failed"
+                  ? "llm_tool_use_failed"
+                  : "llm_stream_error",
+              message: msg,
+              retryable: true,
+            });
+          }
+
+          const usageSrc = chunk.usage ?? chunk.x_groq?.usage;
+          if (usageSrc !== undefined) {
+            if (typeof usageSrc.prompt_tokens === "number") {
+              promptTokens = usageSrc.prompt_tokens;
+            }
+            if (typeof usageSrc.completion_tokens === "number") {
+              completionTokens = usageSrc.completion_tokens;
+            }
+            if (typeof usageSrc.queue_time === "number") {
+              queueTimeMs = Math.round(usageSrc.queue_time * 1000);
+            }
+          }
+
+          const choice = chunk.choices?.[0];
+          if (!choice) {
+            continue;
+          }
+          if (
+            choice.finish_reason !== undefined &&
+            choice.finish_reason !== null
+          ) {
+            rawFinishReason = choice.finish_reason;
+          }
+
+          const delta = choice.delta;
+          if (typeof delta?.reasoning === "string") {
+            reasoningChars += delta.reasoning.length;
+          }
+          if (typeof delta?.reasoning_content === "string") {
+            reasoningChars += delta.reasoning_content.length;
+          }
+          if (typeof delta?.thought === "string") {
+            reasoningChars += delta.thought.length;
+          }
+          if (typeof delta?.thinking === "string") {
+            reasoningChars += delta.thinking.length;
+          }
+          // Ignore reasoning fields (reasoning, reasoning_content, thought, thinking); only emit content.
+          if (typeof delta?.content === "string" && delta.content.length > 0) {
+            rawContentChars += delta.content.length;
+            const visible = thinkFilter.push(delta.content);
+            if (visible.length > 0) {
+              yield { type: "token", text: visible };
+            }
+          }
+
+          if (delta?.tool_calls !== undefined) {
+            for (const tc of delta.tool_calls) {
+              const idx = tc.index ?? 0;
+              let entry = assembledToolCalls.get(idx);
+              if (!entry) {
+                entry = { index: idx, id: "", name: "", argumentsJson: "" };
+                assembledToolCalls.set(idx, entry);
+              }
+              if (typeof tc.id === "string") {
+                entry.id += tc.id;
+              }
+              if (typeof tc.function?.name === "string") {
+                entry.name += tc.function.name;
+              }
+              if (typeof tc.function?.arguments === "string") {
+                entry.argumentsJson += tc.function.arguments;
+              }
+            }
+          }
+        }
+      };
+
+      try {
+        while (true) {
+          if (signal.aborted) {
+            await reader.cancel().catch(() => {});
+            diagnostics = {
+              contentChars: rawContentChars,
+              reasoningChars,
+              toolCallCount: assembledToolCalls.size,
+              finishReason: "abort",
+            };
+            yield { type: "done", finishReason: "abort" };
+            return;
+          }
+          const { value, done } = await reader.read();
+          if (done) {
+            break;
+          }
+          if (value !== undefined) {
+            yield* processEvents(sse.push(value));
+          }
+        }
+        yield* processEvents(sse.flush());
+      } catch (err) {
+        if (isAbortError(err, signal)) {
+          diagnostics = {
+            contentChars: rawContentChars,
+            reasoningChars,
+            toolCallCount: assembledToolCalls.size,
+            finishReason: "abort",
+          };
+          yield { type: "done", finishReason: "abort" };
+          return;
+        }
+        if (err instanceof AdapterError) {
+          throw err;
+        }
+        throw new AdapterError({
+          stage: "llm",
+          code: "llm_stream_error",
+          message: err instanceof Error ? err.message : String(err),
+          retryable: true,
+          cause: err,
+        });
+      }
+
+      const tailText = thinkFilter.flush();
+      if (tailText.length > 0) {
+        yield { type: "token", text: tailText };
+      }
+
+      if (thinkFilter.strippedChars > 0) {
+        self.#logger?.warn(
+          {
+            event: "think_leak",
+            model: self.model,
+            strippedChars: thinkFilter.strippedChars,
+          },
+          "think_leak",
+        );
+      }
+
+      const sortedCalls = Array.from(assembledToolCalls.values()).sort(
+        (a, b) => a.index - b.index,
+      );
+      for (const tc of sortedCalls) {
+        yield {
+          type: "tool_call",
+          id: tc.id || `call_${tc.index}`,
+          name: tc.name,
+          argumentsJson: tc.argumentsJson || "{}",
+        };
+      }
+
+      const finishReason = mapFinishReason(rawFinishReason, sortedCalls.length > 0);
+      diagnostics = {
+        contentChars: rawContentChars,
+        reasoningChars,
+        toolCallCount: sortedCalls.length,
+        finishReason: rawFinishReason ?? finishReason,
+      };
+
+      yield {
+        type: "done",
+        finishReason,
+        ...(promptTokens !== undefined && completionTokens !== undefined
+          ? {
+              usage: {
+                promptTokens,
+                completionTokens,
+                ...(queueTimeMs !== undefined ? { queueTimeMs } : {}),
+              },
+            }
+          : {}),
+      };
+    };
+
+    const generator = run(this);
+    return {
+      [Symbol.asyncIterator]: () => generator,
+      getDiagnostics: () => diagnostics,
     };
   }
 }
