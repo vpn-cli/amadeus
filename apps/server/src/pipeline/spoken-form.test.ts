@@ -15,11 +15,11 @@ describe("spoken-form normalizer (DESIGN §7.1 G17)", () => {
 
   it("rewrites order/# digits and known IDs without touching times, years, or amounts", () => {
     const res = toSpokenForm(
-      "Your order 1042 ships at 12:30 PM in 2026 for $42.",
+      "Your order 1042 ships at 3:45 PM in 2026 for $42.50 or $1,250.00.",
       [],
     );
     expect(res.spoken).toBe(
-      "Your order 1 0 4 2 ships at 12:30 PM in 2026 for $42.",
+      "Your order 1 0 4 2 ships at 3:45 PM in 2026 for $42.50 or $1,250.00.",
     );
 
     const hashRes = toSpokenForm("Ticket #451289 updated.", []);

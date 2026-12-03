@@ -19,10 +19,10 @@ describe("SentenceSplitter", () => {
 
     expect(
       splitter.push(
-        "Dr. Patel weighed 1.5 kg at 3 a.m. in the U.S. before... Wait for it! Done.",
+        "Dr. Patel weighed 3.5 kg, e.g. apples, at 3 a.m. in the U.S. before... Wait for it! Done.",
       ),
     ).toEqual([
-      "Dr. Patel weighed 1.5 kg at 3 a.m. in the U.S. before... Wait for it!",
+      "Dr. Patel weighed 3.5 kg, e.g. apples, at 3 a.m. in the U.S. before... Wait for it!",
     ]);
     expect(splitter.flush()).toEqual(["Done."]);
   });
