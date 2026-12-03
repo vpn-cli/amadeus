@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DeepgramTtsAdapter } from "../src/adapters/tts/deepgram.js";
+import { trimClipSilence } from "../src/assets/clip-trim.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = path.resolve(__dirname, "../src/assets/clips");
@@ -67,7 +68,8 @@ async function main(): Promise<void> {
       turn.end();
       await reader;
 
-      const pcm = Buffer.concat(chunks);
+      const rawPcm = Buffer.concat(chunks);
+      const pcm = trimClipSilence(rawPcm);
       const outPath = path.join(OUT_DIR, spec.filename);
       await writeFile(outPath, pcm);
       summary[spec.key] = {
