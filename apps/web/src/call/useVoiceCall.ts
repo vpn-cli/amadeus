@@ -10,7 +10,10 @@ import {
   type AgentSentencePart,
   type CallTelemetry,
   type CaptionItem,
+  type ClientLatencySource,
   type ConnectionStatus,
+  type TranscriptLoadStatus,
+  type TurnLatencyEntry,
   type UserFinalCaption,
   type UserPartialCaption,
   type VoiceCallSnapshot,
@@ -26,7 +29,10 @@ export {
   type AgentSentencePart,
   type CallTelemetry,
   type CaptionItem,
+  type ClientLatencySource,
   type ConnectionStatus,
+  type TranscriptLoadStatus,
+  type TurnLatencyEntry,
   type UserFinalCaption,
   type UserPartialCaption,
   type VoiceCallSnapshot,
@@ -42,6 +48,8 @@ export interface UseVoiceCallResult extends VoiceCallSnapshot {
   readonly endCall: () => void;
   readonly toggleMute: () => void;
   readonly setMode: (mode: SessionMode) => void;
+  readonly dismissError: () => void;
+  readonly loadTranscript: () => Promise<void>;
 }
 
 /**
@@ -71,6 +79,14 @@ export function useVoiceCall(
     (mode: SessionMode) => controller.setMode(mode),
     [controller],
   );
+  const dismissError = useCallback(
+    () => controller.dismissError(),
+    [controller],
+  );
+  const loadTranscript = useCallback(
+    () => controller.loadTranscript(),
+    [controller],
+  );
 
   return {
     ...snapshot,
@@ -78,5 +94,7 @@ export function useVoiceCall(
     endCall,
     toggleMute,
     setMode,
+    dismissError,
+    loadTranscript,
   };
 }

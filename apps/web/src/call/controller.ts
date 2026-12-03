@@ -1,10 +1,13 @@
 import {
+  GetSessionResponseSchema,
   PROTOCOL_VERSION,
   ServerJsonEventSchema,
   type EndReason,
+  type GetSessionResponse,
   type SessionMode,
   type SessionState,
   type ToolStatusEvent,
+  type TurnOutcome,
 } from "@amadeus/protocol";
 import {
   assertValidMicFrameBytes,
@@ -61,6 +64,19 @@ export interface ActiveToolStatus {
   readonly phase: ToolStatusEvent["phase"];
 }
 
+export type ClientLatencySource = "outputLatency" | "baseLatency" | "none";
+
+export interface TurnLatencyEntry {
+  readonly turnId: number;
+  readonly t0Seq: number | null;
+  readonly totalServerMs: number | null;
+  readonly totalClientMs: number | null;
+  readonly clientLatencySource: ClientLatencySource | null;
+  readonly outcome: TurnOutcome;
+}
+
+export type TranscriptLoadStatus = "idle" | "loading" | "loaded" | "error";
+
 export interface CallTelemetry {
   readonly captureSampleRate: number | null;
   readonly inputChannels: number | null;
@@ -93,9 +109,14 @@ export interface VoiceCallSnapshot {
   readonly sessionId: string | null;
   readonly endReason: EndReason | null;
   readonly errorMessage: string | null;
+  readonly errorRecoverable: boolean;
   readonly outputMuted: boolean;
   readonly captions: readonly CaptionItem[];
   readonly activeTool: ActiveToolStatus | null;
+  readonly turnLatencies: readonly TurnLatencyEntry[];
+  readonly transcriptStatus: TranscriptLoadStatus;
+  readonly transcriptData: GetSessionResponse | null;
+  readonly transcriptError: string | null;
   readonly telemetry: CallTelemetry;
 }
 
@@ -107,6 +128,7 @@ export interface VoiceCallControllerOptions {
 const FRAME_MS = 20;
 const DRIFT_INTERVAL_MS = 1000;
 const END_CALL_CLOSE_TIMEOUT_MS = 300;
+const MAX_SENT_TIMESTAMPS = 2048;
 
 export const INITIAL_TELEMETRY: CallTelemetry = {
   captureSampleRate: null,
@@ -167,6 +189,32 @@ export function resolveClientTimezone(): string {
     // Fall back to UTC below.
   }
   return "UTC";
+}
+
+function readAudioContextLatency(ctx: AudioContext | null): {
+  readonly latencyMs: number;
+  readonly source: ClientLatencySource;
+} {
+  if (!ctx) {
+    return { latencyMs: 0, source: "none" };
+  }
+  const outputLatency = (ctx as { outputLatency?: unknown }).outputLatency;
+  if (
+    typeof outputLatency === "number" &&
+    Number.isFinite(outputLatency) &&
+    outputLatency > 0
+  ) {
+    return { latencyMs: outputLatency * 1000, source: "outputLatency" };
+  }
+  const baseLatency = (ctx as { baseLatency?: unknown }).baseLatency;
+  if (
+    typeof baseLatency === "number" &&
+    Number.isFinite(baseLatency) &&
+    baseLatency > 0
+  ) {
+    return { latencyMs: baseLatency * 1000, source: "baseLatency" };
+  }
+  return { latencyMs: 0, source: "none" };
 }
 
 function formatMicPermissionError(err: unknown): string {
@@ -283,6 +331,11 @@ function applyAgentText(
   return [...captions, created];
 }
 
+interface T1ClientRecord {
+  readonly t1Client: number;
+  readonly source: ClientLatencySource;
+}
+
 interface MutableRuntime {
   ws: WebSocket | null;
   captureCtx: AudioContext | null;
@@ -296,6 +349,9 @@ interface MutableRuntime {
   driftIntervalId: ReturnType<typeof setInterval> | null;
   closeTimeoutId: ReturnType<typeof setTimeout> | null;
   streamGate: PlaybackStreamGate;
+  sentAtMs: Map<number, number>;
+  replyAnchorSeqByTurn: Map<number, number>;
+  t1ClientByTurn: Map<number, T1ClientRecord>;
   requiredPlaybackSamplesByTurn: Map<number, number>;
   playedSamplesByTurn: Map<number, number>;
   playbackDoneSentTurns: Set<number>;
@@ -339,6 +395,9 @@ function createInitialRuntime(): MutableRuntime {
     driftIntervalId: null,
     closeTimeoutId: null,
     streamGate: new PlaybackStreamGate(),
+    sentAtMs: new Map(),
+    replyAnchorSeqByTurn: new Map(),
+    t1ClientByTurn: new Map(),
     requiredPlaybackSamplesByTurn: new Map(),
     playedSamplesByTurn: new Map(),
     playbackDoneSentTurns: new Set(),
@@ -371,7 +430,7 @@ function createInitialRuntime(): MutableRuntime {
 
 /**
  * Framework-agnostic voice call controller managing mic capture, WebSocket
- * signaling/audio, AudioWorklet playback, live captions, and telemetry.
+ * signaling/audio, AudioWorklet playback, live captions, latency, and transcripts.
  */
 export class VoiceCallController {
   #runtime: MutableRuntime = createInitialRuntime();
@@ -396,9 +455,14 @@ export class VoiceCallController {
       sessionId: null,
       endReason: null,
       errorMessage: null,
+      errorRecoverable: false,
       outputMuted: echoMode,
       captions: [],
       activeTool: null,
+      turnLatencies: [],
+      transcriptStatus: "idle",
+      transcriptData: null,
+      transcriptError: null,
       telemetry: INITIAL_TELEMETRY,
     };
   }
@@ -445,6 +509,12 @@ export class VoiceCallController {
     );
   };
 
+  readonly dismissError = (): void => {
+    if (this.#snapshot.errorRecoverable) {
+      this.#setSnapshot({ errorMessage: null, errorRecoverable: false }, true);
+    }
+  };
+
   readonly toggleMute = (): void => {
     const next = !this.#snapshot.outputMuted;
     const gainNode = this.#runtime.playbackGain;
@@ -452,6 +522,49 @@ export class VoiceCallController {
       gainNode.gain.value = next ? 0 : 1;
     }
     this.#setSnapshot({ outputMuted: next }, true);
+  };
+
+  readonly loadTranscript = async (): Promise<void> => {
+    const sessionId = this.#snapshot.sessionId;
+    if (!sessionId) {
+      return;
+    }
+    this.#setSnapshot({
+      transcriptStatus: "loading",
+      transcriptError: null,
+    });
+    try {
+      const res = await fetch(`/sessions/${encodeURIComponent(sessionId)}`);
+      if (!res.ok) {
+        this.#setSnapshot({
+          transcriptStatus: "error",
+          transcriptError: `Failed to load transcript (HTTP ${res.status}).`,
+        });
+        return;
+      }
+      const raw: unknown = await res.json();
+      const parsed = GetSessionResponseSchema.safeParse(raw);
+      if (!parsed.success) {
+        this.#setSnapshot({
+          transcriptStatus: "error",
+          transcriptError: "Invalid session transcript response.",
+        });
+        return;
+      }
+      this.#setSnapshot({
+        transcriptStatus: "loaded",
+        transcriptData: parsed.data,
+        transcriptError: null,
+      });
+    } catch (err) {
+      this.#setSnapshot({
+        transcriptStatus: "error",
+        transcriptError:
+          err instanceof Error
+            ? `Failed to load transcript: ${err.message}`
+            : "Failed to load transcript.",
+      });
+    }
   };
 
   readonly endCall = (): void => {
@@ -502,6 +615,7 @@ export class VoiceCallController {
           err instanceof Error
             ? `AudioContext initialization failed: ${err.message}`
             : "AudioContext initialization failed.",
+        errorRecoverable: false,
       });
       return;
     }
@@ -517,10 +631,15 @@ export class VoiceCallController {
 
     this.#syncTelemetry({
       errorMessage: null,
+      errorRecoverable: false,
       endReason: null,
       sessionId: null,
       captions: [],
       activeTool: null,
+      turnLatencies: [],
+      transcriptStatus: "idle",
+      transcriptData: null,
+      transcriptError: null,
       serverState: "IDLE",
       connectionStatus: "requesting_mic",
     });
@@ -545,6 +664,7 @@ export class VoiceCallController {
         this.#setSnapshot({
           connectionStatus: "idle",
           errorMessage: formatMicPermissionError(err),
+          errorRecoverable: false,
         });
       }
       return;
@@ -569,6 +689,7 @@ export class VoiceCallController {
             err instanceof Error
               ? err.message
               : "AudioContext failed to resume.",
+          errorRecoverable: false,
         });
       }
       return;
@@ -716,8 +837,16 @@ export class VoiceCallController {
           }
 
           const frameBytes = assertValidMicFrameBytes(msg.pcm16Le);
+          const sentSeq = rt.framesSent;
+          rt.sentAtMs.set(sentSeq, now);
+          if (rt.sentAtMs.size > MAX_SENT_TIMESTAMPS) {
+            const oldestKey = rt.sentAtMs.keys().next().value;
+            if (oldestKey !== undefined) {
+              rt.sentAtMs.delete(oldestKey);
+            }
+          }
           ws.send(frameBytes);
-          rt.framesSent += 1;
+          rt.framesSent = sentSeq + 1;
           rt.wsBufferedAmount = ws.bufferedAmount;
           if (ws.bufferedAmount > rt.maxWsBufferedAmount) {
             rt.maxWsBufferedAmount = ws.bufferedAmount;
@@ -794,6 +923,19 @@ export class VoiceCallController {
                   turnId: outcome.turnId,
                 });
               }
+              const replyAnchorSeq = rt.replyAnchorSeqByTurn.get(header.turn_id);
+              if (
+                replyAnchorSeq !== undefined &&
+                header.seq >= replyAnchorSeq &&
+                !rt.t1ClientByTurn.has(header.turn_id)
+              ) {
+                const { latencyMs, source: latencySource } =
+                  readAudioContextLatency(rt.playbackCtx);
+                rt.t1ClientByTurn.set(header.turn_id, {
+                  t1Client: performance.now() + latencyMs,
+                  source: latencySource,
+                });
+              }
               playbackNode.port.postMessage(
                 {
                   type: "push",
@@ -810,6 +952,7 @@ export class VoiceCallController {
                   err instanceof Error
                     ? `Audio decode error: ${err.message}`
                     : "Audio decode error.",
+                errorRecoverable: false,
               });
             }
           }
@@ -896,6 +1039,9 @@ export class VoiceCallController {
             return;
           }
           case "audio_start": {
+            if (msg.kind === "reply" && !rt.replyAnchorSeqByTurn.has(msg.turn_id)) {
+              rt.replyAnchorSeqByTurn.set(msg.turn_id, msg.seq);
+            }
             const outcome = rt.streamGate.onAudioStart(msg.turn_id, msg.seq);
             if (outcome.action === "flush") {
               playbackNode.port.postMessage({
@@ -918,14 +1064,52 @@ export class VoiceCallController {
             return;
           }
           case "turn_metrics": {
+            if (this.#mounted) {
+              const t0Client =
+                msg.t0_seq !== null ? rt.sentAtMs.get(msg.t0_seq) : undefined;
+              const t1Info = rt.t1ClientByTurn.get(msg.turn_id);
+              const totalClientMs =
+                t0Client !== undefined && t1Info !== undefined
+                  ? Math.max(0, t1Info.t1Client - t0Client)
+                  : null;
+              const entry: TurnLatencyEntry = {
+                turnId: msg.turn_id,
+                t0Seq: msg.t0_seq,
+                totalServerMs: msg.total_ms,
+                totalClientMs,
+                clientLatencySource:
+                  totalClientMs !== null && t1Info !== undefined
+                    ? t1Info.source
+                    : null,
+                outcome: msg.outcome,
+              };
+              const existingIdx = this.#snapshot.turnLatencies.findIndex(
+                (item) => item.turnId === msg.turn_id,
+              );
+              const nextLatencies =
+                existingIdx >= 0
+                  ? this.#snapshot.turnLatencies.map((item, idx) =>
+                      idx === existingIdx ? entry : item,
+                    )
+                  : [...this.#snapshot.turnLatencies, entry];
+              this.#setSnapshot({ turnLatencies: nextLatencies });
+            }
             return;
           }
           case "call_ended": {
             if (this.#mounted) {
+              const failedBeforeReady =
+                !rt.sessionReady && msg.reason === "internal_error";
               this.#setSnapshot({
                 endReason: msg.reason,
                 serverState: "ENDED",
                 activeTool: null,
+                ...(failedBeforeReady
+                  ? {
+                      errorMessage: "Couldn't connect",
+                      errorRecoverable: false,
+                    }
+                  : {}),
               });
             }
             return;
@@ -934,6 +1118,7 @@ export class VoiceCallController {
             if (this.#mounted) {
               this.#setSnapshot({
                 errorMessage: `${msg.code}: ${msg.message}`,
+                errorRecoverable: msg.recoverable,
               });
             }
             return;
@@ -943,7 +1128,10 @@ export class VoiceCallController {
 
       ws.onerror = () => {
         if (this.#mounted && !rt.userEnded) {
-          this.#setSnapshot({ errorMessage: "WebSocket error occurred." });
+          this.#setSnapshot({
+            errorMessage: "WebSocket error occurred.",
+            errorRecoverable: false,
+          });
         }
       };
 
@@ -976,6 +1164,7 @@ export class VoiceCallController {
                 err instanceof Error
                   ? err.message
                   : "Failed to start voice call.",
+              errorRecoverable: false,
             }
           : undefined,
       );

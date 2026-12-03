@@ -7,10 +7,12 @@ export interface CallControlsProps {
   readonly connectionStatus: ConnectionStatus;
   readonly outputMuted: boolean;
   readonly errorMessage: string | null;
+  readonly errorRecoverable?: boolean;
   readonly onStartCall: () => void;
   readonly onEndCall: () => void;
   readonly onToggleMute: () => void;
   readonly onToggleMode?: () => void;
+  readonly onDismissError?: () => void;
 }
 
 export function CallControls({
@@ -19,10 +21,12 @@ export function CallControls({
   connectionStatus,
   outputMuted,
   errorMessage,
+  errorRecoverable = false,
   onStartCall,
   onEndCall,
   onToggleMute,
   onToggleMode,
+  onDismissError,
 }: CallControlsProps) {
   const isBusy =
     connectionStatus === "requesting_mic" ||
@@ -92,11 +96,26 @@ export function CallControls({
 
       {errorMessage && (
         <div
-          role="alert"
+          role={errorRecoverable ? "status" : "alert"}
           data-testid="error-banner"
-          className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800"
+          data-recoverable={String(errorRecoverable)}
+          className={
+            errorRecoverable
+              ? "flex items-center justify-between gap-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+              : "rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800"
+          }
         >
-          {errorMessage}
+          <span>{errorMessage}</span>
+          {errorRecoverable && onDismissError && (
+            <button
+              type="button"
+              data-testid="dismiss-error-btn"
+              onClick={onDismissError}
+              className="rounded border border-amber-400 px-2 py-0.5 text-xs font-medium text-amber-900"
+            >
+              Dismiss
+            </button>
+          )}
         </div>
       )}
     </section>

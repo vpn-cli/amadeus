@@ -452,4 +452,212 @@ describe("VoiceCallController (agent mode, captions, state)", () => {
 
     ctrl.unmount();
   });
+
+  it("shows 'Couldn't connect' on call_ended(internal_error) before session_ready and preserves call on recoverable error (Q5)", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+
+    await ctrl.startCall();
+    const ws1 = harness.sockets[0]!;
+    ws1.readyState = 1;
+    ws1.onopen?.(new Event("open"));
+
+    sendServerJson(ws1, {
+      type: "error",
+      code: "internal_error",
+      stage: "session",
+      message: "Prewarm timed out",
+      recoverable: false,
+    });
+    sendServerJson(ws1, { type: "state", state: "ENDED" });
+    sendServerJson(ws1, { type: "call_ended", reason: "internal_error" });
+    ws1.close(1011, "internal_error");
+
+    expect(ctrl.getSnapshot().errorMessage).toBe("Couldn't connect");
+    expect(ctrl.getSnapshot().errorRecoverable).toBe(false);
+    expect(ctrl.getSnapshot().endReason).toBe("internal_error");
+    expect(ctrl.getSnapshot().connectionStatus).toBe("disconnected");
+
+    // Second call: recoverable error displays banner while call continues.
+    await ctrl.startCall();
+    const ws2 = harness.sockets[1]!;
+    readySocket(ws2);
+
+    sendServerJson(ws2, {
+      type: "error",
+      code: "stt_timeout",
+      stage: "stt",
+      message: "Finalize timed out",
+      recoverable: true,
+    });
+    expect(ctrl.getSnapshot().errorMessage).toBe("stt_timeout: Finalize timed out");
+    expect(ctrl.getSnapshot().errorRecoverable).toBe(true);
+    expect(ctrl.getSnapshot().connectionStatus).toBe("connected");
+
+    ctrl.dismissError();
+    expect(ctrl.getSnapshot().errorMessage).toBeNull();
+    expect(ctrl.getSnapshot().connectionStatus).toBe("connected");
+
+    ctrl.unmount();
+  });
+
+  it("computes total_client_ms from sentAtMs[t0_seq] and reply audio_start anchor with outputLatency/baseLatency (Q7)", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+
+    const ws = harness.sockets[0]!;
+    const captureNode = harness.workletNodes.find(
+      (n) => n.name === "capture-processor",
+    )!;
+    const playbackCtx = harness.audioContexts[1]!;
+    playbackCtx.outputLatency = 0.025; // 25 ms
+
+    // Pre-ready frame (worklet seq 0) is dropped and must not shift sentSeq 0.
+    captureNode.port.onmessage?.({
+      data: { type: "frame", seq: 0, pcm16Le: new Uint8Array(MIC_FRAME_BYTES) },
+    } as MessageEvent<unknown>);
+
+    readySocket(ws);
+
+    vi.setSystemTime(1000);
+    // Send frame seq 0 (worklet seq 1) at t = 1000, frame seq 1 (worklet seq 2) at t = 1020.
+    captureNode.port.onmessage?.({
+      data: { type: "frame", seq: 1, pcm16Le: new Uint8Array(MIC_FRAME_BYTES) },
+    } as MessageEvent<unknown>);
+    vi.advanceTimersByTime(20);
+    captureNode.port.onmessage?.({
+      data: { type: "frame", seq: 2, pcm16Le: new Uint8Array(MIC_FRAME_BYTES) },
+    } as MessageEvent<unknown>);
+
+    // Ack clip starts at seq 0 -> must NOT anchor t1_client.
+    vi.advanceTimersByTime(100);
+    sendServerJson(ws, { type: "audio_start", turn_id: 1, kind: "ack", seq: 0 });
+    const ackFrame = encodeAgentAudioFrame(
+      { kind: AGENT_AUDIO_KIND, version: PROTOCOL_VERSION, turn_id: 1, seq: 0 },
+      new Uint8Array(960),
+    );
+    ws.onmessage?.({ data: ackFrame.buffer.slice(0) } as MessageEvent<unknown>);
+
+    // Reply audio starts at seq 1 -> anchors t1_client = now + 25 ms.
+    vi.advanceTimersByTime(200);
+    sendServerJson(ws, { type: "audio_start", turn_id: 1, kind: "reply", seq: 1 });
+    const replyFrame = encodeAgentAudioFrame(
+      { kind: AGENT_AUDIO_KIND, version: PROTOCOL_VERSION, turn_id: 1, seq: 1 },
+      new Uint8Array(960),
+    );
+    ws.onmessage?.({ data: replyFrame.buffer.slice(0) } as MessageEvent<unknown>);
+
+    sendServerJson(ws, {
+      type: "turn_metrics",
+      turn_id: 1,
+      t0_seq: 1,
+      vad_end_ms: 576,
+      stt_final_ms: 80,
+      llm_first_token_ms: 150,
+      first_sentence_ms: 20,
+      tool_ms: null,
+      ack_audio_ms: 100,
+      tts_first_audio_ms: 90,
+      total_ms: 300,
+      total_client_ms: null,
+      client_latency_source: null,
+      llm_provider: "fake-qwen",
+      outcome: "ok",
+      interrupted: false,
+    });
+
+    // t0_client (sentSeq=1) was at +20ms, reply frame scheduled at +320ms (+25ms outputLatency) => 325ms.
+    expect(ctrl.getSnapshot().turnLatencies).toEqual([
+      {
+        turnId: 1,
+        t0Seq: 1,
+        totalServerMs: 300,
+        totalClientMs: 325,
+        clientLatencySource: "outputLatency",
+        outcome: "ok",
+      },
+    ]);
+
+    ctrl.unmount();
+  });
+
+  it("loads session transcript and metrics via GET /sessions/:id (Q6)", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+    sendServerJson(ws, { type: "call_ended", reason: "user_end_call" });
+
+    harness.fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        session: {
+          id: "11111111-1111-4111-8111-111111111111",
+          started_at: 1000,
+          ended_at: 5000,
+          end_reason: "user_end_call",
+          timezone: "UTC",
+          config: {},
+        },
+        transcript: [
+          {
+            turn_id: 1,
+            role: "user",
+            kind: "reply",
+            text: "Hello.",
+            spoken_text: null,
+            played_ms: null,
+            interrupted: false,
+            heard_estimated: false,
+            tool_calls: [],
+            created_at: 2000,
+          },
+          {
+            turn_id: 1,
+            role: "agent",
+            kind: "reply",
+            text: "Okay.",
+            spoken_text: "Okay.",
+            played_ms: 160,
+            interrupted: false,
+            heard_estimated: false,
+            tool_calls: [],
+            created_at: 2500,
+          },
+        ],
+        metrics: [
+          {
+            turn_id: 1,
+            t0_seq: 10,
+            vad_end_ms: 576,
+            stt_final_ms: 80,
+            llm_first_token_ms: 20,
+            first_sentence_ms: 5,
+            tool_ms: null,
+            ack_audio_ms: null,
+            tts_first_audio_ms: 20,
+            total_ms: 130,
+            total_client_ms: null,
+            client_latency_source: null,
+            llm_provider: "fake-qwen",
+            outcome: "ok",
+          },
+        ],
+        errors: [],
+      }),
+    });
+
+    await ctrl.loadTranscript();
+    expect(harness.fetchMock).toHaveBeenLastCalledWith(
+      "/sessions/11111111-1111-4111-8111-111111111111",
+    );
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+    expect(ctrl.getSnapshot().transcriptData?.transcript).toHaveLength(2);
+    expect(ctrl.getSnapshot().transcriptData?.metrics).toHaveLength(1);
+
+    ctrl.unmount();
+  });
 });

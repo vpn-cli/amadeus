@@ -4,6 +4,7 @@ import { CallControls } from "./components/CallControls.js";
 import { Captions } from "./components/Captions.js";
 import { StatusPill } from "./components/StatusPill.js";
 import { TelemetryPanel } from "./components/TelemetryPanel.js";
+import { TranscriptView } from "./components/TranscriptView.js";
 
 export interface AppProps {
   readonly mode?: SessionMode;
@@ -38,9 +39,11 @@ export function App({ mode, echoMode }: AppProps) {
           connectionStatus={call.connectionStatus}
           outputMuted={call.outputMuted}
           errorMessage={call.errorMessage}
+          errorRecoverable={call.errorRecoverable}
           onStartCall={() => void call.startCall()}
           onEndCall={call.endCall}
           onToggleMute={call.toggleMute}
+          onDismissError={call.dismissError}
           onToggleMode={() =>
             call.setMode(call.mode === "agent" ? "echo" : "agent")
           }
@@ -50,7 +53,21 @@ export function App({ mode, echoMode }: AppProps) {
           <Captions captions={call.captions} activeTool={call.activeTool} />
         )}
 
-        <TelemetryPanel telemetry={call.telemetry} />
+        {!call.echoMode && call.endReason !== null && call.sessionId !== null && (
+          <TranscriptView
+            sessionId={call.sessionId}
+            endReason={call.endReason}
+            status={call.transcriptStatus}
+            data={call.transcriptData}
+            error={call.transcriptError}
+            onLoadTranscript={() => void call.loadTranscript()}
+          />
+        )}
+
+        <TelemetryPanel
+          telemetry={call.telemetry}
+          turnLatencies={call.turnLatencies}
+        />
       </div>
     </main>
   );
