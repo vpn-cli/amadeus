@@ -149,6 +149,10 @@ export interface RuntimeExecutorContext {
   readonly pendingTtsDone: Map<string, number>;
   readonly activeReplyKeyByTurn: Map<number, string>;
   readonly llmEmptyDiagnostics: Map<number, LlmEmptyDiagnostics>;
+  readonly lastLlmPhaseAttempt: Map<
+    number,
+    { readonly isFollowUp: boolean; readonly modelIndex: number }
+  >;
   readonly deferredEndJson: ServerJsonEvent[];
 
   isClosed(): boolean;

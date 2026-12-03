@@ -1,4 +1,8 @@
-import type { LlmMessage } from "../../adapters/types.js";
+import type {
+  LlmMessage,
+  LlmStreamEvent,
+  ToolDefinition,
+} from "../../adapters/types.js";
 import { G16bLookahead } from "../../pipeline/lookahead.js";
 import {
   emitStageError,
@@ -9,6 +13,45 @@ import {
   type TurnToolContext,
 } from "./context.js";
 import { flushReplyBufferedSentences, runFlushChunker } from "./tts.js";
+
+type LlmRequestPurpose = "initial" | "follow_up" | "retry" | "failover";
+
+interface LlmStreamRequestMeta {
+  readonly turnId: number;
+  readonly reqGen: number;
+  readonly purpose: LlmRequestPurpose;
+}
+
+type StreamWithMeta = (
+  messages: readonly LlmMessage[],
+  tools: readonly ToolDefinition[],
+  signal: AbortSignal,
+  meta?: LlmStreamRequestMeta,
+) => AsyncIterable<LlmStreamEvent>;
+
+function resolveLlmPurpose(
+  ctx: RuntimeExecutorContext,
+  turnId: number,
+  modelIndex: number,
+  isFollowUp: boolean,
+): LlmRequestPurpose {
+  const prev = ctx.lastLlmPhaseAttempt.get(turnId);
+  const state = ctx.getState();
+
+  let purpose: LlmRequestPurpose;
+  if (!prev || prev.isFollowUp !== isFollowUp || modelIndex < prev.modelIndex) {
+    purpose = isFollowUp ? "follow_up" : "initial";
+  } else if (modelIndex > prev.modelIndex) {
+    purpose = "failover";
+  } else if (state.toolUseRetried) {
+    purpose = "retry";
+  } else {
+    purpose = isFollowUp ? "follow_up" : "initial";
+  }
+
+  ctx.lastLlmPhaseAttempt.set(turnId, { isFollowUp, modelIndex });
+  return purpose;
+}
 
 function markConsumerEmit(iterable: unknown): void {
   const maybe = iterable as { markConsumerEmit?: () => void };
@@ -84,6 +127,7 @@ export function runStartLlm(
   const ac = getOrCreateAbortController(ctx, turnId, reqGen);
   const toolCtx = ctx.toolContexts.get(turnId);
   const isFollowUp = toolCtx?.hasFollowUp === true;
+  const purpose = resolveLlmPurpose(ctx, turnId, modelIndex, isFollowUp);
   const messages = buildLlmMessages(ctx, turnId);
   ctx.turnTimer.recordLlmProvider(turnId, `${adapter.name}:${adapter.model}`);
 
@@ -104,10 +148,12 @@ export function runStartLlm(
         readonly argumentsJson: string;
       }> = [];
 
-      const iterable = adapter.stream(
+      const iterable = (adapter.stream as StreamWithMeta).call(
+        adapter,
         messages,
         ctx.toolExecutor.definitions,
         ac.signal,
+        { turnId, reqGen, purpose },
       );
 
       for await (const ev of iterable) {

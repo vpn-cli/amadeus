@@ -2536,4 +2536,138 @@ describe("SessionRuntime", () => {
     h.runtime.close();
     expect(h.scheduler.liveCount).toBe(0);
   });
+
+  it("records turnId, reqGen, purpose (initial, failover, follow_up, retry), reasoning_chars, content_chars, and completion_time in llm_request_summary (O4)", async () => {
+    const { dispatcher } = createMockGroqDispatcher({
+      onModels: (r) => r.json(200, '{"data":[]}'),
+      onChat(r, callIndex) {
+        if (callIndex === 1) {
+          r.sse([`event: error\ndata: ${JSON.stringify({ error: { message: "transient" } })}\n\n`]);
+          return;
+        }
+        if (callIndex === 2) {
+          r.sse([
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    reasoning: "plan",
+                    tool_calls: [{ index: 0, id: "call_o4", function: { name: "get_order_status", arguments: '{"order_id":"1042"}' } }],
+                  },
+                  finish_reason: "tool_calls",
+                },
+              ],
+              x_groq: { usage: { prompt_tokens: 20, completion_tokens: 5, completion_time: 0.042 } },
+            })}\n\ndata: [DONE]\n\n`,
+          ]);
+          return;
+        }
+        r.sse([
+          `data: ${JSON.stringify({
+            choices: [{ delta: { reasoning: "think", content: "Shipped." }, finish_reason: "stop" }],
+            x_groq: { usage: { prompt_tokens: 30, completion_tokens: 4, completion_time: 0.088 } },
+          })}\n\ndata: [DONE]\n\n`,
+        ]);
+      },
+    });
+
+    const h = createHarness({
+      config: { ...DEFAULT_SESSION_CONFIG, llmModels: DEFAULT_SESSION_CONFIG.llmModels.slice(0, 2) },
+      labels: [{ index: 1, startMs: 100, endMs: 300, text: "order" }],
+      sttTurns: [{ text: "Order 1042?", latencyMs: 5 }],
+      ttsTurns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
+      toolDefaultLatencyMs: 5,
+      createLlmAdapters: (logger) =>
+        makeGroqAdapters(dispatcher, ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"], logger),
+    });
+
+    h.runtime.startSession("UTC", 1);
+    await new Promise((r) => setTimeout(r, 15));
+    await flushMicrotasks();
+
+    feedMicFrames(h);
+    await advanceVirtual(h.scheduler, 30);
+    await new Promise((r) => setTimeout(r, 15));
+    await advanceVirtual(h.scheduler, 30);
+    await new Promise((r) => setTimeout(r, 15));
+    await advanceVirtual(h.scheduler, 100);
+    await new Promise((r) => setTimeout(r, 15));
+    await advanceVirtual(h.scheduler, 100);
+
+    const summaries = h.entries
+      .filter((e) => e.msg === "llm_request_summary")
+      .map((e) => e.obj as Record<string, unknown>);
+    expect(summaries).toHaveLength(3);
+    expect(summaries[0]).toMatchObject({ turnId: 1, reqGen: 1, purpose: "initial", reasoning_chars: 0, content_chars: 0, completion_time: null });
+    expect(summaries[1]).toMatchObject({ turnId: 1, reqGen: 2, purpose: "failover", reasoning_chars: 4, content_chars: 0, completion_time: 0.042 });
+    expect(summaries[2]).toMatchObject({ turnId: 1, reqGen: 3, purpose: "follow_up", reasoning_chars: 5, content_chars: 8, completion_time: 0.088 });
+    h.runtime.close();
+
+    // Verify "retry" purpose on same-model tool_use_failed retry
+    let resolveHeldChat: (() => void) | null = null;
+    const retryMock = createMockGroqDispatcher({
+      onModels: (r) => r.json(200, '{"data":[]}'),
+      onChat(r, callIndex) {
+        if (callIndex === 1) {
+          resolveHeldChat = () => r.sse(["data: [DONE]\n\n"]);
+          return;
+        }
+        r.sse([
+          `data: ${JSON.stringify({
+            choices: [{ delta: { reasoning: "ok", content: "Retried." }, finish_reason: "stop" }],
+            x_groq: { usage: { prompt_tokens: 10, completion_tokens: 2, completion_time: 0.019 } },
+          })}\n\ndata: [DONE]\n\n`,
+        ]);
+      },
+    });
+
+    const hr = createHarness({
+      singleModel: true,
+      labels: [{ index: 1, startMs: 100, endMs: 300, text: "order" }],
+      sttTurns: [{ text: "Retry?", latencyMs: 5 }],
+      ttsTurns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
+      createLlmAdapters: (logger) => makeGroqAdapters(retryMock.dispatcher, ["qwen/qwen3.8-27b"], logger),
+    });
+
+    hr.runtime.startSession("UTC", 1);
+    await new Promise((r) => setTimeout(r, 15));
+    await flushMicrotasks();
+    feedMicFrames(hr);
+    await advanceVirtual(hr.scheduler, 20);
+    expect(resolveHeldChat).not.toBeNull();
+
+    hr.runtime.enqueue({
+      type: "STAGE_ERROR",
+      at: hr.clock.now(),
+      turnId: 1,
+      reqGen: 1,
+      stage: "llm",
+      code: "tool_use_failed",
+      message: "bad tool call",
+      recoverable: true,
+      preFirstToken: false,
+    });
+    await flushMicrotasks();
+    await new Promise((r) => setTimeout(r, 15));
+    await advanceVirtual(hr.scheduler, 100);
+    resolveHeldChat!();
+    await new Promise((r) => setTimeout(r, 15));
+    await flushMicrotasks();
+
+    const retrySummary = hr.entries
+      .filter((e) => e.msg === "llm_request_summary")
+      .map((e) => e.obj as Record<string, unknown>)
+      .find((o) => o.reqGen === 2);
+    expect(retrySummary).toMatchObject({
+      turnId: 1,
+      reqGen: 2,
+      purpose: "retry",
+      reasoning_chars: 2,
+      content_chars: 8,
+      completion_time: 0.019,
+    });
+    hr.runtime.close();
+    expect(h.scheduler.liveCount).toBe(0);
+    expect(hr.scheduler.liveCount).toBe(0);
+  });
 });

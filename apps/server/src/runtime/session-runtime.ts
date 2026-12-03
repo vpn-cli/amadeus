@@ -100,6 +100,10 @@ export class SessionRuntime {
   readonly #pendingTtsDone = new Map<string, number>();
   readonly #activeReplyKeyByTurn = new Map<number, string>();
   readonly #llmEmptyDiagnostics = new Map<number, LlmEmptyDiagnostics>();
+  readonly #lastLlmPhaseAttempt = new Map<
+    number,
+    { readonly isFollowUp: boolean; readonly modelIndex: number }
+  >();
   readonly #deferredEndJson: ServerJsonEvent[] = [];
 
   #lastSpeechStartSeq: number | null = null;
@@ -187,6 +191,7 @@ export class SessionRuntime {
       pendingTtsDone: this.#pendingTtsDone,
       activeReplyKeyByTurn: this.#activeReplyKeyByTurn,
       llmEmptyDiagnostics: this.#llmEmptyDiagnostics,
+      lastLlmPhaseAttempt: this.#lastLlmPhaseAttempt,
       deferredEndJson: this.#deferredEndJson,
       isClosed: () => this.#closed,
       getState: () => this.#state,

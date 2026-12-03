@@ -291,6 +291,14 @@ function createTrackedDispatcher(
   });
 }
 
+export type LlmRequestPurpose = "initial" | "follow_up" | "retry" | "failover";
+
+export interface GroqStreamRequestMeta {
+  readonly turnId?: number;
+  readonly reqGen?: number;
+  readonly purpose?: LlmRequestPurpose;
+}
+
 export interface GroqStreamLogger {
   warn(obj: Record<string, unknown>, msg: string): void;
   info?(obj: Record<string, unknown>, msg: string): void;
@@ -781,6 +789,7 @@ export class GroqLlmAdapter implements LlmAdapter {
     messages: readonly LlmMessage[],
     tools: readonly ToolDefinition[],
     signal: AbortSignal,
+    meta?: GroqStreamRequestMeta,
   ): AsyncIterable<LlmStreamEvent> & {
     getDiagnostics(): GroqStreamDiagnostics;
     markConsumerEmit(): void;
@@ -919,6 +928,12 @@ export class GroqLlmAdapter implements LlmAdapter {
         self.#logger?.info?.(
           {
             event: "llm_request_summary",
+            turnId: meta?.turnId ?? null,
+            reqGen: meta?.reqGen ?? null,
+            purpose: meta?.purpose ?? null,
+            reasoning_chars: reasoningChars,
+            content_chars: rawContentChars,
+            completion_time: completionTimeSec ?? null,
             message_count: messages.length,
             roles: messages.map((m) => m.role),
             message_previews: messages.map((m) => ({

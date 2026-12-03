@@ -565,6 +565,12 @@ describe("GroqLlmAdapter", () => {
     expect(infoLogs[0]!.msg).toBe("llm_request_summary");
     expect(infoLogs[0]!.obj).toEqual({
       event: "llm_request_summary",
+      turnId: null,
+      reqGen: null,
+      purpose: null,
+      reasoning_chars: 0,
+      content_chars: 11,
+      completion_time: 0.056,
       message_count: 2,
       roles: ["system", "user"],
       message_previews: [
@@ -749,6 +755,7 @@ describe("GroqLlmAdapter", () => {
       [{ role: "user", content: "Again" }],
       [],
       new AbortController().signal,
+      { turnId: 4, reqGen: 7, purpose: "follow_up" },
     );
     let tokenCount = 0;
     for await (const ev of stream2) {
@@ -763,6 +770,14 @@ describe("GroqLlmAdapter", () => {
     const req2 = infoLogs[1]!;
     expect(req2.connection).toBe("reused");
     expect(req2.alpn).toBe("h2");
+    expect(req2.turnId).toBe(4);
+    expect(req2.reqGen).toBe(7);
+    expect(req2.purpose).toBe("follow_up");
+    expect(req2.reasoning_chars).toBe(0);
+    expect(req2.content_chars).toBe(14);
+    expect(req2.completion_time).toBeNull();
+    expect(req1.reasoning_chars).toBe(5);
+    expect(req1.content_chars).toBe(3);
     expect(req2.dns_ms).toBeNull();
     expect(req2.tcp_ms).toBeNull();
     expect(req2.tls_ms).toBeNull();

@@ -209,6 +209,7 @@ export function abortTurnRequests(
     }
   }
   ctx.activeReplyKeyByTurn.delete(turnId);
+  ctx.lastLlmPhaseAttempt.delete(turnId);
 }
 
 /**
