@@ -8,7 +8,8 @@
     "test": "vitest run",
     "models": "tsx live.ts --list-models",
     "live": "tsx live.ts",
-    "task3d": "tsx live.ts --task3d"
+    "task3d": "tsx live.ts --task3d",
+    "task3e": "tsx live.ts --task3e"
   },
   "dependencies": {
     "undici": "^7.10.0",
