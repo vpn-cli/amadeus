@@ -11,6 +11,7 @@ import { AdapterError } from "../adapters/types.js";
 import { TurnTimer } from "../metrics/turn-timer.js";
 import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import { VirtualClock } from "./clock.js";
+import { DEFAULT_SYSTEM_PROMPT } from "./executors/context.js";
 import {
   type AudioSinkCallbacks,
   type AudioSinkPort,
@@ -2084,6 +2085,139 @@ describe("SessionRuntime", () => {
     runtime.handleMicFrame(triggerFrame);
     await flushMicrotasks();
     expect(runtime.state.echoSuspect).toBe(false);
+
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("sends turn-2 history with one assistant message and no tool_calls or tool messages per DESIGN 7.2 (K2)", async () => {
+    const clock = new VirtualClock(1000);
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      wsRttCapMs: 0,
+      llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+    };
+
+    const llm = new FakeLlmAdapter({
+      scheduler,
+      responses: [
+        {
+          kind: "tool_call",
+          preToolText: "",
+          calls: [
+            {
+              id: "tc-1",
+              name: "get_order_status",
+              argumentsJson: '{"order_id":"1042"}',
+            },
+          ],
+          latencyMs: 5,
+        },
+        {
+          kind: "reply",
+          text: "Order 1042 is in transit.",
+          latencyMs: 5,
+        },
+        {
+          kind: "reply",
+          text: "It is 3 PM.",
+          latencyMs: 5,
+        },
+      ],
+    });
+
+    const sentJson: ServerJsonEvent[] = [];
+    const transport: SessionTransport = {
+      sendJson: (ev) => sentJson.push(ev),
+      sendBinary: () => {},
+      close: () => {},
+      getBufferedAmount: () => 0,
+    };
+
+    const runtime = new SessionRuntime({
+      sessionId: "sess-k2-design72",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [
+          { index: 1, startMs: 100, endMs: 300, text: "order" },
+          { index: 2, startMs: 1200, endMs: 1400, text: "time" },
+        ],
+      }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [
+          { text: "What's the status of order 1042?", latencyMs: 5 },
+          { text: "What time is it right now?", latencyMs: 5 },
+        ],
+      }),
+      llmAdapters: [llm],
+      ttsAdapter: new FakeTtsAdapter({
+        scheduler,
+        turns: [
+          { durationMs: 40, firstAudioLatencyMs: 5 },
+          { durationMs: 40, firstAudioLatencyMs: 5 },
+        ],
+      }),
+      toolExecutor: new FakeToolExecutor({ scheduler, defaultLatencyMs: 5 }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport,
+      createAudioSink: (cb) => new MockSink(cb, clock, transport),
+    });
+
+    runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    // Turn 1: frames 0..46 (940 ms)
+    for (let seq = 0; seq <= 46; seq += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 150);
+    expect(runtime.state.state).toBe("SPEAKING");
+    runtime.handlePlaybackDone(runtime.state.activeTurnId!, 100);
+    await flushMicrotasks();
+
+    // Silence gap + Turn 2: frames 47..101 (up to 2040 ms)
+    for (let seq = 47; seq <= 101; seq += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 150);
+    expect(runtime.state.state).toBe("SPEAKING");
+
+    // Requests: [0]=T1 req1, [1]=T1 follow-up, [2]=T2 req1
+    expect(llm.recordedCalls).toHaveLength(3);
+    const turn1FollowUp = llm.recordedCalls[1]!;
+    expect(turn1FollowUp.messages.some((m) => m.role === "tool")).toBe(true);
+    expect(
+      turn1FollowUp.messages.some(
+        (m) => m.role === "assistant" && (m.tool_calls?.length ?? 0) > 0,
+      ),
+    ).toBe(true);
+
+    const turn2Call = llm.recordedCalls[2]!;
+    expect(turn2Call.tools.map((t) => t.name)).toEqual([
+      "get_order_status",
+      "get_current_time",
+    ]);
+    expect(turn2Call.messages).toEqual([
+      { role: "system", content: DEFAULT_SYSTEM_PROMPT },
+      { role: "user", content: "What's the status of order 1042?" },
+      { role: "assistant", content: "Order 1042 is in transit." },
+      { role: "user", content: "What time is it right now?" },
+    ]);
+    expect(turn2Call.messages.some((m) => m.role === "tool")).toBe(false);
+    expect(
+      turn2Call.messages.some((m) => m.tool_calls !== undefined),
+    ).toBe(false);
 
     runtime.close();
     expect(scheduler.liveCount).toBe(0);
