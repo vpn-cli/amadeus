@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveTtsVoice } from "../src/adapters/factory.js";
 import { DeepgramTtsAdapter } from "../src/adapters/tts/deepgram.js";
 import { trimClipSilence } from "../src/assets/clip-trim.js";
 
@@ -31,6 +32,20 @@ const CLIP_SPECS: readonly ClipSpec[] = [
   },
 ];
 
+/**
+ * Builds the clip-generation TTS adapter using the shared TTS_VOICE config.
+ */
+export function createGenClipsTtsAdapter(options: {
+  readonly apiKey: string;
+  readonly env?: Record<string, string | undefined>;
+}): DeepgramTtsAdapter {
+  return new DeepgramTtsAdapter({
+    apiKey: options.apiKey,
+    model: resolveTtsVoice(options.env),
+    pingIntervalMs: 0,
+  });
+}
+
 async function main(): Promise<void> {
   const apiKey = process.env.DEEPGRAM_API_KEY?.trim();
   if (!apiKey) {
@@ -40,7 +55,7 @@ async function main(): Promise<void> {
 
   await mkdir(OUT_DIR, { recursive: true });
 
-  const adapter = new DeepgramTtsAdapter({ apiKey, pingIntervalMs: 0 });
+  const adapter = createGenClipsTtsAdapter({ apiKey, env: process.env });
   const session = await adapter.open({
     sampleRate: 24000,
     channels: 1,
@@ -85,7 +100,16 @@ async function main(): Promise<void> {
   console.log(JSON.stringify(summary, null, 2));
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const entryPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
+const selfPath = path.resolve(fileURLToPath(import.meta.url));
+const isMain =
+  process.platform === "win32"
+    ? entryPath.toLowerCase() === selfPath.toLowerCase()
+    : entryPath === selfPath;
+
+if (isMain) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

@@ -5,13 +5,19 @@ import { parseWav } from "@amadeus/audio";
 import { MIC_FRAME_BYTES } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { describe, expect, it } from "vitest";
+import { createGenClipsTtsAdapter } from "../../scripts/gen-clips.js";
 import { buildApp } from "../app.js";
 import { TurnTimer } from "../metrics/turn-timer.js";
 import { SystemClock } from "../runtime/clock.js";
 import { SessionRuntime } from "../runtime/session-runtime.js";
 import { NodeTimerScheduler } from "../runtime/timers.js";
 import { InMemoryTurnStore } from "../runtime/turn-store.js";
-import { prepareAgentAdapters, resolveAdapterSelection } from "./factory.js";
+import {
+  prepareAgentAdapters,
+  resolveAdapterSelection,
+  resolveTtsVoice,
+} from "./factory.js";
+import { DEFAULT_TTS_MODEL, DeepgramTtsAdapter } from "./tts/deepgram.js";
 
 function createTestLogger() {
   const warnings: Array<{ readonly obj: unknown; readonly msg?: string | undefined }> = [];
@@ -272,4 +278,60 @@ describe("adapter factory (I9)", () => {
     expect(turnStore.metrics[0]?.outcome).toBe("ok");
     runtime.close();
   }, 15_000);
+
+  it("wires the same TTS_VOICE config into both DeepgramTtsAdapter and scripts/gen-clips.ts (K4)", () => {
+    const clock = new SystemClock();
+    const scheduler = new NodeTimerScheduler();
+
+    const defaultEnv = {
+      TTS_PROVIDER: "deepgram",
+      DEEPGRAM_API_KEY: "dg-key",
+      TTS_VOICE: "   ",
+    };
+    const defaultPrepared = prepareAgentAdapters({ env: defaultEnv });
+    const defaultBundle = defaultPrepared.createAdapters({
+      sessionId: "s-tts-default",
+      clock,
+      scheduler,
+      config: defaultPrepared.sessionConfig,
+    });
+    const defaultGen = createGenClipsTtsAdapter({
+      apiKey: "dg-key",
+      env: defaultEnv,
+    });
+
+    expect(defaultBundle.ttsAdapter).toBeInstanceOf(DeepgramTtsAdapter);
+    expect((defaultBundle.ttsAdapter as DeepgramTtsAdapter).model).toBe(
+      DEFAULT_TTS_MODEL,
+    );
+    expect(defaultGen.model).toBe(DEFAULT_TTS_MODEL);
+    expect(defaultGen.model).toBe(
+      (defaultBundle.ttsAdapter as DeepgramTtsAdapter).model,
+    );
+
+    const customEnv = {
+      TTS_PROVIDER: "deepgram",
+      DEEPGRAM_API_KEY: "dg-key",
+      TTS_VOICE: "  aura-2-asteria-en  ",
+    };
+    const customPrepared = prepareAgentAdapters({ env: customEnv });
+    const customBundle = customPrepared.createAdapters({
+      sessionId: "s-tts-custom",
+      clock,
+      scheduler,
+      config: customPrepared.sessionConfig,
+    });
+    const customGen = createGenClipsTtsAdapter({
+      apiKey: "dg-key",
+      env: customEnv,
+    });
+
+    expect(resolveTtsVoice(customEnv)).toBe("aura-2-asteria-en");
+    expect((customBundle.ttsAdapter as DeepgramTtsAdapter).model).toBe(
+      "aura-2-asteria-en",
+    );
+    expect(customGen.model).toBe(
+      (customBundle.ttsAdapter as DeepgramTtsAdapter).model,
+    );
+  });
 });

@@ -11,7 +11,7 @@ import { FakeLlmAdapter } from "./fakes/fake-llm.js";
 import { FakeSttAdapter } from "./fakes/fake-stt.js";
 import { createGroqHttpAgent, GroqLlmAdapter } from "./llm/groq.js";
 import { DeepgramSttAdapter } from "./stt/deepgram.js";
-import { DeepgramTtsAdapter } from "./tts/deepgram.js";
+import { DEFAULT_TTS_MODEL, DeepgramTtsAdapter } from "./tts/deepgram.js";
 import { FakeToolExecutor } from "./fakes/fake-tools.js";
 import { FakeTtsAdapter } from "./fakes/fake-tts.js";
 import { FakeVadAdapter } from "./fakes/fake-vad.js";
@@ -111,6 +111,15 @@ export function resolveAdapterSelection(
   };
 }
 
+/**
+ * Resolves the Deepgram TTS voice model from TTS_VOICE or the adapter default.
+ */
+export function resolveTtsVoice(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  return emptyToUndefined(env.TTS_VOICE) ?? DEFAULT_TTS_MODEL;
+}
+
 function requireEnvKey(
   env: Record<string, string | undefined>,
   envVarName: string,
@@ -133,6 +142,7 @@ export function prepareAgentAdapters(options: {
 } = {}): PreparedAgentAdapters {
   const env = options.env ?? process.env;
   const selection = resolveAdapterSelection(env);
+  const ttsVoice = resolveTtsVoice(env);
   const rawConfig: SessionConfig = {
     ...DEFAULT_SESSION_CONFIG,
     ...options.baseConfig,
@@ -220,6 +230,7 @@ export function prepareAgentAdapters(options: {
           ? new FakeTtsAdapter({ scheduler: ctx.scheduler })
           : new DeepgramTtsAdapter({
               apiKey: deepgramApiKey!,
+              model: ttsVoice,
               now: () => ctx.clock.now(),
               ...(ctx.onTtsFlushWarning !== undefined
                 ? { onFlushWarning: (at) => ctx.onTtsFlushWarning!(at) }

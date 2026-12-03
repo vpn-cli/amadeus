@@ -10,7 +10,7 @@ import {
 } from "../types.js";
 
 const DEFAULT_TTS_BASE_URL = "wss://api.in.deepgram.com/v1/speak";
-const DEFAULT_TTS_MODEL = "aura-2-thalia-en";
+export const DEFAULT_TTS_MODEL = "aura-2-thalia-en";
 const DEFAULT_PING_INTERVAL_MS = 20_000;
 const FLUSH_DEGRADE_WINDOW_MS = 60_000;
 
@@ -555,13 +555,13 @@ export class DeepgramTtsSession implements TtsSession {
  */
 export class DeepgramTtsAdapter implements TtsAdapter {
   readonly name = "deepgram-aura-2" as const;
+  readonly model: string;
   readonly capabilities = {
     streamingInput: true,
     supportsClear: true,
   } as const;
 
   readonly #apiKey: string;
-  readonly #model: string | undefined;
   readonly #baseUrl: string | undefined;
   readonly #pingIntervalMs: number | undefined;
   readonly #now: (() => number) | undefined;
@@ -571,7 +571,7 @@ export class DeepgramTtsAdapter implements TtsAdapter {
 
   constructor(options: DeepgramTtsAdapterOptions) {
     this.#apiKey = options.apiKey;
-    this.#model = options.model;
+    this.model = options.model ?? DEFAULT_TTS_MODEL;
     this.#baseUrl = options.baseUrl;
     this.#pingIntervalMs = options.pingIntervalMs;
     this.#now = options.now;
@@ -580,7 +580,7 @@ export class DeepgramTtsAdapter implements TtsAdapter {
 
   async open(cfg: TtsSessionConfig): Promise<TtsSession> {
     const url = buildDeepgramTtsUrl(cfg, {
-      ...(this.#model !== undefined ? { model: this.#model } : {}),
+      model: this.model,
       ...(this.#baseUrl !== undefined ? { baseUrl: this.#baseUrl } : {}),
     });
 
