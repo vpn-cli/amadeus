@@ -297,6 +297,7 @@ export interface GroqStreamRequestMeta {
   readonly turnId?: number;
   readonly reqGen?: number;
   readonly purpose?: LlmRequestPurpose;
+  readonly toolChoice?: "auto" | "required";
 }
 
 export interface GroqStreamLogger {
@@ -820,9 +821,11 @@ export class GroqLlmAdapter implements LlmAdapter {
         temperature: self.#temperature,
         max_tokens: self.#maxTokens,
       };
+      const resolvedToolChoice =
+        tools.length > 0 ? (meta?.toolChoice ?? "auto") : null;
       if (tools.length > 0) {
         body.tools = serializeTools(tools);
-        body.tool_choice = "auto";
+        body.tool_choice = resolvedToolChoice;
       }
       if (self.#reasoningEffort !== undefined) {
         body.reasoning_effort = self.#reasoningEffort;
@@ -949,7 +952,7 @@ export class GroqLlmAdapter implements LlmAdapter {
                 : {}),
             })),
             tools: tools.map((t) => t.name),
-            tool_choice: tools.length > 0 ? "auto" : null,
+            tool_choice: resolvedToolChoice,
             prompt_version: self.#promptVersion ?? null,
             model: self.model,
             reasoning_effort: self.#reasoningEffort ?? null,

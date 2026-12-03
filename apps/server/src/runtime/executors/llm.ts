@@ -4,6 +4,7 @@ import type {
   ToolDefinition,
 } from "../../adapters/types.js";
 import { G16bLookahead } from "../../pipeline/lookahead.js";
+import { detectOrderIntent } from "../../pipeline/order-intent.js";
 import { buildSystemPromptWithTime } from "../../pipeline/prompt.js";
 import {
   emitStageError,
@@ -21,6 +22,7 @@ interface LlmStreamRequestMeta {
   readonly turnId: number;
   readonly reqGen: number;
   readonly purpose: LlmRequestPurpose;
+  readonly toolChoice: "auto" | "required";
 }
 
 type StreamWithMeta = (
@@ -91,6 +93,7 @@ export function buildLlmMessages(
     ctx.systemPrompt,
     state.timezone || "UTC",
     ctx.clock.wallNow(),
+    ctx.getKnownOrderIds(),
   );
   const history = ctx.turnStore.getLlmHistory();
   const messages: LlmMessage[] = [
@@ -132,9 +135,16 @@ export function runStartLlm(
   const key = makeRequestKey(turnId, reqGen);
   ctx.llmEmptyDiagnostics.delete(turnId);
   const ac = getOrCreateAbortController(ctx, turnId, reqGen);
+  const state = ctx.getState();
   const toolCtx = ctx.toolContexts.get(turnId);
   const isFollowUp = toolCtx?.hasFollowUp === true;
   const purpose = resolveLlmPurpose(ctx, turnId, modelIndex, isFollowUp);
+  const toolChoice: "auto" | "required" =
+    !isFollowUp &&
+    ctx.toolExecutor.definitions.length > 0 &&
+    detectOrderIntent(state.turnUserText)
+      ? "required"
+      : "auto";
   const messages = buildLlmMessages(ctx, turnId);
   ctx.turnTimer.recordLlmProvider(turnId, `${adapter.name}:${adapter.model}`);
 
@@ -160,7 +170,7 @@ export function runStartLlm(
         messages,
         ctx.toolExecutor.definitions,
         ac.signal,
-        { turnId, reqGen, purpose },
+        { turnId, reqGen, purpose, toolChoice },
       );
 
       for await (const ev of iterable) {

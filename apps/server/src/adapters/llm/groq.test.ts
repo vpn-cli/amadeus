@@ -598,6 +598,66 @@ describe("GroqLlmAdapter", () => {
     });
   });
 
+  it("sends tool_choice from request meta (required vs auto) when tools are provided (G20)", async () => {
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const srv = await startMockGroqServer((req, res) => {
+      capturedBodies.push(req.body);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: "Ok." }, finish_reason: "stop" }],
+        })}\n\n`,
+      );
+      res.end("data: [DONE]\n\n");
+    });
+    servers.push(srv);
+
+    const infoLogs: Array<{ obj: Record<string, unknown>; msg: string }> = [];
+    const dispatcher = new Agent({ allowH2: false });
+    agents.push(dispatcher);
+    const adapter = new GroqLlmAdapter({
+      apiKey: "groq-secret",
+      model: "qwen/qwen3.8-27b",
+      baseUrl: srv.baseUrl,
+      dispatcher,
+      logger: {
+        warn: () => {},
+        info: (obj, msg) => infoLogs.push({ obj, msg }),
+      },
+    });
+    const tools = [
+      {
+        name: "get_order_status",
+        description: "Look up order",
+        parametersJsonSchema: { type: "object", properties: { order_id: { type: "string" } } },
+      },
+    ];
+    const msgs = [{ role: "user" as const, content: "Can you check my order again?" }];
+
+    for await (const ev of adapter.stream(msgs, tools, new AbortController().signal, {
+      turnId: 1,
+      reqGen: 1,
+      purpose: "initial",
+      toolChoice: "required",
+    })) {
+      void ev;
+    }
+    for await (const ev of adapter.stream(msgs, tools, new AbortController().signal, {
+      turnId: 1,
+      reqGen: 2,
+      purpose: "follow_up",
+      toolChoice: "auto",
+    })) {
+      void ev;
+    }
+
+    expect(capturedBodies).toHaveLength(2);
+    expect(capturedBodies[0]!.tool_choice).toBe("required");
+    expect(capturedBodies[1]!.tool_choice).toBe("auto");
+    expect(infoLogs[0]!.obj.tool_choice).toBe("required");
+    expect(infoLogs[1]!.obj.tool_choice).toBe("auto");
+  });
+
   it("records connection new/reused, alpn, phase timings, and DNS/TCP/TLS with a mocked dispatcher (N1)", async () => {
     const netSocketCh = channel("net.client.socket");
     const connectedCh = channel("undici:client:connected");

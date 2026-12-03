@@ -158,6 +158,8 @@ export interface RuntimeExecutorContext {
   >;
   readonly deferredEndJson: ServerJsonEvent[];
 
+  getKnownOrderIds(): readonly string[];
+  recordKnownOrderIds(ids: readonly string[]): void;
   isClosed(): boolean;
   getState(): SessionContext;
   enqueue(event: ReducerEvent): void;

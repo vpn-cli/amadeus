@@ -7,11 +7,20 @@ import {
   resolveValidTimeZone,
 } from "./prompt.js";
 
-describe("pipeline/prompt (G19 voice-v3)", () => {
-  it("exports voice-v3 base prompt with R2 time/date rule and unchanged Speaking style / Orders", () => {
-    expect(PROMPT_VERSION).toBe("voice-v3");
+describe("pipeline/prompt (G19/G20 voice-v3.1)", () => {
+  it("exports voice-v3.1 base prompt with Personality after Speaking style and R2 time/date + Orders rules", () => {
+    expect(PROMPT_VERSION).toBe("voice-v3.1");
     expect(BASE_SYSTEM_PROMPT_V3).toContain(
       "Speaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.",
+    );
+    expect(BASE_SYSTEM_PROMPT_V3).toContain(
+      'Personality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example "Good news!", "Sure thing.", or "Got it.", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.',
+    );
+    expect(BASE_SYSTEM_PROMPT_V3.indexOf("Personality:")).toBeGreaterThan(
+      BASE_SYSTEM_PROMPT_V3.indexOf("Speaking style:"),
+    );
+    expect(BASE_SYSTEM_PROMPT_V3.indexOf("Time and date:")).toBeGreaterThan(
+      BASE_SYSTEM_PROMPT_V3.indexOf("Personality:"),
     );
     expect(BASE_SYSTEM_PROMPT_V3).toContain(
       "Time and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.",
@@ -67,6 +76,19 @@ describe("pipeline/prompt (G19 voice-v3)", () => {
     expect(
       prompt.endsWith(
         "Current local time: Thursday, 3 December 2026, 5:35 AM (Asia/Kolkata).",
+      ),
+    ).toBe(true);
+    expect(prompt).not.toContain("Order numbers mentioned in this call:");
+
+    const promptWithIds = buildSystemPromptWithTime(
+      BASE_SYSTEM_PROMPT_V3,
+      "Asia/Kolkata",
+      fixedMs,
+      ["1042", "2099"],
+    );
+    expect(
+      promptWithIds.endsWith(
+        "Current local time: Thursday, 3 December 2026, 5:35 AM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042, 2099.",
       ),
     ).toBe(true);
   });

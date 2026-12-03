@@ -6,6 +6,7 @@ import type {
   VadSegmenter,
 } from "../adapters/types.js";
 import type { TurnTimer } from "../metrics/turn-timer.js";
+import { mergeKnownOrderIds } from "../pipeline/order-intent.js";
 import { createInitialContext } from "../session/config.js";
 import { reduceWithState } from "../session/emit-state.js";
 import type {
@@ -105,6 +106,7 @@ export class SessionRuntime {
     { readonly isFollowUp: boolean; readonly modelIndex: number }
   >();
   readonly #deferredEndJson: ServerJsonEvent[] = [];
+  #knownOrderIds: readonly string[] = [];
 
   #lastSpeechStartSeq: number | null = null;
   #echoRefAt: number | null = null;
@@ -193,6 +195,12 @@ export class SessionRuntime {
       llmEmptyDiagnostics: this.#llmEmptyDiagnostics,
       lastLlmPhaseAttempt: this.#lastLlmPhaseAttempt,
       deferredEndJson: this.#deferredEndJson,
+      getKnownOrderIds: () => this.#knownOrderIds,
+      recordKnownOrderIds: (ids) => {
+        if (ids.length > 0) {
+          this.#knownOrderIds = mergeKnownOrderIds(this.#knownOrderIds, ids);
+        }
+      },
       isClosed: () => this.#closed,
       getState: () => this.#state,
       enqueue: (event) => this.enqueue(event),

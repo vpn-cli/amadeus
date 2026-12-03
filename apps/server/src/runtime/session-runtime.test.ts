@@ -1746,6 +1746,12 @@ describe("SessionRuntime", () => {
         close: () => {},
         getBufferedAmount: () => 0,
       },
+      createAudioSink: (cb) =>
+        new MockSink(cb, clock, {
+          sendJson: () => {},
+          sendBinary: () => {},
+          close: () => {},
+        }),
     });
 
     rt2.startSession("UTC", 1);
@@ -2373,6 +2379,7 @@ describe("SessionRuntime", () => {
           DEFAULT_SYSTEM_PROMPT,
           "UTC",
           clock.wallNow(),
+          ["1042"],
         ),
       },
       { role: "user", content: "What's the status of order 1042?" },
@@ -2741,6 +2748,12 @@ describe("SessionRuntime", () => {
         close: () => {},
         getBufferedAmount: () => 0,
       },
+      createAudioSink: (cb) =>
+        new MockSink(cb, clock, {
+          sendJson: () => {},
+          sendBinary: () => {},
+          close: () => {},
+        }),
     });
 
     runtime.startSession("Asia/Kolkata", 1);
@@ -2760,10 +2773,267 @@ describe("SessionRuntime", () => {
     expect(req1System.role).toBe("system");
     expect(req2System.role).toBe("system");
     expect(req1System.content).toBe(
-      `${DEFAULT_SYSTEM_PROMPT}\n\nCurrent local time: Thursday, 3 December 2026, 3:15 PM (Asia/Kolkata).`,
+      `${DEFAULT_SYSTEM_PROMPT}\n\nCurrent local time: Thursday, 3 December 2026, 3:15 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042.`,
     );
     expect(req2System.content).toBe(
-      `${DEFAULT_SYSTEM_PROMPT}\n\nCurrent local time: Thursday, 3 December 2026, 3:16 PM (Asia/Kolkata).`,
+      `${DEFAULT_SYSTEM_PROMPT}\n\nCurrent local time: Thursday, 3 December 2026, 3:16 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042.`,
+    );
+
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("sets tool_choice required only on the first request of an order-intent turn and auto on follow-up / non-order turns (G20)", async () => {
+    const clock = new VirtualClock(1000);
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+
+    const llm = new FakeLlmAdapter({
+      scheduler,
+      responses: [
+        {
+          kind: "reply",
+          text: "It is 3:15 PM right now.",
+          latencyMs: 5,
+        },
+        {
+          kind: "tool_call",
+          preToolText: "",
+          calls: [
+            {
+              id: "tc-g20-1",
+              name: "get_order_status",
+              argumentsJson: '{"order_id":"1042"}',
+            },
+          ],
+          latencyMs: 5,
+        },
+        {
+          kind: "reply",
+          text: "Your order is in transit.",
+          latencyMs: 5,
+        },
+      ],
+    });
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+    };
+    const runtime = new SessionRuntime({
+      sessionId: "sess-g20-tool-choice",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [
+          { index: 1, startMs: 100, endMs: 300, text: "time" },
+          { index: 2, startMs: 1200, endMs: 1400, text: "order" },
+        ],
+      }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [
+          { text: "What time is it right now?", latencyMs: 5 },
+          { text: "Can you check my order again?", latencyMs: 5 },
+        ],
+      }),
+      llmAdapters: [llm],
+      ttsAdapter: new FakeTtsAdapter({
+        scheduler,
+        turns: [
+          { durationMs: 40, firstAudioLatencyMs: 5 },
+          { durationMs: 40, firstAudioLatencyMs: 5 },
+        ],
+      }),
+      toolExecutor: new FakeToolExecutor({ scheduler, defaultLatencyMs: 5 }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: () => {},
+        sendBinary: () => {},
+        close: () => {},
+        getBufferedAmount: () => 0,
+      },
+      createAudioSink: (cb) =>
+        new MockSink(cb, clock, {
+          sendJson: () => {},
+          sendBinary: () => {},
+          close: () => {},
+        }),
+    });
+
+    runtime.startSession("Asia/Kolkata", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    // Turn 1 (non-order): frames 0..46
+    for (let seq = 0; seq <= 46; seq += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 150);
+    expect(runtime.state.state).toBe("SPEAKING");
+    runtime.handlePlaybackDone(runtime.state.activeTurnId!, 100);
+    await flushMicrotasks();
+
+    // Turn 2 (order intent without explicit digits): frames 47..101
+    for (let seq = 47; seq <= 101; seq += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 150);
+    expect(runtime.state.state).toBe("SPEAKING");
+
+    expect(llm.recordedCalls).toHaveLength(3);
+    expect(llm.recordedCalls[0]!.toolChoice).toBe("auto");
+    expect(llm.recordedCalls[1]!.toolChoice).toBe("required");
+    expect(llm.recordedCalls[2]!.toolChoice).toBe("auto");
+
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("omits the known-id line before any id is seen and appends it after user final or tool result (G20)", async () => {
+    const clock = new VirtualClock(1000, Date.UTC(2026, 11, 3, 9, 45, 0));
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+
+    const llm = new FakeLlmAdapter({
+      scheduler,
+      responses: [
+        // Turn 1: "Where's my package?" (no id yet) -> tool returns order_id 5521
+        {
+          kind: "tool_call",
+          preToolText: "",
+          calls: [
+            {
+              id: "tc-id-1",
+              name: "get_order_status",
+              argumentsJson: '{"order_id":"5521"}',
+            },
+          ],
+          latencyMs: 5,
+        },
+        {
+          kind: "reply",
+          text: "Your package is out for delivery.",
+          latencyMs: 5,
+        },
+        // Turn 2: "My order number is 1042" (user final introduces 1042)
+        {
+          kind: "tool_call",
+          preToolText: "",
+          calls: [
+            {
+              id: "tc-id-2",
+              name: "get_order_status",
+              argumentsJson: '{"order_id":"1042"}',
+            },
+          ],
+          latencyMs: 5,
+        },
+        {
+          kind: "reply",
+          text: "Order 1042 is in transit.",
+          latencyMs: 5,
+        },
+      ],
+    });
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+    };
+    const runtime = new SessionRuntime({
+      sessionId: "sess-g20-known-ids",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [
+          { index: 1, startMs: 100, endMs: 300, text: "package" },
+          { index: 2, startMs: 1200, endMs: 1400, text: "order" },
+        ],
+      }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [
+          { text: "Where's my package?", latencyMs: 5 },
+          { text: "My order number is 1042", latencyMs: 5 },
+        ],
+      }),
+      llmAdapters: [llm],
+      ttsAdapter: new FakeTtsAdapter({
+        scheduler,
+        turns: [
+          { durationMs: 40, firstAudioLatencyMs: 5 },
+          { durationMs: 40, firstAudioLatencyMs: 5 },
+        ],
+      }),
+      toolExecutor: new FakeToolExecutor({
+        scheduler,
+        behaviors: {
+          get_order_status: {
+            latencyMs: 5,
+            result: { found: true, order_id: "5521", status: "out_for_delivery" },
+          },
+        },
+      }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: () => {},
+        sendBinary: () => {},
+        close: () => {},
+        getBufferedAmount: () => 0,
+      },
+      createAudioSink: (cb) =>
+        new MockSink(cb, clock, {
+          sendJson: () => {},
+          sendBinary: () => {},
+          close: () => {},
+        }),
+    });
+
+    runtime.startSession("Asia/Kolkata", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    // Turn 1
+    for (let seq = 0; seq <= 46; seq += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 150);
+    expect(runtime.state.state).toBe("SPEAKING");
+    runtime.handlePlaybackDone(runtime.state.activeTurnId!, 100);
+    await flushMicrotasks();
+
+    // Turn 2
+    for (let seq = 47; seq <= 101; seq += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 150);
+    expect(runtime.state.state).toBe("SPEAKING");
+
+    expect(llm.recordedCalls).toHaveLength(4);
+    const turn1Req1Sys = llm.recordedCalls[0]!.messages[0]!.content ?? "";
+    const turn1FollowUpSys = llm.recordedCalls[1]!.messages[0]!.content ?? "";
+    const turn2Req1Sys = llm.recordedCalls[2]!.messages[0]!.content ?? "";
+
+    // Before any ID is seen: line is absent
+    expect(turn1Req1Sys).not.toContain("Order numbers mentioned in this call:");
+    // After tool result returns order_id 5521: line appears on follow-up
+    expect(turn1FollowUpSys).toContain(
+      "Order numbers mentioned in this call: 5521.",
+    );
+    // After Turn 2 user final mentions order 1042: both 5521 and 1042 appear
+    expect(turn2Req1Sys).toContain(
+      "Order numbers mentioned in this call: 5521, 1042.",
     );
 
     runtime.close();

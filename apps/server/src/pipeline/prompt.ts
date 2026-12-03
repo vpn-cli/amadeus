@@ -1,14 +1,18 @@
+import { formatKnownOrderIdsLine } from "./order-intent.js";
+
 const SYSTEM_PROMPT_V1 =
   "You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists.";
 
 const SYSTEM_PROMPT_V2 =
   `${SYSTEM_PROMPT_V1} You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.`;
 
-export const PROMPT_VERSION = "voice-v3" as const;
+export const PROMPT_VERSION = "voice-v3.1" as const;
 
 export const BASE_SYSTEM_PROMPT_V3 = `${SYSTEM_PROMPT_V2}
 
 Speaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.
+
+Personality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example "Good news!", "Sure thing.", or "Got it.", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.
 
 Time and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.
 
@@ -66,12 +70,17 @@ export function formatCurrentLocalTimeLine(
 }
 
 /**
- * Appends the G19 local-time line to the end of `basePrompt`.
+ * Appends the G19 local-time line (and G20 known-order-ids line when present) to the end of `basePrompt`.
  */
 export function buildSystemPromptWithTime(
   basePrompt: string,
   timezone: string,
   wallNowMs: number,
+  knownOrderIds: readonly string[] = [],
 ): string {
-  return `${basePrompt}\n\n${formatCurrentLocalTimeLine(timezone, wallNowMs)}`;
+  const timeLine = formatCurrentLocalTimeLine(timezone, wallNowMs);
+  const idsLine = formatKnownOrderIdsLine(knownOrderIds);
+  return idsLine === null
+    ? `${basePrompt}\n\n${timeLine}`
+    : `${basePrompt}\n\n${timeLine}\n${idsLine}`;
 }

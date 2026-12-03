@@ -1,3 +1,4 @@
+import { extractOrderIdsFromUserText } from "../../pipeline/order-intent.js";
 import { toSpokenForm } from "../../pipeline/spoken-form.js";
 import type { Effect } from "../../session/types.js";
 import type { RuntimeExecutorContext } from "./context.js";
@@ -26,13 +27,18 @@ export function executeStoreEffect(
   effect: StoreEffect,
 ): void {
   switch (effect.type) {
-    case "upsert_user_turn":
+    case "upsert_user_turn": {
+      const userOrderIds = extractOrderIdsFromUserText(effect.text);
+      if (userOrderIds.length > 0) {
+        ctx.recordKnownOrderIds(userOrderIds);
+      }
       ctx.turnStore.upsertUserTurn(
         effect.turnId,
         effect.text,
         ctx.clock.wallNow(),
       );
       return;
+    }
 
     case "commit_agent_turn": {
       const knownIds = Array.from(ctx.knownIdsByTurn.get(effect.turnId) ?? []);

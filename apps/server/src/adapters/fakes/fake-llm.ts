@@ -38,6 +38,7 @@ export interface RecordedLlmCall {
   readonly model: string;
   readonly messages: readonly LlmMessage[];
   readonly tools: readonly ToolDefinition[];
+  readonly toolChoice?: "auto" | "required";
 }
 
 export interface FakeLlmOptions {
@@ -124,6 +125,7 @@ export class FakeLlmAdapter implements LlmAdapter {
     messages: readonly LlmMessage[],
     tools: readonly ToolDefinition[],
     signal: AbortSignal,
+    meta?: { readonly toolChoice?: "auto" | "required" },
   ): AsyncIterable<LlmStreamEvent> {
     const callIndex = this.recordedCalls.length;
     this.recordedCalls.push({
@@ -131,6 +133,7 @@ export class FakeLlmAdapter implements LlmAdapter {
       model: this.model,
       messages: cloneMessages(messages),
       tools: [...tools],
+      ...(meta?.toolChoice !== undefined ? { toolChoice: meta.toolChoice } : {}),
     });
 
     const script =

@@ -58,6 +58,7 @@ export function runTools(
           for (const id of extractedIds) {
             knownSet.add(id);
           }
+          ctx.recordKnownOrderIds(extractedIds);
         }
       }
       if (toolCtx) {
