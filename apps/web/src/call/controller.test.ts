@@ -1,4 +1,9 @@
-import { MIC_FRAME_BYTES, PROTOCOL_VERSION } from "@amadeus/protocol";
+import {
+  AGENT_AUDIO_KIND,
+  MIC_FRAME_BYTES,
+  PROTOCOL_VERSION,
+  encodeAgentAudioFrame,
+} from "@amadeus/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VoiceCallController, resolveInitialMode } from "./controller.js";
 
@@ -353,6 +358,97 @@ describe("VoiceCallController (agent mode, captions, state)", () => {
     captureNode.port.onmessage?.({
       data: { type: "frame", seq: 0, pcm16Le: new Uint8Array(MIC_FRAME_BYTES) },
     } as MessageEvent<unknown>);
+
+    ctrl.unmount();
+  });
+
+  it("sends playback_done once per turn_id for reply and clip turns when playedSamples reaches total_bytes / 2", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+
+    const ws = harness.sockets[0]!;
+    const playbackNode = harness.workletNodes.find(
+      (n) => n.name === "playback-processor",
+    )!;
+    readySocket(ws);
+
+    const emitPlaybackStats = (turnId: number, playedSamples: number) => {
+      playbackNode.port.onmessage?.({
+        data: {
+          type: "stats",
+          turnId,
+          bufferedSamples: 0,
+          playedSamples,
+          underruns: 0,
+          overflows: 0,
+          windowRmsDb: -20,
+          maxWindowRmsDb: -18,
+        },
+      } as MessageEvent<unknown>);
+    };
+
+    const sentPlaybackDone = () =>
+      ws.sent
+        .filter((item): item is string => typeof item === "string")
+        .map((raw) => JSON.parse(raw) as { type: string; turn_id?: number; played_ms?: number })
+        .filter((ev) => ev.type === "playback_done");
+
+    // Reply turn 1: 4800 bytes => 2400 samples (100 ms).
+    sendServerJson(ws, {
+      type: "audio_start",
+      turn_id: 1,
+      kind: "reply",
+      seq: 0,
+    });
+    const pcmFrame = encodeAgentAudioFrame(
+      { kind: AGENT_AUDIO_KIND, version: PROTOCOL_VERSION, turn_id: 1, seq: 0 },
+      new Uint8Array(960),
+    );
+    ws.onmessage?.({ data: pcmFrame.buffer.slice(0) } as MessageEvent<unknown>);
+    sendServerJson(ws, {
+      type: "agent_audio_end",
+      turn_id: 1,
+      total_bytes: 4800,
+    });
+    expect(playbackNode.port.postMessage).toHaveBeenCalledWith({
+      type: "drain",
+      turnId: 1,
+    });
+
+    // Advance fake clock while worklet reports < 2400 samples -> must not send yet.
+    vi.advanceTimersByTime(50);
+    emitPlaybackStats(1, 1200);
+    expect(sentPlaybackDone()).toEqual([]);
+
+    // Reaches 2400 samples -> sends playback_done once.
+    vi.advanceTimersByTime(50);
+    emitPlaybackStats(1, 2400);
+    emitPlaybackStats(1, 2400);
+    expect(sentPlaybackDone()).toEqual([
+      { type: "playback_done", turn_id: 1, played_ms: 100 },
+    ]);
+
+    // Clip turn 2: stats reach target before agent_audio_end arrives -> sends upon agent_audio_end.
+    sendServerJson(ws, {
+      type: "audio_start",
+      turn_id: 2,
+      kind: "clip",
+      seq: 0,
+    });
+    vi.advanceTimersByTime(80);
+    emitPlaybackStats(2, 1920);
+    expect(sentPlaybackDone()).toHaveLength(1);
+
+    sendServerJson(ws, {
+      type: "agent_audio_end",
+      turn_id: 2,
+      total_bytes: 3840,
+    });
+    expect(sentPlaybackDone()).toEqual([
+      { type: "playback_done", turn_id: 1, played_ms: 100 },
+      { type: "playback_done", turn_id: 2, played_ms: 80 },
+    ]);
 
     ctrl.unmount();
   });

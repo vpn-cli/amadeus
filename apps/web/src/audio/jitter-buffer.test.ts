@@ -181,4 +181,21 @@ describe("PlaybackRingBuffer (60 ms pre-buffer, per-turn playedSamples, overflow
     expect(ring.getStats().underruns).toBe(1);
     expect(ring.getPlayedSamples(1)).toBe(150);
   });
+
+  it("drains a short turn below prebuffer threshold once drainTurn is called", () => {
+    const ring = new PlaybackRingBuffer(4800, 1440);
+    ring.push(1, makeSamples(256, 0.4));
+    const out = new Float32Array(128);
+
+    // Before drainTurn, short turn waits for 1440 samples.
+    expect(ring.renderQuantum(out)).toBe(0);
+
+    // Once drainTurn is called, remaining samples play out cleanly.
+    ring.drainTurn(1);
+    expect(ring.isDrainedTurn(1)).toBe(true);
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(ring.getPlayedSamples(1)).toBe(256);
+    expect(ring.getStats().bufferedSamples).toBe(0);
+  });
 });

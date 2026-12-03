@@ -296,6 +296,9 @@ interface MutableRuntime {
   driftIntervalId: ReturnType<typeof setInterval> | null;
   closeTimeoutId: ReturnType<typeof setTimeout> | null;
   streamGate: PlaybackStreamGate;
+  requiredPlaybackSamplesByTurn: Map<number, number>;
+  playedSamplesByTurn: Map<number, number>;
+  playbackDoneSentTurns: Set<number>;
   sessionReady: boolean;
   userEnded: boolean;
   startClickPerfMs: number | null;
@@ -336,6 +339,9 @@ function createInitialRuntime(): MutableRuntime {
     driftIntervalId: null,
     closeTimeoutId: null,
     streamGate: new PlaybackStreamGate(),
+    requiredPlaybackSamplesByTurn: new Map(),
+    playedSamplesByTurn: new Map(),
+    playbackDoneSentTurns: new Set(),
     sessionReady: false,
     userEnded: false,
     startClickPerfMs: null,
@@ -646,6 +652,10 @@ export class VoiceCallController {
         rt.playbackOverflows = msg.overflows;
         rt.playbackWindowRmsDb = msg.windowRmsDb;
         rt.playbackMaxWindowRmsDb = msg.maxWindowRmsDb;
+        if (msg.turnId !== null) {
+          rt.playedSamplesByTurn.set(msg.turnId, msg.playedSamples);
+          this.#maybeSendPlaybackDone(msg.turnId);
+        }
         this.#syncTelemetry();
       };
 
@@ -896,6 +906,15 @@ export class VoiceCallController {
             return;
           }
           case "agent_audio_end": {
+            rt.requiredPlaybackSamplesByTurn.set(
+              msg.turn_id,
+              Math.floor(msg.total_bytes / 2),
+            );
+            playbackNode.port.postMessage({
+              type: "drain",
+              turnId: msg.turn_id,
+            });
+            this.#maybeSendPlaybackDone(msg.turn_id);
             return;
           }
           case "turn_metrics": {
@@ -962,6 +981,33 @@ export class VoiceCallController {
       );
     }
   };
+
+  #maybeSendPlaybackDone(turnId: number): void {
+    const rt = this.#runtime;
+    if (rt.userEnded || rt.playbackDoneSentTurns.has(turnId)) {
+      return;
+    }
+    const requiredSamples = rt.requiredPlaybackSamplesByTurn.get(turnId);
+    if (requiredSamples === undefined) {
+      return;
+    }
+    const playedSamples = rt.playedSamplesByTurn.get(turnId) ?? 0;
+    if (playedSamples < requiredSamples) {
+      return;
+    }
+    const ws = rt.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    rt.playbackDoneSentTurns.add(turnId);
+    ws.send(
+      JSON.stringify({
+        type: "playback_done",
+        turn_id: turnId,
+        played_ms: playedSamples / 24,
+      }),
+    );
+  }
 
   #setSnapshot(patch: Partial<VoiceCallSnapshot>, forceNotify = false): void {
     if (!forceNotify && !this.#mounted) {

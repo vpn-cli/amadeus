@@ -167,6 +167,7 @@ export class PlaybackRingBuffer {
   #bufferedSamples = 0;
   #primed = false;
   #activeTurnId: number | null = null;
+  #drainedTurnId: number | null = null;
   readonly #playedSamplesByTurn = new Map<number, number>();
   #underruns = 0;
   #overflows = 0;
@@ -185,6 +186,7 @@ export class PlaybackRingBuffer {
     this.#writeIdx = 0;
     this.#bufferedSamples = 0;
     this.#primed = false;
+    this.#drainedTurnId = null;
   }
 
   flushTurn(turnId: number | null): void {
@@ -193,6 +195,16 @@ export class PlaybackRingBuffer {
     if (turnId !== null && !this.#playedSamplesByTurn.has(turnId)) {
       this.#playedSamplesByTurn.set(turnId, 0);
     }
+  }
+
+  drainTurn(turnId: number): void {
+    if (this.#activeTurnId === turnId) {
+      this.#drainedTurnId = turnId;
+    }
+  }
+
+  isDrainedTurn(turnId: number | null): boolean {
+    return turnId !== null && this.#drainedTurnId === turnId;
   }
 
   push(turnId: number, samples: Float32Array): void {
@@ -232,7 +244,13 @@ export class PlaybackRingBuffer {
 
   renderQuantum(dest: Float32Array): number {
     const quantumLength = dest.length;
-    if (!this.#primed && this.#bufferedSamples >= this.#prebufferSamples) {
+    if (
+      !this.#primed &&
+      (this.#bufferedSamples >= this.#prebufferSamples ||
+        (this.#drainedTurnId !== null &&
+          this.#drainedTurnId === this.#activeTurnId &&
+          this.#bufferedSamples > 0))
+    ) {
       this.#primed = true;
     }
 

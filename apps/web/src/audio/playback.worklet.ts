@@ -20,6 +20,10 @@ export type PlaybackWorkletInboundMessage =
       turnId: number | null;
     }
   | {
+      type: "drain";
+      turnId: number;
+    }
+  | {
       type: "stop";
     };
 
@@ -66,6 +70,11 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         return;
       }
 
+      if (msg.type === "drain") {
+        this.ring.drainTurn(msg.turnId);
+        return;
+      }
+
       if (msg.type === "push") {
         this.ring.push(msg.turnId, msg.samples);
       }
@@ -99,7 +108,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     }
 
     const quantumLength = channel0.length;
-    this.ring.renderQuantum(channel0);
+    const consumed = this.ring.renderQuantum(channel0);
 
     if (output && output.length > 1) {
       for (let ch = 1; ch < output.length; ch++) {
@@ -113,6 +122,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     }
     this.windowCount += quantumLength;
 
+    let postedStats = false;
     if (this.windowCount >= RMS_WINDOW_SAMPLES) {
       const rms = Math.sqrt(this.windowSumSq / this.windowCount);
       const rmsDb = rms > 1e-8 ? 20 * Math.log10(rms) : MIN_RMS_DB;
@@ -123,6 +133,17 @@ class PlaybackProcessor extends AudioWorkletProcessor {
       this.windowSumSq = 0;
       this.windowCount = 0;
       this.postStats();
+      postedStats = true;
+    }
+
+    if (!postedStats && consumed > 0) {
+      const stats = this.ring.getStats();
+      if (
+        stats.bufferedSamples === 0 &&
+        this.ring.isDrainedTurn(stats.turnId)
+      ) {
+        this.postStats();
+      }
     }
 
     return true;
