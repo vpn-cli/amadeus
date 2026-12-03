@@ -170,9 +170,9 @@ describe("adapter factory (I9)", () => {
       config: ttsOnly.sessionConfig,
     });
     expect(ttsBundle.ttsAdapter.name).toBe("deepgram-aura-2");
-    expect(ttsBundle.clipSource?.getClip("ack").byteLength).toBe(42_438);
-    expect(ttsBundle.clipSource?.getClip("fallback").byteLength).toBe(93_820);
-    expect(ttsBundle.clipSource?.getClip("goodbye").byteLength).toBe(33_738);
+    expect(ttsBundle.clipSource?.getClip("ack").byteLength).toBe(48_000);
+    expect(ttsBundle.clipSource?.getClip("fallback").byteLength).toBe(128_640);
+    expect(ttsBundle.clipSource?.getClip("goodbye").byteLength).toBe(38_108);
   });
 
   it("stops buildApp at startup when a real stage lacks its API key", async () => {
