@@ -5,6 +5,7 @@ import { z } from "zod";
 
 export const PROMPT_VERSION_V1 = "voice-v1" as const;
 export const PROMPT_VERSION_V2 = "voice-v2" as const;
+export const PROMPT_VERSION_V3 = "voice-v3" as const;
 export const PROMPT_VERSION = PROMPT_VERSION_V1;
 
 export const TOOL_SCHEMA_VERSION_V1 = "tools-v1" as const;
@@ -14,7 +15,10 @@ export const TOOL_SCHEMA_VERSION = TOOL_SCHEMA_VERSION_V1;
 
 export const DEFAULT_SESSION_TIMEZONE = "Asia/Kolkata" as const;
 
-export type PromptVersion = typeof PROMPT_VERSION_V1 | typeof PROMPT_VERSION_V2;
+export type PromptVersion =
+  | typeof PROMPT_VERSION_V1
+  | typeof PROMPT_VERSION_V2
+  | typeof PROMPT_VERSION_V3;
 export type ToolSchemaVersion =
   | typeof TOOL_SCHEMA_VERSION_V1
   | typeof TOOL_SCHEMA_VERSION_V2
@@ -25,6 +29,14 @@ export const SYSTEM_PROMPT_V1 =
 
 export const SYSTEM_PROMPT_V2 =
   `${SYSTEM_PROMPT_V1} You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.`;
+
+export const SYSTEM_PROMPT_V3 = `${SYSTEM_PROMPT_V2}
+
+Speaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.
+
+Time and date: You do not know the current time or date. When the user asks about the time, the date, or the day, always call get_current_time. Never say a time or a date that did not come from get_current_time in the current turn.
+
+Orders: When the user asks about an order, call get_order_status for that order every time, even if you already checked it earlier in the call. Never say that you checked an order unless you called get_order_status in the current turn.`;
 
 export const SYSTEM_PROMPT = SYSTEM_PROMPT_V1;
 
@@ -163,6 +175,12 @@ export const PROMPT_PROFILES: Readonly<Record<PromptVersion, PromptProfile>> = {
     promptVersion: PROMPT_VERSION_V2,
     toolSchemaVersion: TOOL_SCHEMA_VERSION_V3,
     systemPrompt: SYSTEM_PROMPT_V2,
+    tools: VOICE_TOOLS_V3,
+  },
+  "voice-v3": {
+    promptVersion: PROMPT_VERSION_V3,
+    toolSchemaVersion: TOOL_SCHEMA_VERSION_V3,
+    systemPrompt: SYSTEM_PROMPT_V3,
     tools: VOICE_TOOLS_V3,
   },
 };

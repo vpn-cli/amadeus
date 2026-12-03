@@ -9,9 +9,11 @@ import {
   PROMPT_VERSION,
   PROMPT_VERSION_V1,
   PROMPT_VERSION_V2,
+  PROMPT_VERSION_V3,
   SYSTEM_PROMPT,
   SYSTEM_PROMPT_V1,
   SYSTEM_PROMPT_V2,
+  SYSTEM_PROMPT_V3,
   TIME_TOOL_PROMPT_V2,
   TOOL_SCHEMA_VERSION_V1,
   TOOL_SCHEMA_VERSION_V2,
@@ -99,6 +101,25 @@ describe("config", () => {
     expect(TIME_TOOL_PROMPT_V2).toBe("Thanks, what time is it right now?");
     expect(NEAR_MISS_TIME_PROMPT).toBe("What's a good time of day to call customer support?");
     expect(NEAR_MISS_SHIPPING_PROMPT).toBe("How long does shipping usually take?");
+  });
+
+  it("defines voice-v3 by appending the spoken style, time/date, and orders rules to SYSTEM_PROMPT_V2", () => {
+    expect(PROMPT_PROFILES["voice-v3"]).toEqual({
+      promptVersion: PROMPT_VERSION_V3,
+      toolSchemaVersion: TOOL_SCHEMA_VERSION_V3,
+      systemPrompt: SYSTEM_PROMPT_V3,
+      tools: VOICE_TOOLS_V3,
+    });
+    expect(SYSTEM_PROMPT_V3.startsWith(SYSTEM_PROMPT_V2)).toBe(true);
+    expect(SYSTEM_PROMPT_V3).toContain(
+      "Speaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.",
+    );
+    expect(SYSTEM_PROMPT_V3).toContain(
+      "Time and date: You do not know the current time or date. When the user asks about the time, the date, or the day, always call get_current_time. Never say a time or a date that did not come from get_current_time in the current turn.",
+    );
+    expect(SYSTEM_PROMPT_V3).toContain(
+      "Orders: When the user asks about an order, call get_order_status for that order every time, even if you already checked it earlier in the call. Never say that you checked an order unless you called get_order_status in the current turn.",
+    );
   });
 
   it("loads valid models.json schema from disk", () => {
