@@ -16,6 +16,14 @@ const CONNECTION_LABELS: Record<ConnectionStatus, string> = {
   disconnected: "Disconnected",
 };
 
+const STATE_CLASSES: Record<SessionState, string> = {
+  IDLE: "bg-slate-100 text-slate-900",
+  LISTENING: "bg-emerald-100 text-emerald-900",
+  THINKING: "bg-amber-100 text-amber-900",
+  SPEAKING: "bg-sky-100 text-sky-900",
+  ENDED: "bg-slate-200 text-slate-700",
+};
+
 export function StatusPill({
   connectionStatus,
   serverState,
@@ -40,7 +48,7 @@ export function StatusPill({
         <span
           data-testid="server-state"
           data-state={serverState}
-          className="rounded bg-slate-100 px-2.5 py-0.5 font-mono font-medium text-slate-900"
+          className={`rounded px-2.5 py-0.5 font-mono font-medium ${STATE_CLASSES[serverState]}`}
         >
           {serverState}
         </span>

@@ -1,6 +1,8 @@
+import type { SessionMode } from "@amadeus/protocol";
 import type { ConnectionStatus } from "../call/useVoiceCall.js";
 
 export interface CallControlsProps {
+  readonly mode?: SessionMode;
   readonly echoMode: boolean;
   readonly connectionStatus: ConnectionStatus;
   readonly outputMuted: boolean;
@@ -8,9 +10,11 @@ export interface CallControlsProps {
   readonly onStartCall: () => void;
   readonly onEndCall: () => void;
   readonly onToggleMute: () => void;
+  readonly onToggleMode?: () => void;
 }
 
 export function CallControls({
+  mode,
   echoMode,
   connectionStatus,
   outputMuted,
@@ -18,11 +22,21 @@ export function CallControls({
   onStartCall,
   onEndCall,
   onToggleMute,
+  onToggleMode,
 }: CallControlsProps) {
   const isBusy =
     connectionStatus === "requesting_mic" ||
     connectionStatus === "connecting" ||
     connectionStatus === "connected";
+  const resolvedMode: SessionMode = mode ?? (echoMode ? "echo" : "agent");
+
+  const muteLabel = echoMode
+    ? outputMuted
+      ? "Unmute Echo Output"
+      : "Mute Echo Output"
+    : outputMuted
+      ? "Unmute Output"
+      : "Mute Output";
 
   return (
     <section className="space-y-3 rounded border border-slate-300 bg-white p-4">
@@ -53,8 +67,21 @@ export function CallControls({
           onClick={onToggleMute}
           className="rounded border border-slate-400 bg-slate-100 px-3 py-2 text-sm font-medium text-slate-900"
         >
-          {outputMuted ? "Unmute Echo Output" : "Mute Echo Output"}
+          {muteLabel}
         </button>
+
+        {onToggleMode && (
+          <button
+            type="button"
+            data-testid="mode-toggle-btn"
+            data-mode={resolvedMode}
+            disabled={isBusy}
+            onClick={onToggleMode}
+            className="ml-auto rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-700 disabled:opacity-40"
+          >
+            Mode: {resolvedMode}
+          </button>
+        )}
       </div>
 
       {echoMode && (

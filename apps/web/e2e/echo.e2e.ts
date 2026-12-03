@@ -186,7 +186,7 @@ async function main(): Promise<void> {
         }
       });
 
-      await page.goto(previewUrl, { waitUntil: "networkidle" });
+      await page.goto(`${previewUrl}/?mode=echo`, { waitUntil: "networkidle" });
 
       const initialMuteText = await page
         .getByTestId("mute-toggle-btn")

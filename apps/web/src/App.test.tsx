@@ -9,6 +9,24 @@ describe("App and TelemetryPanel", () => {
     vi.unstubAllGlobals();
   });
 
+  it("renders agent mode by default with captions aria-live=polite and mode toggle", () => {
+    render(<App />);
+
+    expect(screen.queryByTestId("echo-safety-note")).toBeNull();
+    expect(screen.getByTestId("mute-toggle-btn").textContent).toBe("Mute Output");
+    expect(screen.getByTestId("mode-toggle-btn").textContent).toBe("Mode: agent");
+    expect(
+      screen.getByTestId("captions-region").getAttribute("aria-live"),
+    ).toBe("polite");
+
+    fireEvent.click(screen.getByTestId("mode-toggle-btn"));
+    expect(screen.getByTestId("mode-toggle-btn").textContent).toBe("Mode: echo");
+    expect(screen.getByTestId("echo-safety-note")).toBeTruthy();
+    expect(screen.getByTestId("mute-toggle-btn").textContent).toBe(
+      "Unmute Echo Output",
+    );
+  });
+
   it("renders echo safety notice and toggles mute label in echoMode", () => {
     render(<App echoMode={true} />);
 

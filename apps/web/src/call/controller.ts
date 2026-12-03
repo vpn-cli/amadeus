@@ -2,7 +2,9 @@ import {
   PROTOCOL_VERSION,
   ServerJsonEventSchema,
   type EndReason,
+  type SessionMode,
   type SessionState,
+  type ToolStatusEvent,
 } from "@amadeus/protocol";
 import {
   assertValidMicFrameBytes,
@@ -23,6 +25,41 @@ export type ConnectionStatus =
   | "connecting"
   | "connected"
   | "disconnected";
+
+export interface UserPartialCaption {
+  readonly kind: "user_partial";
+  readonly id: string;
+  readonly turnId: number;
+  readonly text: string;
+}
+
+export interface UserFinalCaption {
+  readonly kind: "user_final";
+  readonly id: string;
+  readonly turnId: number;
+  readonly text: string;
+}
+
+export interface AgentSentencePart {
+  readonly idx: number;
+  readonly text: string;
+}
+
+export interface AgentCaption {
+  readonly kind: "agent";
+  readonly id: string;
+  readonly turnId: number;
+  readonly sentences: readonly AgentSentencePart[];
+  readonly text: string;
+}
+
+export type CaptionItem = UserPartialCaption | UserFinalCaption | AgentCaption;
+
+export interface ActiveToolStatus {
+  readonly turnId: number;
+  readonly name: string;
+  readonly phase: ToolStatusEvent["phase"];
+}
 
 export interface CallTelemetry {
   readonly captureSampleRate: number | null;
@@ -49,6 +86,7 @@ export interface CallTelemetry {
 }
 
 export interface VoiceCallSnapshot {
+  readonly mode: SessionMode;
   readonly echoMode: boolean;
   readonly connectionStatus: ConnectionStatus;
   readonly serverState: SessionState;
@@ -56,10 +94,13 @@ export interface VoiceCallSnapshot {
   readonly endReason: EndReason | null;
   readonly errorMessage: string | null;
   readonly outputMuted: boolean;
+  readonly captions: readonly CaptionItem[];
+  readonly activeTool: ActiveToolStatus | null;
   readonly telemetry: CallTelemetry;
 }
 
 export interface VoiceCallControllerOptions {
+  readonly mode?: SessionMode;
   readonly echoMode?: boolean;
 }
 
@@ -90,6 +131,20 @@ export const INITIAL_TELEMETRY: CallTelemetry = {
   wsBufferedAmount: 0,
   maxWsBufferedAmount: 0,
 };
+
+export function resolveInitialMode(
+  search = typeof window !== "undefined" ? window.location.search : "",
+): SessionMode {
+  try {
+    const mode = new URLSearchParams(search).get("mode");
+    if (mode === "echo") {
+      return "echo";
+    }
+  } catch {
+    // Fall back to agent mode below.
+  }
+  return "agent";
+}
 
 export function computeDriftFrames(
   highestWorkletSeq: number,
@@ -128,6 +183,104 @@ function formatMicPermissionError(err: unknown): string {
     return `Microphone access failed: ${err.message}`;
   }
   return "Microphone access failed.";
+}
+
+function applyTranscriptPartial(
+  captions: readonly CaptionItem[],
+  turnId: number,
+  text: string,
+): readonly CaptionItem[] {
+  const nextWithoutPartial = captions.filter((c) => c.kind !== "user_partial");
+  if (text.length === 0) {
+    return nextWithoutPartial;
+  }
+  return [
+    ...nextWithoutPartial,
+    { kind: "user_partial", id: "partial", turnId, text },
+  ];
+}
+
+function applyTranscriptFinal(
+  captions: readonly CaptionItem[],
+  turnId: number,
+  text: string,
+): readonly CaptionItem[] {
+  const finalItem: UserFinalCaption = {
+    kind: "user_final",
+    id: `user-${turnId}`,
+    turnId,
+    text,
+  };
+  const existingFinalIdx = captions.findIndex(
+    (c) => c.kind === "user_final" && c.turnId === turnId,
+  );
+  if (existingFinalIdx >= 0) {
+    return captions
+      .map((c, idx) => (idx === existingFinalIdx ? finalItem : c))
+      .filter((c) => c.kind !== "user_partial");
+  }
+
+  const partialIdx = captions.findIndex((c) => c.kind === "user_partial");
+  if (partialIdx >= 0) {
+    return captions.map((c, idx) => (idx === partialIdx ? finalItem : c));
+  }
+  return [...captions, finalItem];
+}
+
+function applyAgentText(
+  captions: readonly CaptionItem[],
+  turnId: number,
+  sentenceIdx: number,
+  text: string,
+): readonly CaptionItem[] {
+  const existingIdx = captions.findIndex(
+    (c) => c.kind === "agent" && c.turnId === turnId,
+  );
+
+  const upsertSentences = (
+    prev: readonly AgentSentencePart[],
+  ): readonly AgentSentencePart[] => {
+    const filtered = prev.filter((s) => s.idx !== sentenceIdx);
+    const next = [...filtered, { idx: sentenceIdx, text }];
+    next.sort((a, b) => a.idx - b.idx);
+    return next;
+  };
+
+  const joinSentences = (parts: readonly AgentSentencePart[]): string =>
+    parts
+      .map((s) => s.text.trim())
+      .filter((s) => s.length > 0)
+      .join(" ");
+
+  if (existingIdx >= 0) {
+    const existing = captions[existingIdx] as AgentCaption;
+    const sentences = upsertSentences(existing.sentences);
+    const updated: AgentCaption = {
+      ...existing,
+      sentences,
+      text: joinSentences(sentences),
+    };
+    return captions.map((c, idx) => (idx === existingIdx ? updated : c));
+  }
+
+  const sentences = upsertSentences([]);
+  const created: AgentCaption = {
+    kind: "agent",
+    id: `agent-${turnId}`,
+    turnId,
+    sentences,
+    text: joinSentences(sentences),
+  };
+
+  const partialIdx = captions.findIndex((c) => c.kind === "user_partial");
+  if (partialIdx >= 0) {
+    return [
+      ...captions.slice(0, partialIdx),
+      created,
+      ...captions.slice(partialIdx),
+    ];
+  }
+  return [...captions, created];
 }
 
 interface MutableRuntime {
@@ -212,7 +365,7 @@ function createInitialRuntime(): MutableRuntime {
 
 /**
  * Framework-agnostic voice call controller managing mic capture, WebSocket
- * signaling/audio, AudioWorklet playback, and live telemetry.
+ * signaling/audio, AudioWorklet playback, live captions, and telemetry.
  */
 export class VoiceCallController {
   #runtime: MutableRuntime = createInitialRuntime();
@@ -221,8 +374,16 @@ export class VoiceCallController {
   readonly #listeners = new Set<() => void>();
 
   constructor(options: VoiceCallControllerOptions = {}) {
-    const echoMode = options.echoMode ?? true;
+    const mode: SessionMode =
+      options.mode ??
+      (options.echoMode !== undefined
+        ? options.echoMode
+          ? "echo"
+          : "agent"
+        : resolveInitialMode());
+    const echoMode = mode === "echo";
     this.#snapshot = {
+      mode,
       echoMode,
       connectionStatus: "idle",
       serverState: "IDLE",
@@ -230,6 +391,8 @@ export class VoiceCallController {
       endReason: null,
       errorMessage: null,
       outputMuted: echoMode,
+      captions: [],
+      activeTool: null,
       telemetry: INITIAL_TELEMETRY,
     };
   }
@@ -255,6 +418,26 @@ export class VoiceCallController {
     this.#closeSocketNow(1000, "unmount");
     void this.#cleanupMediaAndAudio();
   }
+
+  readonly setMode = (nextMode: SessionMode): void => {
+    const status = this.#snapshot.connectionStatus;
+    if (
+      status === "requesting_mic" ||
+      status === "connecting" ||
+      status === "connected"
+    ) {
+      return;
+    }
+    const echoMode = nextMode === "echo";
+    this.#setSnapshot(
+      {
+        mode: nextMode,
+        echoMode,
+        outputMuted: echoMode,
+      },
+      true,
+    );
+  };
 
   readonly toggleMute = (): void => {
     const next = !this.#snapshot.outputMuted;
@@ -324,10 +507,14 @@ export class VoiceCallController {
     rt.captureSampleRate = captureCtx.sampleRate;
     this.#runtime = rt;
 
+    const callMode = this.#snapshot.mode;
+
     this.#syncTelemetry({
       errorMessage: null,
       endReason: null,
       sessionId: null,
+      captions: [],
+      activeTool: null,
       serverState: "IDLE",
       connectionStatus: "requesting_mic",
     });
@@ -395,7 +582,11 @@ export class VoiceCallController {
         playbackCtx.audioWorklet.addModule(playbackWorkletUrl),
       ]);
 
-      const sessionRes = await fetch("/sessions", { method: "POST" });
+      const sessionRes = await fetch("/sessions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: callMode }),
+      });
       if (!sessionRes.ok) {
         throw new Error(`POST /sessions failed (${sessionRes.status})`);
       }
@@ -646,6 +837,54 @@ export class VoiceCallController {
             }
             return;
           }
+          case "transcript_partial": {
+            if (this.#mounted) {
+              this.#setSnapshot({
+                captions: applyTranscriptPartial(
+                  this.#snapshot.captions,
+                  msg.turn_id,
+                  msg.text,
+                ),
+              });
+            }
+            return;
+          }
+          case "transcript_final": {
+            if (this.#mounted) {
+              this.#setSnapshot({
+                captions: applyTranscriptFinal(
+                  this.#snapshot.captions,
+                  msg.turn_id,
+                  msg.text,
+                ),
+              });
+            }
+            return;
+          }
+          case "agent_text": {
+            if (this.#mounted) {
+              this.#setSnapshot({
+                captions: applyAgentText(
+                  this.#snapshot.captions,
+                  msg.turn_id,
+                  msg.sentence_idx,
+                  msg.text,
+                ),
+              });
+            }
+            return;
+          }
+          case "tool_status": {
+            if (this.#mounted) {
+              this.#setSnapshot({
+                activeTool:
+                  msg.phase === "started"
+                    ? { turnId: msg.turn_id, name: msg.name, phase: msg.phase }
+                    : null,
+              });
+            }
+            return;
+          }
           case "audio_start": {
             const outcome = rt.streamGate.onAudioStart(msg.turn_id, msg.seq);
             if (outcome.action === "flush") {
@@ -656,11 +895,18 @@ export class VoiceCallController {
             }
             return;
           }
+          case "agent_audio_end": {
+            return;
+          }
+          case "turn_metrics": {
+            return;
+          }
           case "call_ended": {
             if (this.#mounted) {
               this.#setSnapshot({
                 endReason: msg.reason,
                 serverState: "ENDED",
+                activeTool: null,
               });
             }
             return;
@@ -673,8 +919,6 @@ export class VoiceCallController {
             }
             return;
           }
-          default:
-            return;
         }
       };
 
@@ -694,7 +938,11 @@ export class VoiceCallController {
         void this.#cleanupMediaAndAudio();
         this.#syncTelemetry(
           this.#mounted
-            ? { connectionStatus: "disconnected", serverState: "ENDED" }
+            ? {
+                connectionStatus: "disconnected",
+                serverState: "ENDED",
+                activeTool: null,
+              }
             : undefined,
         );
       };
