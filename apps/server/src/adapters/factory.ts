@@ -1,6 +1,7 @@
 import type { FastifyBaseLogger } from "fastify";
 import { z } from "zod";
 import type { Clock } from "../runtime/clock.js";
+import { DEFAULT_PROMPT_VERSION } from "../runtime/executors/context.js";
 import type { TimerScheduler } from "../runtime/timers.js";
 import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import type { SessionConfig } from "../session/types.js";
@@ -215,6 +216,7 @@ export function prepareAgentAdapters(options: {
                   apiKey: groqApiKey!,
                   model: entry.model,
                   reasoningEffort: entry.reasoningEffort,
+                  promptVersion: DEFAULT_PROMPT_VERSION,
                   ...(entry.reasoningFormat !== undefined
                     ? { reasoningFormat: entry.reasoningFormat }
                     : {}),

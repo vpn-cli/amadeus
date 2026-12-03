@@ -500,4 +500,85 @@ describe("GroqLlmAdapter", () => {
       finishReason: "tool_calls",
     });
   });
+
+  it("logs llm_request_summary with truncated message previews and Groq timings", async () => {
+    const srv = await startMockGroqServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: "It is 3 PM." }, finish_reason: "stop" }],
+          x_groq: {
+            usage: {
+              prompt_tokens: 120,
+              completion_tokens: 6,
+              queue_time: 0.012,
+              prompt_time: 0.034,
+              completion_time: 0.056,
+            },
+          },
+        })}\n\n`,
+      );
+      res.end("data: [DONE]\n\n");
+    });
+    servers.push(srv);
+
+    const infoLogs: Array<{ obj: Record<string, unknown>; msg: string }> = [];
+    const dispatcher = new Agent({ allowH2: false });
+    agents.push(dispatcher);
+    const adapter = new GroqLlmAdapter({
+      apiKey: "groq-secret",
+      model: "qwen/qwen3.8-27b",
+      reasoningEffort: "low",
+      reasoningFormat: "parsed",
+      promptVersion: "voice-v2",
+      baseUrl: srv.baseUrl,
+      dispatcher,
+      logger: {
+        warn: () => {},
+        info: (obj, msg) => infoLogs.push({ obj, msg }),
+      },
+    });
+
+    const longSystem = "S".repeat(120);
+    const events: LlmStreamEvent[] = [];
+    for await (const ev of adapter.stream(
+      [
+        { role: "system", content: longSystem },
+        { role: "user", content: "What time is it?" },
+      ],
+      [
+        {
+          name: "get_current_time",
+          description: "Get time",
+          parametersJsonSchema: { type: "object", properties: {} },
+        },
+      ],
+      new AbortController().signal,
+    )) {
+      events.push(ev);
+    }
+
+    expect(events).toHaveLength(2);
+    expect(infoLogs).toHaveLength(1);
+    expect(infoLogs[0]!.msg).toBe("llm_request_summary");
+    expect(infoLogs[0]!.obj).toEqual({
+      event: "llm_request_summary",
+      message_count: 2,
+      roles: ["system", "user"],
+      message_previews: [
+        { role: "system", content_preview: "S".repeat(80) },
+        { role: "user", content_preview: "What time is it?" },
+      ],
+      tools: ["get_current_time"],
+      tool_choice: "auto",
+      prompt_version: "voice-v2",
+      model: "qwen/qwen3.8-27b",
+      reasoning_effort: "low",
+      groq_timings: {
+        queue_time: 0.012,
+        prompt_time: 0.034,
+        completion_time: 0.056,
+      },
+    });
+  });
 });

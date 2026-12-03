@@ -11,6 +11,7 @@ const DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1";
 
 export interface GroqStreamLogger {
   warn(obj: Record<string, unknown>, msg: string): void;
+  info?(obj: Record<string, unknown>, msg: string): void;
 }
 
 export interface GroqStreamDiagnostics {
@@ -29,6 +30,7 @@ export interface GroqLlmAdapterOptions {
   readonly dispatcher?: Dispatcher;
   readonly maxTokens?: number;
   readonly temperature?: number;
+  readonly promptVersion?: string;
   readonly logger?: GroqStreamLogger;
 }
 
@@ -245,12 +247,16 @@ interface RawGroqChunk {
     readonly prompt_tokens?: number;
     readonly completion_tokens?: number;
     readonly queue_time?: number;
+    readonly prompt_time?: number;
+    readonly completion_time?: number;
   };
   readonly x_groq?: {
     readonly usage?: {
       readonly prompt_tokens?: number;
       readonly completion_tokens?: number;
       readonly queue_time?: number;
+      readonly prompt_time?: number;
+      readonly completion_time?: number;
     };
   };
 }
@@ -406,6 +412,7 @@ export class GroqLlmAdapter implements LlmAdapter {
   readonly #dispatcher: Dispatcher;
   readonly #maxTokens: number;
   readonly #temperature: number;
+  readonly #promptVersion: string | undefined;
   readonly #logger: GroqStreamLogger | undefined;
 
   constructor(options: GroqLlmAdapterOptions) {
@@ -420,6 +427,7 @@ export class GroqLlmAdapter implements LlmAdapter {
     this.#dispatcher = options.dispatcher ?? createGroqHttpAgent();
     this.#maxTokens = options.maxTokens ?? 200;
     this.#temperature = options.temperature ?? 0.2;
+    this.#promptVersion = options.promptVersion;
     this.#logger = options.logger;
   }
 
@@ -517,6 +525,48 @@ export class GroqLlmAdapter implements LlmAdapter {
       let promptTokens: number | undefined;
       let completionTokens: number | undefined;
       let queueTimeMs: number | undefined;
+      let queueTimeSec: number | undefined;
+      let promptTimeSec: number | undefined;
+      let completionTimeSec: number | undefined;
+
+      const emitRequestSummary = () => {
+        const timings: Record<string, number> = {};
+        if (queueTimeSec !== undefined) {
+          timings.queue_time = queueTimeSec;
+        }
+        if (promptTimeSec !== undefined) {
+          timings.prompt_time = promptTimeSec;
+        }
+        if (completionTimeSec !== undefined) {
+          timings.completion_time = completionTimeSec;
+        }
+        self.#logger?.info?.(
+          {
+            event: "llm_request_summary",
+            message_count: messages.length,
+            roles: messages.map((m) => m.role),
+            message_previews: messages.map((m) => ({
+              role: m.role,
+              ...(m.content !== null
+                ? { content_preview: m.content.slice(0, 80) }
+                : {}),
+              ...(m.tool_calls !== undefined
+                ? { tool_calls: m.tool_calls.map((tc) => tc.name.slice(0, 80)) }
+                : {}),
+              ...(m.tool_call_id !== undefined
+                ? { tool_call_id: m.tool_call_id.slice(0, 80) }
+                : {}),
+            })),
+            tools: tools.map((t) => t.name),
+            tool_choice: tools.length > 0 ? "auto" : null,
+            prompt_version: self.#promptVersion ?? null,
+            model: self.model,
+            reasoning_effort: self.#reasoningEffort ?? null,
+            groq_timings: Object.keys(timings).length > 0 ? timings : null,
+          },
+          "llm_request_summary",
+        );
+      };
 
       const processEvents = function* (
         events: readonly SseEvent[],
@@ -581,7 +631,14 @@ export class GroqLlmAdapter implements LlmAdapter {
               completionTokens = usageSrc.completion_tokens;
             }
             if (typeof usageSrc.queue_time === "number") {
+              queueTimeSec = usageSrc.queue_time;
               queueTimeMs = Math.round(usageSrc.queue_time * 1000);
+            }
+            if (typeof usageSrc.prompt_time === "number") {
+              promptTimeSec = usageSrc.prompt_time;
+            }
+            if (typeof usageSrc.completion_time === "number") {
+              completionTimeSec = usageSrc.completion_time;
             }
           }
 
@@ -650,6 +707,7 @@ export class GroqLlmAdapter implements LlmAdapter {
               toolCallCount: assembledToolCalls.size,
               finishReason: "abort",
             };
+            emitRequestSummary();
             yield { type: "done", finishReason: "abort" };
             return;
           }
@@ -670,6 +728,7 @@ export class GroqLlmAdapter implements LlmAdapter {
             toolCallCount: assembledToolCalls.size,
             finishReason: "abort",
           };
+          emitRequestSummary();
           yield { type: "done", finishReason: "abort" };
           return;
         }
@@ -720,6 +779,7 @@ export class GroqLlmAdapter implements LlmAdapter {
         toolCallCount: sortedCalls.length,
         finishReason: rawFinishReason ?? finishReason,
       };
+      emitRequestSummary();
 
       yield {
         type: "done",
