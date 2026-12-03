@@ -184,7 +184,7 @@ export function runBurstSttPreroll(
     return;
   }
   const startSeq = ctx.getLastSpeechStartSeq();
-  const fromSeq = startSeq !== null ? computePrerollStartSeq(startSeq) : 0;
+  const fromSeq = computePrerollStartSeq(startSeq);
   const frames = ctx.burstPrerollFrom(fromSeq);
   try {
     stt.startTurn(turnId);

@@ -159,8 +159,8 @@ export interface RuntimeExecutorContext {
     readonly seq: number;
     readonly frame: Uint8Array;
   }[];
-  getLastSpeechStartSeq(): number | null;
-  setLastSpeechStartSeq(seq: number | null): void;
+  getLastSpeechStartSeq(): number;
+  setLastSpeechStartSeq(seq: number): void;
   getEchoRefAt(): number | null;
   setEchoRefAt(at: number | null): void;
   isLastSilentEnd(): boolean;

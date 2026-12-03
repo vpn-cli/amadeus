@@ -193,7 +193,14 @@ export class SessionRuntime {
       enqueue: (event) => this.enqueue(event),
       getMicFrame: (seq) => this.#micFrames.get(seq),
       burstPrerollFrom: (fromSeq) => this.#preRollRing.burstFrom(fromSeq),
-      getLastSpeechStartSeq: () => this.#lastSpeechStartSeq,
+      getLastSpeechStartSeq: () => {
+        if (this.#lastSpeechStartSeq === null) {
+          throw new Error(
+            "Missing speech_confirm startSeq before burst_stt_preroll",
+          );
+        }
+        return this.#lastSpeechStartSeq;
+      },
       setLastSpeechStartSeq: (seq) => {
         this.#lastSpeechStartSeq = seq;
       },
