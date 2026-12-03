@@ -58,8 +58,8 @@ describe("TurnRepository and database config", () => {
           llm: { provider: "groq", models: [] },
           tts: { provider: "deepgram", voice: "aura-2-luna-en" },
         },
-        prompt_version: "voice-v2",
-        tool_schema_version: "tools-v3",
+        prompt_version: "voice-v3",
+        tool_schema_version: "tools-v4",
       },
     });
 
@@ -174,8 +174,8 @@ describe("TurnRepository and database config", () => {
           llm: { provider: "groq", models: [] },
           tts: { provider: "deepgram", voice: "aura-2-luna-en" },
         },
-        prompt_version: "voice-v2",
-        tool_schema_version: "tools-v3",
+        prompt_version: "voice-v3",
+        tool_schema_version: "tools-v4",
       },
     });
 
@@ -291,9 +291,9 @@ describe("TurnRepository and database config", () => {
           toolCalls: [
             {
               turnId: 1,
-              name: "get_current_time",
-              argsJson: "{}",
-              resultJson: '{"time":"12:00"}',
+              name: "get_order_status",
+              argsJson: '{"order_id":"1042"}',
+              resultJson: '{"status":"shipped"}',
               ok: true,
               durationMs: 2,
               createdAt: 1300,

@@ -13,46 +13,40 @@ import { VirtualTimerScheduler } from "../runtime/timers.js";
 import { InMemoryTurnStore } from "../runtime/turn-store.js";
 import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import { SEEDED_ORDERS } from "./order-status.js";
-import { AppToolExecutor, TOOLS_V3_DEFINITIONS } from "./registry.js";
+import {
+  AppToolExecutor,
+  TOOL_SCHEMA_VERSION,
+  TOOLS_V4_DEFINITIONS,
+} from "./registry.js";
 
-describe("tools-v3 registry", () => {
-  it("exposes strict tools-v3 JSON schemas matching DESIGN.md", () => {
-    expect(TOOLS_V3_DEFINITIONS.map((d) => d.name)).toEqual([
+describe("tools-v4 registry", () => {
+  it("exposes strict tools-v4 JSON schemas with get_order_status only (G19)", () => {
+    expect(TOOL_SCHEMA_VERSION).toBe("tools-v4");
+    expect(TOOLS_V4_DEFINITIONS.map((d) => d.name)).toEqual([
       "get_order_status",
-      "get_current_time",
     ]);
-    expect(TOOLS_V3_DEFINITIONS[1]!.parametersJsonSchema).toEqual({
+    expect(TOOLS_V4_DEFINITIONS[0]!.parametersJsonSchema).toEqual({
       type: "object",
-      properties: {},
+      properties: {
+        order_id: {
+          type: "string",
+          description: "The numeric or alphanumeric order identifier, e.g. '1042'.",
+        },
+      },
+      required: ["order_id"],
       additionalProperties: false,
     });
   });
 
-  it("executes get_current_time using session timezone and strict empty args", async () => {
-    const fixedNow = Date.UTC(2026, 10, 29, 9, 30, 0); // 15:00 in Asia/Kolkata
-    const executor = new AppToolExecutor({ wallNow: () => fixedNow });
-
-    const res = await executor.execute("get_current_time", "{}", {
-      sessionId: "s-1",
-      timezone: "Asia/Kolkata",
-      signal: new AbortController().signal,
-    });
-    expect(res).toMatchObject({
-      timezone: "Asia/Kolkata",
-      formatted_time: "3:00 PM",
-    });
-
+  it("rejects removed get_current_time tool as unknown", async () => {
+    const executor = new AppToolExecutor();
     await expect(
-      executor.execute(
-        "get_current_time",
-        '{"timezone":"UTC"}',
-        {
-          sessionId: "s-1",
-          timezone: "UTC",
-          signal: new AbortController().signal,
-        },
-      ),
-    ).rejects.toThrow(/Invalid arguments/);
+      executor.execute("get_current_time", "{}", {
+        sessionId: "s-1",
+        timezone: "Asia/Kolkata",
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow(/Unknown tool: get_current_time/);
   });
 
   it("seeds 3 orders including 1042 and returns not_found for unknown order_id (I13)", async () => {
@@ -149,7 +143,7 @@ describe("tools-v3 registry", () => {
         scheduler,
         turns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
       }),
-      toolExecutor: new AppToolExecutor({ wallNow: () => clock.wallNow() }),
+      toolExecutor: new AppToolExecutor(),
       clipSource: new ToneClipSource(config.clips),
       turnStore,
       turnTimer: new TurnTimer(),

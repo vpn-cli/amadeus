@@ -7,14 +7,13 @@ import {
   type ToolExecutor,
 } from "../types.js";
 
-const GetCurrentTimeArgsSchema = z.object({}).strict();
 const GetOrderStatusArgsSchema = z
   .object({
     order_id: z.string().trim().min(1),
   })
   .strict();
 
-export const TOOLS_V3_DEFINITIONS: readonly ToolDefinition[] = [
+export const TOOLS_V4_DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: "get_order_status",
     description:
@@ -28,15 +27,6 @@ export const TOOLS_V3_DEFINITIONS: readonly ToolDefinition[] = [
         },
       },
       required: ["order_id"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "get_current_time",
-    description: "Call whenever the user asks for the current time or date.",
-    parametersJsonSchema: {
-      type: "object",
-      properties: {},
       additionalProperties: false,
     },
   },
@@ -62,10 +52,10 @@ export interface FakeToolExecutorOptions {
 }
 
 /**
- * Scriptable fake ToolExecutor implementing tools-v3 with AbortSignal support.
+ * Scriptable fake ToolExecutor implementing tools-v4 with AbortSignal support.
  */
 export class FakeToolExecutor implements ToolExecutor {
-  readonly definitions = TOOLS_V3_DEFINITIONS;
+  readonly definitions = TOOLS_V4_DEFINITIONS;
   readonly #scheduler: AdapterScheduler;
   readonly #behaviors: Readonly<Record<string, ScriptedToolBehavior>>;
   readonly #defaultLatencyMs: number;
@@ -108,19 +98,7 @@ export class FakeToolExecutor implements ToolExecutor {
       );
     }
 
-    if (name === "get_current_time") {
-      const check = GetCurrentTimeArgsSchema.safeParse(parsedArgs);
-      if (!check.success) {
-        return Promise.reject(
-          new AdapterError({
-            stage: "tool",
-            code: "invalid_tool_args",
-            message: check.error.message,
-            retryable: false,
-          }),
-        );
-      }
-    } else if (name === "get_order_status") {
+    if (name === "get_order_status") {
       const check = GetOrderStatusArgsSchema.safeParse(parsedArgs);
       if (!check.success) {
         return Promise.reject(
@@ -186,13 +164,6 @@ export class FakeToolExecutor implements ToolExecutor {
         }
         if (behavior?.result !== undefined) {
           resolve(behavior.result);
-          return;
-        }
-        if (name === "get_current_time") {
-          resolve({
-            timezone: ctx.timezone,
-            time: "3:45 PM",
-          });
           return;
         }
         const orderId = (parsedArgs as { order_id: string }).order_id;

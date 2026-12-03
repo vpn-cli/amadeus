@@ -73,6 +73,10 @@ describe("DbTurnStore", () => {
     expect(repo.getSession(sessionId)).toBeNull();
 
     store.createSession({ timezone: "Asia/Kolkata", startedAt: 1000 });
+    expect(repo.getSession(sessionId)?.session.config).toMatchObject({
+      prompt_version: "voice-v3",
+      tool_schema_version: "tools-v4",
+    });
     store.upsertUserTurn(1, "Hello", 1100);
     // Not flushed before commit
     expect(repo.getSession(sessionId)!.transcript).toHaveLength(0);

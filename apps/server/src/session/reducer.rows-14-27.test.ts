@@ -97,7 +97,7 @@ describe("session reducer — rows 14–27", () => {
       timerGen: { llm_first_token: 1, llm_budget: 1 },
     });
     const calls = [
-      { callId: "c1", name: "get_current_time" },
+      { callId: "c1", name: "get_order_status" },
       { callId: "c2", name: "get_order_status" },
     ] as const;
     const res = reduceWithState(
@@ -118,7 +118,7 @@ describe("session reducer — rows 14–27", () => {
       { type: "cancel_timeout", key: "llm_budget", gen: 1, turnId: 1 },
       { type: "run_tools", turnId: 1, reqGen: 1, calls },
       { type: "schedule_timeout", key: "tool", delayMs: 3000, gen: 1, turnId: 1 },
-      { type: "send_tool_status", turnId: 1, name: "get_current_time", phase: "started" },
+      { type: "send_tool_status", turnId: 1, name: "get_order_status", phase: "started" },
       { type: "send_tool_status", turnId: 1, name: "get_order_status", phase: "started" },
       { type: "send_audio_start", turnId: 1, kind: "ack" },
       { type: "send_clip", turnId: 1, clip: "ack" },
@@ -145,7 +145,7 @@ describe("session reducer — rows 14–27", () => {
       ackPlaying: false,
       timerGen: { llm_first_token: 2, llm_budget: 2 },
     });
-    const calls = [{ callId: "c3", name: "get_current_time" }] as const;
+    const calls = [{ callId: "c3", name: "get_order_status" }] as const;
     const res = reduceWithState(
       ctx,
       ev.llmToolCall({ turnId: 1, reqGen: 2, calls, at: 1800 }),
@@ -197,7 +197,7 @@ describe("session reducer — rows 14–27", () => {
       });
       const res = reduceWithState(
         ctx,
-        ev.llmToolCall({ turnId: 1, reqGen: 1, calls: [{ callId: "c1", name: "get_current_time" }], at: 1700 }),
+        ev.llmToolCall({ turnId: 1, reqGen: 1, calls: [{ callId: "c1", name: "get_order_status" }], at: 1700 }),
         DEFAULT_SESSION_CONFIG,
       );
       expect(res.state).toBe(ctx);
@@ -281,7 +281,7 @@ describe("session reducer — rows 14–27", () => {
       ev.llmToolCall({
         turnId: 1,
         reqGen: 2,
-        calls: [{ callId: "c2", name: "get_current_time" }],
+        calls: [{ callId: "c2", name: "get_order_status" }],
         preToolText: "Checking the clock too.",
         at: 1900,
       }),
@@ -354,7 +354,7 @@ describe("session reducer — rows 14–27", () => {
       ev.llmToolCall({
         turnId: 1,
         reqGen: 1,
-        calls: [{ callId: "c1", name: "get_current_time" }],
+        calls: [{ callId: "c1", name: "get_order_status" }],
         at: 1750,
       }),
       DEFAULT_SESSION_CONFIG,
@@ -366,7 +366,7 @@ describe("session reducer — rows 14–27", () => {
         level: "warn",
         event: "tool_call_after_reply_text",
         turnId: 1,
-        details: { tools: ["get_current_time"] },
+        details: { tools: ["get_order_status"] },
       },
       {
         type: "persist_error",
@@ -393,7 +393,7 @@ describe("session reducer — rows 14–27", () => {
       ev.llmToolCall({
         turnId: 1,
         reqGen: 3,
-        calls: [{ callId: "c1", name: "get_current_time" }],
+        calls: [{ callId: "c1", name: "get_order_status" }],
         at: 1750,
       }),
       DEFAULT_SESSION_CONFIG,
@@ -413,7 +413,7 @@ describe("session reducer — rows 14–27", () => {
       ev.llmToolCall({
         turnId: 2,
         reqGen: 2,
-        calls: [{ callId: "c1", name: "get_current_time" }],
+        calls: [{ callId: "c1", name: "get_order_status" }],
         at: 1750,
       }),
       DEFAULT_SESSION_CONFIG,
@@ -441,7 +441,7 @@ describe("session reducer — rows 14–27", () => {
       ev.llmToolCall({
         turnId: 2,
         reqGen: 1,
-        calls: [{ callId: "c1", name: "get_current_time" }],
+        calls: [{ callId: "c1", name: "get_order_status" }],
         at: 1760,
       }),
       DEFAULT_SESSION_CONFIG,
@@ -462,14 +462,14 @@ describe("session reducer — rows 14–27", () => {
     });
     const res = reduceWithState(
       ctx,
-      ev.toolResult({ turnId: 1, reqGen: 1, callId: "c1", name: "get_current_time", ok: true, durationMs: 2, at: 1900 }),
+      ev.toolResult({ turnId: 1, reqGen: 1, callId: "c1", name: "get_order_status", ok: true, durationMs: 2, at: 1900 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state.pendingToolCallIds).toEqual(["c2"]);
     expect(res.state.reqGen).toBe(1);
     expect(res.effects).toEqual([
-      { type: "send_tool_status", turnId: 1, name: "get_current_time", phase: "succeeded" },
-      { type: "enqueue_tool_call", turnId: 1, callId: "c1", name: "get_current_time", ok: true, durationMs: 2 },
+      { type: "send_tool_status", turnId: 1, name: "get_order_status", phase: "succeeded" },
+      { type: "enqueue_tool_call", turnId: 1, callId: "c1", name: "get_order_status", ok: true, durationMs: 2 },
     ]);
   });
 

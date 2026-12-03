@@ -20,6 +20,10 @@ import {
   type VadSegmenterAdapter,
 } from "../../adapters/types.js";
 import type { TurnTimer } from "../../metrics/turn-timer.js";
+import {
+  BASE_SYSTEM_PROMPT_V3,
+  PROMPT_VERSION,
+} from "../../pipeline/prompt.js";
 import type {
   ReducerEvent,
   SessionConfig,
@@ -29,10 +33,9 @@ import type { Clock } from "../clock.js";
 import type { TimerScheduler } from "../timers.js";
 import type { TurnStore } from "../turn-store.js";
 
-export const DEFAULT_PROMPT_VERSION = "voice-v2" as const;
+export const DEFAULT_PROMPT_VERSION = PROMPT_VERSION;
 
-export const DEFAULT_SYSTEM_PROMPT =
-  "You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.";
+export const DEFAULT_SYSTEM_PROMPT = BASE_SYSTEM_PROMPT_V3;
 
 export interface SessionTransport {
   sendJson(event: ServerJsonEvent): void;

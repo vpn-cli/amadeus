@@ -213,7 +213,7 @@ export function createEventFactory(initialAt = 1000, step = 10) {
         turnId: opts.turnId,
         reqGen: opts.reqGen,
         callId: opts.callId,
-        name: opts.name ?? "get_current_time",
+        name: opts.name ?? "get_order_status",
         ok: opts.ok ?? true,
         durationMs: opts.durationMs ?? 5,
       };

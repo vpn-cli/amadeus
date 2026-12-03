@@ -338,16 +338,12 @@ describe("fake adapters", () => {
     expect(scheduler.liveCount).toBe(0);
   });
 
-  it("FakeToolExecutor runs tools-v3 with timezone and respects AbortSignal", async () => {
+  it("FakeToolExecutor runs tools-v4 and respects AbortSignal", async () => {
     const scheduler = new TestScheduler();
     const tools = new FakeToolExecutor({ scheduler });
-    const ac = new AbortController();
+    expect(tools.definitions.map((d) => d.name)).toEqual(["get_order_status"]);
 
-    const timePromise = tools.execute("get_current_time", "{}", {
-      sessionId: "s1",
-      timezone: "Asia/Kolkata",
-      signal: ac.signal,
-    });
+    const ac = new AbortController();
     const orderPromise = tools.execute(
       "get_order_status",
       '{"order_id":"1042"}',
@@ -359,22 +355,30 @@ describe("fake adapters", () => {
     );
     scheduler.advanceBy(15);
 
-    expect(await timePromise).toEqual({
-      timezone: "Asia/Kolkata",
-      time: "3:45 PM",
-    });
     expect(await orderPromise).toEqual({
       order_id: "1042",
       status: "shipped",
       eta: "tomorrow",
     });
 
+    await expect(
+      tools.execute("get_current_time", "{}", {
+        sessionId: "s1",
+        timezone: "Asia/Kolkata",
+        signal: ac.signal,
+      }),
+    ).rejects.toThrow("Unknown tool: get_current_time");
+
     const acAbort = new AbortController();
-    const abortedPromise = tools.execute("get_current_time", "{}", {
-      sessionId: "s1",
-      timezone: "UTC",
-      signal: acAbort.signal,
-    });
+    const abortedPromise = tools.execute(
+      "get_order_status",
+      '{"order_id":"1042"}',
+      {
+        sessionId: "s1",
+        timezone: "UTC",
+        signal: acAbort.signal,
+      },
+    );
     acAbort.abort();
     await expect(abortedPromise).rejects.toThrow("Tool execution aborted");
     expect(scheduler.liveCount).toBe(0);

@@ -158,7 +158,6 @@ describe("adapter factory (I9)", () => {
     ]);
     expect(llmBundle.toolExecutor.definitions.map((d) => d.name)).toEqual([
       "get_order_status",
-      "get_current_time",
     ]);
 
     const ttsOnly = prepareAgentAdapters({

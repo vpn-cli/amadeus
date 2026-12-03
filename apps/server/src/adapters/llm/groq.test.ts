@@ -370,7 +370,7 @@ describe("GroqLlmAdapter", () => {
                     {
                       index: 0,
                       id: "call_9",
-                      function: { name: "get_current_time", arguments: "{}" },
+                      function: { name: "get_order_status", arguments: '{"order_id":"1042"}' },
                     },
                   ],
                 },
@@ -477,8 +477,8 @@ describe("GroqLlmAdapter", () => {
       {
         type: "tool_call",
         id: "call_9",
-        name: "get_current_time",
-        argumentsJson: "{}",
+        name: "get_order_status",
+        argumentsJson: '{"order_id":"1042"}',
       },
       { type: "done", finishReason: "tool_calls" },
     ]);
@@ -532,7 +532,7 @@ describe("GroqLlmAdapter", () => {
       model: "qwen/qwen3.8-27b",
       reasoningEffort: "low",
       reasoningFormat: "parsed",
-      promptVersion: "voice-v2",
+      promptVersion: "voice-v3",
       baseUrl: srv.baseUrl,
       dispatcher,
       logger: {
@@ -546,13 +546,13 @@ describe("GroqLlmAdapter", () => {
     for await (const ev of adapter.stream(
       [
         { role: "system", content: longSystem },
-        { role: "user", content: "What time is it?" },
+        { role: "user", content: "Where is order 1042?" },
       ],
       [
         {
-          name: "get_current_time",
-          description: "Get time",
-          parametersJsonSchema: { type: "object", properties: {} },
+          name: "get_order_status",
+          description: "Look up order",
+          parametersJsonSchema: { type: "object", properties: { order_id: { type: "string" } } },
         },
       ],
       new AbortController().signal,
@@ -575,11 +575,11 @@ describe("GroqLlmAdapter", () => {
       roles: ["system", "user"],
       message_previews: [
         { role: "system", content_preview: "S".repeat(80) },
-        { role: "user", content_preview: "What time is it?" },
+        { role: "user", content_preview: "Where is order 1042?" },
       ],
-      tools: ["get_current_time"],
+      tools: ["get_order_status"],
       tool_choice: "auto",
-      prompt_version: "voice-v2",
+      prompt_version: "voice-v3",
       model: "qwen/qwen3.8-27b",
       reasoning_effort: "low",
       groq_timings: {

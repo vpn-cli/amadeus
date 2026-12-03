@@ -15,6 +15,7 @@ import {
 import { AdapterError, type LlmAdapter } from "../adapters/types.js";
 import type { SessionConfig } from "../session/types.js";
 import { TurnTimer } from "../metrics/turn-timer.js";
+import { buildSystemPromptWithTime } from "../pipeline/prompt.js";
 import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import { VirtualClock } from "./clock.js";
 import { DEFAULT_SYSTEM_PROMPT } from "./executors/context.js";
@@ -932,7 +933,7 @@ describe("SessionRuntime", () => {
       responses: [
         {
           kind: "tool_call",
-          calls: [{ id: "c-slow", name: "get_current_time", argumentsJson: "{}" }],
+          calls: [{ id: "c-slow", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' }],
           latencyMs: 10,
         },
         { kind: "reply", text: "Timed out reply.", latencyMs: 10 },
@@ -957,7 +958,7 @@ describe("SessionRuntime", () => {
     });
     const toolExecutor = new FakeToolExecutor({
       scheduler,
-      behaviors: { get_current_time: { latencyMs: 500 } }, // exceeds toolMs: 30
+      behaviors: { get_order_status: { latencyMs: 500 } }, // exceeds toolMs: 30
     });
     const turnStore = new InMemoryTurnStore();
 
@@ -1058,7 +1059,7 @@ describe("SessionRuntime", () => {
         {
           kind: "tool_call",
           preToolText: "Checking now.",
-          calls: [{ id: "c1", name: "get_current_time", argumentsJson: "{}" }],
+          calls: [{ id: "c1", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' }],
           latencyMs: 10,
         },
         { kind: "reply", text: "It is 3 PM.", latencyMs: 10 },
@@ -1332,7 +1333,7 @@ describe("SessionRuntime", () => {
             {
               kind: "tool_call",
               preToolText: "Wait a sec.",
-              calls: [{ id: "c1", name: "get_current_time", argumentsJson: "{}" }],
+              calls: [{ id: "c1", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' }],
               latencyMs: 10,
             },
             { kind: "reply", text: "Done", latencyMs: 10 },
@@ -1487,7 +1488,7 @@ describe("SessionRuntime", () => {
           responses: [
             {
               kind: "tool_call",
-              calls: [{ id: "c1", name: "get_current_time", argumentsJson: "{}" }],
+              calls: [{ id: "c1", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' }],
               latencyMs: 10,
             },
           ],
@@ -1496,7 +1497,7 @@ describe("SessionRuntime", () => {
       ttsAdapter: new FakeTtsAdapter({ scheduler }),
       toolExecutor: new FakeToolExecutor({
         scheduler,
-        behaviors: { get_current_time: { latencyMs: 200 } },
+        behaviors: { get_order_status: { latencyMs: 200 } },
       }),
       clipSource: new ToneClipSource(config.clips),
       turnStore: new InMemoryTurnStore(),
@@ -1634,7 +1635,7 @@ describe("SessionRuntime", () => {
             {
               kind: "tool_call",
               preToolText: "Checking now.",
-              calls: [{ id: "c1", name: "get_current_time", argumentsJson: "{}" }],
+              calls: [{ id: "c1", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' }],
               latencyMs: 5,
             },
             { kind: "reply", text: "It is 3 PM.", latencyMs: 300 },
@@ -1647,7 +1648,7 @@ describe("SessionRuntime", () => {
       }),
       toolExecutor: new FakeToolExecutor({
         scheduler,
-        behaviors: { get_current_time: { latencyMs: 150 } },
+        behaviors: { get_order_status: { latencyMs: 150 } },
       }),
       clipSource: new ToneClipSource(config.clips),
       turnStore: turnStore1,
@@ -1718,7 +1719,7 @@ describe("SessionRuntime", () => {
             {
               kind: "tool_call",
               preToolText: "Checking now.",
-              calls: [{ id: "c1", name: "get_current_time", argumentsJson: "{}" }],
+              calls: [{ id: "c1", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' }],
               latencyMs: 5,
             },
             { kind: "reply", text: "It is 3 PM.", latencyMs: 5 },
@@ -1734,7 +1735,7 @@ describe("SessionRuntime", () => {
       }),
       toolExecutor: new FakeToolExecutor({
         scheduler,
-        behaviors: { get_current_time: { latencyMs: 5 } },
+        behaviors: { get_order_status: { latencyMs: 5 } },
       }),
       clipSource: new ToneClipSource(config.clips),
       turnStore: new InMemoryTurnStore(),
@@ -1948,8 +1949,8 @@ describe("SessionRuntime", () => {
           yield {
             type: "tool_call",
             id: "tc-no-text",
-            name: "get_current_time",
-            argumentsJson: "{}",
+            name: "get_order_status",
+            argumentsJson: '{"order_id":"1042"}',
           };
           yield { type: "done", finishReason: "tool_calls" };
         },
@@ -2364,10 +2365,16 @@ describe("SessionRuntime", () => {
     const turn2Call = llm.recordedCalls[2]!;
     expect(turn2Call.tools.map((t) => t.name)).toEqual([
       "get_order_status",
-      "get_current_time",
     ]);
     expect(turn2Call.messages).toEqual([
-      { role: "system", content: DEFAULT_SYSTEM_PROMPT },
+      {
+        role: "system",
+        content: buildSystemPromptWithTime(
+          DEFAULT_SYSTEM_PROMPT,
+          "UTC",
+          clock.wallNow(),
+        ),
+      },
       { role: "user", content: "What's the status of order 1042?" },
       { role: "assistant", content: "Order 1042 is in transit." },
       { role: "user", content: "What time is it right now?" },
@@ -2669,5 +2676,97 @@ describe("SessionRuntime", () => {
     hr.runtime.close();
     expect(h.scheduler.liveCount).toBe(0);
     expect(hr.scheduler.liveCount).toBe(0);
+  });
+
+  it("injects Current local time into system prompt at each LLM request including follow-up requests (G19)", async () => {
+    const fixedWallBaseMs = Date.UTC(2026, 11, 3, 9, 45, 0); // 3:15 PM Asia/Kolkata
+    const clock = new VirtualClock(0, fixedWallBaseMs);
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+    const llm = new FakeLlmAdapter({
+      scheduler,
+      responses: [
+        {
+          kind: "tool_call",
+          preToolText: "",
+          calls: [
+            {
+              id: "c-order",
+              name: "get_order_status",
+              argumentsJson: '{"order_id":"1042"}',
+            },
+          ],
+          latencyMs: 5,
+        },
+        {
+          kind: "reply",
+          text: "Your order 1042 is in transit.",
+          latencyMs: 5,
+        },
+      ],
+    });
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      toolMs: 120_000,
+      llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+    };
+    const runtime = new SessionRuntime({
+      sessionId: "sess-g19-time-injection",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [{ index: 1, startMs: 100, endMs: 300, text: "order" }],
+      }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [{ text: "Check order 1042", latencyMs: 5 }],
+      }),
+      llmAdapters: [llm],
+      ttsAdapter: new FakeTtsAdapter({
+        scheduler,
+        turns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
+      }),
+      toolExecutor: new FakeToolExecutor({
+        scheduler,
+        behaviors: { get_order_status: { latencyMs: 60_000 } }, // advances wall clock by 1 minute before follow-up
+      }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: () => {},
+        sendBinary: () => {},
+        close: () => {},
+        getBufferedAmount: () => 0,
+      },
+    });
+
+    runtime.startSession("Asia/Kolkata", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    for (let seq = 0; seq <= 46; seq += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+
+    await advanceVirtual(scheduler, 60_100);
+
+    expect(llm.recordedCalls).toHaveLength(2);
+    const req1System = llm.recordedCalls[0]!.messages[0]!;
+    const req2System = llm.recordedCalls[1]!.messages[0]!;
+    expect(req1System.role).toBe("system");
+    expect(req2System.role).toBe("system");
+    expect(req1System.content).toBe(
+      `${DEFAULT_SYSTEM_PROMPT}\n\nCurrent local time: Thursday, 3 December 2026, 3:15 PM (Asia/Kolkata).`,
+    );
+    expect(req2System.content).toBe(
+      `${DEFAULT_SYSTEM_PROMPT}\n\nCurrent local time: Thursday, 3 December 2026, 3:16 PM (Asia/Kolkata).`,
+    );
+
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
   });
 });

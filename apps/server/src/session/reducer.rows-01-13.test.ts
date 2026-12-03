@@ -71,7 +71,7 @@ describe("session reducer — scope & stale guards (R3, R7, R14, N4)", () => {
     const events: readonly ReducerEvent[] = [
       ev.llmFirstToken({ turnId: 2, reqGen: 2, at: 100 }),
       ev.agentSentence({ turnId: 2, reqGen: 2, idx: 0, text: "Hi.", at: 110 }),
-      ev.llmToolCall({ turnId: 2, reqGen: 2, calls: [{ callId: "c1", name: "get_current_time" }], at: 120 }),
+      ev.llmToolCall({ turnId: 2, reqGen: 2, calls: [{ callId: "c1", name: "get_order_status" }], at: 120 }),
       ev.toolResult({ turnId: 2, reqGen: 2, callId: "c1", at: 130 }),
       ev.ttsFirstFlush({ turnId: 2, reqGen: 2, at: 140 }),
       ev.ttsFlushed({ turnId: 2, reqGen: 2, audioMs: 400, at: 150 }),

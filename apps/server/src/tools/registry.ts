@@ -6,17 +6,13 @@ import type {
   ToolExecutor,
 } from "../adapters/types.js";
 import {
-  CurrentTimeArgsSchema,
-  createCurrentTimeTool,
-} from "./current-time.js";
-import {
   OrderStatusArgsSchema,
   createOrderStatusTool,
 } from "./order-status.js";
 
-export const TOOL_SCHEMA_VERSION = "tools-v3" as const;
+export const TOOL_SCHEMA_VERSION = "tools-v4" as const;
 
-export const TOOLS_V3_DEFINITIONS: readonly ToolDefinition[] = [
+export const TOOLS_V4_DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: "get_order_status",
     description:
@@ -33,15 +29,6 @@ export const TOOLS_V3_DEFINITIONS: readonly ToolDefinition[] = [
       additionalProperties: false,
     },
   },
-  {
-    name: "get_current_time",
-    description: "Call whenever the user asks for the current time or date.",
-    parametersJsonSchema: {
-      type: "object",
-      properties: {},
-      additionalProperties: false,
-    },
-  },
 ];
 
 interface RegisteredTool {
@@ -50,23 +37,18 @@ interface RegisteredTool {
 }
 
 /**
- * Real tools-v3 executor backing `get_order_status` and `get_current_time`.
+ * Real tools-v4 executor backing `get_order_status`.
  */
 export class AppToolExecutor implements ToolExecutor {
-  readonly definitions: readonly ToolDefinition[] = TOOLS_V3_DEFINITIONS;
+  readonly definitions: readonly ToolDefinition[] = TOOLS_V4_DEFINITIONS;
   readonly #tools = new Map<string, RegisteredTool>();
 
-  constructor(options: { readonly wallNow?: () => number } = {}) {
+  constructor() {
     const orderStatusTool = createOrderStatusTool();
-    const currentTimeTool = createCurrentTimeTool(options.wallNow);
 
     this.#tools.set(orderStatusTool.name, {
       tool: orderStatusTool as Tool<unknown>,
       schema: OrderStatusArgsSchema as z.ZodType<unknown>,
-    });
-    this.#tools.set(currentTimeTool.name, {
-      tool: currentTimeTool as Tool<unknown>,
-      schema: CurrentTimeArgsSchema as z.ZodType<unknown>,
     });
   }
 

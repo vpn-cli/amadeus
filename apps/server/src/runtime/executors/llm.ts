@@ -4,6 +4,7 @@ import type {
   ToolDefinition,
 } from "../../adapters/types.js";
 import { G16bLookahead } from "../../pipeline/lookahead.js";
+import { buildSystemPromptWithTime } from "../../pipeline/prompt.js";
 import {
   emitStageError,
   getOrCreateAbortController,
@@ -85,11 +86,17 @@ export function buildLlmMessages(
   ctx: RuntimeExecutorContext,
   turnId: number,
 ): readonly LlmMessage[] {
+  const state = ctx.getState();
+  const systemContent = buildSystemPromptWithTime(
+    ctx.systemPrompt,
+    state.timezone || "UTC",
+    ctx.clock.wallNow(),
+  );
   const history = ctx.turnStore.getLlmHistory();
   const messages: LlmMessage[] = [
-    { role: "system", content: ctx.systemPrompt },
+    { role: "system", content: systemContent },
     ...history,
-    { role: "user", content: ctx.getState().turnUserText },
+    { role: "user", content: state.turnUserText },
   ];
   const toolCtx = ctx.toolContexts.get(turnId);
   if (toolCtx) {

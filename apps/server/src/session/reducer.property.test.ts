@@ -336,7 +336,7 @@ function materializeEvent(
           turnId,
           reqGen,
           callId: state.pendingToolCallIds[0]!,
-          name: "get_current_time",
+          name: "get_order_status",
           ok: spec.toolOk,
           durationMs: 4,
         };
@@ -440,10 +440,10 @@ function materializeEvent(
       const calls =
         spec.callCount === 2
           ? [
-              { callId: `c-${++callCounter.value}`, name: "get_current_time" },
+              { callId: `c-${++callCounter.value}`, name: "get_order_status" },
               { callId: `c-${++callCounter.value}`, name: "get_order_status" },
             ]
-          : [{ callId: `c-${++callCounter.value}`, name: "get_current_time" }];
+          : [{ callId: `c-${++callCounter.value}`, name: "get_order_status" }];
       const preToolText =
         spec.preToolTextKind === "nonempty" ? "Let me check that." : "";
       event = { type: "LLM_TOOL_CALL", at, turnId, reqGen, calls, preToolText };
@@ -554,7 +554,7 @@ function materializeEvent(
           at,
           turnId,
           reqGen,
-          calls: [{ callId: `c-${++callCounter.value}`, name: "get_current_time" }],
+          calls: [{ callId: `c-${++callCounter.value}`, name: "get_order_status" }],
           preToolText:
             spec.preToolTextKind === "nonempty" ? "Let me check that." : "",
         };

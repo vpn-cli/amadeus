@@ -1,0 +1,77 @@
+const SYSTEM_PROMPT_V1 =
+  "You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists.";
+
+const SYSTEM_PROMPT_V2 =
+  `${SYSTEM_PROMPT_V1} You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.`;
+
+export const PROMPT_VERSION = "voice-v3" as const;
+
+export const BASE_SYSTEM_PROMPT_V3 = `${SYSTEM_PROMPT_V2}
+
+Speaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.
+
+Time and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.
+
+Orders: When the user asks about an order, call get_order_status for that order every time, even if you already checked it earlier in the call. Never say that you checked an order unless you called get_order_status in the current turn.`;
+
+/**
+ * Validates an IANA timezone string, falling back to `"UTC"` if empty or invalid.
+ */
+export function resolveValidTimeZone(requested: string): string {
+  const candidate = requested.trim() || "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: candidate });
+    return candidate;
+  } catch {
+    return "UTC";
+  }
+}
+
+/**
+ * Pure formatter for the G19 system prompt local-time line:
+ * `Current local time: <Weekday>, <d Month yyyy>, <h:mm AM/PM> (<IANA timezone>).`
+ */
+export function formatCurrentLocalTimeLine(
+  timezone: string,
+  wallNowMs: number,
+): string {
+  const resolvedTz = resolveValidTimeZone(timezone);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: resolvedTz,
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(wallNowMs);
+
+  const byType = new Map<string, string>();
+  for (const part of parts) {
+    if (part.type !== "literal") {
+      byType.set(part.type, part.value);
+    }
+  }
+
+  const weekday = byType.get("weekday") ?? "";
+  const day = byType.get("day") ?? "";
+  const month = byType.get("month") ?? "";
+  const year = byType.get("year") ?? "";
+  const hour = byType.get("hour") ?? "";
+  const minute = byType.get("minute") ?? "";
+  const dayPeriod = (byType.get("dayPeriod") ?? "").toUpperCase();
+
+  return `Current local time: ${weekday}, ${day} ${month} ${year}, ${hour}:${minute} ${dayPeriod} (${resolvedTz}).`;
+}
+
+/**
+ * Appends the G19 local-time line to the end of `basePrompt`.
+ */
+export function buildSystemPromptWithTime(
+  basePrompt: string,
+  timezone: string,
+  wallNowMs: number,
+): string {
+  return `${basePrompt}\n\n${formatCurrentLocalTimeLine(timezone, wallNowMs)}`;
+}

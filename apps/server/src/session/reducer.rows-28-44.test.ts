@@ -1057,7 +1057,7 @@ describe("session reducer — rows 28–44 and N8", () => {
       ev.vadEnd({ turnId: 1, t0Seq: 2, at: 1000 }),
       ev.micFrame(640, 1000),
       ev.sttFinal({ turnId: 1, text: "hello there", fromFinalize: true, at: 1000 }),
-      ev.llmToolCall({ turnId: 1, reqGen: 1, calls: [{ callId: "c-1", name: "get_current_time" }], at: 1000 }),
+      ev.llmToolCall({ turnId: 1, reqGen: 1, calls: [{ callId: "c-1", name: "get_order_status" }], at: 1000 }),
     ];
     for (const event of seq) {
       state = reduceWithState(state, event, DEFAULT_SESSION_CONFIG).state;

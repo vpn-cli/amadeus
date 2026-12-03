@@ -255,7 +255,7 @@ describe("session reducer — regressions (G7–G9)", () => {
           return ev.llmToolCall({
             turnId: s.activeTurnId ?? 1,
             reqGen: s.reqGen,
-            calls: [{ callId: "c1", name: "get_current_time" }],
+            calls: [{ callId: "c1", name: "get_order_status" }],
             at: 1400,
           });
         case 6:
@@ -428,7 +428,7 @@ describe("session reducer — regressions (G7–G9)", () => {
           return ev.llmToolCall({
             turnId: s.activeTurnId!,
             reqGen: s.reqGen,
-            calls: [{ callId: "c-1", name: "get_current_time" }],
+            calls: [{ callId: "c-1", name: "get_order_status" }],
             at: 1000,
           });
         case 7:
@@ -439,7 +439,7 @@ describe("session reducer — regressions (G7–G9)", () => {
             turnId: s.activeTurnId!,
             reqGen: s.reqGen,
             callId: "c-1",
-            name: "get_current_time",
+            name: "get_order_status",
             ok: false,
             durationMs: 4,
             at: 1000,

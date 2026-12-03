@@ -266,7 +266,7 @@ export function prepareAgentAdapters(options: {
         toolExecutor:
           selection.llm === "fake"
             ? new FakeToolExecutor({ scheduler: ctx.scheduler })
-            : new AppToolExecutor({ wallNow: () => ctx.clock.wallNow() }),
+            : new AppToolExecutor(),
         clipSource: fileClipSource ?? new ToneClipSource(ctx.config.clips),
       };
     },
