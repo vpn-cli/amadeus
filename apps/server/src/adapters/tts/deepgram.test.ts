@@ -380,4 +380,81 @@ describe("DeepgramTtsAdapter", () => {
       vi.useRealTimers();
     }
   });
+
+  it("logs tts_turn_timing with socket open to first Speak and first Speak to first audio byte (N4)", async () => {
+    const srv = await startMockTtsServer();
+    servers.push(srv);
+
+    const logs: Array<{ obj: Record<string, unknown>; msg: string }> = [];
+    const adapter = new DeepgramTtsAdapter({
+      apiKey: "dg-secret",
+      baseUrl: srv.url,
+      pingIntervalMs: 0,
+      logger: {
+        info: (obj, msg) => logs.push({ obj, msg }),
+      },
+    });
+
+    const session = await adapter.open(DEFAULT_TTS_CFG);
+    const serverWs = srv.sockets[0]!;
+
+    // Simulate prewarm -> first Speak delay (~25 ms)
+    await new Promise((r) => setTimeout(r, 25));
+
+    const turn1 = session.startTurn(1, new AbortController().signal);
+    const r1 = (async () => {
+      for await (const c of turn1.audio) {
+        void c;
+      }
+    })();
+    turn1.push("Hello turn one.");
+    turn1.end();
+
+    // Simulate Speak -> first audio delay (~20 ms)
+    await new Promise((r) => setTimeout(r, 20));
+    serverWs.send(new Uint8Array(960), { binary: true });
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 1 }));
+    await r1;
+
+    await new Promise((r) => setTimeout(r, 20));
+    const turn2 = session.startTurn(2, new AbortController().signal);
+    const r2 = (async () => {
+      for await (const c of turn2.audio) {
+        void c;
+      }
+    })();
+    turn2.push("Turn two.");
+    turn2.end();
+
+    await new Promise((r) => setTimeout(r, 15));
+    serverWs.send(new Uint8Array(480), { binary: true });
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 2 }));
+    await r2;
+    await session.close();
+
+    expect(logs).toHaveLength(2);
+    expect(logs[0]!.msg).toBe("tts_turn_timing");
+    expect(logs[0]!.obj).toMatchObject({
+      event: "tts_turn_timing",
+      turn_id: 1,
+      socket_turn_index: 1,
+      chars_pushed: 15,
+      outcome: "ended",
+      t_prev_turn_end_to_first_speak_ms: null,
+    });
+    expect(logs[0]!.obj.socket_open_ms as number).toBeGreaterThanOrEqual(0);
+    expect(logs[0]!.obj.t_open_to_first_speak_ms as number).toBeGreaterThanOrEqual(15);
+    expect(logs[0]!.obj.t_first_speak_to_first_audio_ms as number).toBeGreaterThanOrEqual(10);
+    expect(logs[0]!.obj.t_first_flush_to_first_audio_ms as number).toBeGreaterThanOrEqual(10);
+
+    expect(logs[1]!.obj).toMatchObject({
+      event: "tts_turn_timing",
+      turn_id: 2,
+      socket_turn_index: 2,
+      chars_pushed: 9,
+      outcome: "ended",
+    });
+    expect(logs[1]!.obj.t_prev_turn_end_to_first_speak_ms as number).toBeGreaterThanOrEqual(10);
+    expect(logs[1]!.obj.t_first_speak_to_first_audio_ms as number).toBeGreaterThanOrEqual(8);
+  });
 });

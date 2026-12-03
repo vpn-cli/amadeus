@@ -440,6 +440,7 @@ async function main(): Promise<void> {
             sanitized.msg === "reducer_event" ||
             sanitized.msg === "reducer_effect" ||
             sanitized.msg === "llm_request_summary" ||
+            sanitized.msg === "tts_turn_timing" ||
             (typeof sanitized.level === "number" && sanitized.level >= 40)
           ) {
             eventsStream.write(`${JSON.stringify(sanitized)}\n`);

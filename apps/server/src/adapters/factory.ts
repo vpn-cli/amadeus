@@ -253,6 +253,9 @@ export function prepareAgentAdapters(options: {
               ...(ctx.onTtsFlushWarning !== undefined
                 ? { onFlushWarning: (at) => ctx.onTtsFlushWarning!(at) }
                 : {}),
+              ...(options.logger !== undefined
+                ? { logger: options.logger }
+                : {}),
             });
 
       return {
