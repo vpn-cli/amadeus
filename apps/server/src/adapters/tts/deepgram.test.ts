@@ -73,7 +73,7 @@ describe("DeepgramTtsAdapter", () => {
     const url = new URL(buildDeepgramTtsUrl(DEFAULT_TTS_CFG));
     expect(url.origin).toBe("wss://api.in.deepgram.com");
     expect(url.pathname).toBe("/v1/speak");
-    expect(url.searchParams.get("model")).toBe("aura-2-thalia-en");
+    expect(url.searchParams.get("model")).toBe("aura-2-luna-en");
     expect(url.searchParams.get("encoding")).toBe("linear16");
     expect(url.searchParams.get("sample_rate")).toBe("24000");
   });

@@ -10,7 +10,7 @@ import {
 } from "../types.js";
 
 const DEFAULT_TTS_BASE_URL = "wss://api.in.deepgram.com/v1/speak";
-export const DEFAULT_TTS_MODEL = "aura-2-thalia-en";
+export const DEFAULT_TTS_MODEL = "aura-2-luna-en";
 const DEFAULT_PING_INTERVAL_MS = 20_000;
 const FLUSH_DEGRADE_WINDOW_MS = 60_000;
 
