@@ -83,7 +83,12 @@ const CHARS_PER_TOKEN = 4;
 const MESSAGE_TOKEN_OVERHEAD = 4;
 
 function estimateMessageTokens(msg: LlmMessage): number {
-  const len = msg.content ? msg.content.length : 0;
+  let len = msg.content ? msg.content.length : 0;
+  if (msg.tool_calls) {
+    for (const tc of msg.tool_calls) {
+      len += tc.name.length + tc.argumentsJson.length;
+    }
+  }
   return Math.ceil(len / CHARS_PER_TOKEN) + MESSAGE_TOKEN_OVERHEAD;
 }
 
@@ -91,6 +96,8 @@ interface HistoryPair {
   readonly turnId: number;
   readonly userText: string;
   readonly assistantText: string | null;
+  readonly ackText: string | null;
+  readonly replyText: string | null;
 }
 
 /**
@@ -139,6 +146,8 @@ export class InMemoryTurnStore implements TurnStore {
       turnId,
       userText: text,
       assistantText: null,
+      ackText: null,
+      replyText: null,
     });
   }
 
@@ -173,6 +182,8 @@ export class InMemoryTurnStore implements TurnStore {
       this.#historyPairs[pairIdx] = {
         ...existing,
         assistantText: params.text,
+        ackText: params.ackText,
+        replyText: params.replyText,
       };
     }
   }
@@ -243,14 +254,47 @@ export class InMemoryTurnStore implements TurnStore {
     const blocks: Array<{ readonly msgs: LlmMessage[]; readonly tokens: number }> =
       completed.map((pair) => {
         const userMsg: LlmMessage = { role: "user", content: pair.userText };
-        const assistantMsg: LlmMessage = {
-          role: "assistant",
-          content: pair.assistantText!,
-        };
-        const msgs =
-          pair.assistantText!.trim() !== ""
-            ? [userMsg, assistantMsg]
-            : [userMsg];
+        const turnToolCalls = this.toolCalls.filter(
+          (tc) => tc.turnId === pair.turnId,
+        );
+        const replyText = pair.replyText ?? "";
+        const ackText = pair.ackText ?? "";
+
+        let msgs: LlmMessage[];
+        if (pair.assistantText!.trim() === "") {
+          msgs = [userMsg];
+        } else if (turnToolCalls.length > 0 && replyText.trim() !== "") {
+          const toolCallAssistantMsg: LlmMessage = {
+            role: "assistant",
+            content: ackText.trim() !== "" ? ackText : null,
+            tool_calls: turnToolCalls.map((tc) => ({
+              id: tc.callId,
+              name: tc.name,
+              argumentsJson: tc.argsJson,
+            })),
+          };
+          const toolResultMsgs: LlmMessage[] = turnToolCalls.map((tc) => ({
+            role: "tool",
+            tool_call_id: tc.callId,
+            content: tc.resultJson,
+          }));
+          const replyAssistantMsg: LlmMessage = {
+            role: "assistant",
+            content: replyText,
+          };
+          msgs = [
+            userMsg,
+            toolCallAssistantMsg,
+            ...toolResultMsgs,
+            replyAssistantMsg,
+          ];
+        } else {
+          msgs = [
+            userMsg,
+            { role: "assistant", content: pair.assistantText! },
+          ];
+        }
+
         const tokens = msgs.reduce(
           (sum, m) => sum + estimateMessageTokens(m),
           0,

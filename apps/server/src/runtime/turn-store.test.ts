@@ -52,7 +52,82 @@ describe("InMemoryTurnStore", () => {
     expect(store.sessionEnd).toEqual({ reason: "user_end_call", at: 2500 });
     expect(store.getLlmHistory()).toEqual([
       { role: "user", content: "Check order 1042" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "c1",
+            name: "get_order_status",
+            argumentsJson: '{"order_id":"1042"}',
+          },
+        ],
+      },
+      {
+        role: "tool",
+        tool_call_id: "c1",
+        content: '{"status":"shipped"}',
+      },
       { role: "assistant", content: "Your order 1042 has shipped." },
+    ]);
+  });
+
+  it("preserves model ackText on tool-call assistant history and omits empty tool blocks", () => {
+    const store = new InMemoryTurnStore();
+    store.upsertUserTurn(1, "Check order 1042", 100);
+    store.enqueueToolCall({
+      turnId: 1,
+      callId: "c1",
+      name: "get_order_status",
+      argsJson: '{"order_id":"1042"}',
+      resultJson: '{"status":"in_transit"}',
+      ok: true,
+      durationMs: 10,
+      createdAt: 110,
+    });
+    store.commitAgentTurn({
+      turnId: 1,
+      text: "Let me check. Order 1042 is in transit.",
+      ackText: "Let me check.",
+      replyText: "Order 1042 is in transit.",
+      playedMs: 900,
+      interrupted: false,
+      heardEstimated: false,
+      createdAt: 200,
+    });
+    store.upsertUserTurn(2, "Thanks", 300);
+    store.commitAgentTurn({
+      turnId: 2,
+      text: "You are welcome.",
+      ackText: "",
+      replyText: "You are welcome.",
+      playedMs: 500,
+      interrupted: false,
+      heardEstimated: false,
+      createdAt: 400,
+    });
+
+    expect(store.getLlmHistory()).toEqual([
+      { role: "user", content: "Check order 1042" },
+      {
+        role: "assistant",
+        content: "Let me check.",
+        tool_calls: [
+          {
+            id: "c1",
+            name: "get_order_status",
+            argumentsJson: '{"order_id":"1042"}',
+          },
+        ],
+      },
+      {
+        role: "tool",
+        tool_call_id: "c1",
+        content: '{"status":"in_transit"}',
+      },
+      { role: "assistant", content: "Order 1042 is in transit." },
+      { role: "user", content: "Thanks" },
+      { role: "assistant", content: "You are welcome." },
     ]);
   });
 
