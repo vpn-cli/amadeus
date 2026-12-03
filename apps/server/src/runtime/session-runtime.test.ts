@@ -747,6 +747,11 @@ describe("SessionRuntime", () => {
       ...DEFAULT_SESSION_CONFIG,
       toolMs: 30,
       llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+      clips: {
+        ack: { bytes: 28_800 },
+        fallback: { bytes: 96_000 },
+        goodbye: { bytes: 72_000 },
+      },
     };
     const vadAdapter = new FakeVadAdapter({
       labels: [
@@ -1927,6 +1932,158 @@ describe("SessionRuntime", () => {
     expect(
       sentJson.some((e) => e.type === "agent_text" && e.text === "It is 3 PM."),
     ).toBe(true);
+
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("bursts preroll from start-100ms, fires VOICED_AFTER_REF only at >=250ms, and sends spoken model ack via speak_ack_text (J4)", async () => {
+    const clock = new VirtualClock(1000);
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      wsRttCapMs: 0,
+      llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+    };
+
+    const pushedSeqs: number[] = [];
+    const baseStt = new FakeSttAdapter({
+      scheduler,
+      turns: [
+        { text: "check order 1042", latencyMs: 5 },
+        { text: "real user speech", latencyMs: 5 },
+      ],
+    });
+    const spyStt = {
+      name: "spy-stt",
+      capabilities: baseStt.capabilities,
+      open: async (cfg: Parameters<typeof baseStt.open>[0]) => {
+        const inner = await baseStt.open(cfg);
+        return {
+          get events() {
+            return inner.events;
+          },
+          startTurn: (turnId: number) => inner.startTurn(turnId),
+          push: (pcm: Uint8Array) => {
+            pushedSeqs.push(pcm[0]!);
+            inner.push(pcm);
+          },
+          keepAlive: () => inner.keepAlive(),
+          finalize: (turnId: number) => inner.finalize(turnId),
+          close: () => inner.close(),
+        };
+      },
+    };
+
+    const ttsAdapter = new FakeTtsAdapter({
+      scheduler,
+      turns: [
+        { durationMs: 80, firstAudioLatencyMs: 5 },
+        { durationMs: 80, firstAudioLatencyMs: 5 },
+      ],
+    });
+    const llm = new FakeLlmAdapter({
+      scheduler,
+      responses: [
+        {
+          kind: "tool_call",
+          preToolText: "Checking order 1042.",
+          calls: [
+            {
+              id: "tc-ack",
+              name: "get_order_status",
+              argumentsJson: '{"order_id":"1042"}',
+            },
+          ],
+          latencyMs: 5,
+        },
+        { kind: "reply", text: "Order 1042 is in transit.", latencyMs: 5 },
+      ],
+    });
+
+    const sentJson: ServerJsonEvent[] = [];
+    const transport: SessionTransport = {
+      sendJson: (ev) => sentJson.push(ev),
+      sendBinary: () => {},
+      close: () => {},
+      getBufferedAmount: () => 0,
+    };
+
+    const runtime = new SessionRuntime({
+      sessionId: "sess-j4-runtime",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [
+          // startSeq = 10 -> start - 100 ms = seq 5; confirmSeq = 23; endSeq = 49
+          { index: 1, startMs: 200, endMs: 400, text: "turn 1" },
+          // starts during SPEAKING before PLAYBACK_DONE
+          { index: 2, startMs: 1120, endMs: 2400, text: "overlap" },
+        ],
+      }),
+      sttAdapter: spyStt,
+      llmAdapters: [llm],
+      ttsAdapter,
+      toolExecutor: new FakeToolExecutor({ scheduler, defaultLatencyMs: 5 }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport,
+      createAudioSink: (cb) => new MockSink(cb, clock, transport),
+    });
+
+    runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    // Feed 52 frames tagged with seq byte (0..51) -> turn 1 confirms at seq 23, ends at seq 49
+    for (let seq = 0; seq <= 51; seq += 1) {
+      const tagged = new Uint8Array(640);
+      tagged[0] = seq;
+      clock.advance(20);
+      runtime.handleMicFrame(tagged);
+    }
+
+    // Confirm preroll burst started at startSeq - 5 = 5 (skipping 0..4)
+    expect(pushedSeqs[0]).toBe(5);
+
+    await advanceVirtual(scheduler, 60);
+    // speak_ack_text sent spoken model ack ("Checking order 1 0 4 2.") to TTS before reply
+    expect(ttsAdapter.sessions[0]!.pushedTexts[0]).toBe(
+      "Checking order 1 0 4 2.",
+    );
+
+    // Feed up to seq 70 (1400 ms) so label 2 confirms during SPEAKING
+    for (let seq = 52; seq <= 70; seq += 1) {
+      const tagged = new Uint8Array(640);
+      tagged[0] = seq;
+      clock.advance(20);
+      runtime.handleMicFrame(tagged);
+    }
+    await flushMicrotasks();
+    expect(runtime.state.state).toBe("SPEAKING");
+    runtime.handlePlaybackDone(runtime.state.activeTurnId!, 100);
+    expect(runtime.state.echoSuspect).toBe(true);
+
+    // 12 frames = 240 ms (< 250 ms) -> VOICED_AFTER_REF must NOT fire yet
+    for (let i = 0; i < 12; i += 1) {
+      const tagged = new Uint8Array(640);
+      tagged[0] = 71 + i;
+      clock.advance(20);
+      runtime.handleMicFrame(tagged);
+    }
+    await flushMicrotasks();
+    expect(runtime.state.echoSuspect).toBe(true);
+
+    // 1 more frame = 260 ms (>= 250 ms) -> VOICED_AFTER_REF fires and clears echoSuspect
+    const triggerFrame = new Uint8Array(640);
+    triggerFrame[0] = 83;
+    clock.advance(20);
+    runtime.handleMicFrame(triggerFrame);
+    await flushMicrotasks();
+    expect(runtime.state.echoSuspect).toBe(false);
 
     runtime.close();
     expect(scheduler.liveCount).toBe(0);

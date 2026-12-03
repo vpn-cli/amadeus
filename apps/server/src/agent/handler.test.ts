@@ -244,4 +244,76 @@ describe("agent-mode WebSocket wiring and mode selection", () => {
       code: "bad_message",
     });
   });
+
+  it("routes onTtsFlushWarning into TTS_FLUSH_WARNING reducer event and logs tts_flush_limited (J4)", async () => {
+    const logEntries: Array<Record<string, unknown>> = [];
+    let flushWarningCb: ((at: number) => void) | undefined;
+    let createdHandle: AgentSessionHandle | null = null;
+
+    const app = await buildApp({
+      logger: {
+        level: "warn",
+        stream: {
+          write(chunk: string) {
+            logEntries.push(JSON.parse(chunk) as Record<string, unknown>);
+          },
+        },
+      },
+      voiceMode: "agent",
+      agentOptions: {
+        createAdapters: ({ scheduler, onTtsFlushWarning }) => {
+          flushWarningCb = onTtsFlushWarning;
+          return {
+            vadAdapter: new FakeVadAdapter({ labels: [] }),
+            sttAdapter: new FakeSttAdapter({ scheduler }),
+            llmAdapters: [new FakeLlmAdapter({ scheduler })],
+            ttsAdapter: new FakeTtsAdapter({ scheduler }),
+            toolExecutor: new FakeToolExecutor({ scheduler }),
+          };
+        },
+        onSessionCreated: (handle) => {
+          createdHandle = handle;
+        },
+      },
+    });
+    apps.push(app);
+    const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
+    const wsUrl = baseUrl.replace(/^http/i, "ws");
+
+    const createRes = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode: "agent" }),
+    });
+    const { session_id } = (await createRes.json()) as { session_id: string };
+
+    const ws = new WebSocket(
+      `${wsUrl}/ws/voice?session_id=${encodeURIComponent(session_id)}`,
+    );
+    sockets.push(ws);
+    const rec = attachWsRecorder(ws);
+    await new Promise<void>((resolve) => ws.once("open", () => resolve()));
+
+    ws.send(
+      JSON.stringify({
+        type: "session_start",
+        timezone: "UTC",
+        protocol_version: 1,
+      }),
+    );
+    await rec.waitForJsonCount(2);
+    expect(createdHandle!.runtime.state.state).toBe("LISTENING");
+    expect(flushWarningCb).toBeDefined();
+
+    flushWarningCb!(1234);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(createdHandle!.runtime.state.state).toBe("LISTENING");
+    expect(
+      logEntries.some((entry) => entry.event === "tts_flush_limited"),
+    ).toBe(true);
+
+    ws.send(JSON.stringify({ type: "end_call" }));
+    await rec.closePromise;
+  });
 });
