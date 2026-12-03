@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import type { AudioStartKind, ServerJsonEvent } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { describe, expect, it, vi } from "vitest";
@@ -7,7 +8,12 @@ import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
 import { FakeToolExecutor } from "../adapters/fakes/fake-tools.js";
 import { FakeTtsAdapter } from "../adapters/fakes/fake-tts.js";
 import { FakeVadAdapter } from "../adapters/fakes/fake-vad.js";
-import { AdapterError } from "../adapters/types.js";
+import {
+  GroqLlmAdapter,
+  type GroqLlmAdapterOptions,
+} from "../adapters/llm/groq.js";
+import { AdapterError, type LlmAdapter } from "../adapters/types.js";
+import type { SessionConfig } from "../session/types.js";
 import { TurnTimer } from "../metrics/turn-timer.js";
 import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import { VirtualClock } from "./clock.js";
@@ -163,9 +169,13 @@ function createHarness(options: {
   readonly ttsOpenErrors?: readonly (AdapterError | null)[];
   readonly sttTurns?: readonly import("../adapters/fakes/fake-stt.js").ScriptedSttTurn[];
   readonly llmResponses?: readonly import("../adapters/fakes/fake-llm.js").ScriptedLlmResponse[];
+  readonly llmAdapters?: readonly LlmAdapter[];
+  readonly createLlmAdapters?: (logger: FastifyBaseLogger) => readonly LlmAdapter[];
   readonly ttsTurns?: readonly import("../adapters/fakes/fake-tts.js").ScriptedTtsTurn[];
   readonly labels?: readonly import("../adapters/fakes/fake-vad.js").VadLabel[];
   readonly singleModel?: boolean;
+  readonly config?: SessionConfig;
+  readonly toolDefaultLatencyMs?: number;
 } = {}) {
   const clock = new VirtualClock();
   const scheduler = new VirtualTimerScheduler(clock);
@@ -201,16 +211,23 @@ function createHarness(options: {
     ...(options.ttsOpenErrors ? { openErrors: options.ttsOpenErrors } : {}),
     turns: options.ttsTurns ?? [{ durationMs: 100, firstAudioLatencyMs: 20 }],
   });
-  const toolExecutor = new FakeToolExecutor({ scheduler });
+  const toolExecutor = new FakeToolExecutor({
+    scheduler,
+    ...(options.toolDefaultLatencyMs !== undefined
+      ? { defaultLatencyMs: options.toolDefaultLatencyMs }
+      : {}),
+  });
   const turnStore = new InMemoryTurnStore();
   const turnTimer = new TurnTimer();
 
-  const config = options.singleModel
-    ? {
-        ...DEFAULT_SESSION_CONFIG,
-        llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
-      }
-    : DEFAULT_SESSION_CONFIG;
+  const config = options.config
+    ? options.config
+    : options.singleModel
+      ? {
+          ...DEFAULT_SESSION_CONFIG,
+          llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+        }
+      : DEFAULT_SESSION_CONFIG;
 
   let sinkInstance: MockSink | null = null;
   const runtime = new SessionRuntime({
@@ -221,7 +238,9 @@ function createHarness(options: {
     logger,
     vadAdapter,
     sttAdapter,
-    llmAdapters: [llmAdapter],
+    llmAdapters: options.createLlmAdapters
+      ? options.createLlmAdapters(logger)
+      : (options.llmAdapters ?? [llmAdapter]),
     ttsAdapter,
     toolExecutor,
     clipSource: new ToneClipSource(config.clips),
@@ -237,6 +256,7 @@ function createHarness(options: {
   return {
     clock,
     scheduler,
+    logger,
     entries,
     sentJson,
     sentBinary,
@@ -252,6 +272,144 @@ function createHarness(options: {
     runtime,
     getSink: () => sinkInstance!,
   };
+}
+
+type MockGroqDispatcher = NonNullable<GroqLlmAdapterOptions["dispatcher"]>;
+
+interface MockGroqResponder {
+  json(status: number, body: string): void;
+  sse(chunks: readonly string[]): void;
+}
+
+function createMockGroqDispatcher(handlers: {
+  readonly onModels: (responder: MockGroqResponder, callIndex: number) => void;
+  readonly onChat?: (responder: MockGroqResponder, callIndex: number) => void;
+}): {
+  readonly dispatcher: MockGroqDispatcher;
+  readonly dispatched: Array<{
+    readonly origin: unknown;
+    readonly path: unknown;
+    readonly method: unknown;
+  }>;
+} {
+  const netSocketCh = channel("net.client.socket");
+  const connectedCh = channel("undici:client:connected");
+  const sendHeadersCh = channel("undici:client:sendHeaders");
+  const sharedSocket = { alpnProtocol: "h2", encrypted: true, once: () => {} };
+  let socketConnected = false;
+  let modelCalls = 0;
+  let chatCalls = 0;
+  const dispatched: Array<{
+    readonly origin: unknown;
+    readonly path: unknown;
+    readonly method: unknown;
+  }> = [];
+
+  const dispatcher = {
+    dispatch(
+      opts: { readonly origin?: unknown; readonly path?: unknown; readonly method?: unknown },
+      handler: {
+        onRequestStart?(controller: unknown, context: unknown): void;
+        onResponseStart?(
+          controller: unknown,
+          statusCode: number,
+          headers: Record<string, string>,
+          statusText: string,
+        ): void;
+        onResponseData?(controller: unknown, chunk: Buffer): void;
+        onResponseEnd?(controller: unknown, trailers: Record<string, string>): void;
+      },
+    ): boolean {
+      dispatched.push({ origin: opts.origin, path: opts.path, method: opts.method });
+      const controller = {
+        aborted: false,
+        paused: false,
+        reason: null,
+        abort: () => {},
+        pause: () => {},
+        resume: () => {},
+      };
+      handler.onRequestStart?.(controller, null);
+      if (!socketConnected) {
+        socketConnected = true;
+        netSocketCh.publish({ socket: sharedSocket });
+        connectedCh.publish({
+          socket: sharedSocket,
+          connectParams: {
+            host: "mock.groq.local",
+            hostname: "mock.groq.local",
+            protocol: "https:",
+            port: "443",
+            servername: "mock.groq.local",
+            version: "h2",
+          },
+        });
+      }
+      sendHeadersCh.publish({
+        request: opts,
+        headers: `:method: ${String(opts.method)}\r\n`,
+        socket: sharedSocket,
+      });
+
+      const responder: MockGroqResponder = {
+        json(status: number, body: string): void {
+          handler.onResponseStart?.(controller, status, { "content-type": "application/json" }, "OK");
+          handler.onResponseData?.(controller, Buffer.from(body));
+          handler.onResponseEnd?.(controller, {});
+        },
+        sse(chunks: readonly string[]): void {
+          handler.onResponseStart?.(controller, 200, { "content-type": "text/event-stream" }, "OK");
+          for (const chunk of chunks) {
+            handler.onResponseData?.(controller, Buffer.from(chunk));
+          }
+          handler.onResponseEnd?.(controller, {});
+        },
+      };
+
+      if (opts.path === "/openai/v1/models") {
+        modelCalls += 1;
+        handlers.onModels(responder, modelCalls);
+      } else {
+        chatCalls += 1;
+        handlers.onChat?.(responder, chatCalls);
+      }
+      return true;
+    },
+  } as unknown as MockGroqDispatcher;
+
+  return { dispatcher, dispatched };
+}
+
+function makeGroqAdapters(
+  dispatcher: MockGroqDispatcher,
+  models: readonly string[],
+  logger: FastifyBaseLogger,
+): readonly GroqLlmAdapter[] {
+  const groqLogger = {
+    warn: (obj: Record<string, unknown>, msg: string) => logger.warn(obj, msg),
+    info: (obj: Record<string, unknown>, msg: string) => logger.info(obj, msg),
+  };
+  return models.map(
+    (model) =>
+      new GroqLlmAdapter({
+        apiKey: "groq-secret",
+        model,
+        baseUrl: "https://mock.groq.local/openai/v1",
+        dispatcher,
+        logger: groqLogger,
+      }),
+  );
+}
+
+function feedMicFrames(
+  h: Pick<ReturnType<typeof createHarness>, "clock" | "runtime">,
+  count = 47,
+): void {
+  const frame = new Uint8Array(640);
+  for (let i = 0; i < count; i += 1) {
+    h.clock.advance(20);
+    h.runtime.handleMicFrame(frame);
+  }
 }
 
 describe("SessionRuntime", () => {
@@ -2221,5 +2379,161 @@ describe("SessionRuntime", () => {
 
     runtime.close();
     expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("sends one LLM prewarm request per session before session_ready and reuses the socket for chat (O1/O2)", async () => {
+    let resolvePendingPrewarm: (() => void) | null = null;
+    const { dispatcher, dispatched } = createMockGroqDispatcher({
+      onModels(responder) {
+        resolvePendingPrewarm = () => responder.json(200, '{"data":[]}');
+      },
+      onChat(responder) {
+        responder.sse([
+          `data: ${JSON.stringify({
+            choices: [{ delta: { content: "Hello back." }, finish_reason: "stop" }],
+          })}\n\ndata: [DONE]\n\n`,
+        ]);
+      },
+    });
+
+    const h1 = createHarness({
+      labels: [{ index: 1, startMs: 100, endMs: 300, text: "hi" }],
+      sttTurns: [{ text: "Hi there", latencyMs: 5 }],
+      ttsTurns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
+      createLlmAdapters: (logger) =>
+        makeGroqAdapters(dispatcher, ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"], logger),
+    });
+
+    h1.runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    // session_ready waits until GET /openai/v1/models finishes
+    expect(dispatched).toEqual([
+      { origin: "https://mock.groq.local", path: "/openai/v1/models", method: "GET" },
+    ]);
+    expect(h1.sentJson).toEqual([]);
+    expect(h1.runtime.state.state).toBe("IDLE");
+
+    resolvePendingPrewarm!();
+    await new Promise((r) => setTimeout(r, 15));
+    await flushMicrotasks();
+
+    expect(h1.sentJson.map((e) => e.type)).toEqual(["session_ready", "state"]);
+    expect(h1.runtime.state.state).toBe("LISTENING");
+    expect(h1.entries.find((e) => e.msg === "llm_prewarm")?.obj).toMatchObject({
+      event: "llm_prewarm",
+      connection: "new",
+      alpn: "h2",
+      status: 200,
+    });
+
+    feedMicFrames(h1);
+    await advanceVirtual(h1.scheduler, 20);
+    await new Promise((r) => setTimeout(r, 10));
+    await advanceVirtual(h1.scheduler, 100);
+    expect(h1.runtime.state.state).toBe("SPEAKING");
+    expect(dispatched.map((d) => `${String(d.method)} ${String(d.path)}`)).toEqual([
+      "GET /openai/v1/models",
+      "POST /openai/v1/chat/completions",
+    ]);
+    expect(h1.entries.find((e) => e.msg === "llm_request_summary")?.obj).toMatchObject({
+      connection: "reused",
+      alpn: "h2",
+    });
+    h1.runtime.close();
+
+    // Second session sends one prewarm request before its session_ready too
+    const h2 = createHarness({
+      createLlmAdapters: (logger) =>
+        makeGroqAdapters(dispatcher, ["qwen/qwen3.8-27b"], logger),
+    });
+    h2.runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+    resolvePendingPrewarm!();
+    await new Promise((r) => setTimeout(r, 15));
+    await flushMicrotasks();
+
+    expect(h2.sentJson[0]).toMatchObject({ type: "session_ready" });
+    expect(dispatched.map((d) => `${String(d.method)} ${String(d.path)}`)).toEqual([
+      "GET /openai/v1/models",
+      "POST /openai/v1/chat/completions",
+      "GET /openai/v1/models",
+    ]);
+    expect(h2.entries.find((e) => e.msg === "llm_prewarm")?.obj).toMatchObject({
+      connection: "reused",
+      alpn: "h2",
+      status: 200,
+    });
+    h2.runtime.close();
+  });
+
+  it("ends the call with call_ended(internal_error) and 0 audio frames after two LLM prewarm failures (O1/O2)", async () => {
+    const { dispatcher, dispatched } = createMockGroqDispatcher({
+      onModels(responder) {
+        responder.json(500, '{"error":{"message":"down"}}');
+      },
+    });
+    const h = createHarness({
+      createLlmAdapters: (logger) =>
+        makeGroqAdapters(dispatcher, ["qwen/qwen3.8-27b"], logger),
+    });
+
+    h.runtime.startSession("UTC", 1);
+    await new Promise((r) => setTimeout(r, 20));
+    await flushMicrotasks();
+
+    expect(dispatched.map((d) => `${String(d.method)} ${String(d.path)}`)).toEqual([
+      "GET /openai/v1/models",
+      "GET /openai/v1/models",
+    ]);
+    expect(h.sentJson.map((e) => e.type)).toEqual(["error", "state", "call_ended"]);
+    expect(h.sentJson[0]).toMatchObject({
+      type: "error",
+      code: "internal_error",
+      stage: "llm",
+      recoverable: false,
+    });
+    expect(h.sentJson[1]).toEqual({ type: "state", state: "ENDED" });
+    expect(h.sentJson[2]).toEqual({ type: "call_ended", reason: "internal_error" });
+    expect(h.sentBinary).toHaveLength(0);
+    expect(h.closedWith).toEqual([{ code: 1011, reason: "internal_error" }]);
+    expect(h.vadAdapter.sessions.every((s) => s.closed)).toBe(true);
+    expect(h.sttAdapter.sessions.every((s) => s.closed)).toBe(true);
+    expect(h.ttsAdapter.sessions.every((s) => s.closed)).toBe(true);
+    expect(h.scheduler.liveCount).toBe(0);
+  });
+
+  it("retries a failed LLM prewarm once and emits session_ready when attempt 2 succeeds (O1/O2)", async () => {
+    const { dispatcher, dispatched } = createMockGroqDispatcher({
+      onModels(responder, callIndex) {
+        if (callIndex === 1) {
+          responder.json(500, '{"error":{"message":"transient"}}');
+        } else {
+          responder.json(200, '{"data":[]}');
+        }
+      },
+    });
+    const h = createHarness({
+      createLlmAdapters: (logger) =>
+        makeGroqAdapters(dispatcher, ["qwen/qwen3.8-27b"], logger),
+    });
+
+    h.runtime.startSession("UTC", 1);
+    await new Promise((r) => setTimeout(r, 20));
+    await flushMicrotasks();
+
+    expect(dispatched.map((d) => `${String(d.method)} ${String(d.path)}`)).toEqual([
+      "GET /openai/v1/models",
+      "GET /openai/v1/models",
+    ]);
+    expect(
+      h.entries.filter((e) => e.level === "warn").map((e) => e.msg),
+    ).toEqual(["prewarm_attempt_1_failed"]);
+    expect(h.sentJson.map((e) => e.type)).toEqual(["session_ready", "state"]);
+    expect(h.runtime.state.state).toBe("LISTENING");
+    expect(h.vadAdapter.sessions[0]!.closed).toBe(true);
+    expect(h.vadAdapter.sessions[1]!.closed).toBe(false);
+    h.runtime.close();
+    expect(h.scheduler.liveCount).toBe(0);
   });
 });

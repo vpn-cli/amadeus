@@ -832,4 +832,226 @@ describe("GroqLlmAdapter", () => {
     agents.push(agent);
     expect(agent).toBeInstanceOf(Agent);
   });
+
+  it("prewarms GET /models through the shared dispatcher and logs llm_prewarm before socket reuse (O1)", async () => {
+    const netSocketCh = channel("net.client.socket");
+    const connectedCh = channel("undici:client:connected");
+    const sendHeadersCh = channel("undici:client:sendHeaders");
+
+    class MockSocket extends EventEmitter {
+      alpnProtocol = "h2";
+      encrypted = true;
+    }
+
+    const sharedH2Socket = new MockSocket();
+    const dispatched: Array<{
+      readonly origin: unknown;
+      readonly path: unknown;
+      readonly method: unknown;
+      readonly headers: unknown;
+    }> = [];
+
+    const mockedDispatcher = {
+      dispatch(
+        opts: Dispatcher.DispatchOptions,
+        handler: Dispatcher.DispatchHandler,
+      ): boolean {
+        dispatched.push({
+          origin: opts.origin,
+          path: opts.path,
+          method: opts.method,
+          headers: opts.headers,
+        });
+        const reqNum = dispatched.length;
+        const controller: Dispatcher.DispatchController = {
+          aborted: false,
+          paused: false,
+          reason: null,
+          abort: () => {},
+          pause: () => {},
+          resume: () => {},
+        };
+        handler.onRequestStart?.(controller, null);
+
+        if (reqNum === 1) {
+          netSocketCh.publish({ socket: sharedH2Socket });
+          sharedH2Socket.emit("lookup");
+          sharedH2Socket.emit("connect");
+          connectedCh.publish({
+            socket: sharedH2Socket,
+            connectParams: {
+              host: "api.groq.com",
+              hostname: "api.groq.com",
+              protocol: "https:",
+              port: "443",
+              servername: "api.groq.com",
+              version: "h2",
+            },
+          });
+          sendHeadersCh.publish({
+            request: opts,
+            headers: ":method: GET\r\n",
+            socket: sharedH2Socket,
+          });
+          handler.onResponseStart?.(
+            controller,
+            200,
+            { "content-type": "application/json" },
+            "OK",
+          );
+          handler.onResponseData?.(controller, Buffer.from('{"data":[]}'));
+          handler.onResponseEnd?.(controller, {});
+        } else {
+          sendHeadersCh.publish({
+            request: opts,
+            headers: ":method: POST\r\n",
+            socket: sharedH2Socket,
+          });
+          handler.onResponseStart?.(
+            controller,
+            200,
+            { "content-type": "text/event-stream" },
+            "OK",
+          );
+          handler.onResponseData?.(
+            controller,
+            Buffer.from(
+              `data: ${JSON.stringify({
+                choices: [{ delta: { content: "Hi." }, finish_reason: "stop" }],
+              })}\n\ndata: [DONE]\n\n`,
+            ),
+          );
+          handler.onResponseEnd?.(controller, {});
+        }
+        return true;
+      },
+    } as unknown as Dispatcher;
+
+    const infoLogs: Array<{ obj: Record<string, unknown>; msg: string }> = [];
+    const adapter = new GroqLlmAdapter({
+      apiKey: "groq-secret",
+      model: "qwen/qwen3.8-27b",
+      baseUrl: "https://mock.groq.local/openai/v1",
+      dispatcher: mockedDispatcher,
+      logger: {
+        warn: () => {},
+        info: (obj, msg) => infoLogs.push({ obj, msg }),
+      },
+    });
+
+    await adapter.prewarm();
+    for await (const ev of adapter.stream(
+      [{ role: "user", content: "Hi" }],
+      [],
+      new AbortController().signal,
+    )) {
+      void ev;
+    }
+
+    expect(dispatched).toHaveLength(2);
+    expect(dispatched[0]).toMatchObject({
+      origin: "https://mock.groq.local",
+      path: "/openai/v1/models",
+      method: "GET",
+    });
+    expect(dispatched[1]).toMatchObject({
+      origin: "https://mock.groq.local",
+      path: "/openai/v1/chat/completions",
+      method: "POST",
+    });
+
+    expect(infoLogs[0]!.msg).toBe("llm_prewarm");
+    expect(infoLogs[0]!.obj).toEqual({
+      event: "llm_prewarm",
+      connection: "new",
+      alpn: "h2",
+      duration_ms: expect.any(Number),
+      status: 200,
+    });
+    expect(infoLogs[1]!.msg).toBe("llm_request_summary");
+    expect(infoLogs[1]!.obj).toMatchObject({
+      connection: "reused",
+      alpn: "h2",
+      dns_ms: null,
+      tcp_ms: null,
+      tls_ms: null,
+    });
+  });
+
+  it("logs llm_prewarm and rejects with AdapterError on non-2xx or network errors, and exits cleanly on abort", async () => {
+    let mode: "500" | "network" = "500";
+    const mockedDispatcher = {
+      dispatch(
+        _opts: Dispatcher.DispatchOptions,
+        handler: Dispatcher.DispatchHandler,
+      ): boolean {
+        const controller: Dispatcher.DispatchController = {
+          aborted: false,
+          paused: false,
+          reason: null,
+          abort: () => {},
+          pause: () => {},
+          resume: () => {},
+        };
+        handler.onRequestStart?.(controller, null);
+        if (mode === "network") {
+          handler.onResponseError?.(controller, new Error("socket hang up"));
+          return true;
+        }
+        handler.onResponseStart?.(
+          controller,
+          500,
+          { "content-type": "application/json" },
+          "Internal Server Error",
+        );
+        handler.onResponseData?.(
+          controller,
+          Buffer.from('{"error":{"message":"upstream down"}}'),
+        );
+        handler.onResponseEnd?.(controller, {});
+        return true;
+      },
+    } as unknown as Dispatcher;
+
+    const infoLogs: Array<{ obj: Record<string, unknown>; msg: string }> = [];
+    const adapter = new GroqLlmAdapter({
+      apiKey: "groq-secret",
+      model: "qwen/qwen3.8-27b",
+      baseUrl: "https://mock.groq.local/openai/v1",
+      dispatcher: mockedDispatcher,
+      logger: {
+        warn: () => {},
+        info: (obj, msg) => infoLogs.push({ obj, msg }),
+      },
+    });
+
+    await expect(adapter.prewarm()).rejects.toMatchObject({
+      name: "AdapterError",
+      stage: "llm",
+      code: "llm_error",
+      statusCode: 500,
+      retryable: true,
+    });
+    expect(infoLogs[0]!.obj).toMatchObject({
+      event: "llm_prewarm",
+      status: 500,
+    });
+
+    mode = "network";
+    await expect(adapter.prewarm()).rejects.toMatchObject({
+      name: "AdapterError",
+      stage: "llm",
+      code: "llm_network_error",
+      retryable: true,
+    });
+    expect(infoLogs[1]!.obj).toMatchObject({
+      event: "llm_prewarm",
+      status: null,
+    });
+
+    const ac = new AbortController();
+    ac.abort();
+    await expect(adapter.prewarm(ac.signal)).resolves.toBeUndefined();
+    expect(infoLogs).toHaveLength(2);
+  });
 });

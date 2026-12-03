@@ -219,6 +219,21 @@ function ensureDiagnosticsSubscribed(): void {
   });
 }
 
+function createRequestTracker(): RequestTimingTracker {
+  return {
+    dispatchAt: performance.now(),
+    headersAt: null,
+    firstEventAt: null,
+    adapterFirstEmitAt: null,
+    consumerFirstEmitAt: null,
+    connection: null,
+    alpn: null,
+    dnsMs: null,
+    tcpMs: null,
+    tlsMs: null,
+  };
+}
+
 function createTrackedDispatcher(
   base: Dispatcher,
   tracker: RequestTimingTracker,
@@ -662,8 +677,8 @@ function mapFinishReason(
   return "stop";
 }
 
-function isAbortError(err: unknown, signal: AbortSignal): boolean {
-  if (signal.aborted) {
+function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) {
     return true;
   }
   return err instanceof Error && err.name === "AbortError";
@@ -702,6 +717,66 @@ export class GroqLlmAdapter implements LlmAdapter {
     this.#logger = options.logger;
   }
 
+  async prewarm(signal?: AbortSignal): Promise<void> {
+    ensureDiagnosticsSubscribed();
+    const tracker = createRequestTracker();
+    const trackedDispatcher = createTrackedDispatcher(
+      this.#dispatcher,
+      tracker,
+    );
+    const t0 = performance.now();
+    tracker.dispatchAt = t0;
+    let status: number | null = null;
+    let aborted = signal?.aborted === true;
+
+    try {
+      const response = await undiciFetch(`${this.#baseUrl}/models`, {
+        method: "GET",
+        dispatcher: trackedDispatcher,
+        ...(signal !== undefined ? { signal } : {}),
+        headers: {
+          authorization: `Bearer ${this.#apiKey}`,
+          accept: "application/json",
+        },
+      });
+      status = response.status;
+      if (!response.ok) {
+        const errText = await response.text().catch(() => "");
+        throw mapHttpError(response.status, errText);
+      }
+      await response.arrayBuffer().catch(() => {});
+    } catch (err) {
+      if (isAbortError(err, signal)) {
+        aborted = true;
+        return;
+      }
+      if (err instanceof AdapterError) {
+        throw err;
+      }
+      throw new AdapterError({
+        stage: "llm",
+        code: "llm_network_error",
+        message: err instanceof Error ? err.message : String(err),
+        retryable: true,
+        cause: err,
+      });
+    } finally {
+      if (!aborted) {
+        const durationMs = round1(Math.max(0, performance.now() - t0));
+        this.#logger?.info?.(
+          {
+            event: "llm_prewarm",
+            connection: tracker.connection,
+            alpn: tracker.alpn,
+            duration_ms: durationMs,
+            status,
+          },
+          "llm_prewarm",
+        );
+      }
+    }
+  }
+
   stream(
     messages: readonly LlmMessage[],
     tools: readonly ToolDefinition[],
@@ -717,18 +792,7 @@ export class GroqLlmAdapter implements LlmAdapter {
       toolCallCount: 0,
       finishReason: null,
     };
-    const tracker: RequestTimingTracker = {
-      dispatchAt: performance.now(),
-      headersAt: null,
-      firstEventAt: null,
-      adapterFirstEmitAt: null,
-      consumerFirstEmitAt: null,
-      connection: null,
-      alpn: null,
-      dnsMs: null,
-      tcpMs: null,
-      tlsMs: null,
-    };
+    const tracker = createRequestTracker();
 
     const run = async function* (
       self: GroqLlmAdapter,

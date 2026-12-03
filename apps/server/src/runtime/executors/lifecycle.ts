@@ -1,4 +1,5 @@
 import type {
+  LlmAdapter,
   SttSession,
   TtsSession,
   VadSegmenter,
@@ -12,10 +13,20 @@ import {
 
 const WS_PING_INTERVAL_MS = 5000;
 
+type PrewarmableLlmAdapter = LlmAdapter & {
+  prewarm?: (signal?: AbortSignal) => Promise<void>;
+};
+
 /**
- * Pre-warms VAD, STT, and TTS sessions in parallel with one retry on failure.
+ * Pre-warms VAD, STT, TTS, and LLM providers in parallel with one retry on failure.
  */
 export function runPrewarm(ctx: RuntimeExecutorContext): void {
+  const prewarmableLlm = ctx.llmAdapters.find(
+    (adapter): adapter is PrewarmableLlmAdapter & {
+      prewarm: (signal?: AbortSignal) => Promise<void>;
+    } => typeof (adapter as PrewarmableLlmAdapter).prewarm === "function",
+  );
+
   const openOnce = async (): Promise<{
     readonly vad: VadSegmenter;
     readonly stt: SttSession;
@@ -24,6 +35,10 @@ export function runPrewarm(ctx: RuntimeExecutorContext): void {
     let vad: VadSegmenter | null = null;
     let stt: SttSession | null = null;
     let tts: TtsSession | null = null;
+    const llmAc = prewarmableLlm ? new AbortController() : null;
+    if (llmAc) {
+      ctx.abortControllers.set("prewarm:llm", llmAc);
+    }
 
     try {
       const results = await Promise.all([
@@ -43,15 +58,23 @@ export function runPrewarm(ctx: RuntimeExecutorContext): void {
             tts = s;
             return s;
           }),
+        prewarmableLlm && llmAc
+          ? prewarmableLlm.prewarm(llmAc.signal)
+          : Promise.resolve(),
       ]);
       return { vad: results[0], stt: results[1], tts: results[2] };
     } catch (err) {
+      llmAc?.abort();
       await Promise.allSettled([
         vad ? (vad as VadSegmenter).close() : Promise.resolve(),
         stt ? (stt as SttSession).close() : Promise.resolve(),
         tts ? (tts as TtsSession).close() : Promise.resolve(),
       ]);
       throw err;
+    } finally {
+      if (llmAc) {
+        ctx.abortControllers.delete("prewarm:llm");
+      }
     }
   };
 

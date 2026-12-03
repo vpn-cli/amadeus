@@ -439,6 +439,7 @@ async function main(): Promise<void> {
           if (
             sanitized.msg === "reducer_event" ||
             sanitized.msg === "reducer_effect" ||
+            sanitized.msg === "llm_prewarm" ||
             sanitized.msg === "llm_request_summary" ||
             sanitized.msg === "tts_turn_timing" ||
             (typeof sanitized.level === "number" && sanitized.level >= 40)
