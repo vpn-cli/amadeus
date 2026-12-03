@@ -122,7 +122,15 @@ describe("session reducer — rows 14–27", () => {
       { type: "send_tool_status", turnId: 1, name: "get_order_status", phase: "started" },
       { type: "send_audio_start", turnId: 1, kind: "ack" },
       { type: "send_clip", turnId: 1, clip: "ack" },
-      { type: "schedule_timeout", key: "ack_end", delayMs: 800, gen: 1, turnId: 1 },
+      {
+        type: "schedule_timeout",
+        key: "ack_end",
+        delayMs:
+          DEFAULT_SESSION_CONFIG.clips.ack.bytes / 48 +
+          DEFAULT_SESSION_CONFIG.ackEndGraceMs,
+        gen: 1,
+        turnId: 1,
+      },
     ]);
     expect(res.effects.some((e) => e.type === "send_agent_audio_end")).toBe(false);
   });
@@ -1248,7 +1256,11 @@ describe("session reducer — rows 14–27", () => {
     });
     const res = reduceWithState(
       ctx,
-      ev.interrupt({ turnId: 1, playedMs: 2350, at: 4000 }),
+      ev.interrupt({
+        turnId: 1,
+        playedMs: 1750 + DEFAULT_SESSION_CONFIG.clips.ack.bytes / 48,
+        at: 4000,
+      }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state.state).toBe("THINKING");

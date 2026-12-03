@@ -5,6 +5,7 @@ import type { TimerScheduler } from "../runtime/timers.js";
 import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import type { SessionConfig } from "../session/types.js";
 import { AppToolExecutor } from "../tools/registry.js";
+import { FileClipSource } from "./clips/file.js";
 import { ToneClipSource } from "./fakes/clip-source.js";
 import { FakeLlmAdapter } from "./fakes/fake-llm.js";
 import { FakeSttAdapter } from "./fakes/fake-stt.js";
@@ -175,6 +176,8 @@ export function prepareAgentAdapters(options: {
 
   const groqDispatcher =
     selection.llm === "groq" ? createGroqHttpAgent() : undefined;
+  const fileClipSource =
+    selection.tts === "deepgram" ? new FileClipSource() : undefined;
 
   return {
     selection,
@@ -232,7 +235,7 @@ export function prepareAgentAdapters(options: {
           selection.llm === "fake"
             ? new FakeToolExecutor({ scheduler: ctx.scheduler })
             : new AppToolExecutor({ wallNow: () => ctx.clock.wallNow() }),
-        clipSource: new ToneClipSource(ctx.config.clips),
+        clipSource: fileClipSource ?? new ToneClipSource(ctx.config.clips),
       };
     },
   };

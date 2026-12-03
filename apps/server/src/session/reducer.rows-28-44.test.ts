@@ -391,7 +391,14 @@ describe("session reducer — rows 28–44 and N8", () => {
       { type: "send_audio_start", turnId: 1, kind: "clip" },
       { type: "send_clip", turnId: 1, clip: "goodbye" },
       { type: "send_agent_audio_end", turnId: 1 },
-      { type: "schedule_timeout", key: "goodbye_close", delayMs: 2500, gen: 1 },
+      {
+        type: "schedule_timeout",
+        key: "goodbye_close",
+        delayMs:
+          DEFAULT_SESSION_CONFIG.clips.goodbye.bytes / 48 +
+          DEFAULT_SESSION_CONFIG.goodbyeCloseGraceMs,
+        gen: 1,
+      },
       { type: "send_state", state: "SPEAKING" },
     ]);
   });
@@ -422,7 +429,14 @@ describe("session reducer — rows 28–44 and N8", () => {
       { type: "send_audio_start", turnId: 3, kind: "clip" },
       { type: "send_clip", turnId: 3, clip: "goodbye" },
       { type: "send_agent_audio_end", turnId: 3 },
-      { type: "schedule_timeout", key: "goodbye_close", delayMs: 2500, gen: 1 },
+      {
+        type: "schedule_timeout",
+        key: "goodbye_close",
+        delayMs:
+          DEFAULT_SESSION_CONFIG.clips.goodbye.bytes / 48 +
+          DEFAULT_SESSION_CONFIG.goodbyeCloseGraceMs,
+        gen: 1,
+      },
       { type: "send_state", state: "SPEAKING" },
     ]);
   });
@@ -455,7 +469,14 @@ describe("session reducer — rows 28–44 and N8", () => {
       { type: "send_audio_start", turnId: 2, kind: "clip" },
       { type: "send_clip", turnId: 2, clip: "goodbye" },
       { type: "send_agent_audio_end", turnId: 2 },
-      { type: "schedule_timeout", key: "goodbye_close", delayMs: 2500, gen: 1 },
+      {
+        type: "schedule_timeout",
+        key: "goodbye_close",
+        delayMs:
+          DEFAULT_SESSION_CONFIG.clips.goodbye.bytes / 48 +
+          DEFAULT_SESSION_CONFIG.goodbyeCloseGraceMs,
+        gen: 1,
+      },
       { type: "send_state", state: "SPEAKING" },
     ]);
   });
