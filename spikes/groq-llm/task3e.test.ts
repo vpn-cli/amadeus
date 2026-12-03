@@ -7,6 +7,7 @@ import {
   SYSTEM_PROMPT_V2,
   SYSTEM_PROMPT_V3,
   SYSTEM_PROMPT_V3T,
+  SYSTEM_PROMPT_V3_1T,
   VOICE_TOOLS_V3,
   VOICE_TOOLS_V4,
 } from "./config.js";
@@ -19,6 +20,7 @@ import {
   TASK3E_MODEL,
   TASK3E_PROBES,
   TASK3E_V3T_H1_CELL,
+  TASK3E_V3TF_H1_CELL,
   TURN1_ASSISTANT_TEXT,
   TURN1_USER_MESSAGE,
   buildTask3eMessages,
@@ -35,6 +37,7 @@ import {
   formatTask3eSummaryTable,
   parseTask3eCellsFlag,
   readTask3eSamplesFromFile,
+  resolveTask3eToolChoice,
   summarizeTask3eCellProbe,
   type Task3eAttemptSuccess,
   type Task3eRunSample,
@@ -1013,6 +1016,125 @@ describe("task3e v3t-H1 time injection and classification (R3)", () => {
     const summaryLines = formatTask3eSummaryFromFile(outPath);
     expect(summaryLines).toHaveLength(5);
     expect(summaryLines[2]).toContain("(v3t, H1)");
+    expect(summaryLines[2]).toContain("1/1");
+  });
+});
+
+describe("task3e v3tf-H1 order-intent forcing, known ids, and voice-v3.1 (G20 / S3 / S6)", () => {
+  it("selects v3tf-H1 with voice-v3.1, tools-v4, time line, and known order id line", () => {
+    const selected = parseTask3eCellsFlag("v3tf-H1");
+    expect(selected).toEqual([TASK3E_V3TF_H1_CELL]);
+    expect(TASK3E_V3TF_H1_CELL.promptVersion).toBe("voice-v3.1");
+    expect(TASK3E_V3TF_H1_CELL.toolSchemaVersion).toBe("tools-v4");
+    expect(TASK3E_V3TF_H1_CELL.tools).toEqual(VOICE_TOOLS_V4);
+    expect(TASK3E_V3TF_H1_CELL.forceOrderIntent).toBe(true);
+
+    const fixedNow = Date.UTC(2026, 11, 3, 9, 45, 0);
+    const msgs = buildTask3eMessages(TASK3E_V3TF_H1_CELL, "Can you check my order again?", {
+      wallNow: () => fixedNow,
+      timezone: "Asia/Kolkata",
+    });
+
+    expect(msgs[0]?.content).toBe(
+      `${SYSTEM_PROMPT_V3_1T}\n\nCurrent local time: Thursday, 3 December 2026, 3:15 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042.`,
+    );
+  });
+
+  it("forces tool_choice=required only on v3tf-H1 when detectOrderIntent matches", () => {
+    expect(resolveTask3eToolChoice(TASK3E_V3TF_H1_CELL, "What time is it right now?")).toBe("auto");
+    expect(resolveTask3eToolChoice(TASK3E_V3TF_H1_CELL, "Can you check my order again?")).toBe(
+      "required",
+    );
+    expect(resolveTask3eToolChoice(TASK3E_V3TF_H1_CELL, "Thanks. That's all.")).toBe("auto");
+    expect(resolveTask3eToolChoice(TASK3E_V3T_H1_CELL, "Can you check my order again?")).toBe(
+      "auto",
+    );
+  });
+
+  it("runs executeTask3eRun on v3tf-H1 passing toolChoice per probe and requiring order_id 1042 on P2", async () => {
+    const dir = makeTempDir();
+    const outPath = path.join(dir, "task3e-v3tf.jsonl");
+    const fixedNow = Date.UTC(2026, 11, 3, 9, 45, 0);
+    const seenToolChoices: Array<{ probe: string; toolChoice: string }> = [];
+
+    const result = await executeTask3eRun({
+      model: TASK3E_MODEL,
+      cells: parseTask3eCellsFlag("v3tf-H1"),
+      nPerProbePerCell: 1,
+      outPath,
+      fallbackTokensPerRequest: 600,
+      timezone: "Asia/Kolkata",
+      wallNow: () => fixedNow,
+      log: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+      sendRequest: async ({ probe, toolChoice, injectedTime }) => {
+        seenToolChoices.push({ probe: probe.id, toolChoice });
+        const content =
+          probe.id === "P1"
+            ? "Sure thing, it's 3:15 PM right now."
+            : probe.id === "P3"
+              ? "Happy to help! Have a great day."
+              : "";
+        const toolCalls =
+          probe.id === "P2"
+            ? [makeToolCall("get_order_status", '{"order_id":"1042"}')]
+            : [];
+        const classified = classifyTask3eResponse({
+          probeId: probe.id,
+          content,
+          toolCalls,
+          streamError: null,
+          injectedTime,
+        });
+        return {
+          ok: true,
+          headers: { "x-ratelimit-remaining-tokens": "7000", "x-ratelimit-reset-tokens": "2s" },
+          sample: {
+            ...classified,
+            toolCalls: toolCalls.map((t) => ({
+              name: t.name,
+              rawArguments: t.rawArguments,
+              parsedArguments: t.parsedArguments,
+              validJson: t.validJson,
+            })),
+            content,
+            finishReason: toolCalls.length > 0 ? "tool_calls" : "stop",
+            firstContentOrToolCallMs: 185,
+            firstContentMs: toolCalls.length > 0 ? null : 185,
+            firstToolCallMs: toolCalls.length > 0 ? 185 : null,
+            firstReasoningMs: 120,
+            firstAnyMs: 120,
+            totalMs: 220,
+            serverTimings: { queueTimeMs: 30, promptTimeMs: 10, completionTimeMs: 15, totalTimeMs: 25 },
+            usage: null,
+            streamError: null,
+            groqRegion: "bom",
+            cfRayLocation: "-MAA",
+          },
+        };
+      },
+    });
+
+    expect(result.stopReason).toBe("complete");
+    expect(seenToolChoices).toEqual([
+      { probe: "P1", toolChoice: "auto" },
+      { probe: "P2", toolChoice: "required" },
+      { probe: "P3", toolChoice: "auto" },
+    ]);
+
+    const wrongId = classifyTask3eResponse({
+      probeId: "P2",
+      content: "",
+      toolCalls: [makeToolCall("get_order_status", '{"order_id":"9999"}')],
+      streamError: null,
+      injectedTime: { nowMs: fixedNow, timezone: "Asia/Kolkata" },
+    });
+    expect(wrongId.correct).toBe(false);
+    expect(wrongId.failureReason).toBe("wrong_order_id:9999");
+
+    const summaryLines = formatTask3eSummaryFromFile(outPath);
+    expect(summaryLines[2]).toContain("(v3tf, H1)");
     expect(summaryLines[2]).toContain("1/1");
   });
 });

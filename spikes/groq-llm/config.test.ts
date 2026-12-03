@@ -10,11 +10,13 @@ import {
   PROMPT_VERSION_V1,
   PROMPT_VERSION_V2,
   PROMPT_VERSION_V3,
+  PROMPT_VERSION_V3_1,
   SYSTEM_PROMPT,
   SYSTEM_PROMPT_V1,
   SYSTEM_PROMPT_V2,
   SYSTEM_PROMPT_V3,
   SYSTEM_PROMPT_V3T,
+  SYSTEM_PROMPT_V3_1T,
   TIME_TOOL_PROMPT_V2,
   TOOL_SCHEMA_VERSION_V1,
   TOOL_SCHEMA_VERSION_V2,
@@ -164,6 +166,19 @@ describe("config", () => {
     expect(
       built.endsWith("Current local time: Thursday, 3 December 2026, 3:15 PM (Asia/Kolkata)."),
     ).toBe(true);
+
+    const builtWithIds = buildSystemPromptWithTime(
+      SYSTEM_PROMPT_V3_1T,
+      "Asia/Kolkata",
+      () => winterUtcMs,
+      ["1042"],
+    );
+    expect(PROMPT_VERSION_V3_1).toBe("voice-v3.1");
+    expect(SYSTEM_PROMPT_V3_1T).toContain("Speaking style:");
+    expect(SYSTEM_PROMPT_V3_1T).toContain(
+      'Personality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example "Good news!", "Sure thing.", or "Got it.", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.',
+    );
+    expect(builtWithIds.endsWith("Current local time: Thursday, 3 December 2026, 3:15 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042.")).toBe(true);
   });
 
   it("loads valid models.json schema from disk", () => {

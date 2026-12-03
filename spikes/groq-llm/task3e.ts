@@ -5,9 +5,11 @@ import {
   EXPECTED_ORDER_ID,
   PROMPT_VERSION_V2,
   PROMPT_VERSION_V3,
+  PROMPT_VERSION_V3_1,
   SYSTEM_PROMPT_V2,
   SYSTEM_PROMPT_V3,
   SYSTEM_PROMPT_V3T,
+  SYSTEM_PROMPT_V3_1T,
   TOOL_SCHEMA_VERSION_V3,
   TOOL_SCHEMA_VERSION_V4,
   VOICE_TOOLS_V3,
@@ -18,6 +20,11 @@ import {
   type PromptVersion,
   type ToolSchemaVersion,
 } from "./config.js";
+import {
+  detectOrderIntent,
+  extractOrderIdsFromUserText,
+  mergeKnownOrderIds,
+} from "./order-intent.js";
 import { formatMs, summarize, type DistributionStats } from "./stats.js";
 import {
   detectClaimedCheckWithoutToolCall,
@@ -49,8 +56,8 @@ export const TASK3E_MAX_ATTEMPTS = 5;
 
 export type Task3eHistoryVariant = "H1" | "H2";
 export type Task3eProbeId = "P1" | "P2" | "P3";
-export type Task3eCellId = "v2_H1" | "v3_H1" | "v3_H2" | "v3t_H1";
-export type Task3eCliCellId = "v2-H1" | "v3-H1" | "v3-H2" | "v3t-H1";
+export type Task3eCellId = "v2_H1" | "v3_H1" | "v3_H2" | "v3t_H1" | "v3tf_H1";
+export type Task3eCliCellId = "v2-H1" | "v3-H1" | "v3-H2" | "v3t-H1" | "v3tf-H1";
 
 export type Task3eMessage =
   | { readonly role: "system" | "user" | "assistant"; readonly content: string }
@@ -91,6 +98,7 @@ export interface Task3eCellSpec {
   readonly systemPrompt: string;
   readonly historyVariant: Task3eHistoryVariant;
   readonly injectTime: boolean;
+  readonly forceOrderIntent?: boolean;
   readonly tools: readonly OpenAiToolDefinition[];
 }
 
@@ -142,9 +150,23 @@ export const TASK3E_V3T_H1_CELL: Task3eCellSpec = {
   tools: VOICE_TOOLS_V4,
 };
 
+export const TASK3E_V3TF_H1_CELL: Task3eCellSpec = {
+  id: "v3tf_H1",
+  cliId: "v3tf-H1",
+  label: "(v3tf, H1)",
+  promptVersion: PROMPT_VERSION_V3_1,
+  toolSchemaVersion: TOOL_SCHEMA_VERSION_V4,
+  systemPrompt: SYSTEM_PROMPT_V3_1T,
+  historyVariant: "H1",
+  injectTime: true,
+  forceOrderIntent: true,
+  tools: VOICE_TOOLS_V4,
+};
+
 export const TASK3E_ALL_CELLS: readonly Task3eCellSpec[] = [
   ...TASK3E_CELLS,
   TASK3E_V3T_H1_CELL,
+  TASK3E_V3TF_H1_CELL,
 ];
 
 const CELL_BY_CLI_ID = new Map<string, Task3eCellSpec>(
@@ -152,7 +174,7 @@ const CELL_BY_CLI_ID = new Map<string, Task3eCellSpec>(
 );
 
 /**
- * Parses `--cells=<comma list>` from `v2-H1, v3-H1, v3-H2, v3t-H1` (defaults to the 3 baseline cells).
+ * Parses `--cells=<comma list>` from `v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1` (defaults to the 3 baseline cells).
  */
 export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpec[] {
   if (raw === null) {
@@ -163,7 +185,9 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
   if (parts.length === 0) {
-    throw new Error("Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2, v3t-H1");
+    throw new Error(
+      "Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1",
+    );
   }
   const seen = new Set<Task3eCellId>();
   const selected: Task3eCellSpec[] = [];
@@ -171,7 +195,7 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     const cell = CELL_BY_CLI_ID.get(token);
     if (!cell) {
       throw new Error(
-        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2, v3t-H1`,
+        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1`,
       );
     }
     if (!seen.has(cell.id)) {
@@ -207,20 +231,43 @@ export const TASK3E_PROBES: readonly Task3eProbeSpec[] = [
 ];
 
 /**
+ * Resolves the G20 `tool_choice` value for a Task 3e request.
+ */
+export function resolveTask3eToolChoice(
+  cell: Pick<Task3eCellSpec, "forceOrderIntent">,
+  userText: string,
+): "auto" | "required" {
+  return cell.forceOrderIntent && detectOrderIntent(userText) ? "required" : "auto";
+}
+
+/**
  * Builds the chat messages array for a Task 3e cell and probe.
  */
 export function buildTask3eMessages(
   cell: Pick<Task3eCellSpec, "systemPrompt" | "historyVariant"> & {
     readonly injectTime?: boolean;
+    readonly forceOrderIntent?: boolean;
   },
   probePrompt: string,
   timeOptions?: { readonly wallNow?: () => number; readonly timezone?: string },
 ): readonly Task3eMessage[] {
+  let knownOrderIds: string[] = [];
+  if (cell.forceOrderIntent) {
+    knownOrderIds = mergeKnownOrderIds(
+      extractOrderIdsFromUserText(TURN1_USER_MESSAGE),
+      extractOrderIdsFromUserText(probePrompt),
+    );
+    if (cell.historyVariant === "H2") {
+      knownOrderIds = mergeKnownOrderIds(knownOrderIds, [SEEDED_ORDER_1042_RESULT.order_id]);
+    }
+  }
+
   const systemContent = cell.injectTime
     ? buildSystemPromptWithTime(
         cell.systemPrompt,
         timeOptions?.timezone ?? DEFAULT_SESSION_TIMEZONE,
         timeOptions?.wallNow,
+        knownOrderIds,
       )
     : cell.systemPrompt;
   const base: Task3eMessage[] = [
@@ -1317,6 +1364,7 @@ export interface Task3eExecuteParams {
     readonly iteration: number;
     readonly attempt: number;
     readonly waitedBeforeRequestMs: number;
+    readonly toolChoice: "auto" | "required";
     readonly messages: readonly Task3eMessage[];
     readonly injectedTime?: {
       readonly nowMs: number;
@@ -1441,12 +1489,14 @@ export async function executeTask3eRun(params: Task3eExecuteParams): Promise<Tas
             wallNow: () => requestNowMs,
             timezone: sessionTimezone,
           });
+          const toolChoice = resolveTask3eToolChoice(cell, probe.prompt);
           const outcome = await params.sendRequest({
             cell,
             probe,
             iteration: i,
             attempt,
             waitedBeforeRequestMs,
+            toolChoice,
             messages,
             ...(cell.injectTime
               ? { injectedTime: { nowMs: requestNowMs, timezone: sessionTimezone } }

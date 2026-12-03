@@ -4291,7 +4291,7 @@ async function runTask3eExperiment(): Promise<void> {
       fallbackTokensPerRequest: budgetEval.budget.medianTokensPerRequest,
       pacingPadMs: 100,
       timezone: cfg.sessionTimezone,
-      sendRequest: async ({ cell, probe, iteration, waitedBeforeRequestMs, messages, injectedTime }): Promise<Task3eAttemptResult> => {
+      sendRequest: async ({ cell, probe, iteration, waitedBeforeRequestMs, toolChoice, messages, injectedTime }): Promise<Task3eAttemptResult> => {
         const turnStartMs = performance.now();
         try {
           const res = await runStreamingChat({
@@ -4301,7 +4301,7 @@ async function runTask3eExperiment(): Promise<void> {
             model,
             messages,
             tools: cell.tools,
-            toolChoice: "auto",
+            toolChoice,
             reasoningEffort: TASK3E_REASONING_EFFORT,
             reasoningFormat: TASK3E_REASONING_FORMAT,
             instr: warmH2Instr,

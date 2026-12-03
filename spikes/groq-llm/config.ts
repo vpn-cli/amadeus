@@ -3,9 +3,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
+import { formatKnownOrderIdsLine } from "./order-intent.js";
+
 export const PROMPT_VERSION_V1 = "voice-v1" as const;
 export const PROMPT_VERSION_V2 = "voice-v2" as const;
 export const PROMPT_VERSION_V3 = "voice-v3" as const;
+export const PROMPT_VERSION_V3_1 = "voice-v3.1" as const;
 export const PROMPT_VERSION = PROMPT_VERSION_V1;
 
 export const TOOL_SCHEMA_VERSION_V1 = "tools-v1" as const;
@@ -19,7 +22,8 @@ export const DEFAULT_SESSION_TIMEZONE = "Asia/Kolkata" as const;
 export type PromptVersion =
   | typeof PROMPT_VERSION_V1
   | typeof PROMPT_VERSION_V2
-  | typeof PROMPT_VERSION_V3;
+  | typeof PROMPT_VERSION_V3
+  | typeof PROMPT_VERSION_V3_1;
 export type ToolSchemaVersion =
   | typeof TOOL_SCHEMA_VERSION_V1
   | typeof TOOL_SCHEMA_VERSION_V2
@@ -43,6 +47,19 @@ Orders: When the user asks about an order, call get_order_status for that order 
 export const SYSTEM_PROMPT_V3T = `${SYSTEM_PROMPT_V2}
 
 Speaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.
+
+Time and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.
+
+Orders: When the user asks about an order, call get_order_status for that order every time, even if you already checked it earlier in the call. Never say that you checked an order unless you called get_order_status in the current turn.`;
+
+export const PERSONALITY_PARAGRAPH_V3_1 =
+  'Personality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example "Good news!", "Sure thing.", or "Got it.", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.';
+
+export const SYSTEM_PROMPT_V3_1T = `${SYSTEM_PROMPT_V2}
+
+Speaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.
+
+${PERSONALITY_PARAGRAPH_V3_1}
 
 Time and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.
 
@@ -96,8 +113,13 @@ export function buildSystemPromptWithTime(
   basePrompt: string,
   timezone: string = DEFAULT_SESSION_TIMEZONE,
   wallNow: () => number = () => Date.now(),
+  knownOrderIds: readonly string[] = [],
 ): string {
-  return `${basePrompt}\n\n${formatCurrentLocalTimeLine(timezone, wallNow)}`;
+  const timeLine = formatCurrentLocalTimeLine(timezone, wallNow);
+  const idsLine = formatKnownOrderIdsLine(knownOrderIds);
+  return idsLine === null
+    ? `${basePrompt}\n\n${timeLine}`
+    : `${basePrompt}\n\n${timeLine}\n${idsLine}`;
 }
 
 export const SYSTEM_PROMPT = SYSTEM_PROMPT_V1;
@@ -248,6 +270,12 @@ export const PROMPT_PROFILES: Readonly<Record<PromptVersion, PromptProfile>> = {
     toolSchemaVersion: TOOL_SCHEMA_VERSION_V3,
     systemPrompt: SYSTEM_PROMPT_V3,
     tools: VOICE_TOOLS_V3,
+  },
+  "voice-v3.1": {
+    promptVersion: PROMPT_VERSION_V3_1,
+    toolSchemaVersion: TOOL_SCHEMA_VERSION_V4,
+    systemPrompt: SYSTEM_PROMPT_V3_1T,
+    tools: VOICE_TOOLS_V4,
   },
 };
 
