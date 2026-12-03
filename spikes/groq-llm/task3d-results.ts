@@ -10,12 +10,14 @@ export type Task3dStopReason = "sigint" | "daily_quota" | "complete";
 export class DailyQuotaError extends Error {
   readonly model: string;
   readonly bodyText: string;
+  readonly headers: Readonly<Record<string, string>> | undefined;
 
-  constructor(model: string, bodyText: string) {
+  constructor(model: string, bodyText: string, headers?: Readonly<Record<string, string>>) {
     super(`Daily quota exhausted on ${model} (429): ${bodyText}`);
     this.name = "DailyQuotaError";
     this.model = model;
     this.bodyText = bodyText;
+    this.headers = headers;
   }
 }
 
@@ -26,13 +28,21 @@ export class HttpStatusError extends Error {
   readonly status: number;
   readonly model: string;
   readonly bodyText: string;
+  readonly headers: Readonly<Record<string, string>> | undefined;
 
-  constructor(status: number, model: string, bodyText: string, message?: string) {
+  constructor(
+    status: number,
+    model: string,
+    bodyText: string,
+    message?: string,
+    headers?: Readonly<Record<string, string>>,
+  ) {
     super(message ?? `HTTP ${status} on ${model}: ${bodyText}`);
     this.name = "HttpStatusError";
     this.status = status;
     this.model = model;
     this.bodyText = bodyText;
+    this.headers = headers;
   }
 }
 

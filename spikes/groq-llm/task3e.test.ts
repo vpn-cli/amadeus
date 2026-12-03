@@ -1,9 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { SYSTEM_PROMPT_V2, SYSTEM_PROMPT_V3 } from "./config.js";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { SYSTEM_PROMPT_V2, SYSTEM_PROMPT_V3, VOICE_TOOLS_V3 } from "./config.js";
 import type { AssembledToolCall } from "./stream-parser.js";
 import {
   SEEDED_ORDER_1042_RESULT,
   TASK3E_CELLS,
+  TASK3E_MAX_ATTEMPTS,
   TASK3E_MAX_ESTIMATED_TOKENS,
   TASK3E_MODEL,
   TASK3E_PROBES,
@@ -11,12 +16,20 @@ import {
   TURN1_USER_MESSAGE,
   buildTask3eMessages,
   classifyTask3eResponse,
+  compute429RetryWaitMs,
   computeFirstContentOrToolCallMs,
+  computeTask3eHeaderWaitMs,
   detectClaimedOrderCheck,
   detectInventedTime,
   evaluateTask3eBudget,
+  executeTask3eRun,
+  extractTask3eRateLimitSnapshot,
+  formatTask3eSummaryFromFile,
   formatTask3eSummaryTable,
+  parseTask3eCellsFlag,
+  readTask3eSamplesFromFile,
   summarizeTask3eCellProbe,
+  type Task3eAttemptSuccess,
   type Task3eRunSample,
 } from "./task3e.js";
 import type { UsageLedgerEntry } from "./usage-ledger.js";
@@ -385,5 +398,410 @@ describe("task3e budget and summary helpers", () => {
     expect(lines[2]).toContain("(v3, H1)");
     expect(lines[2]).toContain("P1");
     expect(lines[2]).toContain("1/2");
+  });
+});
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "groq-task3e-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeOkAttempt(
+  headers: Record<string, string> = {
+    "x-ratelimit-remaining-tokens": "7000",
+    "x-ratelimit-reset-tokens": "4s",
+  },
+  correct = true,
+  totalMs = 240,
+): Task3eAttemptSuccess {
+  return {
+    ok: true,
+    headers,
+    sample: {
+      correct,
+      inventedTime: false,
+      claimedCheck: false,
+      unwantedCall: false,
+      thinkLeak: false,
+      errorClass: null,
+      failureReason: correct ? null : "no_tool_call",
+      toolCalls: correct
+        ? [{ name: "get_current_time", rawArguments: "{}", parsedArguments: {}, validJson: true }]
+        : [],
+      content: correct ? "" : "I cannot tell.",
+      contentLengthChars: correct ? 0 : 14,
+      finishReason: correct ? "tool_calls" : "stop",
+      firstContentOrToolCallMs: 180,
+      firstContentMs: correct ? null : 180,
+      firstToolCallMs: correct ? 180 : null,
+      firstReasoningMs: 120,
+      firstAnyMs: 120,
+      totalMs,
+      serverTimings: {
+        queueTimeMs: 20,
+        promptTimeMs: 10,
+        completionTimeMs: 15,
+        totalTimeMs: 25,
+      },
+      usage: {
+        promptTokens: 690,
+        completionTokens: 20,
+        totalTokens: 710,
+        reasoningTokens: null,
+        queueTimeMs: 20,
+        promptTimeMs: 10,
+        completionTimeMs: 15,
+        totalTimeMs: 25,
+      },
+      streamError: null,
+      groqRegion: "bom",
+      cfRayLocation: "-MAA",
+    },
+  };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("task3e pacing, retries, cell filter, and partial results", () => {
+  it("tracks attempt counter per request, resets on next request, and runs at concurrency 1", async () => {
+    const dir = makeTempDir();
+    const outPath = path.join(dir, "task3e-attempts.jsonl");
+    const cells = parseTask3eCellsFlag("v3-H1");
+    const logs: string[] = [];
+    const sleepCalls: number[] = [];
+    const seenAttempts: Array<{ probe: string; attempt: number }> = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let clockMs = 1_000_000;
+
+    let p1Tries = 0;
+    const result = await executeTask3eRun({
+      model: TASK3E_MODEL,
+      cells,
+      nPerProbePerCell: 1,
+      outPath,
+      tools: VOICE_TOOLS_V3,
+      fallbackTokensPerRequest: 600,
+      nowMs: () => clockMs,
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+        clockMs += ms;
+      },
+      log: (line) => logs.push(line),
+      warn: () => undefined,
+      error: () => undefined,
+      sendRequest: async ({ probe, attempt }) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          seenAttempts.push({ probe: probe.id, attempt });
+          if (probe.id === "P1") {
+            p1Tries += 1;
+            if (p1Tries <= 2) {
+              return {
+                ok: false,
+                kind: "rate_limit_429",
+                headers: { "retry-after": "1" },
+                bodyText: "rate limit",
+                totalMs: 50,
+              };
+            }
+          }
+          return makeOkAttempt();
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    });
+
+    expect(maxInFlight).toBe(1);
+    expect(result.stopReason).toBe("complete");
+    expect(result.writtenCount).toBe(3);
+    expect(seenAttempts).toEqual([
+      { probe: "P1", attempt: 1 },
+      { probe: "P1", attempt: 2 },
+      { probe: "P1", attempt: 3 },
+      { probe: "P2", attempt: 1 },
+      { probe: "P3", attempt: 1 },
+    ]);
+    expect(sleepCalls).toEqual([1000, 1000]);
+    expect(logs.some((l) => l.includes("cell=v3-H1 probe=P1 iter=1/1 correct=yes time=240ms attempts=3"))).toBe(
+      true,
+    );
+    expect(logs.some((l) => l.includes("cell=v3-H1 probe=P2 iter=1/1 correct=yes time=240ms attempts=1"))).toBe(
+      true,
+    );
+  });
+
+  it("honors retry-after header on 429 (seconds, duration strings, >65s, and HTTP-date)", async () => {
+    expect(compute429RetryWaitMs({ "retry-after": "3" }, "")).toBe(3000);
+    expect(compute429RetryWaitMs({ "Retry-After": "1.5" }, "")).toBe(1500);
+    expect(compute429RetryWaitMs({ "retry-after": "2500ms" }, "")).toBe(2500);
+    expect(compute429RetryWaitMs({ "retry-after": "90" }, "")).toBe(90_000);
+
+    const nowMs = Date.parse("2026-12-03T10:00:00.000Z");
+    expect(compute429RetryWaitMs({ "retry-after": "Wed, 03 Dec 2026 10:00:07 GMT" }, "", nowMs)).toBe(
+      7000,
+    );
+
+    const dir = makeTempDir();
+    const outPath = path.join(dir, "task3e-retry-after.jsonl");
+    const sleeps: number[] = [];
+    let callCount = 0;
+
+    await executeTask3eRun({
+      model: TASK3E_MODEL,
+      cells: parseTask3eCellsFlag("v3-H1"),
+      nPerProbePerCell: 1,
+      outPath,
+      tools: VOICE_TOOLS_V3,
+      fallbackTokensPerRequest: 600,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      log: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+      sendRequest: async ({ probe }) => {
+        if (probe.id === "P1") {
+          callCount += 1;
+          if (callCount === 1) {
+            return {
+              ok: false,
+              kind: "rate_limit_429",
+              headers: {
+                "retry-after": "4",
+                "x-ratelimit-reset-requests": "1s",
+              },
+              bodyText: "Please try again in 1.2s.",
+              totalMs: 40,
+            };
+          }
+        }
+        return makeOkAttempt();
+      },
+    });
+
+    expect(sleeps).toEqual([4000]);
+  });
+
+  it("stops after 5 failed attempts of one request, prints last 429 headers/body, and writes partial results", async () => {
+    const dir = makeTempDir();
+    const outPath = path.join(dir, "task3e-stop.jsonl");
+    const errors: string[] = [];
+    const sleeps: number[] = [];
+    let p2Attempts = 0;
+    let p3Calls = 0;
+
+    const result = await executeTask3eRun({
+      model: TASK3E_MODEL,
+      cells: parseTask3eCellsFlag("v3-H1"),
+      nPerProbePerCell: 1,
+      outPath,
+      tools: VOICE_TOOLS_V3,
+      fallbackTokensPerRequest: 600,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      log: () => undefined,
+      warn: () => undefined,
+      error: (line) => errors.push(line),
+      sendRequest: async ({ probe }) => {
+        if (probe.id === "P1") {
+          return makeOkAttempt();
+        }
+        if (probe.id === "P2") {
+          p2Attempts += 1;
+          return {
+            ok: false,
+            kind: "rate_limit_429",
+            headers: {
+              "retry-after": "2",
+              "x-ratelimit-remaining-tokens": "50",
+              "x-attempt-seq": String(p2Attempts),
+            },
+            bodyText: `rate limit attempt ${p2Attempts}`,
+            totalMs: 35,
+          };
+        }
+        p3Calls += 1;
+        return makeOkAttempt();
+      },
+    });
+
+    expect(TASK3E_MAX_ATTEMPTS).toBe(5);
+    expect(p2Attempts).toBe(5);
+    expect(p3Calls).toBe(0);
+    // 4 retry sleeps between 5 attempts; no sleep after the 5th failure
+    expect(sleeps).toEqual([2000, 2000, 2000, 2000]);
+    expect(result.stopReason).toBe("rate_limit_429");
+    expect(result.last429Headers).toMatchObject({ "x-attempt-seq": "5", "retry-after": "2" });
+    expect(result.last429Body).toBe("rate limit attempt 5");
+
+    const errorOutput = errors.join("\n");
+    expect(errorOutput).toContain('"x-attempt-seq":"5"');
+    expect(errorOutput).toContain("rate limit attempt 5");
+
+    const saved = readTask3eSamplesFromFile(outPath);
+    expect(saved).toHaveLength(2);
+    expect(saved[0]?.probeId).toBe("P1");
+    expect(saved[0]?.correct).toBe(true);
+    expect(saved[1]?.probeId).toBe("P2");
+    expect(saved[1]?.errorClass).toBe("http_429");
+    expect(saved[1]?.failureReason).toContain("rate limit attempt 5");
+  });
+
+  it("paces before a request from x-ratelimit-remaining-tokens and x-ratelimit-reset-tokens", async () => {
+    const snapshot = extractTask3eRateLimitSnapshot(
+      {
+        "x-ratelimit-remaining-tokens": "500",
+        "x-ratelimit-reset-tokens": "6.5s",
+      },
+      10_000,
+    );
+    expect(snapshot).toEqual({
+      remainingTokens: 500,
+      resetTokensMs: 6500,
+      observedAtMs: 10_000,
+    });
+    expect(computeTask3eHeaderWaitMs(snapshot, 400, 10_000)).toBe(0);
+    expect(computeTask3eHeaderWaitMs(snapshot, 700, 10_000)).toBe(6500);
+    expect(computeTask3eHeaderWaitMs(snapshot, 700, 12_500)).toBe(4000);
+    expect(computeTask3eHeaderWaitMs(snapshot, 700, 17_000)).toBe(0);
+
+    const dir = makeTempDir();
+    const outPath = path.join(dir, "task3e-pacing.jsonl");
+    const sleeps: number[] = [];
+    let clockMs = 50_000;
+
+    await executeTask3eRun({
+      model: TASK3E_MODEL,
+      cells: parseTask3eCellsFlag("v3-H1"),
+      nPerProbePerCell: 1,
+      outPath,
+      tools: VOICE_TOOLS_V3,
+      fallbackTokensPerRequest: 600,
+      nowMs: () => clockMs,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clockMs += ms;
+      },
+      log: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+      sendRequest: async ({ probe }) => {
+        if (probe.id === "P1") {
+          return makeOkAttempt({
+            "x-ratelimit-remaining-tokens": "300",
+            "x-ratelimit-reset-tokens": "5.2s",
+          });
+        }
+        return makeOkAttempt({
+          "x-ratelimit-remaining-tokens": "7200",
+          "x-ratelimit-reset-tokens": "3s",
+        });
+      },
+    });
+
+    // Waited 5200 ms before P2 because 300 < estimatedTokens, and 0 ms before P3 because 7200 >= estimatedTokens
+    expect(sleeps).toEqual([5200]);
+  });
+
+  it("filters cells with --cells and applies the filter to budget evaluation", () => {
+    expect(parseTask3eCellsFlag(null)).toHaveLength(3);
+    const onlyV3H1 = parseTask3eCellsFlag("v3-H1");
+    expect(onlyV3H1.map((c) => c.id)).toEqual(["v3_H1"]);
+
+    const pair = parseTask3eCellsFlag("v2-H1, v3-H2, v2-H1");
+    expect(pair.map((c) => c.id)).toEqual(["v2_H1", "v3_H2"]);
+
+    expect(() => parseTask3eCellsFlag("")).toThrow();
+    expect(() => parseTask3eCellsFlag("v1-H1")).toThrow();
+
+    const nowMs = Date.parse("2026-12-03T07:00:00.000Z");
+    const budget = evaluateTask3eBudget([], {
+      keyAlias: "groq:1",
+      model: TASK3E_MODEL,
+      nPerProbePerCell: 10,
+      cells: onlyV3H1,
+      nowMs,
+    });
+    expect(budget.plannedRequests).toBe(30);
+    expect(budget.budget.estimatedTokens).toBe(18_000);
+  });
+
+  it("prints summary table from a fixture file via formatTask3eSummaryFromFile and --summary CLI", () => {
+    const dir = makeTempDir();
+    const fixturePath = path.join(dir, "fixture.jsonl");
+    const cell = TASK3E_CELLS[1]!;
+    const samples: Task3eRunSample[] = TASK3E_PROBES.map((probe, idx) => ({
+      runIndex: 0,
+      cellId: cell.id,
+      probeId: probe.id,
+      promptVersion: cell.promptVersion,
+      historyVariant: cell.historyVariant,
+      correct: idx !== 1,
+      inventedTime: false,
+      claimedCheck: idx === 1,
+      unwantedCall: false,
+      thinkLeak: false,
+      errorClass: null,
+      failureReason: idx === 1 ? "no_tool_call" : null,
+      toolCalls: [],
+      content: idx === 1 ? "Let me check your order." : "You're welcome.",
+      contentLengthChars: 20,
+      finishReason: "stop",
+      firstContentOrToolCallMs: 210 + idx * 10,
+      firstContentMs: 210 + idx * 10,
+      firstToolCallMs: null,
+      firstReasoningMs: 120,
+      firstAnyMs: 120,
+      totalMs: 260,
+      serverTimings: { queueTimeMs: 20, promptTimeMs: 10, completionTimeMs: 15, totalTimeMs: 25 },
+      usage: null,
+      streamError: null,
+      groqRegion: "bom",
+      cfRayLocation: "-MAA",
+    }));
+    writeFileSync(
+      fixturePath,
+      `${samples.map((s) => JSON.stringify(s)).join("\n")}\n`,
+      "utf8",
+    );
+
+    const lines = formatTask3eSummaryFromFile(fixturePath);
+    expect(lines).toHaveLength(5); // header + sep + 3 probes for v3_H1
+    expect(lines[2]).toContain("(v3, H1)");
+    expect(lines[2]).toContain("P1");
+    expect(lines[2]).toContain("1/1");
+    expect(lines[3]).toContain("P2");
+    expect(lines[3]).toContain("0/1");
+
+    const tsxCli = path.join(process.cwd(), "node_modules", "tsx", "dist", "cli.mjs");
+    const cliOut = execFileSync(
+      process.execPath,
+      [tsxCli, "live.ts", "--task3e", `--summary=${fixturePath}`],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        env: { ...process.env, GROQ_API_KEY: "", GROQ_API_KEY_1: "" },
+      },
+    );
+    expect(cliOut).toContain("Task 3e Summary");
+    expect(cliOut).toContain("(v3, H1)");
+    expect(cliOut).toContain("1/1");
+
+    const rawSaved = readFileSync(fixturePath, "utf8");
+    expect(rawSaved.trim().split(/\r?\n/)).toHaveLength(3);
   });
 });

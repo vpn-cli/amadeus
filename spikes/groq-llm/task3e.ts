@@ -1,3 +1,5 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import {
   EXPECTED_ORDER_ID,
   PROMPT_VERSION_V2,
@@ -33,10 +35,12 @@ export const TASK3E_REASONING_FORMAT = "parsed" as const;
 export const TASK3E_DEFAULT_N = 10;
 export const TASK3E_MAX_ESTIMATED_TOKENS = 120_000;
 export const TASK3E_PACING_MS = 4000;
+export const TASK3E_MAX_ATTEMPTS = 5;
 
 export type Task3eHistoryVariant = "H1" | "H2";
 export type Task3eProbeId = "P1" | "P2" | "P3";
 export type Task3eCellId = "v2_H1" | "v3_H1" | "v3_H2";
+export type Task3eCliCellId = "v2-H1" | "v3-H1" | "v3-H2";
 
 export type Task3eMessage =
   | { readonly role: "system" | "user" | "assistant"; readonly content: string }
@@ -70,6 +74,7 @@ export const TURN1_TOOL_CALL_ID = "call_order_1042" as const;
 
 export interface Task3eCellSpec {
   readonly id: Task3eCellId;
+  readonly cliId: Task3eCliCellId;
   readonly label: string;
   readonly promptVersion: PromptVersion;
   readonly systemPrompt: string;
@@ -79,6 +84,7 @@ export interface Task3eCellSpec {
 export const TASK3E_CELLS: readonly Task3eCellSpec[] = [
   {
     id: "v2_H1",
+    cliId: "v2-H1",
     label: "(v2, H1)",
     promptVersion: PROMPT_VERSION_V2,
     systemPrompt: SYSTEM_PROMPT_V2,
@@ -86,6 +92,7 @@ export const TASK3E_CELLS: readonly Task3eCellSpec[] = [
   },
   {
     id: "v3_H1",
+    cliId: "v3-H1",
     label: "(v3, H1)",
     promptVersion: PROMPT_VERSION_V3,
     systemPrompt: SYSTEM_PROMPT_V3,
@@ -93,12 +100,48 @@ export const TASK3E_CELLS: readonly Task3eCellSpec[] = [
   },
   {
     id: "v3_H2",
+    cliId: "v3-H2",
     label: "(v3, H2)",
     promptVersion: PROMPT_VERSION_V3,
     systemPrompt: SYSTEM_PROMPT_V3,
     historyVariant: "H2",
   },
 ];
+
+const CELL_BY_CLI_ID = new Map<string, Task3eCellSpec>(
+  TASK3E_CELLS.map((cell) => [cell.cliId, cell]),
+);
+
+/**
+ * Parses `--cells=<comma list>` from `v2-H1, v3-H1, v3-H2` (defaults to all three).
+ */
+export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpec[] {
+  if (raw === null) {
+    return TASK3E_CELLS;
+  }
+  const parts = raw
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (parts.length === 0) {
+    throw new Error("Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2");
+  }
+  const seen = new Set<Task3eCellId>();
+  const selected: Task3eCellSpec[] = [];
+  for (const token of parts) {
+    const cell = CELL_BY_CLI_ID.get(token);
+    if (!cell) {
+      throw new Error(
+        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2`,
+      );
+    }
+    if (!seen.has(cell.id)) {
+      seen.add(cell.id);
+      selected.push(cell);
+    }
+  }
+  return selected;
+}
 
 export interface Task3eProbeSpec {
   readonly id: Task3eProbeId;
@@ -555,11 +598,13 @@ export function evaluateTask3eBudget(
     readonly keyAlias: string;
     readonly model: string;
     readonly nPerProbePerCell: number;
+    readonly cells?: readonly Task3eCellSpec[];
     readonly nowMs?: number;
     readonly assumedUsedByModel?: ReadonlyMap<string, number>;
   },
 ): Task3eBudgetEvaluation {
-  const plannedRequests = TASK3E_CELLS.length * TASK3E_PROBES.length * params.nPerProbePerCell;
+  const selectedCells = params.cells ?? TASK3E_CELLS;
+  const plannedRequests = selectedCells.length * TASK3E_PROBES.length * params.nPerProbePerCell;
   const evaluation = evaluateGroqTokenBudgets(
     entries,
     [{ keyAlias: params.keyAlias, model: params.model, plannedRequests }],
@@ -582,5 +627,585 @@ export function evaluateTask3eBudget(
     withinTask3eCap,
     withinTpdLimit,
     ok: withinTask3eCap && withinTpdLimit,
+  };
+}
+
+export type HeaderSource =
+  | { get(name: string): string | null }
+  | Readonly<Record<string, string | undefined>>;
+
+function isHeaderGettable(source: HeaderSource): source is { get(name: string): string | null } {
+  return typeof (source as { get?: unknown }).get === "function";
+}
+
+/**
+ * Reads a header case-insensitively from a `Headers`-like object or plain record.
+ */
+export function getHeaderCaseInsensitive(source: HeaderSource, name: string): string | null {
+  if (isHeaderGettable(source)) {
+    const val = source.get(name);
+    return val !== null && val.trim().length > 0 ? val.trim() : null;
+  }
+  const target = name.toLowerCase();
+  for (const [key, val] of Object.entries(source)) {
+    if (key.toLowerCase() === target && typeof val === "string" && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Parses a rate-limit duration such as `"2"`, `"1.5"`, `"450ms"`, `"12.5s"`, or `"1m5s"` into milliseconds.
+ */
+export function parseRateLimitDurationMs(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return Math.ceil(Number(trimmed) * 1000);
+  }
+  let totalMs = 0;
+  let matched = false;
+  for (const m of trimmed.matchAll(/(\d+(?:\.\d+)?)(ms|s|m)/gi)) {
+    matched = true;
+    const val = Number(m[1]);
+    const unit = m[2]?.toLowerCase();
+    if (unit === "ms") totalMs += val;
+    else if (unit === "s") totalMs += val * 1000;
+    else if (unit === "m") totalMs += val * 60_000;
+  }
+  return matched ? Math.ceil(totalMs) : null;
+}
+
+/**
+ * Parses a `retry-after` header value (seconds, duration string, or HTTP-date) into milliseconds.
+ */
+export function parseRetryAfterMs(
+  raw: string | null | undefined,
+  nowMs: number = Date.now(),
+): number | null {
+  const dur = parseRateLimitDurationMs(raw);
+  if (dur !== null) return dur;
+  if (!raw) return null;
+  const parsedDate = Date.parse(raw.trim());
+  if (!Number.isFinite(parsedDate)) return null;
+  return Math.max(0, Math.ceil(parsedDate - nowMs));
+}
+
+export interface Task3eRateLimitSnapshot {
+  readonly remainingTokens: number | null;
+  readonly resetTokensMs: number | null;
+  readonly observedAtMs: number;
+}
+
+/**
+ * Extracts `x-ratelimit-remaining-tokens` and `x-ratelimit-reset-tokens` from response headers.
+ */
+export function extractTask3eRateLimitSnapshot(
+  headers: HeaderSource,
+  observedAtMs: number,
+): Task3eRateLimitSnapshot | null {
+  const remRaw = getHeaderCaseInsensitive(headers, "x-ratelimit-remaining-tokens");
+  const resetRaw = getHeaderCaseInsensitive(headers, "x-ratelimit-reset-tokens");
+  let remainingTokens: number | null = null;
+  if (remRaw !== null) {
+    const parsed = Number(remRaw);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      remainingTokens = parsed;
+    }
+  }
+  const resetTokensMs = parseRateLimitDurationMs(resetRaw);
+  if (remainingTokens === null && resetTokensMs === null) {
+    return null;
+  }
+  return {
+    remainingTokens,
+    resetTokensMs,
+    observedAtMs,
+  };
+}
+
+/**
+ * Computes pre-request wait in ms from `x-ratelimit-remaining-tokens` and `x-ratelimit-reset-tokens`.
+ * Waits when `estimatedTokens > remainingTokens`.
+ */
+export function computeTask3eHeaderWaitMs(
+  snapshot: Task3eRateLimitSnapshot | null,
+  estimatedTokens: number,
+  nowMs: number,
+  padMs: number = 0,
+): number {
+  if (snapshot === null || snapshot.remainingTokens === null) {
+    return 0;
+  }
+  if (estimatedTokens <= snapshot.remainingTokens) {
+    return 0;
+  }
+  if (snapshot.resetTokensMs === null) {
+    return TASK3E_PACING_MS;
+  }
+  const resetAtMs = snapshot.observedAtMs + snapshot.resetTokensMs + Math.max(0, padMs);
+  return Math.max(0, Math.ceil(resetAtMs - nowMs));
+}
+
+/**
+ * Computes wait duration in ms for a 429 response, honoring `retry-after` when present.
+ */
+export function compute429RetryWaitMs(
+  headers: HeaderSource,
+  bodyText: string,
+  nowMs: number = Date.now(),
+): number {
+  const retryAfterMs = parseRetryAfterMs(getHeaderCaseInsensitive(headers, "retry-after"), nowMs);
+  if (retryAfterMs !== null) {
+    return retryAfterMs;
+  }
+  const resetTokensMs = parseRateLimitDurationMs(
+    getHeaderCaseInsensitive(headers, "x-ratelimit-reset-tokens"),
+  );
+  if (resetTokensMs !== null) {
+    return resetTokensMs;
+  }
+  const msgMatch = /try again in\s+([0-9.]+(?:ms|s|m))/i.exec(bodyText);
+  const fromBody = parseRateLimitDurationMs(msgMatch?.[1] ?? null);
+  if (fromBody !== null) {
+    return fromBody;
+  }
+  const resetReqMs = parseRateLimitDurationMs(
+    getHeaderCaseInsensitive(headers, "x-ratelimit-reset-requests"),
+  );
+  if (resetReqMs !== null) {
+    return resetReqMs;
+  }
+  return 3000;
+}
+
+/**
+ * Estimates total tokens for one Task 3e request from payload character length and ledger median fallback.
+ */
+export function estimateTask3eRequestTokens(
+  messages: readonly Task3eMessage[],
+  tools: unknown,
+  fallbackTokens: number,
+): number {
+  const payloadChars = JSON.stringify(messages).length + JSON.stringify(tools ?? []).length;
+  const charEstimate = Math.ceil(payloadChars / 3.5) + 80;
+  return Math.max(fallbackTokens, charEstimate);
+}
+
+/**
+ * Appends a single `Task3eRunSample` JSON line to `filePath`.
+ */
+export function appendTask3eSampleJsonl(filePath: string, sample: Task3eRunSample): void {
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  appendFileSync(filePath, `${JSON.stringify(sample)}\n`, "utf8");
+}
+
+/**
+ * Parses either a `.jsonl` stream of `Task3eRunSample` records or a `.json` snapshot containing `.runs`.
+ */
+export function parseTask3eSamplesFile(raw: string): Task3eRunSample[] {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return [];
+  }
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  let allLinesValid = true;
+  const lineParsed: unknown[] = [];
+  for (const line of lines) {
+    try {
+      lineParsed.push(JSON.parse(line));
+    } catch {
+      allLinesValid = false;
+      break;
+    }
+  }
+
+  if (allLinesValid) {
+    if (lineParsed.length === 1) {
+      const only = lineParsed[0];
+      if (
+        typeof only === "object" &&
+        only !== null &&
+        "runs" in only &&
+        Array.isArray((only as { runs: unknown }).runs)
+      ) {
+        return (only as { runs: Task3eRunSample[] }).runs;
+      }
+      if (Array.isArray(only)) {
+        return only as Task3eRunSample[];
+      }
+    }
+    return lineParsed as Task3eRunSample[];
+  }
+
+  const whole = JSON.parse(trimmed) as unknown;
+  if (
+    typeof whole === "object" &&
+    whole !== null &&
+    "runs" in whole &&
+    Array.isArray((whole as { runs: unknown }).runs)
+  ) {
+    return (whole as { runs: Task3eRunSample[] }).runs;
+  }
+  if (Array.isArray(whole)) {
+    return whole as Task3eRunSample[];
+  }
+  throw new Error("Unsupported Task 3e results file format");
+}
+
+/**
+ * Reads `Task3eRunSample` records from a `.jsonl` or `.json` file on disk.
+ */
+export function readTask3eSamplesFromFile(filePath: string): Task3eRunSample[] {
+  if (!existsSync(filePath)) {
+    throw new Error(`Task 3e results file not found: ${filePath}`);
+  }
+  return parseTask3eSamplesFile(readFileSync(filePath, "utf8"));
+}
+
+/**
+ * Summarizes `Task3eRunSample` records grouped by `(cell, probe)`.
+ */
+export function summarizeTask3eFromSamples(
+  samples: readonly Task3eRunSample[],
+  cells?: readonly Task3eCellSpec[],
+): readonly Task3eCellProbeSummary[] {
+  const buckets = new Map<string, Task3eRunSample[]>();
+  const presentCellIds = new Set<Task3eCellId>();
+  for (const sample of samples) {
+    presentCellIds.add(sample.cellId);
+    const key = `${sample.cellId}:${sample.probeId}`;
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.push(sample);
+    } else {
+      buckets.set(key, [sample]);
+    }
+  }
+
+  const activeCells =
+    cells ??
+    (presentCellIds.size > 0
+      ? TASK3E_CELLS.filter((cell) => presentCellIds.has(cell.id))
+      : TASK3E_CELLS);
+
+  return activeCells.flatMap((cell) =>
+    TASK3E_PROBES.map((probe) =>
+      summarizeTask3eCellProbe(cell, probe, buckets.get(`${cell.id}:${probe.id}`) ?? []),
+    ),
+  );
+}
+
+/**
+ * Formats the Task 3e summary table lines from an existing `.jsonl` or `.json` file.
+ */
+export function formatTask3eSummaryFromFile(
+  filePath: string,
+  cells?: readonly Task3eCellSpec[],
+): readonly string[] {
+  const samples = readTask3eSamplesFromFile(filePath);
+  const summaries = summarizeTask3eFromSamples(samples, cells);
+  return formatTask3eSummaryTable(summaries);
+}
+
+export type Task3eAttemptSuccess = {
+  readonly ok: true;
+  readonly sample: Omit<
+    Task3eRunSample,
+    "runIndex" | "cellId" | "probeId" | "promptVersion" | "historyVariant"
+  >;
+  readonly headers: Readonly<Record<string, string>>;
+};
+
+export type Task3eAttemptRateLimit429 = {
+  readonly ok: false;
+  readonly kind: "rate_limit_429";
+  readonly headers: Readonly<Record<string, string>>;
+  readonly bodyText: string;
+  readonly totalMs: number;
+};
+
+export type Task3eAttemptDailyQuota = {
+  readonly ok: false;
+  readonly kind: "daily_quota";
+  readonly headers: Readonly<Record<string, string>>;
+  readonly bodyText: string;
+  readonly totalMs: number;
+};
+
+export type Task3eAttemptTransportError = {
+  readonly ok: false;
+  readonly kind: "transport_error";
+  readonly errorClass: Task3dErrorClass;
+  readonly message: string;
+  readonly totalMs: number;
+};
+
+export type Task3eAttemptResult =
+  | Task3eAttemptSuccess
+  | Task3eAttemptRateLimit429
+  | Task3eAttemptDailyQuota
+  | Task3eAttemptTransportError;
+
+export interface Task3eExecuteParams {
+  readonly model: string;
+  readonly cells: readonly Task3eCellSpec[];
+  readonly nPerProbePerCell: number;
+  readonly outPath: string;
+  readonly tools: unknown;
+  readonly fallbackTokensPerRequest: number;
+  readonly pacingPadMs?: number;
+  readonly sendRequest: (ctx: {
+    readonly cell: Task3eCellSpec;
+    readonly probe: Task3eProbeSpec;
+    readonly iteration: number;
+    readonly attempt: number;
+    readonly waitedBeforeRequestMs: number;
+    readonly messages: readonly Task3eMessage[];
+  }) => Promise<Task3eAttemptResult>;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly nowMs?: () => number;
+  readonly log?: (line: string) => void;
+  readonly warn?: (line: string) => void;
+  readonly error?: (line: string) => void;
+}
+
+export interface Task3eExecuteResult {
+  readonly stopReason: "complete" | "rate_limit_429" | "daily_quota";
+  readonly outPath: string;
+  readonly writtenCount: number;
+  readonly last429Headers: Readonly<Record<string, string>> | null;
+  readonly last429Body: string | null;
+  readonly tableLines: readonly string[];
+}
+
+function makeFailedTask3eSample(params: {
+  readonly runIndex: number;
+  readonly cell: Task3eCellSpec;
+  readonly probe: Task3eProbeSpec;
+  readonly errorClass: Task3dErrorClass;
+  readonly failureReason: string;
+  readonly totalMs: number;
+}): Task3eRunSample {
+  return {
+    runIndex: params.runIndex,
+    cellId: params.cell.id,
+    probeId: params.probe.id,
+    promptVersion: params.cell.promptVersion,
+    historyVariant: params.cell.historyVariant,
+    correct: false,
+    inventedTime: false,
+    claimedCheck: false,
+    unwantedCall: false,
+    thinkLeak: false,
+    errorClass: params.errorClass,
+    failureReason: params.failureReason,
+    toolCalls: [],
+    content: "",
+    contentLengthChars: 0,
+    finishReason: null,
+    firstContentOrToolCallMs: null,
+    firstContentMs: null,
+    firstToolCallMs: null,
+    firstReasoningMs: null,
+    firstAnyMs: null,
+    totalMs: params.totalMs,
+    serverTimings: {
+      queueTimeMs: null,
+      promptTimeMs: null,
+      completionTimeMs: null,
+      totalTimeMs: null,
+    },
+    usage: null,
+    streamError: null,
+    groqRegion: null,
+    cfRayLocation: null,
+  };
+}
+
+/**
+ * Runs Task 3e sequentially (concurrency 1) with header-based token pacing, per-request 429 retry limit (5),
+ * immediate JSONL append per completed/failed request, and summary table output from the file.
+ */
+export async function executeTask3eRun(params: Task3eExecuteParams): Promise<Task3eExecuteResult> {
+  const sleepFn =
+    params.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const nowFn = params.nowMs ?? (() => Date.now());
+  const logFn = params.log ?? ((line: string) => console.log(line));
+  const warnFn = params.warn ?? ((line: string) => console.warn(line));
+  const errorFn = params.error ?? ((line: string) => console.error(line));
+  const pacingPadMs = params.pacingPadMs ?? 0;
+
+  let snapshot: Task3eRateLimitSnapshot | null = null;
+  let writtenCount = 0;
+  let last429Headers: Readonly<Record<string, string>> | null = null;
+  let last429Body: string | null = null;
+  let stopReason: "complete" | "rate_limit_429" | "daily_quota" = "complete";
+
+  const ensureJsonlExists = (): void => {
+    if (!existsSync(params.outPath)) {
+      mkdirSync(path.dirname(params.outPath), { recursive: true });
+      writeFileSync(params.outPath, "", "utf8");
+    }
+  };
+
+  outer: for (let i = 0; i < params.nPerProbePerCell; i += 1) {
+    for (const probe of TASK3E_PROBES) {
+      for (const cell of params.cells) {
+        const messages = buildTask3eMessages(cell, probe.prompt);
+        const estimatedTokens = estimateTask3eRequestTokens(
+          messages,
+          params.tools,
+          params.fallbackTokensPerRequest,
+        );
+        const paceWaitMs = computeTask3eHeaderWaitMs(
+          snapshot,
+          estimatedTokens,
+          nowFn(),
+          pacingPadMs,
+        );
+        if (paceWaitMs > 0) {
+          await sleepFn(paceWaitMs);
+        }
+
+        let waitedBeforeRequestMs = paceWaitMs;
+        for (let attempt = 1; attempt <= TASK3E_MAX_ATTEMPTS; attempt += 1) {
+          const outcome = await params.sendRequest({
+            cell,
+            probe,
+            iteration: i,
+            attempt,
+            waitedBeforeRequestMs,
+            messages,
+          });
+          waitedBeforeRequestMs = 0;
+
+          if (outcome.ok) {
+            const nextSnap = extractTask3eRateLimitSnapshot(outcome.headers, nowFn());
+            if (nextSnap !== null) {
+              snapshot = nextSnap;
+            }
+            const sample: Task3eRunSample = {
+              runIndex: i,
+              cellId: cell.id,
+              probeId: probe.id,
+              promptVersion: cell.promptVersion,
+              historyVariant: cell.historyVariant,
+              ...outcome.sample,
+            };
+            appendTask3eSampleJsonl(params.outPath, sample);
+            writtenCount += 1;
+            logFn(
+              `[Task3e] cell=${cell.cliId} probe=${probe.id} iter=${i + 1}/${params.nPerProbePerCell} ` +
+                `correct=${sample.correct ? "yes" : "no"} time=${Math.round(sample.totalMs)}ms attempts=${attempt}`,
+            );
+            break;
+          }
+
+          if (outcome.kind === "rate_limit_429") {
+            const nextSnap = extractTask3eRateLimitSnapshot(outcome.headers, nowFn());
+            if (nextSnap !== null) {
+              snapshot = nextSnap;
+            }
+            last429Headers = outcome.headers;
+            last429Body = outcome.bodyText;
+
+            if (attempt >= TASK3E_MAX_ATTEMPTS) {
+              const failedSample = makeFailedTask3eSample({
+                runIndex: i,
+                cell,
+                probe,
+                errorClass: "http_429",
+                failureReason: `http_429: ${outcome.bodyText}`,
+                totalMs: outcome.totalMs,
+              });
+              appendTask3eSampleJsonl(params.outPath, failedSample);
+              writtenCount += 1;
+              logFn(
+                `[Task3e] cell=${cell.cliId} probe=${probe.id} iter=${i + 1}/${params.nPerProbePerCell} ` +
+                  `correct=no time=${Math.round(outcome.totalMs)}ms attempts=${attempt}`,
+              );
+              errorFn(
+                `\n[Task3e] Stopped after ${TASK3E_MAX_ATTEMPTS} failed 429 attempts on ` +
+                  `${cell.cliId}:${probe.id} iter=${i + 1}/${params.nPerProbePerCell}; saved partial results to ${params.outPath}`,
+              );
+              errorFn(`[Task3e] Last 429 headers: ${JSON.stringify(outcome.headers)}`);
+              errorFn(`[Task3e] Last 429 body: ${outcome.bodyText}`);
+              stopReason = "rate_limit_429";
+              break outer;
+            }
+
+            const retryWaitMs = compute429RetryWaitMs(outcome.headers, outcome.bodyText, nowFn());
+            warnFn(
+              `[RateLimit] 429 on ${params.model} (${cell.cliId}:${probe.id} iter=${i + 1}/${params.nPerProbePerCell}, ` +
+                `attempt ${attempt}/${TASK3E_MAX_ATTEMPTS}), waiting ${retryWaitMs} ms`,
+            );
+            await sleepFn(retryWaitMs);
+            waitedBeforeRequestMs = retryWaitMs;
+            continue;
+          }
+
+          if (outcome.kind === "daily_quota") {
+            last429Headers = outcome.headers;
+            last429Body = outcome.bodyText;
+            const failedSample = makeFailedTask3eSample({
+              runIndex: i,
+              cell,
+              probe,
+              errorClass: "http_429",
+              failureReason: `daily_quota: ${outcome.bodyText}`,
+              totalMs: outcome.totalMs,
+            });
+            appendTask3eSampleJsonl(params.outPath, failedSample);
+            writtenCount += 1;
+            logFn(
+              `[Task3e] cell=${cell.cliId} probe=${probe.id} iter=${i + 1}/${params.nPerProbePerCell} ` +
+                `correct=no time=${Math.round(outcome.totalMs)}ms attempts=${attempt}`,
+            );
+            errorFn(
+              `\n[Task3e] Daily quota 429 on ${cell.cliId}:${probe.id}; saved partial results to ${params.outPath}`,
+            );
+            errorFn(`[Task3e] Last 429 headers: ${JSON.stringify(outcome.headers)}`);
+            errorFn(`[Task3e] Last 429 body: ${outcome.bodyText}`);
+            stopReason = "daily_quota";
+            break outer;
+          }
+
+          // transport_error (timeout, http_5xx, etc.)
+          const failedSample = makeFailedTask3eSample({
+            runIndex: i,
+            cell,
+            probe,
+            errorClass: outcome.errorClass,
+            failureReason: `${outcome.errorClass}: ${outcome.message}`,
+            totalMs: outcome.totalMs,
+          });
+          appendTask3eSampleJsonl(params.outPath, failedSample);
+          writtenCount += 1;
+          logFn(
+            `[Task3e] cell=${cell.cliId} probe=${probe.id} iter=${i + 1}/${params.nPerProbePerCell} ` +
+              `correct=no time=${Math.round(outcome.totalMs)}ms attempts=${attempt}`,
+          );
+          break;
+        }
+      }
+    }
+  }
+
+  ensureJsonlExists();
+  const tableLines = formatTask3eSummaryFromFile(params.outPath, params.cells);
+  return {
+    stopReason,
+    outPath: params.outPath,
+    writtenCount,
+    last429Headers,
+    last429Body,
+    tableLines,
   };
 }

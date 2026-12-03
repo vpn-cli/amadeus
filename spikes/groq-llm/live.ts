@@ -86,17 +86,16 @@ import {
   TASK3E_CELLS,
   TASK3E_DEFAULT_N,
   TASK3E_MODEL,
-  TASK3E_PACING_MS,
   TASK3E_PROBES,
   TASK3E_REASONING_EFFORT,
   TASK3E_REASONING_FORMAT,
-  buildTask3eMessages,
   classifyTask3eResponse,
   computeFirstContentOrToolCallMs,
   evaluateTask3eBudget,
-  formatTask3eSummaryTable,
-  summarizeTask3eCellProbe,
-  type Task3eRunSample,
+  executeTask3eRun,
+  formatTask3eSummaryFromFile,
+  parseTask3eCellsFlag,
+  type Task3eAttemptResult,
 } from "./task3e.js";
 import {
   GROQ_TPD_LIMIT,
@@ -508,6 +507,14 @@ function extractRateLimitHeaders(headers: Response["headers"]): Record<string, s
   return out;
 }
 
+function extractAllHeaders(headers: Response["headers"]): Record<string, string> {
+  const out: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    out[key.toLowerCase()] = value;
+  });
+  return out;
+}
+
 async function measureTcpConnectOnce(host: string, port: number): Promise<number> {
   return await new Promise<number>((resolve, reject) => {
     const start = performance.now();
@@ -661,6 +668,7 @@ interface ChatRequestOptions {
   readonly maxTokens?: number;
   readonly abortOnFirstContent?: boolean;
   readonly timeoutMs?: number;
+  readonly maxRateLimitRetries?: number;
 }
 
 interface ChatStreamOutcome {
@@ -809,8 +817,9 @@ async function runStreamingChat(opts: ChatRequestOptions): Promise<ChatStreamOut
   let tStart = 0;
   let rateLimitWaitMs = 0;
   let connectEventsStartIdx = 0;
+  const maxRetries = opts.maxRateLimitRetries ?? MAX_RATE_LIMIT_RETRIES;
   try {
-    for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt += 1) {
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       connectEventsStartIdx = opts.instr.getConnectEventsCount();
       tStart = performance.now();
       armTimeout();
@@ -838,21 +847,23 @@ async function runStreamingChat(opts: ChatRequestOptions): Promise<ChatStreamOut
       }
       disarmTimeout();
       const errText = await res.text();
+      const allHeaders = extractAllHeaders(res.headers);
       if (isDailyRateLimitBody(errText)) {
-        throw new DailyQuotaError(opts.model, errText);
+        throw new DailyQuotaError(opts.model, errText, allHeaders);
       }
-      if (attempt === MAX_RATE_LIMIT_RETRIES) {
+      if (attempt === maxRetries) {
         throw new HttpStatusError(
           429,
           opts.model,
           errText,
           `POST ${opts.baseUrl}/chat/completions (${opts.model}) failed ${res.status}: ${errText}`,
+          allHeaders,
         );
       }
       const waitMs = computeRateLimitWaitMs(res, errText);
       rateLimitWaitMs += waitMs;
       console.warn(
-        `[RateLimit] 429 on ${opts.model} (attempt ${attempt + 1}/${MAX_RATE_LIMIT_RETRIES}), waiting ${waitMs} ms`,
+        `[RateLimit] 429 on ${opts.model} (attempt ${attempt + 1}/${maxRetries}), waiting ${waitMs} ms`,
       );
       await sleep(waitMs);
     }
@@ -4127,9 +4138,39 @@ async function runVerifyToolsV3(): Promise<void> {
   console.log(`\nSaved tools-v3 verification results to ${outPath}`);
 }
 
+function resolveSummaryFilePath(rawPath: string): string {
+  const candidates = [
+    rawPath,
+    path.resolve(process.cwd(), rawPath),
+    path.resolve(REPO_ROOT, rawPath),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return path.resolve(REPO_ROOT, rawPath);
+}
+
 async function runTask3eExperiment(): Promise<void> {
-  loadEnvFromRoot();
   const argv = process.argv.slice(2);
+  const summaryFlag = parseCliStringFlag(argv, "--summary");
+  const selectedCells = parseTask3eCellsFlag(parseCliStringFlag(argv, "--cells"));
+
+  if (summaryFlag !== null) {
+    const resolvedPath = resolveSummaryFilePath(summaryFlag);
+    const lines = formatTask3eSummaryFromFile(
+      resolvedPath,
+      parseCliStringFlag(argv, "--cells") !== null ? selectedCells : undefined,
+    );
+    console.log(`\n=== Task 3e Summary (from ${resolvedPath}) ===`);
+    for (const line of lines) {
+      console.log(`  ${line}`);
+    }
+    return;
+  }
+
+  loadEnvFromRoot();
   const dryRun = argv.includes("--dry-run");
   const nTask3e = parseCliIntFlag(argv, "--n", TASK3E_DEFAULT_N);
   const groqAlias = parseGroqKeyAlias(argv);
@@ -4150,6 +4191,7 @@ async function runTask3eExperiment(): Promise<void> {
     keyAlias: cfg.groqKeyAlias,
     model,
     nPerProbePerCell: nTask3e,
+    cells: selectedCells,
     assumedUsedByModel: assumedUsed,
   });
 
@@ -4158,7 +4200,10 @@ async function runTask3eExperiment(): Promise<void> {
     `  Model: [${cfg.groqKeyAlias}] ${model} (reasoning_effort=${TASK3E_REASONING_EFFORT}, reasoning_format=${TASK3E_REASONING_FORMAT})`,
   );
   console.log(
-    `  Planned requests: ${budgetEval.plannedRequests} (${TASK3E_CELLS.length} cells x ${TASK3E_PROBES.length} probes x N=${nTask3e})`,
+    `  Cells: ${selectedCells.map((c) => c.cliId).join(", ")}`,
+  );
+  console.log(
+    `  Planned requests: ${budgetEval.plannedRequests} (${selectedCells.length} cells x ${TASK3E_PROBES.length} probes x N=${nTask3e})`,
   );
   const estSource =
     budgetEval.budget.estimatedTokensSource === "ledger_median"
@@ -4201,107 +4246,84 @@ async function runTask3eExperiment(): Promise<void> {
   }
 
   const safeTimestamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const outPath = path.join(OUT_DIR, `task3e-${safeTimestamp}.json`);
+  const outPath = path.join(OUT_DIR, `task3e-${safeTimestamp}.jsonl`);
 
   if (dryRun) {
     console.log("\n=== Task 3e Dry Run ===");
+    console.log(`  Cells: ${selectedCells.map((c) => c.cliId).join(", ")} (N=${nTask3e})`);
     console.log(`  Output path (on live run): ${outPath}`);
     console.log("  Dry run complete (0 live requests sent)");
     return;
   }
 
   const warmH2Instr = createInstrumentedAgent(true);
-  const pacer = new PerModelRatePacer();
-  const buckets = new Map<string, Task3eRunSample[]>();
-  for (const cell of TASK3E_CELLS) {
-    for (const probe of TASK3E_PROBES) {
-      buckets.set(`${cell.id}:${probe.id}`, []);
-    }
-  }
-
-  const buildSummaries = () =>
-    TASK3E_CELLS.flatMap((cell) =>
-      TASK3E_PROBES.map((probe) =>
-        summarizeTask3eCellProbe(cell, probe, buckets.get(`${cell.id}:${probe.id}`) ?? []),
-      ),
-    );
-
-  const writeTask3eSnapshot = (stopReason: Task3dStopReason | null) => {
-    const summaries = buildSummaries();
-    const runs = TASK3E_CELLS.flatMap((cell) =>
-      TASK3E_PROBES.flatMap((probe) => buckets.get(`${cell.id}:${probe.id}`) ?? []),
-    );
-    const payload = {
-      timestamp: new Date().toISOString(),
-      nodeVersion: process.version,
-      model,
-      keyAlias: cfg.groqKeyAlias,
-      reasoningEffort: TASK3E_REASONING_EFFORT,
-      reasoningFormat: TASK3E_REASONING_FORMAT,
-      toolSchemaVersion: TOOL_SCHEMA_VERSION_V3,
-      tools: VOICE_TOOLS_V3,
-      nPerProbePerCell: nTask3e,
-      plannedRequests: budgetEval.plannedRequests,
-      budget: budgetEval.budget,
-      ledgerLimits: budgetEval.ledgerLimits,
-      stop_reason: stopReason,
-      summaries,
-      runs,
-    };
-    writeJsonFileAtomic(outPath, payload);
-  };
-
-  let terminalStopWritten = false;
+  let terminalStopHandled = false;
   const onSigint = (): void => {
-    if (!terminalStopWritten) {
-      terminalStopWritten = true;
-      writeTask3eSnapshot("sigint");
-      console.error(
-        `\n[Task3e] SIGINT received; saved partial results to ${outPath} (stop_reason="sigint")`,
-      );
+    if (!terminalStopHandled) {
+      terminalStopHandled = true;
+      console.error(`\n[Task3e] SIGINT received; partial results saved in ${outPath}`);
+      if (existsSync(outPath)) {
+        try {
+          const lines = formatTask3eSummaryFromFile(outPath, selectedCells);
+          console.log(`\n=== Task 3e Partial Summary (${outPath}) ===`);
+          for (const line of lines) {
+            console.log(`  ${line}`);
+          }
+        } catch {
+          // Best-effort summary on SIGINT.
+        }
+      }
     }
     process.exit(exitCodeForStopReason("sigint"));
   };
   process.once("SIGINT", onSigint);
 
+  let runResult;
   try {
     const listRes = await listModels(GROQ_BASE_URL, groqApiKey, warmH2Instr.agent);
     assertModelsPresent("Groq", [model], listRes.modelIds);
 
-    for (let i = 0; i < nTask3e; i += 1) {
-      const iterStart = performance.now();
-      for (const probe of TASK3E_PROBES) {
-        for (const cell of TASK3E_CELLS) {
-          await pacer.waitForModel(model);
-          const turnStartMs = performance.now();
-          const key = `${cell.id}:${probe.id}`;
-          const messages = buildTask3eMessages(cell, probe.prompt);
-          try {
-            const res = await runStreamingChat({
-              baseUrl: GROQ_BASE_URL,
-              apiKey: groqApiKey,
-              keyAlias: cfg.groqKeyAlias,
-              model,
-              messages,
-              tools: VOICE_TOOLS_V3,
-              toolChoice: "auto",
-              reasoningEffort: TASK3E_REASONING_EFFORT,
-              reasoningFormat: TASK3E_REASONING_FORMAT,
-              instr: warmH2Instr,
-            });
-            assertWarmConnection(`3e:${key}[${i}]`, res.connection);
-            const classified = classifyTask3eResponse({
-              probeId: probe.id,
-              content: res.parsed.content,
-              toolCalls: res.parsed.toolCalls,
-              streamError: res.parsed.streamError,
-            });
-            const sample: Task3eRunSample = {
-              runIndex: i,
-              cellId: cell.id,
-              probeId: probe.id,
-              promptVersion: cell.promptVersion,
-              historyVariant: cell.historyVariant,
+    runResult = await executeTask3eRun({
+      model,
+      cells: selectedCells,
+      nPerProbePerCell: nTask3e,
+      outPath,
+      tools: VOICE_TOOLS_V3,
+      fallbackTokensPerRequest: budgetEval.budget.medianTokensPerRequest,
+      pacingPadMs: 100,
+      sendRequest: async ({ cell, probe, iteration, waitedBeforeRequestMs, messages }): Promise<Task3eAttemptResult> => {
+        const turnStartMs = performance.now();
+        try {
+          const res = await runStreamingChat({
+            baseUrl: GROQ_BASE_URL,
+            apiKey: groqApiKey,
+            keyAlias: cfg.groqKeyAlias,
+            model,
+            messages,
+            tools: VOICE_TOOLS_V3,
+            toolChoice: "auto",
+            reasoningEffort: TASK3E_REASONING_EFFORT,
+            reasoningFormat: TASK3E_REASONING_FORMAT,
+            instr: warmH2Instr,
+            maxRateLimitRetries: 0,
+          });
+          if (waitedBeforeRequestMs === 0) {
+            assertWarmConnection(`3e:${cell.id}:${probe.id}[${iteration}]`, res.connection);
+          } else if (res.connection.newSocket || res.connection.socketsOpened > 0) {
+            console.warn(
+              `[Task3e] Note: H2 socket reconnected after ${waitedBeforeRequestMs} ms pacing wait on ${cell.cliId}:${probe.id}[${iteration}]`,
+            );
+          }
+          const classified = classifyTask3eResponse({
+            probeId: probe.id,
+            content: res.parsed.content,
+            toolCalls: res.parsed.toolCalls,
+            streamError: res.parsed.streamError,
+          });
+          return {
+            ok: true,
+            headers: res.rateLimitHeaders,
+            sample: {
               correct: classified.correct,
               inventedTime: classified.inventedTime,
               claimedCheck: classified.claimedCheck,
@@ -4337,90 +4359,59 @@ async function runTask3eExperiment(): Promise<void> {
               streamError: res.parsed.streamError,
               groqRegion: res.groqRegion,
               cfRayLocation: res.cfRayLocation,
+            },
+          };
+        } catch (err) {
+          const totalMs = performance.now() - turnStartMs;
+          if (err instanceof DailyQuotaError) {
+            return {
+              ok: false,
+              kind: "daily_quota",
+              headers: err.headers ?? {},
+              bodyText: err.bodyText,
+              totalMs,
             };
-            buckets.get(key)?.push(sample);
-            writeTask3eSnapshot(null);
-            pacer.recordTurn(model, 1, TASK3E_PACING_MS, performance.now() - turnStartMs);
-          } catch (err) {
-            if (err instanceof DailyQuotaError) {
-              throw err;
-            }
-            const transportErr = classifyTransportError(err);
-            if (transportErr === null) {
-              throw err;
-            }
-            buckets.get(key)?.push({
-              runIndex: i,
-              cellId: cell.id,
-              probeId: probe.id,
-              promptVersion: cell.promptVersion,
-              historyVariant: cell.historyVariant,
-              correct: false,
-              inventedTime: false,
-              claimedCheck: false,
-              unwantedCall: false,
-              thinkLeak: false,
-              errorClass: transportErr.errorClass,
-              failureReason: `${transportErr.errorClass}: ${transportErr.message}`,
-              toolCalls: [],
-              content: "",
-              contentLengthChars: 0,
-              finishReason: null,
-              firstContentOrToolCallMs: null,
-              firstContentMs: null,
-              firstToolCallMs: null,
-              firstReasoningMs: null,
-              firstAnyMs: null,
-              totalMs: performance.now() - turnStartMs,
-              serverTimings: {
-                queueTimeMs: null,
-                promptTimeMs: null,
-                completionTimeMs: null,
-                totalTimeMs: null,
-              },
-              usage: null,
-              streamError: null,
-              groqRegion: null,
-              cfRayLocation: null,
-            });
-            writeTask3eSnapshot(null);
-            pacer.recordTurn(model, 1, TASK3E_PACING_MS, performance.now() - turnStartMs);
           }
+          if (err instanceof HttpStatusError && err.status === 429) {
+            return {
+              ok: false,
+              kind: "rate_limit_429",
+              headers: err.headers ?? {},
+              bodyText: err.bodyText,
+              totalMs,
+            };
+          }
+          const transportErr = classifyTransportError(err);
+          if (transportErr !== null) {
+            return {
+              ok: false,
+              kind: "transport_error",
+              errorClass: transportErr.errorClass,
+              message: transportErr.message,
+              totalMs,
+            };
+          }
+          throw err;
         }
-      }
-      const elapsedSec = ((performance.now() - iterStart) / 1000).toFixed(1);
-      console.log(`[Task3e] completed iteration ${i + 1}/${nTask3e} in ${elapsedSec} s`);
-    }
-  } catch (err) {
-    if (err instanceof DailyQuotaError) {
-      if (!terminalStopWritten) {
-        terminalStopWritten = true;
-        writeTask3eSnapshot("daily_quota");
-        console.error(
-          `\n[Task3e] Daily quota 429; saved partial results to ${outPath} (stop_reason="daily_quota")`,
-        );
-      }
-      process.exitCode = exitCodeForStopReason("daily_quota");
-    }
-    throw err;
+      },
+    });
   } finally {
     process.off("SIGINT", onSigint);
     await warmH2Instr.close();
   }
 
-  if (!terminalStopWritten) {
-    terminalStopWritten = true;
-    writeTask3eSnapshot("complete");
-  }
-
-  const summaries = buildSummaries();
+  terminalStopHandled = true;
   console.log(
-    `\n=== Task 3e Summary (${model}, reasoning=${TASK3E_REASONING_EFFORT}, format=${TASK3E_REASONING_FORMAT}, N=${nTask3e}/probe/cell) ===`,
+    `\n=== Task 3e Summary (${model}, reasoning=${TASK3E_REASONING_EFFORT}, format=${TASK3E_REASONING_FORMAT}, N=${nTask3e}/probe/cell, status=${runResult.stopReason}) ===`,
   );
-  for (const line of formatTask3eSummaryTable(summaries)) {
+  for (const line of runResult.tableLines) {
     console.log(`  ${line}`);
   }
   console.log(`\nSaved Task 3e results to ${outPath}`);
+
+  if (runResult.stopReason !== "complete") {
+    process.exitCode = 1;
+  }
 }
 
 async function main(): Promise<void> {
