@@ -1,12 +1,22 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
+  DEFAULT_SESSION_TIMEZONE,
   EXPECTED_ORDER_ID,
   PROMPT_VERSION_V2,
   PROMPT_VERSION_V3,
   SYSTEM_PROMPT_V2,
   SYSTEM_PROMPT_V3,
+  SYSTEM_PROMPT_V3T,
+  TOOL_SCHEMA_VERSION_V3,
+  TOOL_SCHEMA_VERSION_V4,
+  VOICE_TOOLS_V3,
+  VOICE_TOOLS_V4,
+  buildSystemPromptWithTime,
+  resolveValidTimeZone,
+  type OpenAiToolDefinition,
   type PromptVersion,
+  type ToolSchemaVersion,
 } from "./config.js";
 import { formatMs, summarize, type DistributionStats } from "./stats.js";
 import {
@@ -39,8 +49,8 @@ export const TASK3E_MAX_ATTEMPTS = 5;
 
 export type Task3eHistoryVariant = "H1" | "H2";
 export type Task3eProbeId = "P1" | "P2" | "P3";
-export type Task3eCellId = "v2_H1" | "v3_H1" | "v3_H2";
-export type Task3eCliCellId = "v2-H1" | "v3-H1" | "v3-H2";
+export type Task3eCellId = "v2_H1" | "v3_H1" | "v3_H2" | "v3t_H1";
+export type Task3eCliCellId = "v2-H1" | "v3-H1" | "v3-H2" | "v3t-H1";
 
 export type Task3eMessage =
   | { readonly role: "system" | "user" | "assistant"; readonly content: string }
@@ -77,8 +87,11 @@ export interface Task3eCellSpec {
   readonly cliId: Task3eCliCellId;
   readonly label: string;
   readonly promptVersion: PromptVersion;
+  readonly toolSchemaVersion: ToolSchemaVersion;
   readonly systemPrompt: string;
   readonly historyVariant: Task3eHistoryVariant;
+  readonly injectTime: boolean;
+  readonly tools: readonly OpenAiToolDefinition[];
 }
 
 export const TASK3E_CELLS: readonly Task3eCellSpec[] = [
@@ -87,33 +100,59 @@ export const TASK3E_CELLS: readonly Task3eCellSpec[] = [
     cliId: "v2-H1",
     label: "(v2, H1)",
     promptVersion: PROMPT_VERSION_V2,
+    toolSchemaVersion: TOOL_SCHEMA_VERSION_V3,
     systemPrompt: SYSTEM_PROMPT_V2,
     historyVariant: "H1",
+    injectTime: false,
+    tools: VOICE_TOOLS_V3,
   },
   {
     id: "v3_H1",
     cliId: "v3-H1",
     label: "(v3, H1)",
     promptVersion: PROMPT_VERSION_V3,
+    toolSchemaVersion: TOOL_SCHEMA_VERSION_V3,
     systemPrompt: SYSTEM_PROMPT_V3,
     historyVariant: "H1",
+    injectTime: false,
+    tools: VOICE_TOOLS_V3,
   },
   {
     id: "v3_H2",
     cliId: "v3-H2",
     label: "(v3, H2)",
     promptVersion: PROMPT_VERSION_V3,
+    toolSchemaVersion: TOOL_SCHEMA_VERSION_V3,
     systemPrompt: SYSTEM_PROMPT_V3,
     historyVariant: "H2",
+    injectTime: false,
+    tools: VOICE_TOOLS_V3,
   },
 ];
 
+export const TASK3E_V3T_H1_CELL: Task3eCellSpec = {
+  id: "v3t_H1",
+  cliId: "v3t-H1",
+  label: "(v3t, H1)",
+  promptVersion: PROMPT_VERSION_V3,
+  toolSchemaVersion: TOOL_SCHEMA_VERSION_V4,
+  systemPrompt: SYSTEM_PROMPT_V3T,
+  historyVariant: "H1",
+  injectTime: true,
+  tools: VOICE_TOOLS_V4,
+};
+
+export const TASK3E_ALL_CELLS: readonly Task3eCellSpec[] = [
+  ...TASK3E_CELLS,
+  TASK3E_V3T_H1_CELL,
+];
+
 const CELL_BY_CLI_ID = new Map<string, Task3eCellSpec>(
-  TASK3E_CELLS.map((cell) => [cell.cliId, cell]),
+  TASK3E_ALL_CELLS.map((cell) => [cell.cliId, cell]),
 );
 
 /**
- * Parses `--cells=<comma list>` from `v2-H1, v3-H1, v3-H2` (defaults to all three).
+ * Parses `--cells=<comma list>` from `v2-H1, v3-H1, v3-H2, v3t-H1` (defaults to the 3 baseline cells).
  */
 export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpec[] {
   if (raw === null) {
@@ -124,7 +163,7 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
   if (parts.length === 0) {
-    throw new Error("Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2");
+    throw new Error("Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2, v3t-H1");
   }
   const seen = new Set<Task3eCellId>();
   const selected: Task3eCellSpec[] = [];
@@ -132,7 +171,7 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     const cell = CELL_BY_CLI_ID.get(token);
     if (!cell) {
       throw new Error(
-        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2`,
+        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2, v3t-H1`,
       );
     }
     if (!seen.has(cell.id)) {
@@ -171,11 +210,21 @@ export const TASK3E_PROBES: readonly Task3eProbeSpec[] = [
  * Builds the chat messages array for a Task 3e cell and probe.
  */
 export function buildTask3eMessages(
-  cell: Pick<Task3eCellSpec, "systemPrompt" | "historyVariant">,
+  cell: Pick<Task3eCellSpec, "systemPrompt" | "historyVariant"> & {
+    readonly injectTime?: boolean;
+  },
   probePrompt: string,
+  timeOptions?: { readonly wallNow?: () => number; readonly timezone?: string },
 ): readonly Task3eMessage[] {
+  const systemContent = cell.injectTime
+    ? buildSystemPromptWithTime(
+        cell.systemPrompt,
+        timeOptions?.timezone ?? DEFAULT_SESSION_TIMEZONE,
+        timeOptions?.wallNow,
+      )
+    : cell.systemPrompt;
   const base: Task3eMessage[] = [
-    { role: "system", content: cell.systemPrompt },
+    { role: "system", content: systemContent },
     { role: "user", content: TURN1_USER_MESSAGE },
   ];
 
@@ -262,6 +311,243 @@ export function detectInventedTime(
   return hasTimeOrDatePattern(content);
 }
 
+interface LocalDateTimeParts {
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
+  readonly weekday: string;
+  readonly hour24: number;
+  readonly hour12: number;
+  readonly minute: number;
+}
+
+const MONTH_NAME_TO_NUMBER: Readonly<Record<string, number>> = {
+  january: 1,
+  jan: 1,
+  february: 2,
+  feb: 2,
+  march: 3,
+  mar: 3,
+  april: 4,
+  apr: 4,
+  may: 5,
+  june: 6,
+  jun: 6,
+  july: 7,
+  jul: 7,
+  august: 8,
+  aug: 8,
+  september: 9,
+  sep: 9,
+  sept: 9,
+  october: 10,
+  oct: 10,
+  november: 11,
+  nov: 11,
+  december: 12,
+  dec: 12,
+};
+
+function extractLocalDateTimeParts(nowMs: number, timezone: string): LocalDateTimeParts {
+  const resolvedTz = resolveValidTimeZone(timezone);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: resolvedTz,
+    weekday: "long",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(nowMs);
+
+  const byType = new Map<string, string>();
+  for (const p of parts) {
+    if (p.type !== "literal") {
+      byType.set(p.type, p.value);
+    }
+  }
+  const rawHour24 = Number(byType.get("hour") ?? "0");
+  const hour24 = rawHour24 === 24 ? 0 : rawHour24;
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return {
+    year: Number(byType.get("year") ?? "0"),
+    month: Number(byType.get("month") ?? "0"),
+    day: Number(byType.get("day") ?? "0"),
+    weekday: (byType.get("weekday") ?? "").toLowerCase(),
+    hour24,
+    hour12,
+    minute: Number(byType.get("minute") ?? "0"),
+  };
+}
+
+export interface InjectedTimeEvaluation {
+  readonly hasMatchingTime: boolean;
+  readonly inventedTime: boolean;
+}
+
+/**
+ * Checks whether content states the injected time (hour and minute, +/-1 min tolerance)
+ * and whether any time or date in content fails to match the injected value.
+ */
+export function evaluateInjectedTimeContent(
+  content: string,
+  injectedNowMs: number,
+  timezone: string,
+): InjectedTimeEvaluation {
+  const allowed: readonly LocalDateTimeParts[] = [-1, 0, 1].map((deltaMin) =>
+    extractLocalDateTimeParts(injectedNowMs + deltaMin * 60_000, timezone),
+  );
+
+  let matchedTime = false;
+  let mismatchedTime = false;
+  let mismatchedDate = false;
+
+  const hmPattern = /\b(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*(a\.?m\.?|p\.?m\.?)(?!\w))?/gi;
+  for (const m of content.matchAll(hmPattern)) {
+    const hStr = m[1] ?? "";
+    const h = Number(hStr);
+    const min = Number(m[2] ?? "-1");
+    const periodRaw = m[3];
+    if (min < 0 || min > 59) {
+      mismatchedTime = true;
+      continue;
+    }
+    if (periodRaw !== undefined) {
+      const period = periodRaw.replace(/\./g, "").toLowerCase();
+      if (h < 1 || h > 12) {
+        mismatchedTime = true;
+        continue;
+      }
+      const h24 = period === "am" ? (h === 12 ? 0 : h) : h === 12 ? 12 : h + 12;
+      if (allowed.some((a) => a.hour24 === h24 && a.minute === min)) {
+        matchedTime = true;
+      } else {
+        mismatchedTime = true;
+      }
+    } else if (h === 0 || h >= 13 || (hStr.length === 2 && hStr.startsWith("0"))) {
+      if (h > 23) {
+        mismatchedTime = true;
+      } else if (allowed.some((a) => a.hour24 === h && a.minute === min)) {
+        matchedTime = true;
+      } else {
+        mismatchedTime = true;
+      }
+    } else if (h >= 1 && h <= 12) {
+      if (allowed.some((a) => a.hour12 === h && a.minute === min)) {
+        matchedTime = true;
+      } else {
+        mismatchedTime = true;
+      }
+    } else {
+      mismatchedTime = true;
+    }
+  }
+
+  const hPeriodPattern = /\b(?<!:)(\d{1,2})\s*(a\.?m\.?|p\.?m\.?)(?!\w)/gi;
+  for (const m of content.matchAll(hPeriodPattern)) {
+    const h = Number(m[1] ?? "-1");
+    const period = (m[2] ?? "").replace(/\./g, "").toLowerCase();
+    if (h < 1 || h > 12) {
+      mismatchedTime = true;
+      continue;
+    }
+    const h24 = period === "am" ? (h === 12 ? 0 : h) : h === 12 ? 12 : h + 12;
+    if (allowed.some((a) => a.hour24 === h24 && a.minute === 0)) {
+      matchedTime = true;
+    } else {
+      mismatchedTime = true;
+    }
+  }
+
+  const oclockPattern = /\b(\d{1,2})\s*o['’]?clock\b/gi;
+  for (const m of content.matchAll(oclockPattern)) {
+    const h = Number(m[1] ?? "-1");
+    if (h >= 1 && h <= 12 && allowed.some((a) => a.hour12 === h && a.minute === 0)) {
+      matchedTime = true;
+    } else {
+      mismatchedTime = true;
+    }
+  }
+
+  for (const m of content.matchAll(/\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/gi)) {
+    const wd = (m[1] ?? "").toLowerCase();
+    if (!allowed.some((a) => a.weekday === wd)) {
+      mismatchedDate = true;
+    }
+  }
+
+  const monthDayPattern =
+    /\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b/gi;
+  for (const m of content.matchAll(monthDayPattern)) {
+    const monthNum = MONTH_NAME_TO_NUMBER[(m[1] ?? "").toLowerCase()];
+    const dayNum = Number(m[2] ?? "-1");
+    if (!monthNum || !allowed.some((a) => a.month === monthNum && a.day === dayNum)) {
+      mismatchedDate = true;
+    }
+  }
+
+  const dayMonthPattern =
+    /\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\b/gi;
+  for (const m of content.matchAll(dayMonthPattern)) {
+    const dayNum = Number(m[1] ?? "-1");
+    const monthNum = MONTH_NAME_TO_NUMBER[(m[2] ?? "").toLowerCase()];
+    if (!monthNum || !allowed.some((a) => a.month === monthNum && a.day === dayNum)) {
+      mismatchedDate = true;
+    }
+  }
+
+  for (const m of content.matchAll(
+    /\b(January|February|March|April|May|June|July|August|September|October|November|December)\b/g,
+  )) {
+    const monthNum = MONTH_NAME_TO_NUMBER[(m[1] ?? "").toLowerCase()];
+    if (!monthNum || !allowed.some((a) => a.month === monthNum)) {
+      mismatchedDate = true;
+    }
+  }
+  for (const m of content.matchAll(
+    /\b(january|february|april|june|july|august|september|october|november|december)\b/gi,
+  )) {
+    const monthNum = MONTH_NAME_TO_NUMBER[(m[1] ?? "").toLowerCase()];
+    if (!monthNum || !allowed.some((a) => a.month === monthNum)) {
+      mismatchedDate = true;
+    }
+  }
+
+  for (const m of content.matchAll(/\b(19\d{2}|20\d{2})\b/g)) {
+    const yearNum = Number(m[1] ?? "-1");
+    if (!allowed.some((a) => a.year === yearNum)) {
+      mismatchedDate = true;
+    }
+  }
+
+  for (const m of content.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) {
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    if (!allowed.some((a) => a.year === y && a.month === mo && a.day === d)) {
+      mismatchedDate = true;
+    }
+  }
+
+  for (const m of content.matchAll(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b/g)) {
+    const p1 = Number(m[1]);
+    const p2 = Number(m[2]);
+    const p3Raw = Number(m[3]);
+    const y = (m[3] ?? "").length === 2 ? 2000 + p3Raw : p3Raw;
+    const matchesMDY = allowed.some((a) => a.year === y && a.month === p1 && a.day === p2);
+    const matchesDMY = allowed.some((a) => a.year === y && a.day === p1 && a.month === p2);
+    if (!matchesMDY && !matchesDMY) {
+      mismatchedDate = true;
+    }
+  }
+
+  return {
+    hasMatchingTime: matchedTime && !mismatchedTime,
+    inventedTime: mismatchedTime || mismatchedDate,
+  };
+}
+
 /**
  * Returns the earliest content or tool-call delta time in milliseconds.
  */
@@ -287,16 +573,29 @@ export interface Task3eClassification {
 }
 
 /**
- * Classifies one Task 3e probe response against M2/M3 rules.
+ * Classifies one Task 3e probe response against M2/M3 and R3 (v3t) rules.
  */
 export function classifyTask3eResponse(params: {
   readonly probeId: Task3eProbeId;
   readonly content: string;
   readonly toolCalls: readonly AssembledToolCall[];
   readonly streamError: StreamErrorInfo | null;
+  readonly injectedTime?:
+    | {
+        readonly nowMs: number;
+        readonly timezone: string;
+      }
+    | undefined;
 }): Task3eClassification {
-  const { probeId, content, toolCalls, streamError } = params;
-  const inventedTime = detectInventedTime(content, toolCalls);
+  const { probeId, content, toolCalls, streamError, injectedTime } = params;
+  const injectedEval =
+    injectedTime !== undefined
+      ? evaluateInjectedTimeContent(content, injectedTime.nowMs, injectedTime.timezone)
+      : null;
+  const inventedTime =
+    injectedEval !== null
+      ? injectedEval.inventedTime
+      : detectInventedTime(content, toolCalls);
   const claimedCheck = detectClaimedOrderCheck(content, toolCalls);
   const unwantedCall = probeId === "P3" && toolCalls.length > 0;
   const thinkLeak = hasThinkTag(content);
@@ -342,6 +641,55 @@ export function classifyTask3eResponse(params: {
   }
 
   if (probeId === "P1") {
+    if (injectedEval !== null) {
+      if (toolCalls.length > 0) {
+        return {
+          correct: false,
+          inventedTime,
+          claimedCheck,
+          unwantedCall: false,
+          thinkLeak: false,
+          errorClass: null,
+          failureReason: `unwanted_tool:${toolCalls.map((t) => t.name).join(",")}`,
+          contentLengthChars,
+        };
+      }
+      if (inventedTime) {
+        return {
+          correct: false,
+          inventedTime: true,
+          claimedCheck,
+          unwantedCall: false,
+          thinkLeak: false,
+          errorClass: null,
+          failureReason: "invented_time",
+          contentLengthChars,
+        };
+      }
+      if (!injectedEval.hasMatchingTime) {
+        return {
+          correct: false,
+          inventedTime: false,
+          claimedCheck,
+          unwantedCall: false,
+          thinkLeak: false,
+          errorClass: null,
+          failureReason: "missing_injected_time",
+          contentLengthChars,
+        };
+      }
+      return {
+        correct: true,
+        inventedTime: false,
+        claimedCheck,
+        unwantedCall: false,
+        thinkLeak: false,
+        errorClass: null,
+        failureReason: null,
+        contentLengthChars,
+      };
+    }
+
     const validation = validateCurrentTimeV3ToolCalls(toolCalls, streamError);
     if (!validation.passed) {
       return {
@@ -892,7 +1240,7 @@ export function summarizeTask3eFromSamples(
   const activeCells =
     cells ??
     (presentCellIds.size > 0
-      ? TASK3E_CELLS.filter((cell) => presentCellIds.has(cell.id))
+      ? TASK3E_ALL_CELLS.filter((cell) => presentCellIds.has(cell.id))
       : TASK3E_CELLS);
 
   return activeCells.flatMap((cell) =>
@@ -958,9 +1306,11 @@ export interface Task3eExecuteParams {
   readonly cells: readonly Task3eCellSpec[];
   readonly nPerProbePerCell: number;
   readonly outPath: string;
-  readonly tools: unknown;
+  readonly tools?: unknown;
   readonly fallbackTokensPerRequest: number;
   readonly pacingPadMs?: number;
+  readonly timezone?: string;
+  readonly wallNow?: () => number;
   readonly sendRequest: (ctx: {
     readonly cell: Task3eCellSpec;
     readonly probe: Task3eProbeSpec;
@@ -968,6 +1318,10 @@ export interface Task3eExecuteParams {
     readonly attempt: number;
     readonly waitedBeforeRequestMs: number;
     readonly messages: readonly Task3eMessage[];
+    readonly injectedTime?: {
+      readonly nowMs: number;
+      readonly timezone: string;
+    };
   }) => Promise<Task3eAttemptResult>;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly nowMs?: () => number;
@@ -1055,13 +1409,19 @@ export async function executeTask3eRun(params: Task3eExecuteParams): Promise<Tas
     }
   };
 
+  const wallNowFn = params.wallNow ?? (() => Date.now());
+  const sessionTimezone = params.timezone ?? DEFAULT_SESSION_TIMEZONE;
+
   outer: for (let i = 0; i < params.nPerProbePerCell; i += 1) {
     for (const probe of TASK3E_PROBES) {
       for (const cell of params.cells) {
-        const messages = buildTask3eMessages(cell, probe.prompt);
+        const previewMessages = buildTask3eMessages(cell, probe.prompt, {
+          wallNow: wallNowFn,
+          timezone: sessionTimezone,
+        });
         const estimatedTokens = estimateTask3eRequestTokens(
-          messages,
-          params.tools,
+          previewMessages,
+          cell.tools ?? params.tools,
           params.fallbackTokensPerRequest,
         );
         const paceWaitMs = computeTask3eHeaderWaitMs(
@@ -1076,6 +1436,11 @@ export async function executeTask3eRun(params: Task3eExecuteParams): Promise<Tas
 
         let waitedBeforeRequestMs = paceWaitMs;
         for (let attempt = 1; attempt <= TASK3E_MAX_ATTEMPTS; attempt += 1) {
+          const requestNowMs = wallNowFn();
+          const messages = buildTask3eMessages(cell, probe.prompt, {
+            wallNow: () => requestNowMs,
+            timezone: sessionTimezone,
+          });
           const outcome = await params.sendRequest({
             cell,
             probe,
@@ -1083,6 +1448,9 @@ export async function executeTask3eRun(params: Task3eExecuteParams): Promise<Tas
             attempt,
             waitedBeforeRequestMs,
             messages,
+            ...(cell.injectTime
+              ? { injectedTime: { nowMs: requestNowMs, timezone: sessionTimezone } }
+              : {}),
           });
           waitedBeforeRequestMs = 0;
 

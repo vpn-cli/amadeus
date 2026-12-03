@@ -11,6 +11,7 @@ export const PROMPT_VERSION = PROMPT_VERSION_V1;
 export const TOOL_SCHEMA_VERSION_V1 = "tools-v1" as const;
 export const TOOL_SCHEMA_VERSION_V2 = "tools-v2" as const;
 export const TOOL_SCHEMA_VERSION_V3 = "tools-v3" as const;
+export const TOOL_SCHEMA_VERSION_V4 = "tools-v4" as const;
 export const TOOL_SCHEMA_VERSION = TOOL_SCHEMA_VERSION_V1;
 
 export const DEFAULT_SESSION_TIMEZONE = "Asia/Kolkata" as const;
@@ -22,7 +23,8 @@ export type PromptVersion =
 export type ToolSchemaVersion =
   | typeof TOOL_SCHEMA_VERSION_V1
   | typeof TOOL_SCHEMA_VERSION_V2
-  | typeof TOOL_SCHEMA_VERSION_V3;
+  | typeof TOOL_SCHEMA_VERSION_V3
+  | typeof TOOL_SCHEMA_VERSION_V4;
 
 export const SYSTEM_PROMPT_V1 =
   "You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists.";
@@ -37,6 +39,66 @@ Speaking style: Your replies are spoken aloud. Use short, natural sentences and 
 Time and date: You do not know the current time or date. When the user asks about the time, the date, or the day, always call get_current_time. Never say a time or a date that did not come from get_current_time in the current turn.
 
 Orders: When the user asks about an order, call get_order_status for that order every time, even if you already checked it earlier in the call. Never say that you checked an order unless you called get_order_status in the current turn.`;
+
+export const SYSTEM_PROMPT_V3T = `${SYSTEM_PROMPT_V2}
+
+Speaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.
+
+Time and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.
+
+Orders: When the user asks about an order, call get_order_status for that order every time, even if you already checked it earlier in the call. Never say that you checked an order unless you called get_order_status in the current turn.`;
+
+export function resolveValidTimeZone(requested: string): string {
+  const candidate = requested.trim() || "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: candidate });
+    return candidate;
+  } catch {
+    return "UTC";
+  }
+}
+
+export function formatCurrentLocalTimeLine(
+  timezone: string = DEFAULT_SESSION_TIMEZONE,
+  wallNow: () => number = () => Date.now(),
+): string {
+  const resolvedTz = resolveValidTimeZone(timezone);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: resolvedTz,
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(wallNow());
+
+  const byType = new Map<string, string>();
+  for (const part of parts) {
+    if (part.type !== "literal") {
+      byType.set(part.type, part.value);
+    }
+  }
+
+  const weekday = byType.get("weekday") ?? "";
+  const day = byType.get("day") ?? "";
+  const month = byType.get("month") ?? "";
+  const year = byType.get("year") ?? "";
+  const hour = byType.get("hour") ?? "";
+  const minute = byType.get("minute") ?? "";
+  const dayPeriod = (byType.get("dayPeriod") ?? "").toUpperCase();
+
+  return `Current local time: ${weekday}, ${day} ${month} ${year}, ${hour}:${minute} ${dayPeriod} (${resolvedTz}).`;
+}
+
+export function buildSystemPromptWithTime(
+  basePrompt: string,
+  timezone: string = DEFAULT_SESSION_TIMEZONE,
+  wallNow: () => number = () => Date.now(),
+): string {
+  return `${basePrompt}\n\n${formatCurrentLocalTimeLine(timezone, wallNow)}`;
+}
 
 export const SYSTEM_PROMPT = SYSTEM_PROMPT_V1;
 
@@ -153,6 +215,10 @@ export const VOICE_TOOLS_V3: readonly OpenAiToolDefinition[] = [
       },
     },
   },
+];
+
+export const VOICE_TOOLS_V4: readonly OpenAiToolDefinition[] = [
+  VOICE_TOOLS_V1[0]!,
 ];
 
 export const VOICE_TOOLS = VOICE_TOOLS_V1;

@@ -4288,10 +4288,10 @@ async function runTask3eExperiment(): Promise<void> {
       cells: selectedCells,
       nPerProbePerCell: nTask3e,
       outPath,
-      tools: VOICE_TOOLS_V3,
       fallbackTokensPerRequest: budgetEval.budget.medianTokensPerRequest,
       pacingPadMs: 100,
-      sendRequest: async ({ cell, probe, iteration, waitedBeforeRequestMs, messages }): Promise<Task3eAttemptResult> => {
+      timezone: cfg.sessionTimezone,
+      sendRequest: async ({ cell, probe, iteration, waitedBeforeRequestMs, messages, injectedTime }): Promise<Task3eAttemptResult> => {
         const turnStartMs = performance.now();
         try {
           const res = await runStreamingChat({
@@ -4300,7 +4300,7 @@ async function runTask3eExperiment(): Promise<void> {
             keyAlias: cfg.groqKeyAlias,
             model,
             messages,
-            tools: VOICE_TOOLS_V3,
+            tools: cell.tools,
             toolChoice: "auto",
             reasoningEffort: TASK3E_REASONING_EFFORT,
             reasoningFormat: TASK3E_REASONING_FORMAT,
@@ -4319,6 +4319,7 @@ async function runTask3eExperiment(): Promise<void> {
             content: res.parsed.content,
             toolCalls: res.parsed.toolCalls,
             streamError: res.parsed.streamError,
+            ...(injectedTime !== undefined ? { injectedTime } : {}),
           });
           return {
             ok: true,

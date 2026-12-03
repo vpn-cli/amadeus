@@ -14,14 +14,19 @@ import {
   SYSTEM_PROMPT_V1,
   SYSTEM_PROMPT_V2,
   SYSTEM_PROMPT_V3,
+  SYSTEM_PROMPT_V3T,
   TIME_TOOL_PROMPT_V2,
   TOOL_SCHEMA_VERSION_V1,
   TOOL_SCHEMA_VERSION_V2,
   TOOL_SCHEMA_VERSION_V3,
+  TOOL_SCHEMA_VERSION_V4,
   VOICE_TOOLS,
   VOICE_TOOLS_V1,
   VOICE_TOOLS_V2,
   VOICE_TOOLS_V3,
+  VOICE_TOOLS_V4,
+  buildSystemPromptWithTime,
+  formatCurrentLocalTimeLine,
   formatKeyAlias,
   getProviderKeyEnvVar,
   loadApiKeysConfig,
@@ -120,6 +125,45 @@ describe("config", () => {
     expect(SYSTEM_PROMPT_V3).toContain(
       "Orders: When the user asks about an order, call get_order_status for that order every time, even if you already checked it earlier in the call. Never say that you checked an order unless you called get_order_status in the current turn.",
     );
+  });
+
+  it("defines SYSTEM_PROMPT_V3T, VOICE_TOOLS_V4, and the local time-line builder (R2/R3)", () => {
+    expect(TOOL_SCHEMA_VERSION_V4).toBe("tools-v4");
+    expect(VOICE_TOOLS_V4).toHaveLength(1);
+    expect(VOICE_TOOLS_V4[0]?.function.name).toBe("get_order_status");
+
+    expect(SYSTEM_PROMPT_V3T.startsWith(SYSTEM_PROMPT_V2)).toBe(true);
+    expect(SYSTEM_PROMPT_V3T).toContain(
+      "Speaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.",
+    );
+    expect(SYSTEM_PROMPT_V3T).toContain(
+      "Time and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.",
+    );
+    expect(SYSTEM_PROMPT_V3T).toContain(
+      "Orders: When the user asks about an order, call get_order_status for that order every time, even if you already checked it earlier in the call. Never say that you checked an order unless you called get_order_status in the current turn.",
+    );
+    expect(SYSTEM_PROMPT_V3T).not.toContain("get_current_time");
+
+    const winterUtcMs = Date.UTC(2026, 11, 3, 9, 45, 0); // 2026-12-03T09:45:00Z
+    expect(formatCurrentLocalTimeLine("Asia/Kolkata", () => winterUtcMs)).toBe(
+      "Current local time: Thursday, 3 December 2026, 3:15 PM (Asia/Kolkata).",
+    );
+    expect(formatCurrentLocalTimeLine("America/New_York", () => winterUtcMs)).toBe(
+      "Current local time: Thursday, 3 December 2026, 4:45 AM (America/New_York).",
+    );
+    const summerUtcMs = Date.UTC(2026, 6, 15, 16, 5, 0); // 2026-07-15T16:05:00Z (EDT = UTC-4)
+    expect(formatCurrentLocalTimeLine("America/New_York", () => summerUtcMs)).toBe(
+      "Current local time: Wednesday, 15 July 2026, 12:05 PM (America/New_York).",
+    );
+    expect(formatCurrentLocalTimeLine("Invalid/Zone", () => winterUtcMs)).toBe(
+      "Current local time: Thursday, 3 December 2026, 9:45 AM (UTC).",
+    );
+
+    const built = buildSystemPromptWithTime(SYSTEM_PROMPT_V3T, "Asia/Kolkata", () => winterUtcMs);
+    expect(built.startsWith(SYSTEM_PROMPT_V3T)).toBe(true);
+    expect(
+      built.endsWith("Current local time: Thursday, 3 December 2026, 3:15 PM (Asia/Kolkata)."),
+    ).toBe(true);
   });
 
   it("loads valid models.json schema from disk", () => {

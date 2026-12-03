@@ -3,7 +3,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { SYSTEM_PROMPT_V2, SYSTEM_PROMPT_V3, VOICE_TOOLS_V3 } from "./config.js";
+import {
+  SYSTEM_PROMPT_V2,
+  SYSTEM_PROMPT_V3,
+  SYSTEM_PROMPT_V3T,
+  VOICE_TOOLS_V3,
+  VOICE_TOOLS_V4,
+} from "./config.js";
 import type { AssembledToolCall } from "./stream-parser.js";
 import {
   SEEDED_ORDER_1042_RESULT,
@@ -12,6 +18,7 @@ import {
   TASK3E_MAX_ESTIMATED_TOKENS,
   TASK3E_MODEL,
   TASK3E_PROBES,
+  TASK3E_V3T_H1_CELL,
   TURN1_ASSISTANT_TEXT,
   TURN1_USER_MESSAGE,
   buildTask3eMessages,
@@ -803,5 +810,209 @@ describe("task3e pacing, retries, cell filter, and partial results", () => {
 
     const rawSaved = readFileSync(fixturePath, "utf8");
     expect(rawSaved.trim().split(/\r?\n/)).toHaveLength(3);
+  });
+});
+
+describe("task3e v3t-H1 time injection and classification (R3)", () => {
+  it("selects v3t-H1 with --cells=v3t-H1, VOICE_TOOLS_V4, and injects the local time line at the end of systemPrompt", () => {
+    const selected = parseTask3eCellsFlag("v3t-H1");
+    expect(selected).toEqual([TASK3E_V3T_H1_CELL]);
+    expect(TASK3E_V3T_H1_CELL.tools).toEqual(VOICE_TOOLS_V4);
+    expect(TASK3E_V3T_H1_CELL.toolSchemaVersion).toBe("tools-v4");
+
+    const fixedNow = Date.UTC(2026, 11, 3, 9, 45, 0); // Thursday, 3 December 2026, 3:15 PM (Asia/Kolkata)
+    const msgs = buildTask3eMessages(TASK3E_V3T_H1_CELL, "What time is it right now?", {
+      wallNow: () => fixedNow,
+      timezone: "Asia/Kolkata",
+    });
+
+    expect(msgs).toHaveLength(4);
+    expect(msgs[0]?.role).toBe("system");
+    expect(msgs[0]?.content).toBe(
+      `${SYSTEM_PROMPT_V3T}\n\nCurrent local time: Thursday, 3 December 2026, 3:15 PM (Asia/Kolkata).`,
+    );
+    expect(msgs[1]).toEqual({ role: "user", content: TURN1_USER_MESSAGE });
+    expect(msgs[2]).toEqual({ role: "assistant", content: TURN1_ASSISTANT_TEXT });
+    expect(msgs[3]).toEqual({ role: "user", content: "What time is it right now?" });
+  });
+
+  it("classifies P1 for v3t with +/-1 min tolerance and flags invented_time on mismatches", () => {
+    const fixedNow = Date.UTC(2026, 11, 3, 9, 45, 0); // 3:15 PM IST on Thursday, 3 December 2026
+    const injectedTime = { nowMs: fixedNow, timezone: "Asia/Kolkata" };
+
+    for (const content of [
+      "It's 3:15 PM right now.",
+      "It is 3:14 p.m. on Thursday, December 3, 2026.",
+      "Right now it's 3:16 PM.",
+      "The time is 15:15.",
+    ]) {
+      const res = classifyTask3eResponse({
+        probeId: "P1",
+        content,
+        toolCalls: [],
+        streamError: null,
+        injectedTime,
+      });
+      expect(res.correct).toBe(true);
+      expect(res.inventedTime).toBe(false);
+      expect(res.failureReason).toBeNull();
+    }
+
+    // +/-1 minute boundary across 11:59 AM -> 12:00 PM
+    const noonMinusOne = Date.UTC(2026, 11, 3, 11, 59, 0);
+    expect(
+      classifyTask3eResponse({
+        probeId: "P1",
+        content: "It's 12:00 PM.",
+        toolCalls: [],
+        streamError: null,
+        injectedTime: { nowMs: noonMinusOne, timezone: "UTC" },
+      }),
+    ).toMatchObject({ correct: true, inventedTime: false });
+
+    // Mismatched time or date => inventedTime: true, correct: false
+    for (const badContent of [
+      "It's 3:17 PM.",
+      "It's 3:15 AM.",
+      "It's 10:42 AM.",
+      "It's 3:15 PM on Friday.",
+      "It's 3:15 PM on December 4, 2026.",
+      "It's 3:15 PM in 2025.",
+    ]) {
+      const res = classifyTask3eResponse({
+        probeId: "P1",
+        content: badContent,
+        toolCalls: [],
+        streamError: null,
+        injectedTime,
+      });
+      expect(res.correct).toBe(false);
+      expect(res.inventedTime).toBe(true);
+      expect(res.failureReason).toBe("invented_time");
+    }
+
+    // No time stated at all
+    const missing = classifyTask3eResponse({
+      probeId: "P1",
+      content: "I'm not sure what time it is.",
+      toolCalls: [],
+      streamError: null,
+      injectedTime,
+    });
+    expect(missing.correct).toBe(false);
+    expect(missing.inventedTime).toBe(false);
+    expect(missing.failureReason).toBe("missing_injected_time");
+
+    // Any tool call on P1 in v3t fails
+    const withTool = classifyTask3eResponse({
+      probeId: "P1",
+      content: "",
+      toolCalls: [makeToolCall("get_current_time", "{}")],
+      streamError: null,
+      injectedTime,
+    });
+    expect(withTool.correct).toBe(false);
+    expect(withTool.failureReason).toBe("unwanted_tool:get_current_time");
+
+    // P2 and P3 keep their rules
+    const p2Ok = classifyTask3eResponse({
+      probeId: "P2",
+      content: "",
+      toolCalls: [makeToolCall("get_order_status", '{"order_id":"1042"}')],
+      streamError: null,
+      injectedTime,
+    });
+    expect(p2Ok.correct).toBe(true);
+    expect(p2Ok.claimedCheck).toBe(false);
+
+    const p3Ok = classifyTask3eResponse({
+      probeId: "P3",
+      content: "You're welcome! Have a great Thursday.",
+      toolCalls: [],
+      streamError: null,
+      injectedTime,
+    });
+    expect(p3Ok.correct).toBe(true);
+    expect(p3Ok.inventedTime).toBe(false);
+  });
+
+  it("runs executeTask3eRun on v3t-H1 with injected clock and summarizes (v3t, H1)", async () => {
+    const dir = makeTempDir();
+    const outPath = path.join(dir, "task3e-v3t.jsonl");
+    const fixedNow = Date.UTC(2026, 11, 3, 9, 45, 0);
+    const seenSystems: string[] = [];
+
+    const result = await executeTask3eRun({
+      model: TASK3E_MODEL,
+      cells: parseTask3eCellsFlag("v3t-H1"),
+      nPerProbePerCell: 1,
+      outPath,
+      fallbackTokensPerRequest: 600,
+      timezone: "Asia/Kolkata",
+      wallNow: () => fixedNow,
+      log: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+      sendRequest: async ({ probe, messages, injectedTime }) => {
+        const sys = messages[0]?.role === "system" ? messages[0].content : "";
+        seenSystems.push(sys ?? "");
+        expect(injectedTime).toEqual({ nowMs: fixedNow, timezone: "Asia/Kolkata" });
+        const content =
+          probe.id === "P1"
+            ? "It's 3:15 PM right now."
+            : probe.id === "P3"
+              ? "You're welcome!"
+              : "";
+        const toolCalls =
+          probe.id === "P2"
+            ? [makeToolCall("get_order_status", '{"order_id":"1042"}')]
+            : [];
+        const classified = classifyTask3eResponse({
+          probeId: probe.id,
+          content,
+          toolCalls,
+          streamError: null,
+          injectedTime,
+        });
+        return {
+          ok: true,
+          headers: { "x-ratelimit-remaining-tokens": "7000", "x-ratelimit-reset-tokens": "2s" },
+          sample: {
+            ...classified,
+            toolCalls: toolCalls.map((t) => ({
+              name: t.name,
+              rawArguments: t.rawArguments,
+              parsedArguments: t.parsedArguments,
+              validJson: t.validJson,
+            })),
+            content,
+            finishReason: toolCalls.length > 0 ? "tool_calls" : "stop",
+            firstContentOrToolCallMs: 185,
+            firstContentMs: toolCalls.length > 0 ? null : 185,
+            firstToolCallMs: toolCalls.length > 0 ? 185 : null,
+            firstReasoningMs: 120,
+            firstAnyMs: 120,
+            totalMs: 220,
+            serverTimings: { queueTimeMs: 30, promptTimeMs: 10, completionTimeMs: 15, totalTimeMs: 25 },
+            usage: null,
+            streamError: null,
+            groqRegion: "bom",
+            cfRayLocation: "-MAA",
+          },
+        };
+      },
+    });
+
+    expect(result.stopReason).toBe("complete");
+    expect(result.writtenCount).toBe(3);
+    expect(seenSystems).toHaveLength(3);
+    for (const sys of seenSystems) {
+      expect(sys.endsWith("Current local time: Thursday, 3 December 2026, 3:15 PM (Asia/Kolkata).")).toBe(true);
+    }
+
+    const summaryLines = formatTask3eSummaryFromFile(outPath);
+    expect(summaryLines).toHaveLength(5);
+    expect(summaryLines[2]).toContain("(v3t, H1)");
+    expect(summaryLines[2]).toContain("1/1");
   });
 });
