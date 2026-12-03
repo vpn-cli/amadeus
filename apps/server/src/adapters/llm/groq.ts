@@ -306,14 +306,18 @@ interface SseEvent {
   readonly data: string;
 }
 
+export const GROQ_HTTP_AGENT_OPTIONS = {
+  allowH2: true,
+  keepAliveTimeout: 60_000,
+  keepAliveMaxTimeout: 600_000,
+  connect: { timeout: 5_000 },
+} as const;
+
 /**
  * Creates a shared HTTP/2 connection pool (`allowH2: true`) for Groq calls.
  */
 export function createGroqHttpAgent(): Agent {
-  return new Agent({
-    allowH2: true,
-    connect: { timeout: 5_000 },
-  });
+  return new Agent(GROQ_HTTP_AGENT_OPTIONS);
 }
 
 class IncrementalSseParser {

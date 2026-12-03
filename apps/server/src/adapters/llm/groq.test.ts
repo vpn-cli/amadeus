@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { afterEach, describe, expect, it } from "vitest";
 import { Agent, type Dispatcher } from "undici";
 import { AdapterError, type LlmStreamEvent } from "../types.js";
-import { GroqLlmAdapter } from "./groq.js";
+import { createGroqHttpAgent, GROQ_HTTP_AGENT_OPTIONS, GroqLlmAdapter } from "./groq.js";
 
 interface RecordedRequest {
   readonly headers: IncomingMessage["headers"];
@@ -820,5 +820,16 @@ describe("GroqLlmAdapter", () => {
     expect(infoLogs[1]!.dns_ms).toBeNull();
     expect(infoLogs[1]!.tcp_ms).toBeNull();
     expect(infoLogs[1]!.tls_ms).toBeNull();
+  });
+
+  it("configures shared Groq Agent with allowH2 and 60s/600s keepAlive timeouts (N3)", async () => {
+    expect(GROQ_HTTP_AGENT_OPTIONS).toMatchObject({
+      allowH2: true,
+      keepAliveTimeout: 60_000,
+      keepAliveMaxTimeout: 600_000,
+    });
+    const agent = createGroqHttpAgent();
+    agents.push(agent);
+    expect(agent).toBeInstanceOf(Agent);
   });
 });
