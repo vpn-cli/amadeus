@@ -137,6 +137,94 @@ function inferStageMixStep(): number {
   return 0;
 }
 
+/**
+ * Paces outbound frames against an absolute wall clock (`start + k * intervalMs`),
+ * sending all frames that are due on each wakeup tick to avoid timer drift.
+ */
+export class AbsoluteFramePacer {
+  readonly #intervalMs: number;
+  readonly #now: () => number;
+  readonly #sleep: (ms: number) => Promise<void>;
+  #startMs: number | null = null;
+  #sentCount = 0;
+
+  constructor(
+    options: {
+      readonly intervalMs?: number;
+      readonly now?: () => number;
+      readonly sleep?: (ms: number) => Promise<void>;
+    } = {},
+  ) {
+    this.#intervalMs = options.intervalMs ?? FRAME_INTERVAL_MS;
+    this.#now = options.now ?? (() => performance.now());
+    this.#sleep = options.sleep ?? sleep;
+  }
+
+  get sentCount(): number {
+    return this.#sentCount;
+  }
+
+  /**
+   * Sends all frames whose scheduled time (`start + k * intervalMs`) is due.
+   */
+  flushDue(
+    nextFrame: (index: number) => Uint8Array | null,
+    send: (frame: Uint8Array, index: number) => boolean | void,
+  ): boolean {
+    if (this.#startMs === null) {
+      this.#startMs = this.#now();
+    }
+    const currentNow = this.#now();
+    while (currentNow >= this.#startMs + this.#sentCount * this.#intervalMs) {
+      const frame = nextFrame(this.#sentCount);
+      if (frame === null) {
+        return true;
+      }
+      const ok = send(frame, this.#sentCount);
+      this.#sentCount += 1;
+      if (ok === false) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Sleeps until the next frame (`start + sentCount * intervalMs`) is due.
+   */
+  async waitNext(): Promise<void> {
+    if (this.#startMs === null) {
+      this.#startMs = this.#now();
+    }
+    const dueAt = this.#startMs + this.#sentCount * this.#intervalMs;
+    const waitMs = dueAt - this.#now();
+    if (waitMs > 0) {
+      await this.#sleep(waitMs);
+    }
+  }
+
+  /**
+   * Sends `frames` at `intervalMs` cadence against the pacer's absolute clock.
+   */
+  async sendAll(
+    frames: readonly Uint8Array[],
+    send: (frame: Uint8Array, index: number) => boolean | void,
+  ): Promise<void> {
+    const startOffset = this.#sentCount;
+    const endOffset = startOffset + frames.length;
+    while (this.#sentCount < endOffset) {
+      const ok = this.flushDue(
+        (idx) => (idx < endOffset ? (frames[idx - startOffset] ?? null) : null),
+        send,
+      );
+      if (!ok || this.#sentCount >= endOffset) {
+        break;
+      }
+      await this.waitNext();
+    }
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   if (ms <= 0) {
     return Promise.resolve();
@@ -496,19 +584,17 @@ async function main(): Promise<void> {
     );
     await readyPromise;
 
-    const sendFramesRealtime = async (frames: readonly Uint8Array[]) => {
-      const tStart = performance.now();
-      for (let i = 0; i < frames.length; i += 1) {
-        const targetAt = tStart + (i + 1) * FRAME_INTERVAL_MS;
-        const waitMs = targetAt - performance.now();
-        if (waitMs > 1) {
-          await sleep(waitMs);
-        }
-        if (ws.readyState !== WebSocket.OPEN) {
-          break;
-        }
-        ws.send(frames[i]!, { binary: true });
+    const sendWsFrame = (frame: Uint8Array): boolean => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        return false;
       }
+      ws.send(frame, { binary: true });
+      return true;
+    };
+
+    const sendFramesRealtime = async (frames: readonly Uint8Array[]) => {
+      const pacer = new AbsoluteFramePacer({ intervalMs: FRAME_INTERVAL_MS });
+      await pacer.sendAll(frames, sendWsFrame);
     };
 
     const reportRows: TurnReportRow[] = [];
@@ -586,7 +672,8 @@ async function main(): Promise<void> {
         const audioBucket: Uint8Array[] = [];
         currentUtteranceAudioBucket = audioBucket;
 
-        await sendFramesRealtime(utterance.pcm16Frames);
+        const pacer = new AbsoluteFramePacer({ intervalMs: FRAME_INTERVAL_MS });
+        await pacer.sendAll(utterance.pcm16Frames, sendWsFrame);
 
         const waitStartedAt = performance.now();
         let timedOut = false;
@@ -638,10 +725,8 @@ async function main(): Promise<void> {
             break;
           }
 
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(ZERO_FRAME_640B, { binary: true });
-          }
-          await sleep(FRAME_INTERVAL_MS);
+          pacer.flushDue(() => ZERO_FRAME_640B, sendWsFrame);
+          await pacer.waitNext();
         }
 
         if (timedOut) {
@@ -758,7 +843,16 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err: unknown) => {
-  console.error("Live smoke failed:", err);
-  process.exit(1);
-});
+const entryPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
+const selfPath = path.resolve(fileURLToPath(import.meta.url));
+const isMain =
+  process.platform === "win32"
+    ? entryPath.toLowerCase() === selfPath.toLowerCase()
+    : entryPath === selfPath;
+
+if (isMain) {
+  main().catch((err: unknown) => {
+    console.error("Live smoke failed:", err);
+    process.exit(1);
+  });
+}
