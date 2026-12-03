@@ -1,6 +1,8 @@
+import { channel } from "node:diagnostics_channel";
+import { EventEmitter } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { Agent } from "undici";
+import { Agent, type Dispatcher } from "undici";
 import { AdapterError, type LlmStreamEvent } from "../types.js";
 import { GroqLlmAdapter } from "./groq.js";
 
@@ -579,6 +581,244 @@ describe("GroqLlmAdapter", () => {
         prompt_time: 0.034,
         completion_time: 0.056,
       },
+      connection: "new",
+      alpn: "http/1.1",
+      t_dispatch_to_headers_ms: expect.any(Number),
+      t_headers_to_first_event_ms: expect.any(Number),
+      t_first_event_to_first_emit_ms: expect.any(Number),
+      dns_ms: null,
+      tcp_ms: expect.any(Number),
+      tls_ms: null,
     });
+  });
+
+  it("records connection new/reused, alpn, phase timings, and DNS/TCP/TLS with a mocked dispatcher (N1)", async () => {
+    const netSocketCh = channel("net.client.socket");
+    const connectedCh = channel("undici:client:connected");
+    const sendHeadersCh = channel("undici:client:sendHeaders");
+
+    class MockSocket extends EventEmitter {
+      alpnProtocol: string;
+      encrypted: boolean;
+      constructor(alpnProtocol: string, encrypted: boolean) {
+        super();
+        this.alpnProtocol = alpnProtocol;
+        this.encrypted = encrypted;
+      }
+    }
+
+    const sharedH2Socket = new MockSocket("h2", true);
+    let requestCounter = 0;
+
+    const mockedDispatcher = {
+      dispatch(
+        opts: Dispatcher.DispatchOptions,
+        handler: Dispatcher.DispatchHandler,
+      ): boolean {
+        requestCounter += 1;
+        const reqNum = requestCounter;
+        const controller: Dispatcher.DispatchController = {
+          aborted: false,
+          paused: false,
+          reason: null,
+          abort: () => {},
+          pause: () => {},
+          resume: () => {},
+        };
+        handler.onRequestStart?.(controller, null);
+
+        if (reqNum === 1) {
+          netSocketCh.publish({ socket: sharedH2Socket });
+          setTimeout(() => {
+            sharedH2Socket.emit("lookup");
+            setTimeout(() => {
+              sharedH2Socket.emit("connect");
+              setTimeout(() => {
+                connectedCh.publish({
+                  socket: sharedH2Socket,
+                  connectParams: {
+                    host: "api.groq.com",
+                    hostname: "api.groq.com",
+                    protocol: "https:",
+                    port: "443",
+                    servername: "api.groq.com",
+                    version: "h2",
+                  },
+                });
+                sendHeadersCh.publish({
+                  request: opts,
+                  headers: ":method: POST\r\n",
+                  socket: sharedH2Socket,
+                });
+                handler.onResponseStart?.(
+                  controller,
+                  200,
+                  { "content-type": "text/event-stream" },
+                  "OK",
+                );
+                setTimeout(() => {
+                  handler.onResponseData?.(
+                    controller,
+                    Buffer.from(
+                      `data: ${JSON.stringify({ choices: [{ delta: { reasoning: "think" } }] })}\n\n`,
+                    ),
+                  );
+                  setTimeout(() => {
+                    handler.onResponseData?.(
+                      controller,
+                      Buffer.from(
+                        `data: ${JSON.stringify({
+                          choices: [{ delta: { content: "Hi." }, finish_reason: "stop" }],
+                        })}\n\ndata: [DONE]\n\n`,
+                      ),
+                    );
+                    handler.onResponseEnd?.(controller, {});
+                  }, 20);
+                }, 20);
+              }, 15);
+            }, 15);
+          }, 15);
+        } else {
+          sendHeadersCh.publish({
+            request: opts,
+            headers: ":method: POST\r\n",
+            socket: sharedH2Socket,
+          });
+          setTimeout(() => {
+            handler.onResponseStart?.(
+              controller,
+              200,
+              { "content-type": "text/event-stream" },
+              "OK",
+            );
+            handler.onResponseData?.(
+              controller,
+              Buffer.from(
+                `data: ${JSON.stringify({ choices: [{ delta: { content: "First." } }] })}\n\n`,
+              ),
+            );
+            setTimeout(() => {
+              handler.onResponseData?.(
+                controller,
+                Buffer.from(
+                  `data: ${JSON.stringify({
+                    choices: [{ delta: { content: " Second." }, finish_reason: "stop" }],
+                  })}\n\ndata: [DONE]\n\n`,
+                ),
+              );
+              handler.onResponseEnd?.(controller, {});
+            }, 25);
+          }, 10);
+        }
+        return true;
+      },
+    } as unknown as Dispatcher;
+
+    const infoLogs: Array<Record<string, unknown>> = [];
+    const adapter = new GroqLlmAdapter({
+      apiKey: "groq-secret",
+      model: "qwen/qwen3.8-27b",
+      baseUrl: "https://mock.groq.local/openai/v1",
+      dispatcher: mockedDispatcher,
+      logger: {
+        warn: () => {},
+        info: (obj) => infoLogs.push(obj),
+      },
+    });
+
+    for await (const ev of adapter.stream(
+      [{ role: "user", content: "Hello" }],
+      [],
+      new AbortController().signal,
+    )) {
+      void ev;
+    }
+
+    const req1 = infoLogs[0]!;
+    expect(req1.connection).toBe("new");
+    expect(req1.alpn).toBe("h2");
+    expect(req1.dns_ms).toBeTypeOf("number");
+    expect(req1.tcp_ms).toBeTypeOf("number");
+    expect(req1.tls_ms).toBeTypeOf("number");
+    expect(req1.t_dispatch_to_headers_ms as number).toBeGreaterThanOrEqual(20);
+    expect(req1.t_headers_to_first_event_ms as number).toBeGreaterThanOrEqual(10);
+    expect(req1.t_first_event_to_first_emit_ms as number).toBeGreaterThanOrEqual(10);
+
+    // Second request reuses socket; simulate G16b lookahead holding until second token
+    const stream2 = adapter.stream(
+      [{ role: "user", content: "Again" }],
+      [],
+      new AbortController().signal,
+    );
+    let tokenCount = 0;
+    for await (const ev of stream2) {
+      if (ev.type === "token") {
+        tokenCount += 1;
+        if (tokenCount === 2) {
+          stream2.markConsumerEmit();
+        }
+      }
+    }
+
+    const req2 = infoLogs[1]!;
+    expect(req2.connection).toBe("reused");
+    expect(req2.alpn).toBe("h2");
+    expect(req2.dns_ms).toBeNull();
+    expect(req2.tcp_ms).toBeNull();
+    expect(req2.tls_ms).toBeNull();
+    expect(req2.t_dispatch_to_headers_ms as number).toBeGreaterThanOrEqual(5);
+    expect(req2.t_first_event_to_first_emit_ms as number).toBeGreaterThanOrEqual(15);
+  });
+
+  it("logs connection reused on sequential requests over a keep-alive Agent", async () => {
+    const srv = await startMockGroqServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { content: "Ok." }, finish_reason: "stop" }],
+        })}\n\n`,
+      );
+      res.end("data: [DONE]\n\n");
+    });
+    servers.push(srv);
+
+    const infoLogs: Array<Record<string, unknown>> = [];
+    const dispatcher = new Agent({ allowH2: false });
+    agents.push(dispatcher);
+    const adapter = new GroqLlmAdapter({
+      apiKey: "groq-secret",
+      model: "qwen/qwen3.8-27b",
+      baseUrl: srv.baseUrl,
+      dispatcher,
+      logger: {
+        warn: () => {},
+        info: (obj) => infoLogs.push(obj),
+      },
+    });
+
+    for await (const ev of adapter.stream(
+      [{ role: "user", content: "One" }],
+      [],
+      new AbortController().signal,
+    )) {
+      void ev;
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    for await (const ev of adapter.stream(
+      [{ role: "user", content: "Two" }],
+      [],
+      new AbortController().signal,
+    )) {
+      void ev;
+    }
+
+    expect(infoLogs).toHaveLength(2);
+    expect(infoLogs[0]!.connection).toBe("new");
+    expect(infoLogs[0]!.alpn).toBe("http/1.1");
+    expect(infoLogs[1]!.connection).toBe("reused");
+    expect(infoLogs[1]!.alpn).toBe("http/1.1");
+    expect(infoLogs[1]!.dns_ms).toBeNull();
+    expect(infoLogs[1]!.tcp_ms).toBeNull();
+    expect(infoLogs[1]!.tls_ms).toBeNull();
   });
 });

@@ -10,6 +10,13 @@ import {
 } from "./context.js";
 import { flushReplyBufferedSentences, runFlushChunker } from "./tts.js";
 
+function markConsumerEmit(iterable: unknown): void {
+  const maybe = iterable as { markConsumerEmit?: () => void };
+  if (typeof maybe.markConsumerEmit === "function") {
+    maybe.markConsumerEmit();
+  }
+}
+
 function getOrCreateReplyStream(
   ctx: RuntimeExecutorContext,
   key: string,
@@ -119,6 +126,7 @@ export function runStartLlm(
             if (!releasedFirstToken) {
               releasedFirstToken = true;
               const tokenAt = ctx.clock.now();
+              markConsumerEmit(iterable);
               ctx.turnTimer.recordLlmFirstToken(turnId, tokenAt, isFollowUp);
               ctx.enqueue({
                 type: "LLM_FIRST_TOKEN",
@@ -132,6 +140,7 @@ export function runStartLlm(
         } else if (ev.type === "tool_call") {
           if (!handledToolLookahead) {
             handledToolLookahead = true;
+            markConsumerEmit(iterable);
             const outcome = lookahead.onToolCall();
             preToolText = outcome.preToolText;
             lateToolAfterReply = outcome.alreadyReleased;
@@ -145,6 +154,37 @@ export function runStartLlm(
           lastFinishReason = ev.finishReason;
           if (ev.finishReason === "abort") {
             return;
+          }
+          if (
+            !ctx.isClosed() &&
+            !ac.signal.aborted &&
+            toolCalls.length === 0
+          ) {
+            const finalSentences = lookahead.finish();
+            if (finalSentences.length > 0) {
+              const stream = getOrCreateReplyStream(ctx, key);
+              for (const s of finalSentences) {
+                speakableChars += s.length;
+                stream.bufferedSentences.push(s);
+              }
+              if (!releasedFirstToken) {
+                releasedFirstToken = true;
+                const doneTokenAt = ctx.clock.now();
+                markConsumerEmit(iterable);
+                ctx.turnTimer.recordLlmFirstToken(
+                  turnId,
+                  doneTokenAt,
+                  isFollowUp,
+                );
+                ctx.enqueue({
+                  type: "LLM_FIRST_TOKEN",
+                  at: doneTokenAt,
+                  turnId,
+                  reqGen,
+                });
+              }
+              flushReplyBufferedSentences(ctx, turnId, reqGen, stream);
+            }
           }
         }
       }

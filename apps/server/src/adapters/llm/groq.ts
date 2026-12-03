@@ -1,3 +1,4 @@
+import { subscribe } from "node:diagnostics_channel";
 import { Agent, fetch as undiciFetch, type Dispatcher } from "undici";
 import {
   AdapterError,
@@ -8,6 +9,272 @@ import {
 } from "../types.js";
 
 const DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1";
+
+type NegotiatedAlpn = "h2" | "http/1.1";
+
+interface RawSocketTiming {
+  readonly t0: number;
+  lookupAt: number | null;
+  connectAt: number | null;
+}
+
+interface ConnectedSocketRecord {
+  isNewPending: boolean;
+  readonly alpn: NegotiatedAlpn;
+  readonly dnsMs: number | null;
+  readonly tcpMs: number | null;
+  readonly tlsMs: number | null;
+}
+
+interface RequestTimingTracker {
+  dispatchAt: number;
+  headersAt: number | null;
+  firstEventAt: number | null;
+  adapterFirstEmitAt: number | null;
+  consumerFirstEmitAt: number | null;
+  connection: "new" | "reused" | null;
+  alpn: NegotiatedAlpn | null;
+  dnsMs: number | null;
+  tcpMs: number | null;
+  tlsMs: number | null;
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function resolveAlpn(
+  socket: object | undefined,
+  connectParams?: { readonly version?: unknown },
+  rawHeaders?: unknown,
+): NegotiatedAlpn | null {
+  const sock = socket as
+    | { readonly alpnProtocol?: unknown }
+    | undefined;
+  if (sock?.alpnProtocol === "h2") {
+    return "h2";
+  }
+  if (sock?.alpnProtocol === "http/1.1") {
+    return "http/1.1";
+  }
+  if (connectParams?.version === "h2") {
+    return "h2";
+  }
+  if (connectParams?.version === "h1") {
+    return "http/1.1";
+  }
+  if (
+    typeof rawHeaders === "string" &&
+    (rawHeaders.startsWith(":method:") || rawHeaders.startsWith(":path:"))
+  ) {
+    return "h2";
+  }
+  if (socket !== undefined) {
+    return "http/1.1";
+  }
+  return null;
+}
+
+const rawSocketTimingMap = new WeakMap<object, RawSocketTiming>();
+const connectedSocketMap = new WeakMap<object, ConnectedSocketRecord>();
+const requestTrackerMap = new WeakMap<object, RequestTimingTracker>();
+let activeRequestTracker: RequestTimingTracker | null = null;
+let diagnosticsSubscribed = false;
+
+function ensureDiagnosticsSubscribed(): void {
+  if (diagnosticsSubscribed) {
+    return;
+  }
+  diagnosticsSubscribed = true;
+
+  subscribe("net.client.socket", (message) => {
+    const msg = message as { readonly socket?: unknown };
+    if (!msg.socket || typeof msg.socket !== "object") {
+      return;
+    }
+    const sockObj = msg.socket;
+    const timing: RawSocketTiming = {
+      t0: performance.now(),
+      lookupAt: null,
+      connectAt: null,
+    };
+    rawSocketTimingMap.set(sockObj, timing);
+    const emitter = sockObj as {
+      once?: (event: string, listener: () => void) => void;
+    };
+    emitter.once?.("lookup", () => {
+      if (timing.lookupAt === null) {
+        timing.lookupAt = performance.now();
+      }
+    });
+    emitter.once?.("connect", () => {
+      if (timing.connectAt === null) {
+        timing.connectAt = performance.now();
+      }
+    });
+  });
+
+  subscribe("undici:client:connected", (message) => {
+    const msg = message as {
+      readonly socket?: unknown;
+      readonly connectParams?: {
+        readonly version?: unknown;
+        readonly protocol?: unknown;
+      };
+    };
+    if (!msg.socket || typeof msg.socket !== "object") {
+      return;
+    }
+    const connectedAt = performance.now();
+    const raw = rawSocketTimingMap.get(msg.socket);
+    const sockObj = msg.socket as { readonly encrypted?: unknown };
+    const isTls =
+      msg.connectParams?.protocol === "https:" || sockObj.encrypted === true;
+
+    let dnsMs: number | null = null;
+    let tcpMs: number | null = null;
+    let tlsMs: number | null = null;
+    if (raw) {
+      dnsMs =
+        raw.lookupAt !== null
+          ? round1(Math.max(0, raw.lookupAt - raw.t0))
+          : null;
+      tcpMs =
+        raw.connectAt !== null
+          ? round1(Math.max(0, raw.connectAt - (raw.lookupAt ?? raw.t0)))
+          : null;
+      tlsMs = isTls
+        ? round1(Math.max(0, connectedAt - (raw.connectAt ?? raw.t0)))
+        : null;
+    }
+
+    const alpn =
+      resolveAlpn(msg.socket, msg.connectParams) ?? "http/1.1";
+    connectedSocketMap.set(msg.socket, {
+      isNewPending: true,
+      alpn,
+      dnsMs,
+      tcpMs,
+      tlsMs,
+    });
+  });
+
+  subscribe("undici:request:create", (message) => {
+    const msg = message as { readonly request?: unknown };
+    if (
+      activeRequestTracker !== null &&
+      msg.request !== undefined &&
+      msg.request !== null &&
+      typeof msg.request === "object"
+    ) {
+      requestTrackerMap.set(msg.request, activeRequestTracker);
+    }
+  });
+
+  subscribe("undici:client:sendHeaders", (message) => {
+    const msg = message as {
+      readonly request?: unknown;
+      readonly headers?: unknown;
+      readonly socket?: unknown;
+    };
+    const tracker =
+      (msg.request !== undefined &&
+      msg.request !== null &&
+      typeof msg.request === "object"
+        ? requestTrackerMap.get(msg.request)
+        : undefined) ?? activeRequestTracker;
+    if (!tracker) {
+      return;
+    }
+    if (msg.socket !== undefined && msg.socket !== null && typeof msg.socket === "object") {
+      const sockRec = connectedSocketMap.get(msg.socket);
+      if (sockRec && sockRec.isNewPending) {
+        sockRec.isNewPending = false;
+        tracker.connection = "new";
+        tracker.dnsMs = sockRec.dnsMs;
+        tracker.tcpMs = sockRec.tcpMs;
+        tracker.tlsMs = sockRec.tlsMs;
+      } else {
+        tracker.connection = "reused";
+        tracker.dnsMs = null;
+        tracker.tcpMs = null;
+        tracker.tlsMs = null;
+      }
+      tracker.alpn =
+        sockRec?.alpn ?? resolveAlpn(msg.socket, undefined, msg.headers);
+    }
+  });
+
+  subscribe("undici:request:headers", (message) => {
+    const msg = message as { readonly request?: unknown };
+    const tracker =
+      (msg.request !== undefined &&
+      msg.request !== null &&
+      typeof msg.request === "object"
+        ? requestTrackerMap.get(msg.request)
+        : undefined) ?? activeRequestTracker;
+    if (tracker && tracker.headersAt === null) {
+      tracker.headersAt = performance.now();
+    }
+  });
+}
+
+function createTrackedDispatcher(
+  base: Dispatcher,
+  tracker: RequestTimingTracker,
+): Dispatcher {
+  return new Proxy(base, {
+    get(target, prop) {
+      if (prop === "dispatch") {
+        return (
+          options: Dispatcher.DispatchOptions,
+          handler: Dispatcher.DispatchHandler,
+        ): boolean => {
+          tracker.dispatchAt = performance.now();
+          if (options && typeof options === "object") {
+            requestTrackerMap.set(options, tracker);
+          }
+          const wrappedHandler = new Proxy(handler, {
+            get(hTarget, hProp) {
+              if (hProp === "onResponseStart") {
+                return (
+                  controller: Dispatcher.DispatchController,
+                  statusCode: number,
+                  headers: Parameters<
+                    NonNullable<Dispatcher.DispatchHandler["onResponseStart"]>
+                  >[2],
+                  statusText?: string,
+                ): void => {
+                  if (tracker.headersAt === null) {
+                    tracker.headersAt = performance.now();
+                  }
+                  hTarget.onResponseStart?.(
+                    controller,
+                    statusCode,
+                    headers,
+                    statusText,
+                  );
+                };
+              }
+              const hVal = Reflect.get(hTarget, hProp, hTarget);
+              return typeof hVal === "function" ? hVal.bind(hTarget) : hVal;
+            },
+          });
+
+          const prev = activeRequestTracker;
+          activeRequestTracker = tracker;
+          try {
+            return target.dispatch(options, wrappedHandler);
+          } finally {
+            activeRequestTracker = prev;
+          }
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
 
 export interface GroqStreamLogger {
   warn(obj: Record<string, unknown>, msg: string): void;
@@ -437,12 +704,26 @@ export class GroqLlmAdapter implements LlmAdapter {
     signal: AbortSignal,
   ): AsyncIterable<LlmStreamEvent> & {
     getDiagnostics(): GroqStreamDiagnostics;
+    markConsumerEmit(): void;
   } {
+    ensureDiagnosticsSubscribed();
     let diagnostics: GroqStreamDiagnostics = {
       contentChars: 0,
       reasoningChars: 0,
       toolCallCount: 0,
       finishReason: null,
+    };
+    const tracker: RequestTimingTracker = {
+      dispatchAt: performance.now(),
+      headersAt: null,
+      firstEventAt: null,
+      adapterFirstEmitAt: null,
+      consumerFirstEmitAt: null,
+      connection: null,
+      alpn: null,
+      dnsMs: null,
+      tcpMs: null,
+      tlsMs: null,
     };
 
     const run = async function* (
@@ -474,10 +755,15 @@ export class GroqLlmAdapter implements LlmAdapter {
       }
 
       let response: Awaited<ReturnType<typeof undiciFetch>>;
+      const trackedDispatcher = createTrackedDispatcher(
+        self.#dispatcher,
+        tracker,
+      );
+      tracker.dispatchAt = performance.now();
       try {
         response = await undiciFetch(`${self.#baseUrl}/chat/completions`, {
           method: "POST",
-          dispatcher: self.#dispatcher,
+          dispatcher: trackedDispatcher,
           signal,
           headers: {
             authorization: `Bearer ${self.#apiKey}`,
@@ -499,6 +785,9 @@ export class GroqLlmAdapter implements LlmAdapter {
           retryable: true,
           cause: err,
         });
+      }
+      if (tracker.headersAt === null) {
+        tracker.headersAt = performance.now();
       }
 
       if (!response.ok) {
@@ -529,7 +818,12 @@ export class GroqLlmAdapter implements LlmAdapter {
       let promptTimeSec: number | undefined;
       let completionTimeSec: number | undefined;
 
+      let summaryEmitted = false;
       const emitRequestSummary = () => {
+        if (summaryEmitted) {
+          return;
+        }
+        summaryEmitted = true;
         const timings: Record<string, number> = {};
         if (queueTimeSec !== undefined) {
           timings.queue_time = queueTimeSec;
@@ -540,6 +834,20 @@ export class GroqLlmAdapter implements LlmAdapter {
         if (completionTimeSec !== undefined) {
           timings.completion_time = completionTimeSec;
         }
+        const firstEmitAt =
+          tracker.consumerFirstEmitAt ?? tracker.adapterFirstEmitAt;
+        const tDispatchToHeadersMs =
+          tracker.headersAt !== null
+            ? round1(Math.max(0, tracker.headersAt - tracker.dispatchAt))
+            : null;
+        const tHeadersToFirstEventMs =
+          tracker.headersAt !== null && tracker.firstEventAt !== null
+            ? round1(Math.max(0, tracker.firstEventAt - tracker.headersAt))
+            : null;
+        const tFirstEventToFirstEmitMs =
+          tracker.firstEventAt !== null && firstEmitAt !== null
+            ? round1(Math.max(0, firstEmitAt - tracker.firstEventAt))
+            : null;
         self.#logger?.info?.(
           {
             event: "llm_request_summary",
@@ -563,6 +871,14 @@ export class GroqLlmAdapter implements LlmAdapter {
             model: self.model,
             reasoning_effort: self.#reasoningEffort ?? null,
             groq_timings: Object.keys(timings).length > 0 ? timings : null,
+            connection: tracker.connection,
+            alpn: tracker.alpn,
+            t_dispatch_to_headers_ms: tDispatchToHeadersMs,
+            t_headers_to_first_event_ms: tHeadersToFirstEventMs,
+            t_first_event_to_first_emit_ms: tFirstEventToFirstEmitMs,
+            dns_ms: tracker.dnsMs,
+            tcp_ms: tracker.tcpMs,
+            tls_ms: tracker.tlsMs,
           },
           "llm_request_summary",
         );
@@ -575,6 +891,9 @@ export class GroqLlmAdapter implements LlmAdapter {
           const trimmed = evt.data.trim();
           if (trimmed === "[DONE]") {
             continue;
+          }
+          if (tracker.firstEventAt === null) {
+            tracker.firstEventAt = performance.now();
           }
 
           let chunk: RawGroqChunk;
@@ -671,6 +990,9 @@ export class GroqLlmAdapter implements LlmAdapter {
             rawContentChars += delta.content.length;
             const visible = thinkFilter.push(delta.content);
             if (visible.length > 0) {
+              if (tracker.adapterFirstEmitAt === null) {
+                tracker.adapterFirstEmitAt = performance.now();
+              }
               yield { type: "token", text: visible };
             }
           }
@@ -698,108 +1020,120 @@ export class GroqLlmAdapter implements LlmAdapter {
       };
 
       try {
-        while (true) {
-          if (signal.aborted) {
-            await reader.cancel().catch(() => {});
+        try {
+          while (true) {
+            if (signal.aborted) {
+              await reader.cancel().catch(() => {});
+              diagnostics = {
+                contentChars: rawContentChars,
+                reasoningChars,
+                toolCallCount: assembledToolCalls.size,
+                finishReason: "abort",
+              };
+              yield { type: "done", finishReason: "abort" };
+              return;
+            }
+            const { value, done } = await reader.read();
+            if (done) {
+              break;
+            }
+            if (value !== undefined) {
+              yield* processEvents(sse.push(value));
+            }
+          }
+          yield* processEvents(sse.flush());
+        } catch (err) {
+          if (isAbortError(err, signal)) {
             diagnostics = {
               contentChars: rawContentChars,
               reasoningChars,
               toolCallCount: assembledToolCalls.size,
               finishReason: "abort",
             };
-            emitRequestSummary();
             yield { type: "done", finishReason: "abort" };
             return;
           }
-          const { value, done } = await reader.read();
-          if (done) {
-            break;
+          if (err instanceof AdapterError) {
+            throw err;
           }
-          if (value !== undefined) {
-            yield* processEvents(sse.push(value));
+          throw new AdapterError({
+            stage: "llm",
+            code: "llm_stream_error",
+            message: err instanceof Error ? err.message : String(err),
+            retryable: true,
+            cause: err,
+          });
+        }
+
+        const tailText = thinkFilter.flush();
+        if (tailText.length > 0) {
+          if (tracker.adapterFirstEmitAt === null) {
+            tracker.adapterFirstEmitAt = performance.now();
           }
+          yield { type: "token", text: tailText };
         }
-        yield* processEvents(sse.flush());
-      } catch (err) {
-        if (isAbortError(err, signal)) {
-          diagnostics = {
-            contentChars: rawContentChars,
-            reasoningChars,
-            toolCallCount: assembledToolCalls.size,
-            finishReason: "abort",
-          };
-          emitRequestSummary();
-          yield { type: "done", finishReason: "abort" };
-          return;
-        }
-        if (err instanceof AdapterError) {
-          throw err;
-        }
-        throw new AdapterError({
-          stage: "llm",
-          code: "llm_stream_error",
-          message: err instanceof Error ? err.message : String(err),
-          retryable: true,
-          cause: err,
-        });
-      }
 
-      const tailText = thinkFilter.flush();
-      if (tailText.length > 0) {
-        yield { type: "token", text: tailText };
-      }
+        if (thinkFilter.strippedChars > 0) {
+          self.#logger?.warn(
+            {
+              event: "think_leak",
+              model: self.model,
+              strippedChars: thinkFilter.strippedChars,
+            },
+            "think_leak",
+          );
+        }
 
-      if (thinkFilter.strippedChars > 0) {
-        self.#logger?.warn(
-          {
-            event: "think_leak",
-            model: self.model,
-            strippedChars: thinkFilter.strippedChars,
-          },
-          "think_leak",
+        const sortedCalls = Array.from(assembledToolCalls.values()).sort(
+          (a, b) => a.index - b.index,
         );
-      }
+        for (const tc of sortedCalls) {
+          if (tracker.adapterFirstEmitAt === null) {
+            tracker.adapterFirstEmitAt = performance.now();
+          }
+          yield {
+            type: "tool_call",
+            id: tc.id || `call_${tc.index}`,
+            name: tc.name,
+            argumentsJson: tc.argumentsJson || "{}",
+          };
+        }
 
-      const sortedCalls = Array.from(assembledToolCalls.values()).sort(
-        (a, b) => a.index - b.index,
-      );
-      for (const tc of sortedCalls) {
-        yield {
-          type: "tool_call",
-          id: tc.id || `call_${tc.index}`,
-          name: tc.name,
-          argumentsJson: tc.argumentsJson || "{}",
+        const finishReason = mapFinishReason(rawFinishReason, sortedCalls.length > 0);
+        diagnostics = {
+          contentChars: rawContentChars,
+          reasoningChars,
+          toolCallCount: sortedCalls.length,
+          finishReason: rawFinishReason ?? finishReason,
         };
+
+        yield {
+          type: "done",
+          finishReason,
+          ...(promptTokens !== undefined && completionTokens !== undefined
+            ? {
+                usage: {
+                  promptTokens,
+                  completionTokens,
+                  ...(queueTimeMs !== undefined ? { queueTimeMs } : {}),
+                },
+              }
+            : {}),
+        };
+      } finally {
+        emitRequestSummary();
       }
-
-      const finishReason = mapFinishReason(rawFinishReason, sortedCalls.length > 0);
-      diagnostics = {
-        contentChars: rawContentChars,
-        reasoningChars,
-        toolCallCount: sortedCalls.length,
-        finishReason: rawFinishReason ?? finishReason,
-      };
-      emitRequestSummary();
-
-      yield {
-        type: "done",
-        finishReason,
-        ...(promptTokens !== undefined && completionTokens !== undefined
-          ? {
-              usage: {
-                promptTokens,
-                completionTokens,
-                ...(queueTimeMs !== undefined ? { queueTimeMs } : {}),
-              },
-            }
-          : {}),
-      };
     };
 
     const generator = run(this);
     return {
       [Symbol.asyncIterator]: () => generator,
       getDiagnostics: () => diagnostics,
+      markConsumerEmit: () => {
+        if (tracker.consumerFirstEmitAt === null) {
+          tracker.consumerFirstEmitAt = performance.now();
+        }
+      },
     };
   }
 }
