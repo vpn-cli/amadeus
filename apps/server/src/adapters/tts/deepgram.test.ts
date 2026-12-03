@@ -1,8 +1,12 @@
 import { createServer, type IncomingMessage } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { AdapterError, type TtsAudioChunk } from "../types.js";
-import { DeepgramTtsAdapter, buildDeepgramTtsUrl } from "./deepgram.js";
+import {
+  DeepgramTtsAdapter,
+  DeepgramTtsSession,
+  buildDeepgramTtsUrl,
+} from "./deepgram.js";
 
 interface MockTtsServer {
   readonly url: string;
@@ -335,6 +339,45 @@ describe("DeepgramTtsAdapter", () => {
       expect((err as AdapterError).retryable).toBe(false);
     } finally {
       await new Promise<void>((r) => authServer.close(() => r()));
+    }
+  });
+
+  it("sends a WS ping every 20 s by default when idle", async () => {
+    vi.useFakeTimers();
+    try {
+      const listeners = new Map<string, (...args: unknown[]) => void>();
+      let pingCalls = 0;
+      const fakeWs = {
+        readyState: 1, // WebSocket.OPEN
+        on: (ev: string, fn: (...args: unknown[]) => void) => {
+          listeners.set(ev, fn);
+        },
+        once: (ev: string, fn: (...args: unknown[]) => void) => {
+          listeners.set(ev, fn);
+        },
+        ping: () => {
+          pingCalls += 1;
+        },
+        send: (_data: string, cb?: () => void) => cb?.(),
+        close: () => {
+          listeners.get("close")?.(1000, Buffer.alloc(0));
+        },
+        terminate: () => {},
+      } as unknown as WebSocket;
+
+      const session = new DeepgramTtsSession(fakeWs);
+      vi.advanceTimersByTime(19_999);
+      expect(pingCalls).toBe(0);
+
+      vi.advanceTimersByTime(1);
+      expect(pingCalls).toBe(1);
+
+      vi.advanceTimersByTime(20_000);
+      expect(pingCalls).toBe(2);
+
+      await session.close();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
