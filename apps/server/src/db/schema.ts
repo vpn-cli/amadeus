@@ -85,6 +85,7 @@ export const turnMetrics = sqliteTable(
     totalMs: real("total_ms"),
     totalClientMs: real("total_client_ms"),
     clientLatencySource: text("client_latency_source"),
+    detectToStopMs: real("detect_to_stop_ms"),
     llmProvider: text("llm_provider"),
     outcome: text("outcome").notNull(),
   },

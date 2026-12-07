@@ -72,4 +72,16 @@ describe("TurnTimer", () => {
     // Window of last 5: [40, 20, 80, 60, 200] -> sorted [20, 40, 60, 80, 200] -> median 60
     expect(timer.getWsRttMs(300)).toBe(60);
   });
+
+  it("includes detect_to_stop_ms only when interrupted is true", () => {
+    const timer = new TurnTimer();
+    timer.recordMicFrame(10, 200);
+    timer.recordVadEnd(1, 10, 776, 576);
+    timer.recordInterrupt(1, 12.4);
+
+    expect(timer.buildMetrics(1, "ok", false).detect_to_stop_ms).toBeNull();
+    expect(
+      timer.buildMetrics(1, "interrupted", true).detect_to_stop_ms,
+    ).toBe(12.4);
+  });
 });

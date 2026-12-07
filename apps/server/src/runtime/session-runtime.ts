@@ -396,6 +396,19 @@ export class SessionRuntime {
       this.#echoRefAt = null;
     }
 
+    if (
+      event.type === "INTERRUPT" &&
+      result.effects.some(
+        (effect) =>
+          effect.type === "flush_turn_metrics" &&
+          effect.turnId === event.turnId &&
+          effect.outcome === "interrupted" &&
+          effect.interrupted,
+      )
+    ) {
+      this.#turnTimer.recordInterrupt(event.turnId, event.detectToStopMs);
+    }
+
     for (const effect of result.effects) {
       this.#log.debug({ effect }, "reducer_effect");
       this.executeEffect(effect);

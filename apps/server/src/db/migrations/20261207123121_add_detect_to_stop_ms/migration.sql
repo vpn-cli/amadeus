@@ -1,0 +1,1 @@
+ALTER TABLE `turn_metrics` ADD `detect_to_stop_ms` real;

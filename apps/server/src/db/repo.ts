@@ -207,6 +207,7 @@ function writeTurnBatch(tx: DbExecutor, batch: FlushTurnInput): void {
         totalMs: m.total_ms,
         totalClientMs: m.total_client_ms,
         clientLatencySource: m.client_latency_source,
+        detectToStopMs: m.detect_to_stop_ms,
         llmProvider: m.llm_provider,
         outcome: m.outcome,
       })
@@ -224,6 +225,7 @@ function writeTurnBatch(tx: DbExecutor, batch: FlushTurnInput): void {
           totalMs: m.total_ms,
           totalClientMs: m.total_client_ms,
           clientLatencySource: m.client_latency_source,
+          detectToStopMs: m.detect_to_stop_ms,
           llmProvider: m.llm_provider,
           outcome: m.outcome,
         },
@@ -446,7 +448,7 @@ export class TurnRepository {
           | "baseLatency"
           | "none"
           | null,
-        detect_to_stop_ms: null,
+        detect_to_stop_ms: m.detectToStopMs,
         llm_provider: m.llmProvider,
         outcome: m.outcome as TurnOutcome,
       })),

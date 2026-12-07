@@ -194,4 +194,23 @@ describe("PacedAudioSink", () => {
     h.sink.enqueuePcm(8, "reply", new Uint8Array(1920));
     expect(h.sentBinary).toHaveLength(0);
   });
+
+  it("resets playEndAt on abortTurn so a subsequent turn starts pacing immediately", () => {
+    const h = createSinkHarness();
+    // Enqueue 2000 ms (100 frames) -> bursts 25 (500 ms), queues 75 frames ahead
+    h.sink.enqueuePcm(1, "reply", new Uint8Array(96_000));
+    expect(h.sentBinary).toHaveLength(25);
+    expect(h.sink.getQueuedCount()).toBe(75);
+
+    // Abort turn 1 -> queue empties and pacing lead resets
+    h.sink.abortTurn(1);
+    expect(h.sink.getQueuedCount()).toBe(0);
+    expect(h.scheduler.liveCount).toBe(0);
+
+    // Advance only 20 ms (well inside old 2000 ms horizon); turn 2 frames burst immediately
+    h.clock.advance(20);
+    h.sink.enqueuePcm(2, "reply", new Uint8Array(9600)); // 10 frames (200 ms)
+    expect(h.sentBinary).toHaveLength(35);
+    expect(decodeAgentAudioFrame(h.sentBinary.at(-1)!).header.turn_id).toBe(2);
+  });
 });

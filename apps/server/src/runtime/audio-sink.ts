@@ -144,6 +144,7 @@ export class PacedAudioSink implements AudioSinkPort {
       }
     }
     if (this.#queue.length === 0) {
+      this.#playEndAt = 0;
       this.cancelTimer();
     }
   }

@@ -3474,4 +3474,139 @@ describe("SessionRuntime", () => {
     h.runtime.close();
     expect(h.scheduler.liveCount).toBe(0);
   });
+
+  it("handles client interrupt during SPEAKING: aborts TTS, clears sink, records detect_to_stop_ms, and starts next turn", async () => {
+    const h = createHarness({
+      singleModel: true,
+      labels: [
+        { index: 1, startMs: 100, endMs: 400, text: "turn one" },
+        { index: 2, startMs: 1350, endMs: 1650, text: "turn two" },
+      ],
+      sttTurns: [
+        { text: "Tell me a story", latencyMs: 10 },
+        { text: "Stop and answer", latencyMs: 10 },
+      ],
+      llmResponses: [
+        {
+          kind: "reply",
+          text: "First sentence of long reply. Second sentence of long reply.",
+          latencyMs: 10,
+        },
+        { kind: "reply", text: "New concise answer.", latencyMs: 10 },
+      ],
+      ttsTurns: [
+        { durationMs: 4000, firstAudioLatencyMs: 20, chunkBytes: 960 },
+        { durationMs: 120, firstAudioLatencyMs: 20, chunkBytes: 960 },
+      ],
+    });
+    const abortTurnSpy = vi.spyOn(h.getSink(), "abortTurn");
+
+    h.runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    // Advance through Turn 1 speech until SPEAKING starts emitting audio frames.
+    feedMicFrames(h, 55);
+    await advanceVirtual(h.scheduler, 350);
+    expect(h.runtime.state.state).toBe("SPEAKING");
+    expect(h.sentBinary.length).toBeGreaterThan(0);
+
+    // Client sends interrupt mid-playback.
+    h.runtime.handleInterrupt(1, 240, 11.5);
+    await flushMicrotasks();
+
+    expect(abortTurnSpy).toHaveBeenCalledWith(1);
+    expect(h.runtime.state.state).toBe("LISTENING");
+    const turn1Metrics = h.sentJson.find(
+      (e): e is Extract<ServerJsonEvent, { type: "turn_metrics" }> =>
+        e.type === "turn_metrics" && e.turn_id === 1,
+    );
+    expect(turn1Metrics).toBeDefined();
+    expect(turn1Metrics?.outcome).toBe("interrupted");
+    expect(turn1Metrics?.interrupted).toBe(true);
+    expect(turn1Metrics?.t0_seq).not.toBeNull();
+    expect(turn1Metrics?.detect_to_stop_ms).toBe(11.5);
+
+    // Advance through Turn 2 speech; must complete cleanly as turn 2.
+    feedMicFrames(h, 65);
+    await advanceVirtual(h.scheduler, 400);
+    expect(
+      h.sentJson.some(
+        (e) =>
+          e.type === "agent_text" &&
+          e.turn_id === 2 &&
+          e.text === "New concise answer.",
+      ),
+    ).toBe(true);
+
+    h.runtime.close();
+  });
+
+  it("ignores THINKING interrupt before ack and accepts THINKING interrupt after ack with detect_to_stop_ms", async () => {
+    const h = createHarness({
+      singleModel: true,
+      llmResponses: [
+        {
+          kind: "reply",
+          text: "Completed after stale interrupt.",
+          latencyMs: 100,
+        },
+        {
+          kind: "tool_call",
+          calls: [
+            { id: "c1", name: "get_current_time", argumentsJson: "{}" },
+          ],
+          latencyMs: 20,
+        },
+      ],
+      labels: [
+        { index: 1, startMs: 100, endMs: 400, text: "first" },
+        { index: 2, startMs: 1420, endMs: 1720, text: "second" },
+      ],
+      sttTurns: [
+        { text: "Hello", latencyMs: 10 },
+        { text: "What time is it", latencyMs: 10 },
+      ],
+      ttsTurns: [{ durationMs: 80, firstAudioLatencyMs: 10 }],
+      toolDefaultLatencyMs: 500,
+    });
+
+    h.runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    // Turn 1 enters THINKING without ack -> client interrupt must be ignored & not leak detect_to_stop_ms.
+    feedMicFrames(h, 55);
+    await advanceVirtual(h.scheduler, 20);
+    expect(h.runtime.state.state).toBe("THINKING");
+    expect(h.runtime.state.ackSentForTurn).toBe(false);
+    h.runtime.handleInterrupt(1, 0, 99.9);
+    await advanceVirtual(h.scheduler, 200);
+    h.runtime.handlePlaybackDone(1, 80);
+    await flushMicrotasks();
+
+    const m1 = h.sentJson.find(
+      (e): e is Extract<ServerJsonEvent, { type: "turn_metrics" }> =>
+        e.type === "turn_metrics" && e.turn_id === 1,
+    );
+    expect(m1?.outcome).toBe("ok");
+    expect(m1?.interrupted).toBe(false);
+    expect(m1?.detect_to_stop_ms).toBeNull();
+
+    // Turn 2 triggers tool call -> ack clip plays in THINKING (ackSentForTurn = true) -> interrupt accepted.
+    feedMicFrames(h, 65);
+    await advanceVirtual(h.scheduler, 60);
+    expect(h.runtime.state.state).toBe("THINKING");
+    expect(h.runtime.state.ackSentForTurn).toBe(true);
+    h.runtime.handleInterrupt(2, 40, 8.25);
+    await flushMicrotasks();
+
+    const m2 = h.sentJson.find(
+      (e): e is Extract<ServerJsonEvent, { type: "turn_metrics" }> =>
+        e.type === "turn_metrics" && e.turn_id === 2,
+    );
+    expect(m2?.outcome).toBe("interrupted");
+    expect(m2?.interrupted).toBe(true);
+    expect(m2?.detect_to_stop_ms).toBe(8.25);
+
+    h.runtime.close();
+  });
 });

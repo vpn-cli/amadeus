@@ -17,6 +17,7 @@ interface TurnTimingEntry {
   tFirstFlushSent: number | null;
   ttsFirstAudioMs: number | null;
   totalMs: number | null;
+  detectToStopMs: number | null;
   llmProvider: string | null;
 }
 
@@ -41,6 +42,7 @@ function createEmptyEntry(): TurnTimingEntry {
     tFirstFlushSent: null,
     ttsFirstAudioMs: null,
     totalMs: null,
+    detectToStopMs: null,
     llmProvider: null,
   };
 }
@@ -214,6 +216,11 @@ export class TurnTimer {
     }
   }
 
+  recordInterrupt(turnId: number, detectToStopMs: number): void {
+    const entry = this.getOrCreate(turnId);
+    entry.detectToStopMs = detectToStopMs;
+  }
+
   buildMetrics(
     turnId: number,
     outcome: TurnOutcome,
@@ -235,7 +242,7 @@ export class TurnTimer {
       total_ms: entry.totalMs,
       total_client_ms: null,
       client_latency_source: null,
-      detect_to_stop_ms: null,
+      detect_to_stop_ms: interrupted ? entry.detectToStopMs : null,
       llm_provider: entry.llmProvider,
       outcome,
       interrupted,
