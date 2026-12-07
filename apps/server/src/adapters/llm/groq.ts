@@ -720,7 +720,7 @@ export class GroqLlmAdapter implements LlmAdapter {
       "",
     );
     this.#dispatcher = options.dispatcher ?? createGroqHttpAgent();
-    this.#maxTokens = options.maxTokens ?? 200;
+    this.#maxTokens = options.maxTokens ?? 512;
     this.#temperature = options.temperature ?? 0.2;
     this.#promptVersion = options.promptVersion;
     this.#logger = options.logger;
@@ -890,6 +890,7 @@ export class GroqLlmAdapter implements LlmAdapter {
       const assembledToolCalls = new Map<number, MutableToolCall>();
       let rawFinishReason: string | null = null;
       let rawContentChars = 0;
+      let emittedVisibleContent = false;
       let reasoningChars = 0;
       let promptTokens: number | undefined;
       let completionTokens: number | undefined;
@@ -1079,6 +1080,7 @@ export class GroqLlmAdapter implements LlmAdapter {
               if (tracker.adapterFirstEmitAt === null) {
                 tracker.adapterFirstEmitAt = performance.now();
               }
+              emittedVisibleContent = true;
               yield { type: "token", text: visible };
             }
           }
@@ -1156,6 +1158,7 @@ export class GroqLlmAdapter implements LlmAdapter {
           if (tracker.adapterFirstEmitAt === null) {
             tracker.adapterFirstEmitAt = performance.now();
           }
+          emittedVisibleContent = true;
           yield { type: "token", text: tailText };
         }
 
@@ -1192,6 +1195,19 @@ export class GroqLlmAdapter implements LlmAdapter {
           toolCallCount: sortedCalls.length,
           finishReason: rawFinishReason ?? finishReason,
         };
+
+        if (
+          finishReason === "length" &&
+          !emittedVisibleContent &&
+          sortedCalls.length === 0
+        ) {
+          throw new AdapterError({
+            stage: "llm",
+            code: "length_no_output",
+            message: "Groq stream hit max_tokens with no content or tool call",
+            retryable: true,
+          });
+        }
 
         yield {
           type: "done",

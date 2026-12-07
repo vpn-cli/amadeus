@@ -122,6 +122,7 @@ describe("GroqLlmAdapter", () => {
     expect(srv.requests[0]!.body).toMatchObject({
       model: "qwen/qwen3.8-27b",
       stream: true,
+      max_tokens: 512,
       reasoning_effort: "low",
       reasoning_format: "parsed",
     });
@@ -416,17 +417,28 @@ describe("GroqLlmAdapter", () => {
       },
     });
 
-    // 1. Reasoning-only -> 0 tokens, 0 tool_calls, diagnostics capture reasoningChars
+    // 1. Reasoning-only + finish_reason="length" -> throws recoverable length_no_output AdapterError
     const stream1 = adapter.stream(
       [{ role: "user", content: "Hi" }],
       [],
       new AbortController().signal,
     );
     const ev1: LlmStreamEvent[] = [];
-    for await (const ev of stream1) {
-      ev1.push(ev);
+    let lengthErr: unknown;
+    try {
+      for await (const ev of stream1) {
+        ev1.push(ev);
+      }
+    } catch (err) {
+      lengthErr = err;
     }
-    expect(ev1).toEqual([{ type: "done", finishReason: "length" }]);
+    expect(ev1).toEqual([]);
+    expect(lengthErr).toBeInstanceOf(AdapterError);
+    expect(lengthErr).toMatchObject({
+      stage: "llm",
+      code: "length_no_output",
+      retryable: true,
+    });
     expect(stream1.getDiagnostics()).toEqual({
       contentChars: 0,
       reasoningChars: 23,
@@ -1128,5 +1140,46 @@ describe("GroqLlmAdapter", () => {
     ac.abort();
     await expect(adapter.prewarm(ac.signal)).resolves.toBeUndefined();
     expect(infoLogs).toHaveLength(2);
+  });
+
+  it("emits done(length) normally when finish_reason is length with visible content", async () => {
+    const srv = await startMockGroqServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: { reasoning: "ok", content: "Partial answer" },
+              finish_reason: "length",
+            },
+          ],
+        })}\n\n`,
+      );
+      res.end("data: [DONE]\n\n");
+    });
+    servers.push(srv);
+
+    const dispatcher = new Agent({ allowH2: false });
+    agents.push(dispatcher);
+    const adapter = new GroqLlmAdapter({
+      apiKey: "groq-secret",
+      model: "qwen/qwen3.8-27b",
+      baseUrl: srv.baseUrl,
+      dispatcher,
+    });
+
+    const events: LlmStreamEvent[] = [];
+    for await (const ev of adapter.stream(
+      [{ role: "user", content: "Hi" }],
+      [],
+      new AbortController().signal,
+    )) {
+      events.push(ev);
+    }
+
+    expect(events).toEqual([
+      { type: "token", text: "Partial answer" },
+      { type: "done", finishReason: "length" },
+    ]);
   });
 });

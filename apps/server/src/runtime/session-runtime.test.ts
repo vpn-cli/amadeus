@@ -3018,6 +3018,88 @@ describe("SessionRuntime", () => {
     expect(scheduler.liveCount).toBe(0);
   });
 
+  it("fails over to the next model in llmModels when Groq hits max_tokens with no content or tool call (length_no_output)", async () => {
+    const { dispatcher } = createMockGroqDispatcher({
+      onModels: (r) => r.json(200, '{"data":[]}'),
+      onChat(r, callIndex) {
+        if (callIndex === 1) {
+          r.sse([
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: { reasoning: "too much thinking", content: "" },
+                  finish_reason: "length",
+                },
+              ],
+              x_groq: { usage: { prompt_tokens: 100, completion_tokens: 512 } },
+            })}\n\ndata: [DONE]\n\n`,
+          ]);
+          return;
+        }
+        r.sse([
+          `data: ${JSON.stringify({
+            choices: [{ delta: { content: "Recovered on backup model." }, finish_reason: "stop" }],
+            x_groq: { usage: { prompt_tokens: 100, completion_tokens: 6 } },
+          })}\n\ndata: [DONE]\n\n`,
+        ]);
+      },
+    });
+
+    const h = createHarness({
+      config: {
+        ...DEFAULT_SESSION_CONFIG,
+        llmModels: DEFAULT_SESSION_CONFIG.llmModels.slice(0, 2),
+      },
+      labels: [{ index: 1, startMs: 100, endMs: 300, text: "hello" }],
+      sttTurns: [{ text: "Hello", latencyMs: 5 }],
+      ttsTurns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
+      createLlmAdapters: (logger) =>
+        makeGroqAdapters(dispatcher, ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"], logger),
+    });
+
+    h.runtime.startSession("UTC", 1);
+    await vi.waitFor(() => expect(h.runtime.state.state).toBe("LISTENING"), {
+      timeout: 2000,
+    });
+    await flushMicrotasks();
+
+    feedMicFrames(h);
+    await advanceVirtual(h.scheduler, 30);
+    await vi.waitFor(
+      () =>
+        expect(
+          h.entries.filter((e) => e.msg === "llm_request_summary"),
+        ).toHaveLength(2),
+      { timeout: 2000 },
+    );
+    await advanceVirtual(h.scheduler, 100);
+    await vi.waitFor(() => expect(h.runtime.state.state).toBe("SPEAKING"), {
+      timeout: 2000,
+    });
+
+    expect(
+      h.sentJson.some(
+        (e) => e.type === "agent_text" && e.text === "Recovered on backup model.",
+      ),
+    ).toBe(true);
+    const summaries = h.entries
+      .filter((e) => e.msg === "llm_request_summary")
+      .map((e) => e.obj as Record<string, unknown>);
+    expect(summaries[0]).toMatchObject({
+      model: "qwen/qwen3.8-27b",
+      purpose: "initial",
+      reqGen: 1,
+    });
+    expect(summaries[1]).toMatchObject({
+      model: "openai/gpt-oss-120b",
+      purpose: "failover",
+      reqGen: 2,
+    });
+
+    h.runtime.close();
+    expect(h.scheduler.liveCount).toBe(0);
+  });
+
   it("omits the known-id line before any id is seen and appends it after user final or tool result (G20)", async () => {
     const clock = new VirtualClock(1000, Date.UTC(2026, 11, 3, 9, 45, 0));
     const scheduler = new VirtualTimerScheduler(clock);
