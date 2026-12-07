@@ -33,6 +33,12 @@ export default defineConfig({
           functions: 90,
           lines: 90,
         },
+        "src/db/**/*.ts": {
+          statements: 85,
+          branches: 80,
+          functions: 85,
+          lines: 85,
+        },
       },
     },
   },

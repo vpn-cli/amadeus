@@ -1,3 +1,5 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GetSessionResponseSchema } from "@amadeus/protocol";
@@ -331,5 +333,63 @@ describe("TurnRepository and database config", () => {
     expect(loaded!.transcript[0]!.tool_calls).toHaveLength(1);
     expect(loaded!.metrics).toHaveLength(1);
     expect(loaded!.metrics[0]!.outcome).toBe("aborted");
+  });
+
+  it("opens a file-backed WAL database, flushes standalone errors, and persists endSession errors", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "amadeus-db-test-"));
+    try {
+      const dbFile = path.join(tmpDir, "nested", "test.db");
+      const handle = openDatabase(dbFile);
+      handles.push(handle);
+      const repo = new TurnRepository(handle.db);
+      const sessionId = "66666666-6666-4666-8666-666666666666";
+
+      repo.createSession({
+        id: sessionId,
+        startedAt: 1000,
+        timezone: "UTC",
+        config: { mode: "agent" },
+      });
+
+      // Empty flushErrors is a no-op; non-empty inserts rows.
+      repo.flushErrors(sessionId, []);
+      repo.flushErrors(sessionId, [
+        {
+          turnId: null,
+          stage: "stt",
+          code: "stt_drop",
+          message: "socket dropped",
+          recoverable: true,
+          at: 1100,
+        },
+      ]);
+
+      repo.endSession({
+        sessionId,
+        endedAt: 2000,
+        endReason: "internal_error",
+        errors: [
+          {
+            turnId: null,
+            stage: "session",
+            code: "internal_error",
+            message: "fatal end",
+            recoverable: false,
+            at: 1900,
+          },
+        ],
+      });
+
+      const loaded = repo.getSession(sessionId)!;
+      expect(loaded.errors).toHaveLength(2);
+      expect(loaded.errors[0]!.code).toBe("stt_drop");
+      expect(loaded.errors[1]!.code).toBe("internal_error");
+
+      // Idempotent close
+      handle.close();
+      handle.close();
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

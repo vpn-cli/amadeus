@@ -402,4 +402,110 @@ describe("DbTurnStore", () => {
 
     runtime.close();
   });
+
+  it("flushes clip turns, exposes store getters, builds deepgram config snapshot, and handles DB write errors cleanly", () => {
+    const snap = buildSessionConfigSnapshot({
+      mode: "agent",
+      config: DEFAULT_SESSION_CONFIG,
+      selection: {
+        mode: "real",
+        vad: "silero",
+        stt: "deepgram",
+        llm: "groq",
+        tts: "deepgram",
+      },
+      ttsVoice: "aura-2-thalia-en",
+    });
+    expect(snap).toMatchObject({
+      providers: {
+        tts: { provider: "deepgram", voice: "aura-2-thalia-en" },
+      },
+    });
+
+    const { handle, repo, store, debugLogs, errorLogs, sessionId } = setup(
+      "77777777-7777-4777-8777-777777777777",
+    );
+    store.createSession({ timezone: "UTC", startedAt: 1000 });
+    store.createSession({ timezone: "UTC", startedAt: 1000 }); // idempotent
+
+    // Update client latency before flush -> merged on flushTurnMetrics
+    store.updateClientLatency(1, 512.5, "baseLatency");
+    store.upsertUserTurn(1, "Hi", 1100);
+    store.commitAgentTurn({
+      turnId: 1,
+      text: "Hello!",
+      spokenText: "Hello!",
+      ackText: "",
+      replyText: "Hello!",
+      playedMs: 200,
+      interrupted: false,
+      heardEstimated: false,
+      createdAt: 1200,
+    });
+    store.flushTurnMetrics({
+      turn_id: 1,
+      t0_seq: 1,
+      vad_end_ms: 500,
+      stt_final_ms: 40,
+      llm_first_token_ms: 20,
+      first_sentence_ms: 5,
+      tool_ms: null,
+      ack_audio_ms: null,
+      tts_first_audio_ms: 20,
+      total_ms: 585,
+      total_client_ms: null,
+      client_latency_source: null,
+      detect_to_stop_ms: null,
+      llm_provider: "fake",
+      outcome: "ok",
+      interrupted: false,
+    });
+
+    store.persistError({
+      turnId: 2,
+      stage: "tts",
+      code: "tts_timeout",
+      message: "timed out",
+      recoverable: true,
+      at: 1300,
+    });
+    store.storeClipTurn({
+      turnId: 2,
+      clip: "fallback",
+      text: "Sorry, I didn't catch that. Could you repeat?",
+      createdAt: 1350,
+    });
+
+    expect(store.turns).toHaveLength(3);
+    expect(store.toolCalls).toHaveLength(0);
+    expect(store.errors).toHaveLength(1);
+    expect(store.sessionEnd).toBeNull();
+    expect(debugLogs.some((l) => l.msg === "clip_db_flush")).toBe(true);
+
+    const loaded = repo.getSession(sessionId)!;
+    expect(loaded.metrics[0]!.total_client_ms).toBe(512.5);
+    expect(loaded.metrics[0]!.client_latency_source).toBe("baseLatency");
+    expect(loaded.errors).toHaveLength(1);
+
+    // Close DB handle and verify error-handling paths log instead of throwing
+    handle.close();
+    store.updateClientLatency(1, 600, "outputLatency");
+    store.storeClipTurn({
+      turnId: 3,
+      clip: "goodbye",
+      text: "Goodbye.",
+      createdAt: 1400,
+    });
+    store.persistSessionEnd("user_end_call", 1500);
+    expect(store.sessionEnd).toEqual({ reason: "user_end_call", at: 1500 });
+    expect(errorLogs.some((l) => l.msg === "db_update_client_latency_failed")).toBe(true);
+    expect(errorLogs.some((l) => l.msg === "db_flush_clip_failed")).toBe(true);
+    expect(errorLogs.some((l) => l.msg === "db_end_session_failed")).toBe(true);
+
+    // createSession failure when DB is closed
+    const closedSetup = setup("88888888-8888-4888-8888-888888888888");
+    closedSetup.handle.close();
+    closedSetup.store.createSession({ timezone: "UTC", startedAt: 1000 });
+    expect(closedSetup.errorLogs.some((l) => l.msg === "db_create_session_failed")).toBe(true);
+  });
 });
