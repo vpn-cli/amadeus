@@ -136,6 +136,21 @@ export function resolveTurnToolChoice(params: {
   return "auto";
 }
 
+function abortPriorTurnRequests(
+  ctx: RuntimeExecutorContext,
+  turnId: number,
+  currentReqGen: number,
+): void {
+  const prefix = `${turnId}:`;
+  const currentKey = makeRequestKey(turnId, currentReqGen);
+  for (const [key, ac] of ctx.abortControllers) {
+    if (key.startsWith(prefix) && key !== currentKey) {
+      ac.abort();
+      ctx.abortControllers.delete(key);
+    }
+  }
+}
+
 /**
  * Starts streaming an LLM completion for `(turnId, reqGen)` using the exact `modelIndex`.
  */
@@ -145,6 +160,7 @@ export function runStartLlm(
   reqGen: number,
   modelIndex: number,
 ): void {
+  abortPriorTurnRequests(ctx, turnId, reqGen);
   const adapter = ctx.llmAdapters[modelIndex];
   if (!adapter) {
     emitStageError(

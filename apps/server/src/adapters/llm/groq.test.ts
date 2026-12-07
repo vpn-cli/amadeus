@@ -1250,4 +1250,46 @@ describe("GroqLlmAdapter", () => {
       statusCode: 503,
     });
   });
+
+  it("stops immediately on abort mid-stream and emits no llm_request_summary", async () => {
+    const ac = new AbortController();
+    const infoLogs: Array<Record<string, unknown>> = [];
+    const srv = await startMockGroqServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: "Hi " } }] })}\n\n`,
+      );
+      setTimeout(() => ac.abort(), 15);
+    });
+    servers.push(srv);
+
+    const dispatcher = new Agent({ allowH2: false });
+    agents.push(dispatcher);
+    const adapter = new GroqLlmAdapter({
+      apiKey: "groq-secret",
+      model: "qwen/qwen3.8-27b",
+      baseUrl: srv.baseUrl,
+      dispatcher,
+      logger: {
+        warn: () => {},
+        info: (obj) => infoLogs.push(obj),
+      },
+    });
+
+    const events: LlmStreamEvent[] = [];
+    for await (const ev of adapter.stream(
+      [{ role: "user", content: "Hi" }],
+      [],
+      ac.signal,
+      { turnId: 3, reqGen: 4, purpose: "initial", toolChoice: "auto" },
+    )) {
+      events.push(ev);
+    }
+
+    expect(events).toEqual([
+      { type: "token", text: "Hi " },
+      { type: "done", finishReason: "abort" },
+    ]);
+    expect(infoLogs).toEqual([]);
+  });
 });

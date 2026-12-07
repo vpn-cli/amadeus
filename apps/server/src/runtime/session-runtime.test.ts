@@ -2709,19 +2709,13 @@ describe("SessionRuntime", () => {
       { timeout: 2000 },
     );
     resolveHeldChat!();
-    await vi.waitFor(
-      () =>
-        expect(
-          hr.entries.filter((e) => e.msg === "llm_request_summary"),
-        ).toHaveLength(2),
-      { timeout: 2000 },
-    );
     await flushMicrotasks();
 
-    const retrySummary = hr.entries
+    const retrySummaries = hr.entries
       .filter((e) => e.msg === "llm_request_summary")
-      .map((e) => e.obj as Record<string, unknown>)
-      .find((o) => o.reqGen === 2);
+      .map((e) => e.obj as Record<string, unknown>);
+    expect(retrySummaries).toHaveLength(1);
+    const retrySummary = retrySummaries.find((o) => o.reqGen === 2);
     expect(retrySummary).toMatchObject({
       turnId: 1,
       reqGen: 2,
@@ -3328,5 +3322,156 @@ describe("SessionRuntime", () => {
 
     runtime.close();
     expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("aborts the first LLM request on TIMEOUT(llm_first_token) failover and logs no initial llm_request_summary", async () => {
+    const signals: AbortSignal[] = [];
+    const seenModels: string[] = [];
+
+    const firstSlowAdapter: LlmAdapter = {
+      name: "groq",
+      model: "qwen/qwen3.8-27b",
+      stream(_messages, _tools, signal) {
+        signals.push(signal);
+        seenModels.push("qwen/qwen3.8-27b");
+        return {
+          async *[Symbol.asyncIterator]() {
+            await new Promise<void>((resolve) => {
+              if (signal.aborted) {
+                resolve();
+                return;
+              }
+              signal.addEventListener("abort", () => resolve(), { once: true });
+            });
+            yield { type: "done", finishReason: "abort" };
+          },
+        };
+      },
+    };
+
+    const backupAdapter: LlmAdapter = {
+      name: "groq",
+      model: "openai/gpt-oss-120b",
+      stream(_messages, _tools, signal) {
+        signals.push(signal);
+        seenModels.push("openai/gpt-oss-120b");
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: "token", text: "Backup reply." };
+            yield { type: "done", finishReason: "stop" };
+          },
+        };
+      },
+    };
+
+    const h = createHarness({
+      config: {
+        ...DEFAULT_SESSION_CONFIG,
+        llmModels: DEFAULT_SESSION_CONFIG.llmModels.slice(0, 2),
+      },
+      labels: [{ index: 1, startMs: 100, endMs: 300, text: "hello" }],
+      sttTurns: [{ text: "Hello", latencyMs: 5 }],
+      ttsTurns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
+      llmAdapters: [firstSlowAdapter, backupAdapter],
+    });
+
+    h.runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+    feedMicFrames(h);
+    await advanceVirtual(h.scheduler, 20);
+
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+
+    // Trigger TIMEOUT(llm_first_token) at 2000 ms -> failover to model 1
+    await advanceVirtual(h.scheduler, h.runtime.state.state === "THINKING" ? DEFAULT_SESSION_CONFIG.llmFirstTokenMs : 0);
+
+    expect(signals).toHaveLength(2);
+    expect(signals[0]!.aborted).toBe(true);
+    expect(signals[1]!.aborted).toBe(false);
+    expect(seenModels).toEqual(["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]);
+    expect(
+      h.sentJson.some(
+        (e) => e.type === "agent_text" && e.text === "Backup reply.",
+      ),
+    ).toBe(true);
+    h.runtime.close();
+    expect(h.scheduler.liveCount).toBe(0);
+  });
+
+  it("omits initial llm_request_summary when GroqLlmAdapter is aborted at TIMEOUT(llm_first_token) failover", async () => {
+    let releaseFirstHeaders: (() => void) | null = null;
+    const { dispatcher } = createMockGroqDispatcher({
+      onModels: (r) => r.json(200, '{"data":[]}'),
+      onChat(r, callIndex) {
+        if (callIndex === 1) {
+          releaseFirstHeaders = () =>
+            r.sse([
+              `data: ${JSON.stringify({
+                choices: [{ delta: { content: "Late." }, finish_reason: "stop" }],
+              })}\n\ndata: [DONE]\n\n`,
+            ]);
+          return;
+        }
+        r.sse([
+          `data: ${JSON.stringify({
+            choices: [{ delta: { content: "Failover ok." }, finish_reason: "stop" }],
+            x_groq: { usage: { prompt_tokens: 12, completion_tokens: 3, completion_time: 0.02 } },
+          })}\n\ndata: [DONE]\n\n`,
+        ]);
+      },
+    });
+
+    const h = createHarness({
+      config: {
+        ...DEFAULT_SESSION_CONFIG,
+        llmModels: DEFAULT_SESSION_CONFIG.llmModels.slice(0, 2),
+      },
+      labels: [{ index: 1, startMs: 100, endMs: 300, text: "hello" }],
+      sttTurns: [{ text: "Hello", latencyMs: 5 }],
+      ttsTurns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
+      createLlmAdapters: (logger) =>
+        makeGroqAdapters(dispatcher, ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"], logger),
+    });
+
+    h.runtime.startSession("UTC", 1);
+    await vi.waitFor(() => expect(h.runtime.state.state).toBe("LISTENING"), {
+      timeout: 2000,
+    });
+    await flushMicrotasks();
+
+    feedMicFrames(h);
+    await advanceVirtual(h.scheduler, 20);
+    await vi.waitFor(() => expect(releaseFirstHeaders).not.toBeNull(), {
+      timeout: 2000,
+    });
+
+    // Advance past llmFirstTokenMs -> TIMEOUT(llm_first_token) -> failover
+    await advanceVirtual(h.scheduler, DEFAULT_SESSION_CONFIG.llmFirstTokenMs);
+    await vi.waitFor(
+      () =>
+        expect(
+          h.entries.some((e) => e.msg === "llm_request_summary"),
+        ).toBe(true),
+      { timeout: 2000 },
+    );
+
+    // Even if the delayed first response arrives later, it was aborted and logs no summary
+    releaseFirstHeaders!();
+    await flushMicrotasks();
+
+    const summaries = h.entries
+      .filter((e) => e.msg === "llm_request_summary")
+      .map((e) => e.obj as Record<string, unknown>);
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]).toMatchObject({
+      turnId: 1,
+      reqGen: 2,
+      purpose: "failover",
+      model: "openai/gpt-oss-120b",
+    });
+
+    h.runtime.close();
+    expect(h.scheduler.liveCount).toBe(0);
   });
 });

@@ -872,6 +872,11 @@ export class GroqLlmAdapter implements LlmAdapter {
 
       if (!response.ok) {
         const errText = await response.text().catch(() => "");
+        if (signal.aborted) {
+          diagnostics = { ...diagnostics, finishReason: "abort" };
+          yield { type: "done", finishReason: "abort" };
+          return;
+        }
         throw mapHttpError(response.status, errText);
       }
 
@@ -885,6 +890,10 @@ export class GroqLlmAdapter implements LlmAdapter {
       }
 
       const reader = response.body.getReader();
+      const onAbort = (): void => {
+        void reader.cancel().catch(() => {});
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
       const sse = new IncrementalSseParser();
       const thinkFilter = new ThinkTagFilter();
       const assembledToolCalls = new Map<number, MutableToolCall>();
@@ -1122,6 +1131,17 @@ export class GroqLlmAdapter implements LlmAdapter {
               return;
             }
             const { value, done } = await reader.read();
+            if (signal.aborted) {
+              await reader.cancel().catch(() => {});
+              diagnostics = {
+                contentChars: rawContentChars,
+                reasoningChars,
+                toolCallCount: assembledToolCalls.size,
+                finishReason: "abort",
+              };
+              yield { type: "done", finishReason: "abort" };
+              return;
+            }
             if (done) {
               break;
             }
@@ -1223,7 +1243,10 @@ export class GroqLlmAdapter implements LlmAdapter {
             : {}),
         };
       } finally {
-        emitRequestSummary();
+        signal.removeEventListener("abort", onAbort);
+        if (!signal.aborted && diagnostics.finishReason !== "abort") {
+          emitRequestSummary();
+        }
       }
     };
 
