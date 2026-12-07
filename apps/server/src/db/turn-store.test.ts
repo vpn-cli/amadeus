@@ -7,6 +7,7 @@ import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
 import { FakeToolExecutor } from "../adapters/fakes/fake-tools.js";
 import { FakeTtsAdapter } from "../adapters/fakes/fake-tts.js";
 import { FakeVadAdapter } from "../adapters/fakes/fake-vad.js";
+import { AdapterError } from "../adapters/types.js";
 import { TurnTimer } from "../metrics/turn-timer.js";
 import { SystemClock } from "../runtime/clock.js";
 import { SessionRuntime, type SessionTransport } from "../runtime/session-runtime.js";
@@ -274,5 +275,131 @@ describe("DbTurnStore", () => {
     expect(store.metrics).toHaveLength(1);
     expect(store.metrics[0]!.total_client_ms).toBe(2515.8);
     expect(store.metrics[0]!.client_latency_source).toBe("outputLatency");
+  });
+
+  it("persists recoverable LLM failover and retry errors to SQLite errors table (D1)", async () => {
+    const { repo, store, logger, sessionId } = setup("55555555-5555-4555-8555-555555555555");
+    const scheduler = new NodeTimerScheduler();
+    const sentEvents: ServerJsonEvent[] = [];
+    const transport: SessionTransport = {
+      sendJson(ev) {
+        sentEvents.push(ev);
+      },
+      sendBinary() {},
+      close() {},
+    };
+
+    const primaryLlm = new FakeLlmAdapter({
+      scheduler,
+      model: "qwen/qwen3.8-27b",
+      responses: [
+        {
+          kind: "error",
+          error: new AdapterError({
+            stage: "llm",
+            code: "llm_rate_limit",
+            message: "429 limit",
+            retryable: true,
+          }),
+          latencyMs: 5,
+        },
+      ],
+    });
+    const backupLlm = new FakeLlmAdapter({
+      scheduler,
+      model: "openai/gpt-oss-120b",
+      responses: [
+        {
+          kind: "error",
+          error: new AdapterError({
+            stage: "llm",
+            code: "llm_tool_use_failed",
+            message: "bad tool json",
+            retryable: true,
+          }),
+          latencyMs: 5,
+        },
+        { kind: "reply", text: "Recovered reply.", latencyMs: 5 },
+      ],
+    });
+
+    const runtime = new SessionRuntime({
+      sessionId,
+      config: {
+        ...DEFAULT_SESSION_CONFIG,
+        llmModels: [
+          { provider: "groq", model: "qwen/qwen3.8-27b", reasoningEffort: "low", reasoningFormat: "parsed" },
+          { provider: "groq", model: "openai/gpt-oss-120b", reasoningEffort: "low", reasoningFormat: "parsed" },
+        ],
+      },
+      clock: new SystemClock(),
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [{ index: 1, startMs: 40, endMs: 320, text: "Check order" }],
+      }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [{ text: "Check order", latencyMs: 5 }],
+      }),
+      llmAdapters: [primaryLlm, backupLlm],
+      ttsAdapter: new FakeTtsAdapter({
+        scheduler,
+        turns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
+      }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(DEFAULT_SESSION_CONFIG.clips),
+      turnStore: store,
+      turnTimer: new TurnTimer(),
+      transport,
+    });
+
+    runtime.startSession("UTC", 1);
+    await vi.waitFor(() => expect(runtime.state.state).toBe("LISTENING"), { timeout: 2000 });
+
+    const silenceFrame = new Uint8Array(640);
+    for (let i = 0; i < 50; i += 1) {
+      runtime.handleMicFrame(silenceFrame);
+    }
+    await vi.waitFor(() => expect(runtime.state.state).toBe("SPEAKING"), { timeout: 2000 });
+
+    await vi.waitFor(
+      () =>
+        expect(
+          sentEvents.some(
+            (e) => e.type === "agent_audio_end" && e.turn_id === 1,
+          ),
+        ).toBe(true),
+      { timeout: 2000 },
+    );
+
+    const audioEnd = sentEvents.find(
+      (e): e is Extract<ServerJsonEvent, { type: "agent_audio_end" }> =>
+        e.type === "agent_audio_end" && e.turn_id === 1,
+    );
+    expect(audioEnd).toBeDefined();
+    runtime.handlePlaybackDone(1, audioEnd!.total_bytes / 48);
+    await vi.waitFor(() => expect(runtime.state.state).toBe("LISTENING"), { timeout: 2000 });
+
+    const loaded = repo.getSession(sessionId)!;
+    expect(loaded.errors).toHaveLength(2);
+    expect(loaded.errors[0]).toMatchObject({
+      turn_id: 1,
+      stage: "llm",
+      code: "llm_rate_limit",
+      recoverable: true,
+    });
+    expect(loaded.errors[0]!.message).toContain("failover");
+    expect(loaded.errors[0]!.message).toContain("qwen/qwen3.8-27b");
+    expect(loaded.errors[1]).toMatchObject({
+      turn_id: 1,
+      stage: "llm",
+      code: "llm_tool_use_failed",
+      recoverable: true,
+    });
+    expect(loaded.errors[1]!.message).toContain("retry");
+    expect(loaded.errors[1]!.message).toContain("openai/gpt-oss-120b");
+
+    runtime.close();
   });
 });
