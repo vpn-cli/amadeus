@@ -68,9 +68,9 @@ export const DEFAULT_SESSION_CONFIG: SessionConfig = {
   micStallMs: 500,
   llmModels: DEFAULT_LLM_MODELS,
   clips: {
-    ack: { bytes: 48_000 },
-    fallback: { bytes: 128_640 },
-    goodbye: { bytes: 38_108 },
+    ack: { bytes: 35_816 },
+    fallback: { bytes: 124_198 },
+    goodbye: { bytes: 37_312 },
   },
   msPerChar: 65,
   wsRttCapMs: 300,
