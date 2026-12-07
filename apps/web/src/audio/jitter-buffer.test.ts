@@ -223,4 +223,27 @@ describe("PlaybackRingBuffer (60 ms pre-buffer, per-turn playedSamples, overflow
     expect(out[0]).toBeCloseTo(-0.3, 6);
     expect(ring.getPlayedSamples(2)).toBe(128);
   });
+
+  it("accumulates playedSamples across ack and reply segments for the same turn_id without resetting", () => {
+    const gate = new PlaybackStreamGate();
+    const ring = new PlaybackRingBuffer(48000, 1440);
+    const out = new Float32Array(128);
+
+    // Ack clip (746 ms = 17904 samples) starts at seq 0 -> flushes into turn 1.
+    expect(gate.onAudioStart(1, 0)).toEqual({ action: "flush", turnId: 1 });
+    ring.flushTurn(1);
+    ring.push(1, makeSamples(17904, 0.2));
+    for (let i = 0; i < 140; i += 1) {
+      ring.renderQuantum(out);
+    }
+    expect(ring.getPlayedSamples(1)).toBe(17904);
+
+    // Reply starts on the same turn_id -> gate returns "keep" (no flush) and playedSamples continues.
+    expect(gate.onAudioStart(1, 38)).toEqual({ action: "keep", turnId: 1 });
+    ring.push(1, makeSamples(6000, 0.4));
+    for (let i = 0; i < 39; i += 1) {
+      ring.renderQuantum(out);
+    }
+    expect(ring.interruptTurn(1)).toBe(17904 + 39 * 128); // 746 ms + 208 ms = 954 ms
+  });
 });

@@ -463,6 +463,28 @@ describe("computeHeardPrefix (§7.2, N3, G5, G16, A10)", () => {
         heardEstimated: true,
       },
     },
+    {
+      name: "ack 746 ms (one-moment.pcm) + reply interrupted 208 ms into reply",
+      input: {
+        sentences: THREE_SENTENCES,
+        sentence1AudioMs: 1200,
+        replyAudioMsTotal: 3540,
+        playedMs: 35_816 / 48 + 208,
+        ackSentForTurn: true,
+        ackSource: "clip",
+        modelAckText: null,
+        ackAudioMs: null,
+        ackClipBytes: 35_816,
+        msPerChar: 65,
+      },
+      expected: {
+        text: "Your...",
+        ackText: "",
+        replyText: "Your...",
+        replyPlayedMs: 208,
+        heardEstimated: false,
+      },
+    },
   ])("$name", ({ input, expected }) => {
     expect(computeHeardPrefix(input)).toEqual(expected);
   });
