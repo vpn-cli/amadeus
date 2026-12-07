@@ -770,7 +770,7 @@ function buildChatRequestBody(
     stream: true,
     stream_options: { include_usage: true },
     temperature: 0.2,
-    max_tokens: opts.maxTokens ?? 150,
+    max_tokens: opts.maxTokens ?? 512,
     messages,
   };
   if (opts.tools !== undefined) {
