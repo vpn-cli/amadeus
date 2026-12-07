@@ -2178,6 +2178,8 @@ function handleStageError(
 
   if (state.state === "THINKING") {
     const turnId = state.activeTurnId!;
+    const currentModel = config.llmModels[state.llmModelIndex]?.model ?? null;
+    const currentReqGen = "reqGen" in event ? event.reqGen : state.reqGen;
     if (
       event.stage === "llm" &&
       event.preFirstToken &&
@@ -2203,6 +2205,21 @@ function handleStageError(
       return {
         state: timer.state,
         effects: [
+          {
+            type: "log",
+            level: "warn",
+            event: "stage_error",
+            turnId,
+            details: {
+              stage: event.stage,
+              code: event.code,
+              model: currentModel,
+              modelIndex: state.llmModelIndex,
+              turnId,
+              reqGen: currentReqGen,
+              action: "failover",
+            },
+          },
           cancelPrev,
           ...cancelTts,
           {
@@ -2240,6 +2257,21 @@ function handleStageError(
       return {
         state: timer.state,
         effects: [
+          {
+            type: "log",
+            level: "warn",
+            event: "stage_error",
+            turnId,
+            details: {
+              stage: event.stage,
+              code: event.code,
+              model: currentModel,
+              modelIndex: state.llmModelIndex,
+              turnId,
+              reqGen: currentReqGen,
+              action: "retry",
+            },
+          },
           cancelPrev,
           ...cancelTts,
           {
@@ -2262,7 +2294,19 @@ function handleStageError(
         level: "warn",
         event: "stage_error",
         turnId,
-        details: { stage: event.stage, code: event.code },
+        details: {
+          stage: event.stage,
+          code: event.code,
+          ...(event.stage === "llm"
+            ? {
+                model: currentModel,
+                modelIndex: state.llmModelIndex,
+                turnId,
+                reqGen: currentReqGen,
+                action: "fallback",
+              }
+            : {}),
+        },
       },
       {
         type: "send_error",
@@ -2331,7 +2375,19 @@ function handleStageError(
       level: "warn",
       event: "stage_error",
       turnId,
-      details: { stage: event.stage, code: event.code },
+      details: {
+        stage: event.stage,
+        code: event.code,
+        ...(event.stage === "llm"
+          ? {
+              model: config.llmModels[state.llmModelIndex]?.model ?? null,
+              modelIndex: state.llmModelIndex,
+              turnId,
+              reqGen: event.reqGen ?? state.reqGen,
+              action: "fallback",
+            }
+          : {}),
+      },
     },
     {
       type: "send_error",

@@ -810,6 +810,21 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(res.state.llmModelIndex).toBe(1);
     expect(res.state.reqGen).toBe(2);
     expect(res.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "stage_error",
+        turnId: 1,
+        details: {
+          stage: "llm",
+          code: "llm_rate_limit",
+          model: DEFAULT_SESSION_CONFIG.llmModels[0]!.model,
+          modelIndex: 0,
+          turnId: 1,
+          reqGen: 1,
+          action: "failover",
+        },
+      },
       { type: "cancel_timeout", key: "llm_first_token", gen: 1, turnId: 1 },
       { type: "start_llm", turnId: 1, reqGen: 2, modelIndex: 1 },
       { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 1 },
@@ -836,6 +851,21 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(r1.state.llmModelIndex).toBe(0);
     expect(r1.state.reqGen).toBe(2);
     expect(r1.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "stage_error",
+        turnId: 1,
+        details: {
+          stage: "llm",
+          code: "llm_tool_use_failed",
+          model: DEFAULT_SESSION_CONFIG.llmModels[0]!.model,
+          modelIndex: 0,
+          turnId: 1,
+          reqGen: 1,
+          action: "retry",
+        },
+      },
       { type: "cancel_timeout", key: "llm_first_token", gen: 1, turnId: 1 },
       { type: "start_llm", turnId: 1, reqGen: 2, modelIndex: 0 },
       { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 1 },
@@ -848,6 +878,21 @@ describe("session reducer — rows 28–44 and N8", () => {
     );
     expect(r2.state.state).toBe("SPEAKING");
     expect(r2.state.activeTurnId).toBe(2);
+    expect(r2.effects).toContainEqual({
+      type: "log",
+      level: "warn",
+      event: "stage_error",
+      turnId: 1,
+      details: {
+        stage: "llm",
+        code: "llm_tool_use_failed",
+        model: DEFAULT_SESSION_CONFIG.llmModels[0]!.model,
+        modelIndex: 0,
+        turnId: 1,
+        reqGen: 2,
+        action: "fallback",
+      },
+    });
     expect(r2.effects.some((e) => e.type === "flush_turn_metrics" && e.outcome === "failed")).toBe(true);
   });
 
@@ -881,6 +926,21 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(r1.state.llmModelIndex).toBe(lastIdx);
     expect(r1.state.reqGen).toBe(2);
     expect(r1.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "stage_error",
+        turnId: 1,
+        details: {
+          stage: "llm",
+          code: "llm_tool_use_failed",
+          model: DEFAULT_SESSION_CONFIG.llmModels[lastIdx]!.model,
+          modelIndex: lastIdx,
+          turnId: 1,
+          reqGen: 1,
+          action: "retry",
+        },
+      },
       { type: "cancel_timeout", key: "llm_first_token", gen: 1, turnId: 1 },
       { type: "start_llm", turnId: 1, reqGen: 2, modelIndex: lastIdx },
       { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 1 },
@@ -917,6 +977,21 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(r1.state.llmModelIndex).toBe(0);
     expect(r1.state.reqGen).toBe(2);
     expect(r1.effects).toEqual([
+      {
+        type: "log",
+        level: "warn",
+        event: "stage_error",
+        turnId: 1,
+        details: {
+          stage: "llm",
+          code: "llm_tool_use_failed",
+          model: DEFAULT_SESSION_CONFIG.llmModels[0]!.model,
+          modelIndex: 0,
+          turnId: 1,
+          reqGen: 1,
+          action: "retry",
+        },
+      },
       { type: "cancel_timeout", key: "llm_first_token", gen: 1, turnId: 1 },
       { type: "start_llm", turnId: 1, reqGen: 2, modelIndex: 0 },
       { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 1 },
