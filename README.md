@@ -30,3 +30,20 @@ pnpm --dir spikes/groq-llm task3d -- --models=qwen_low --n=30 --groq-key=1
 ```
 
 Alias `1` reads `GROQ_API_KEY`. Alias `N` reads `GROQ_API_KEY_N`.
+
+## Latency bench
+
+The 20-turn latency bench uses synthesized user turns generated with Deepgram Aura-2 (`aura-2-apollo-en`), not recorded human speech. The generator stores 20 trimmed `16000 Hz` mono `PCM16LE` clips (`16` plain turns and `4` `get_order_status` tool turns) and `manifest.json` under `fixtures/audio/bench-20turns/`.
+
+See [docs/latency-report.md](docs/latency-report.md) for the method, stage definitions, and known limits. Run these commands in PowerShell:
+
+```powershell
+# 1. Generate the 20 synthesized user clips and manifest.json
+pnpm --filter @amadeus/server gen:bench
+
+# 2. Run one 20-turn live Chrome fake-mic bench (run 3 times at different times)
+pnpm bench
+
+# 3. Pool the 3 runs into docs/latency-report.md
+pnpm bench:pool
+```

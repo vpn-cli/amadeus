@@ -43,3 +43,7 @@ This runs Silero VAD across every `fixtures/audio/*.wav` paired with its `<name>
   - `cough.wav`: `0` segments, `0` splits, `0` false positives, `0` missed labels.
   - `noise-only.wav`: `1` segment (`6592–7008 ms`, throat clear), `0` splits, `1` false positive, `0` missed labels (accepted false positive; handled by STT empty-final path).
   - `echo-speakers.wav`: `1` segment (`10592–11648 ms`, two speaker playbacks of `spikes/deepgram-tts/out/long-20w-in-ws.wav` with no audible playback), `0` splits, `1` false positive, `0` missed labels (open item: possible AEC residual at second playback start).
+
+## Synthesized 20-turn latency bench clips (`bench-20turns/`)
+
+The `bench-20turns/` directory holds 20 trimmed `16000 Hz` mono `PCM16LE` user clips (`line-01.wav` to `line-20.wav`) and `manifest.json`. Deepgram Aura-2 (`aura-2-apollo-en`) synthesized these 20 lines (`16` plain turns and `4` tool turns) via `apps/server/scripts/gen-bench-fixture.ts`.
