@@ -254,6 +254,7 @@ export const TurnMetricsEventSchema = z.object({
   total_ms: z.number().nonnegative().nullable(),
   total_client_ms: z.number().nonnegative().nullable(),
   client_latency_source: z.enum(["outputLatency", "baseLatency", "none"]).nullable(),
+  detect_to_stop_ms: z.number().nonnegative().nullable(), // client render stop - vad-web detect on INTERRUPT; null otherwise
   llm_provider: z.string().min(1).nullable(),
   outcome: TurnOutcomeSchema,
   interrupted: z.boolean(),
@@ -910,9 +911,11 @@ export interface ToolExecutor {
 
 ### 5.3 Barge-In Metric (`onset_to_stop_ms`) (`[PROPOSED]`)
 
-- **`onset_to_stop_ms`:** Time from the user's speech onset to the agent audio stopping.
-- **Measurement harness:** Measured in a Chrome fake-mic integration test reusing the Phase 0 `spikes/browser-capture` harness: a recorded agent reply plays while a speech fixture with a labelled speech onset is injected.
-- **Diagnostic vs acceptance:** `detect_to_stop_ms` (reported in `interrupt`) is kept as a diagnostic metric only. **Acceptance:** median `onset_to_stop_ms ≤ 300 ms` over `n ≥ 10` runs.
+- **`onset_to_stop_ms`:** Time from the user's speech onset sample to the client render stop:
+  - **`t_onset` (start, `[DECIDED I4]`):** Exact capture time of the onset sample (not the frame end time): `t_onset = frameEndAt(seq_onset) - (frameEndSample - onsetSample) / 16` ms, where `frameEndAt` is the client `performance.now()` when `capture.worklet.ts` produced frame `seq_onset`, `frameEndSample` is `(seq_onset + 1) * 320`, and `onsetSample` is the aligned onset sample index in the `16 kHz` capture stream.
+  - **`t_stop` (end, `[DECIDED I1]`):** Client `performance.now()` at client render stop (when `playbackGain.gain` starts its `5 ms` linear ramp to `0` and the `interrupt` message is posted to `playback.worklet.ts`). `audioCtxLatencyMs` (`outputLatency` / `baseLatency`) is logged alongside as a diagnostic (`onset_to_stop_acoustic_ms`).
+- **Measurement harness:** Measured in a Chrome fake-mic E2E test (`apps/web/e2e/bargein.e2e.ts`) with non-looping `--use-file-for-fake-audio-capture` while a `4,000 ms` Turn 1 reply plays and Turn 2 speech starts at least `1,000 ms` after the first Turn 1 reply frame and at least `1,000 ms` before Turn 1 audio ends.
+- **Diagnostic vs acceptance:** `detect_to_stop_ms` (`t_stop - t_detect` at `vad-web` `onSpeechRealStart`, reported in `interrupt` and persisted nullable in `turn_metrics`) is kept as a diagnostic metric only. **Acceptance:** median `onset_to_stop_ms ≤ 300 ms` over `n ≥ 10` runs.
 
 ---
 
@@ -1071,6 +1074,7 @@ Covers all fields in `Technical Assignment.pdf` §3 (*"Data saved per session"*)
 //   total_ms REAL,
 //   total_client_ms REAL,
 //   client_latency_source TEXT,
+//   detect_to_stop_ms REAL,
 //   llm_provider TEXT,
 //   outcome TEXT NOT NULL -- "ok" | "interrupted" | "fallback" | "failed" | "aborted" ([DECIDED R15])
 //
@@ -1135,6 +1139,7 @@ export interface GetSessionResponse {
     total_ms: number | null;
     total_client_ms: number | null;
     client_latency_source: "outputLatency" | "baseLatency" | "none" | null;
+    detect_to_stop_ms: number | null;
     llm_provider: string | null;
     outcome: "ok" | "interrupted" | "fallback" | "failed" | "aborted"; // [DECIDED R15]
   }>;
@@ -1237,4 +1242,5 @@ amadeus/
 - **No-reorder and turn flush:** One WebSocket delivers frames in order, so the client does not reorder frames on the main thread: drop `seq < nextSeq` as duplicates, and on `seq > nextSeq` count `seq - nextSeq` gaps, set `nextSeq = seq + 1`, and play the frame at once. Flush buffered audio when a new `turn_id` appears in `audio_start` or in a frame header, whichever comes first, and track `playedSamples` per `turn_id` in `playback.worklet.ts`.
 - **Echo mute default:** Gate the echo mute default behind `echoMode`. When `echoMode` is true, start playback gain at `0` with an explicit unmute button to prevent speaker feedback; agent mode starts unmuted.
 - **Capture timing and pre-ready frames:** Drop mic frames produced before `session_ready` and count them in `preReadyDropped` (never send binary frames before `session_ready`). Define `startDelayMs` as the time of the first capture-worklet frame minus the `Start Call` click time. Define `driftFrames = (highestWorkletSeq + 1) - (Math.floor((now - firstWorkletFrameAt) / 20) + 1)` from capture-worklet output, updated at the first frame and every `1,000 ms` alongside min and max drift.
+- **Client barge-in (`@ricky0123/vad-web@0.0.31`, `[DECIDED I1, I5, I6, I7]`):** Run `MicVAD` (`model: "v5"`, `512` samples / `32 ms` frame) sharing the existing `MediaStream` and `captureCtx` (no second `getUserMedia`), serving model/worklet/WASM assets locally from `apps/web`. Configure `minSpeechMs: 96` (`3` frames), `positiveSpeechThreshold: 0.65`, `negativeSpeechThreshold: 0.40`, `redemptionMs: 256`, `preSpeechPadMs: 0`, and handle `onSpeechRealStart` to reject short speaker AEC spikes as `onVADMisfire`. Arm barge-in only while `audio_start.kind` is `"ack"` or `"reply"` for the active turn (never for `"clip"` turns such as fallback or goodbye). On confirmed barge-in, start a `5 ms` linear ramp on `playbackGain.gain` to `0`, call `streamGate.markInterrupted(turnId)`, post `{ type: "interrupt", turnId }` to `playback.worklet.ts`, await the `{ type: "interrupted", turnId, playedSamples }` reply (`20 ms` fallback), and send `{ type: "interrupt", turn_id, played_ms: playedSamples / 24, detect_to_stop_ms }`. Restore `playbackGain.gain` with a `5 ms` linear ramp to `outputMuted ? 0 : 1` when a non-interrupted turn starts, and count `clientVadTriggersDuringPlayback` and `clientVadMisfiresDuringPlayback` in client telemetry.
 - **Dev and preview proxy:** Proxy `/sessions` and `/ws` (`ws: true`) in `apps/web/vite.config.ts` (`server.proxy` and `preview.proxy`) to `http://127.0.0.1:8787` (or `VITE_API_TARGET`).
