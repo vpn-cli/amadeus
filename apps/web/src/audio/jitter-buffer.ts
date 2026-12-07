@@ -281,7 +281,9 @@ export class PlaybackRingBuffer {
       consumed = this.#bufferedSamples;
       this.#bufferedSamples = 0;
       this.#primed = false;
-      this.#underruns += 1;
+      if (this.#drainedTurnId !== this.#activeTurnId) {
+        this.#underruns += 1;
+      }
     }
 
     if (consumed > 0 && this.#activeTurnId !== null) {

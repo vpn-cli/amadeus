@@ -246,4 +246,26 @@ describe("PlaybackRingBuffer (60 ms pre-buffer, per-turn playedSamples, overflow
     }
     expect(ring.interruptTurn(1)).toBe(17904 + 39 * 128); // 746 ms + 208 ms = 954 ms
   });
+
+  it("does not count an underrun when a drained turn ends on a partial quantum, but keeps counting ack-to-reply gaps", () => {
+    const ring = new PlaybackRingBuffer(48000, 1440);
+    const out = new Float32Array(128);
+
+    // Turn 1: 480 samples (non-128-aligned) drained at agent_audio_end -> 0 underruns.
+    ring.push(1, makeSamples(480, 0.25));
+    ring.drainTurn(1);
+    for (let i = 0; i < 4; i += 1) {
+      ring.renderQuantum(out);
+    }
+    expect(ring.getPlayedSamples(1)).toBe(480);
+    expect(ring.getStats().underruns).toBe(0);
+
+    // Turn 2: ack clip (17904 samples) runs dry before reply arrives (not drained) -> 1 underrun.
+    ring.push(2, makeSamples(17904, 0.2));
+    for (let i = 0; i < 140; i += 1) {
+      ring.renderQuantum(out);
+    }
+    expect(ring.getPlayedSamples(2)).toBe(17904);
+    expect(ring.getStats().underruns).toBe(1);
+  });
 });
