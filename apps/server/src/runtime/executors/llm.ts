@@ -144,7 +144,11 @@ function abortPriorTurnRequests(
   const prefix = `${turnId}:`;
   const currentKey = makeRequestKey(turnId, currentReqGen);
   for (const [key, ac] of ctx.abortControllers) {
-    if (key.startsWith(prefix) && key !== currentKey) {
+    if (!key.startsWith(prefix) || key === currentKey) {
+      continue;
+    }
+    const suffix = key.slice(prefix.length);
+    if (/^\d+$/.test(suffix)) {
       ac.abort();
       ctx.abortControllers.delete(key);
     }

@@ -203,7 +203,12 @@ export function runAckTts(
     });
     return;
   }
-  const ac = getOrCreateAbortController(ctx, turnId, reqGen);
+  const ackKey = `${turnId}:ack`;
+  let ac = ctx.abortControllers.get(ackKey);
+  if (!ac) {
+    ac = new AbortController();
+    ctx.abortControllers.set(ackKey, ac);
+  }
   const knownIds = Array.from(ctx.knownIdsByTurn.get(turnId) ?? []);
   const spokenText = toSpokenForm(text, knownIds).spoken;
 
