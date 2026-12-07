@@ -15,6 +15,7 @@
   "dependencies": {
     "@amadeus/audio": "workspace:*",
     "@amadeus/protocol": "workspace:*",
+    "@ricky0123/vad-web": "0.0.31",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
