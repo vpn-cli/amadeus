@@ -26,6 +26,7 @@ describe("TurnTimer", () => {
       total_ms: 862,
       total_client_ms: null,
       client_latency_source: null,
+      detect_to_stop_ms: null,
       llm_provider: "groq/qwen",
       outcome: "ok",
       interrupted: false,

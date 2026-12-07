@@ -446,6 +446,7 @@ export class TurnRepository {
           | "baseLatency"
           | "none"
           | null,
+        detect_to_stop_ms: null,
         llm_provider: m.llmProvider,
         outcome: m.outcome as TurnOutcome,
       })),

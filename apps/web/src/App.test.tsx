@@ -167,6 +167,7 @@ describe("App and TelemetryPanel", () => {
                 total_ms: 210.5,
                 total_client_ms: null,
                 client_latency_source: null,
+                detect_to_stop_ms: null,
                 llm_provider: "fake-qwen",
                 outcome: "ok",
               },

@@ -157,6 +157,7 @@ export const TurnMetricsEventSchema = z.object({
   client_latency_source: z
     .enum(["outputLatency", "baseLatency", "none"])
     .nullable(),
+  detect_to_stop_ms: z.number().nonnegative().nullable(),
   llm_provider: z.string().min(1).nullable(),
   outcome: TurnOutcomeSchema,
   interrupted: z.boolean(),

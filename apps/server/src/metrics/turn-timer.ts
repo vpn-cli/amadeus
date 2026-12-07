@@ -235,6 +235,7 @@ export class TurnTimer {
       total_ms: entry.totalMs,
       total_client_ms: null,
       client_latency_source: null,
+      detect_to_stop_ms: null,
       llm_provider: entry.llmProvider,
       outcome,
       interrupted,

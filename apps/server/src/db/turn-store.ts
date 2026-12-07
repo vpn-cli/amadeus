@@ -346,6 +346,7 @@ export class DbTurnStore implements TurnStore {
         total_ms: null,
         total_client_ms: null,
         client_latency_source: null,
+        detect_to_stop_ms: null,
         llm_provider: null,
         outcome: "aborted",
         interrupted: false,
