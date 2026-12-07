@@ -110,7 +110,9 @@ describe("DeepgramTtsAdapter", () => {
     turn.push("Second sentence.");
     turn.end();
 
-    await new Promise((r) => setTimeout(r, 30));
+    await vi.waitFor(() => expect(receivedTexts).toHaveLength(4), {
+      timeout: 2000,
+    });
     serverWs.send(new Uint8Array(960), { binary: true });
     serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 1 }));
     serverWs.send(new Uint8Array(480), { binary: true });
@@ -175,7 +177,10 @@ describe("DeepgramTtsAdapter", () => {
 
     turn2.push("Fresh turn.");
     turn2.end();
-    await new Promise((r) => setTimeout(r, 25));
+    await vi.waitFor(
+      () => expect(receivedTexts).toContain('{"type":"Speak","text":"Fresh turn."}'),
+      { timeout: 2000 },
+    );
     serverWs.send(new Uint8Array(640), { binary: true });
     serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 2 }));
     await reader2;
@@ -210,7 +215,9 @@ describe("DeepgramTtsAdapter", () => {
     });
 
     session.ping?.();
-    await new Promise((r) => setTimeout(r, 90));
+    await vi.waitFor(() => expect(pingCount).toBeGreaterThanOrEqual(2), {
+      timeout: 2000,
+    });
     await session.close();
 
     expect(pingCount).toBeGreaterThanOrEqual(2);
@@ -248,7 +255,7 @@ describe("DeepgramTtsAdapter", () => {
         description: "Too many Flush messages in 60s window",
       }),
     );
-    await new Promise((r) => setTimeout(r, 25));
+    await vi.waitFor(() => expect(warnings).toHaveLength(1), { timeout: 2000 });
 
     // Turn inside 60s degraded window sends 1 Flush only (at end())
     const t1 = session.startTurn(1, new AbortController().signal);
@@ -260,7 +267,9 @@ describe("DeepgramTtsAdapter", () => {
     t1.push("One.");
     t1.push("Two.");
     t1.end();
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => expect(sent).toContain('{"type":"Flush"}'), {
+      timeout: 2000,
+    });
     serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 1 }));
     await r1;
 
@@ -279,7 +288,11 @@ describe("DeepgramTtsAdapter", () => {
     t2.push("Three.");
     t2.push("Four.");
     t2.end();
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(
+      () =>
+        expect(sent.filter((m) => m === '{"type":"Flush"}')).toHaveLength(2),
+      { timeout: 2000 },
+    );
     serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 2 }));
     serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 3 }));
     await r2;

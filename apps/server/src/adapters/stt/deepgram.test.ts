@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { AdapterError, type SttEvent } from "../types.js";
 import { DeepgramSttAdapter, buildDeepgramSttUrl } from "./deepgram.js";
@@ -152,7 +152,7 @@ describe("DeepgramSttAdapter", () => {
       }),
     );
 
-    await new Promise((r) => setTimeout(r, 40));
+    await vi.waitFor(() => expect(received).toHaveLength(4), { timeout: 2000 });
     await session.close();
     await reader;
 
@@ -189,7 +189,10 @@ describe("DeepgramSttAdapter", () => {
       }
     });
 
-    await new Promise((r) => setTimeout(r, 80));
+    await vi.waitFor(
+      () => expect(texts.some((t) => t === '{"type":"KeepAlive"}')).toBe(true),
+      { timeout: 2000 },
+    );
     expect(texts.some((t) => t === '{"type":"KeepAlive"}')).toBe(true);
     await session.close();
   });
@@ -223,7 +226,7 @@ describe("DeepgramSttAdapter", () => {
         err_msg: "buffer full",
       }),
     );
-    await new Promise((r) => setTimeout(r, 30));
+    await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 2000 });
     expect(received).toHaveLength(1);
     expect(received[0]).toMatchObject({
       type: "error",

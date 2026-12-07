@@ -4,7 +4,7 @@ import {
   type ServerJsonEvent,
 } from "@amadeus/protocol";
 import type { FastifyInstance } from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket, type RawData } from "ws";
 import { FakeLlmAdapter } from "../adapters/fakes/fake-llm.js";
 import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
@@ -306,7 +306,14 @@ describe("agent-mode WebSocket wiring and mode selection", () => {
     expect(flushWarningCb).toBeDefined();
 
     flushWarningCb!(1234);
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(
+      () => {
+        expect(
+          logEntries.some((entry) => entry.event === "tts_flush_limited"),
+        ).toBe(true);
+      },
+      { timeout: 2000 },
+    );
 
     expect(createdHandle!.runtime.state.state).toBe("LISTENING");
     expect(

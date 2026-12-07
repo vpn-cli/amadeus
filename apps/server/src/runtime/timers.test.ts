@@ -71,7 +71,7 @@ describe("clock and timer schedulers", () => {
     scheduler.scheduleKeyed("k2", 1, 5000, (gen) => fired.push(gen));
     expect(scheduler.liveCount).toBe(2);
 
-    await new Promise((r) => setTimeout(r, 35));
+    await vi.waitFor(() => expect(fired).toEqual([1]), { timeout: 2000 });
     expect(fired).toEqual([1]);
     expect(scheduler.liveCount).toBe(1);
 

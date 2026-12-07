@@ -2429,7 +2429,9 @@ describe("SessionRuntime", () => {
     expect(h1.runtime.state.state).toBe("IDLE");
 
     resolvePendingPrewarm!();
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(() => expect(h1.runtime.state.state).toBe("LISTENING"), {
+      timeout: 2000,
+    });
     await flushMicrotasks();
 
     expect(h1.sentJson.map((e) => e.type)).toEqual(["session_ready", "state"]);
@@ -2443,8 +2445,17 @@ describe("SessionRuntime", () => {
 
     feedMicFrames(h1);
     await advanceVirtual(h1.scheduler, 20);
-    await new Promise((r) => setTimeout(r, 10));
+    await vi.waitFor(
+      () =>
+        expect(
+          h1.entries.some((e) => e.msg === "llm_request_summary"),
+        ).toBe(true),
+      { timeout: 2000 },
+    );
     await advanceVirtual(h1.scheduler, 100);
+    await vi.waitFor(() => expect(h1.runtime.state.state).toBe("SPEAKING"), {
+      timeout: 2000,
+    });
     expect(h1.runtime.state.state).toBe("SPEAKING");
     expect(dispatched.map((d) => `${String(d.method)} ${String(d.path)}`)).toEqual([
       "GET /openai/v1/models",
@@ -2464,7 +2475,9 @@ describe("SessionRuntime", () => {
     h2.runtime.startSession("UTC", 1);
     await flushMicrotasks();
     resolvePendingPrewarm!();
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(() => expect(h2.sentJson.length).toBeGreaterThanOrEqual(1), {
+      timeout: 2000,
+    });
     await flushMicrotasks();
 
     expect(h2.sentJson[0]).toMatchObject({ type: "session_ready" });
@@ -2493,7 +2506,10 @@ describe("SessionRuntime", () => {
     });
 
     h.runtime.startSession("UTC", 1);
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(
+      () => expect(h.sentJson.map((e) => e.type)).toEqual(["error", "state", "call_ended"]),
+      { timeout: 2000 },
+    );
     await flushMicrotasks();
 
     expect(dispatched.map((d) => `${String(d.method)} ${String(d.path)}`)).toEqual([
@@ -2533,7 +2549,9 @@ describe("SessionRuntime", () => {
     });
 
     h.runtime.startSession("UTC", 1);
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => expect(h.runtime.state.state).toBe("LISTENING"), {
+      timeout: 2000,
+    });
     await flushMicrotasks();
 
     expect(dispatched.map((d) => `${String(d.method)} ${String(d.path)}`)).toEqual([
@@ -2596,16 +2614,29 @@ describe("SessionRuntime", () => {
     });
 
     h.runtime.startSession("UTC", 1);
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(() => expect(h.runtime.state.state).toBe("LISTENING"), {
+      timeout: 2000,
+    });
     await flushMicrotasks();
 
     feedMicFrames(h);
     await advanceVirtual(h.scheduler, 30);
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(
+      () =>
+        expect(
+          h.entries.filter((e) => e.msg === "llm_request_summary"),
+        ).toHaveLength(2),
+      { timeout: 2000 },
+    );
     await advanceVirtual(h.scheduler, 30);
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(
+      () =>
+        expect(
+          h.entries.filter((e) => e.msg === "llm_request_summary"),
+        ).toHaveLength(3),
+      { timeout: 2000 },
+    );
     await advanceVirtual(h.scheduler, 100);
-    await new Promise((r) => setTimeout(r, 15));
     await advanceVirtual(h.scheduler, 100);
 
     const summaries = h.entries
@@ -2644,10 +2675,15 @@ describe("SessionRuntime", () => {
     });
 
     hr.runtime.startSession("UTC", 1);
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(() => expect(hr.runtime.state.state).toBe("LISTENING"), {
+      timeout: 2000,
+    });
     await flushMicrotasks();
     feedMicFrames(hr);
     await advanceVirtual(hr.scheduler, 20);
+    await vi.waitFor(() => expect(resolveHeldChat).not.toBeNull(), {
+      timeout: 2000,
+    });
     expect(resolveHeldChat).not.toBeNull();
 
     hr.runtime.enqueue({
@@ -2662,10 +2698,24 @@ describe("SessionRuntime", () => {
       preFirstToken: false,
     });
     await flushMicrotasks();
-    await new Promise((r) => setTimeout(r, 15));
     await advanceVirtual(hr.scheduler, 100);
+    await vi.waitFor(
+      () =>
+        expect(
+          hr.entries
+            .filter((e) => e.msg === "llm_request_summary")
+            .some((e) => (e.obj as Record<string, unknown>).reqGen === 2),
+        ).toBe(true),
+      { timeout: 2000 },
+    );
     resolveHeldChat!();
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(
+      () =>
+        expect(
+          hr.entries.filter((e) => e.msg === "llm_request_summary"),
+        ).toHaveLength(2),
+      { timeout: 2000 },
+    );
     await flushMicrotasks();
 
     const retrySummary = hr.entries

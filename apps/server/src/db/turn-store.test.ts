@@ -1,6 +1,6 @@
 import type { ServerJsonEvent } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ToneClipSource } from "../adapters/fakes/clip-source.js";
 import { FakeLlmAdapter } from "../adapters/fakes/fake-llm.js";
 import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
@@ -187,8 +187,9 @@ describe("DbTurnStore", () => {
     });
 
     runtime.startSession("UTC", 1);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(runtime.state.state).toBe("LISTENING");
+    await vi.waitFor(() => expect(runtime.state.state).toBe("LISTENING"), {
+      timeout: 2000,
+    });
     expect(repo.getSession(sessionId)).not.toBeNull();
 
     // Force DB error by closing the underlying SQLite handle mid-call
@@ -199,7 +200,9 @@ describe("DbTurnStore", () => {
     for (let i = 0; i < 50; i += 1) {
       runtime.handleMicFrame(silenceFrame);
     }
-    await new Promise((r) => setTimeout(r, 120));
+    await vi.waitFor(() => expect(runtime.state.state).toBe("SPEAKING"), {
+      timeout: 2000,
+    });
 
     expect(closedByTransport).toBe(false);
     expect(runtime.isClosed).toBe(false);
@@ -211,7 +214,9 @@ describe("DbTurnStore", () => {
     );
     expect(audioEnd1).toBeDefined();
     runtime.handlePlaybackDone(1, audioEnd1!.total_bytes / 48);
-    await new Promise((r) => setTimeout(r, 30));
+    await vi.waitFor(() => expect(runtime.state.state).toBe("LISTENING"), {
+      timeout: 2000,
+    });
 
     // Call remains alive in LISTENING and error was logged instead of crashing
     expect(runtime.state.state).toBe("LISTENING");
