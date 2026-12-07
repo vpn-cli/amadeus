@@ -1,4 +1,8 @@
-import type { EndReason, TurnMetricsEvent } from "@amadeus/protocol";
+import type {
+  ClientLatencySource,
+  EndReason,
+  TurnMetricsEvent,
+} from "@amadeus/protocol";
 import type { LlmMessage } from "../adapters/types.js";
 
 export interface StoredTurn {
@@ -79,6 +83,11 @@ export interface TurnStore {
     metrics: StoredTurnMetrics,
     options?: { readonly excludeFromHistory?: boolean },
   ): void;
+  updateClientLatency(
+    turnId: number,
+    totalClientMs: number,
+    clientLatencySource: ClientLatencySource,
+  ): void;
   persistError(error: StoredError): void;
   persistSessionEnd(reason: EndReason, at: number): void;
   getLlmHistory(maxTokens?: number): readonly LlmMessage[];
@@ -111,6 +120,13 @@ export class InMemoryTurnStore implements TurnStore {
 
   readonly #historyPairs: HistoryPair[] = [];
   readonly #excludedTurnIds = new Set<number>();
+  readonly #pendingClientLatency = new Map<
+    number,
+    {
+      readonly totalClientMs: number;
+      readonly clientLatencySource: ClientLatencySource;
+    }
+  >();
 
   upsertUserTurn(turnId: number, text: string, createdAt: number): void {
     const existing = this.turns.find(
@@ -224,7 +240,19 @@ export class InMemoryTurnStore implements TurnStore {
     metrics: StoredTurnMetrics,
     options?: { readonly excludeFromHistory?: boolean },
   ): void {
-    this.metrics.push(metrics);
+    const pending = this.#pendingClientLatency.get(metrics.turn_id);
+    if (pending) {
+      this.#pendingClientLatency.delete(metrics.turn_id);
+    }
+    const merged: StoredTurnMetrics =
+      pending && metrics.total_client_ms === null
+        ? {
+            ...metrics,
+            total_client_ms: pending.totalClientMs,
+            client_latency_source: pending.clientLatencySource,
+          }
+        : metrics;
+    this.metrics.push(merged);
     if (options?.excludeFromHistory) {
       this.#excludedTurnIds.add(metrics.turn_id);
       const idx = this.#historyPairs.findIndex(
@@ -233,6 +261,31 @@ export class InMemoryTurnStore implements TurnStore {
       if (idx !== -1) {
         this.#historyPairs.splice(idx, 1);
       }
+    }
+  }
+
+  updateClientLatency(
+    turnId: number,
+    totalClientMs: number,
+    clientLatencySource: ClientLatencySource,
+  ): void {
+    let updated = false;
+    for (let i = 0; i < this.metrics.length; i += 1) {
+      const m = this.metrics[i]!;
+      if (m.turn_id === turnId) {
+        this.metrics[i] = {
+          ...m,
+          total_client_ms: totalClientMs,
+          client_latency_source: clientLatencySource,
+        };
+        updated = true;
+      }
+    }
+    if (!updated) {
+      this.#pendingClientLatency.set(turnId, {
+        totalClientMs,
+        clientLatencySource,
+      });
     }
   }
 

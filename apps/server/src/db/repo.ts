@@ -1,11 +1,12 @@
 import type {
+  ClientLatencySource,
   EndReason,
   GetSessionResponse,
   TranscriptItem,
   TranscriptToolCall,
   TurnOutcome,
 } from "@amadeus/protocol";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import type {
   StoredError,
   StoredTurnMetrics,
@@ -278,6 +279,27 @@ export class TurnRepository {
     this.#db.transaction((tx) => {
       writeTurnBatch(tx, input);
     });
+  }
+
+  updateTurnClientLatency(
+    sessionId: string,
+    turnId: number,
+    totalClientMs: number,
+    clientLatencySource: ClientLatencySource,
+  ): void {
+    this.#db
+      .update(turnMetrics)
+      .set({
+        totalClientMs,
+        clientLatencySource,
+      })
+      .where(
+        and(
+          eq(turnMetrics.sessionId, sessionId),
+          eq(turnMetrics.turnId, turnId),
+        ),
+      )
+      .run();
   }
 
   flushClipTurn(

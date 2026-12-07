@@ -230,4 +230,49 @@ describe("DbTurnStore", () => {
 
     runtime.close();
   });
+
+  it("updates existing turn_metrics row in place when updateClientLatency arrives after flushTurnMetrics", () => {
+    const { repo, store, sessionId } = setup("44444444-4444-4444-8444-444444444444");
+    store.createSession({ timezone: "UTC", startedAt: 1000 });
+    store.upsertUserTurn(1, "Hello", 1100);
+    store.commitAgentTurn({
+      turnId: 1,
+      text: "Hi!",
+      spokenText: "Hi!",
+      ackText: "",
+      replyText: "Hi!",
+      playedMs: 120,
+      interrupted: false,
+      heardEstimated: false,
+      createdAt: 1200,
+    });
+    store.flushTurnMetrics({
+      turn_id: 1,
+      t0_seq: 4,
+      vad_end_ms: 576,
+      stt_final_ms: 50,
+      llm_first_token_ms: 40,
+      first_sentence_ms: 10,
+      tool_ms: null,
+      ack_audio_ms: null,
+      tts_first_audio_ms: 30,
+      total_ms: 706,
+      total_client_ms: null,
+      client_latency_source: null,
+      detect_to_stop_ms: null,
+      llm_provider: "fake",
+      outcome: "ok",
+      interrupted: false,
+    });
+
+    store.updateClientLatency(1, 2515.8, "outputLatency");
+
+    const loaded = repo.getSession(sessionId)!;
+    expect(loaded.metrics).toHaveLength(1);
+    expect(loaded.metrics[0]!.total_client_ms).toBe(2515.8);
+    expect(loaded.metrics[0]!.client_latency_source).toBe("outputLatency");
+    expect(store.metrics).toHaveLength(1);
+    expect(store.metrics[0]!.total_client_ms).toBe(2515.8);
+    expect(store.metrics[0]!.client_latency_source).toBe("outputLatency");
+  });
 });

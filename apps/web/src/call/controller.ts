@@ -1156,23 +1156,39 @@ export class VoiceCallController {
             return;
           }
           case "turn_metrics": {
+            const t0Client =
+              msg.t0_seq !== null ? rt.sentAtMs.get(msg.t0_seq) : undefined;
+            const t1Info = rt.t1ClientByTurn.get(msg.turn_id);
+            const totalClientMs =
+              t0Client !== undefined && t1Info !== undefined
+                ? Math.max(0, t1Info.t1Client - t0Client)
+                : null;
+            const clientLatencySource =
+              totalClientMs !== null && t1Info !== undefined
+                ? t1Info.source
+                : null;
+            if (
+              totalClientMs !== null &&
+              clientLatencySource !== null &&
+              !rt.userEnded &&
+              ws.readyState === WebSocket.OPEN
+            ) {
+              ws.send(
+                JSON.stringify({
+                  type: "client_turn_metrics",
+                  turn_id: msg.turn_id,
+                  total_client_ms: totalClientMs,
+                  client_latency_source: clientLatencySource,
+                }),
+              );
+            }
             if (this.#mounted) {
-              const t0Client =
-                msg.t0_seq !== null ? rt.sentAtMs.get(msg.t0_seq) : undefined;
-              const t1Info = rt.t1ClientByTurn.get(msg.turn_id);
-              const totalClientMs =
-                t0Client !== undefined && t1Info !== undefined
-                  ? Math.max(0, t1Info.t1Client - t0Client)
-                  : null;
               const entry: TurnLatencyEntry = {
                 turnId: msg.turn_id,
                 t0Seq: msg.t0_seq,
                 totalServerMs: msg.total_ms,
                 totalClientMs,
-                clientLatencySource:
-                  totalClientMs !== null && t1Info !== undefined
-                    ? t1Info.source
-                    : null,
+                clientLatencySource,
                 outcome: msg.outcome,
               };
               const existingIdx = this.#snapshot.turnLatencies.findIndex(

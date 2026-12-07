@@ -1,4 +1,8 @@
-import type { EndReason, ServerJsonEvent } from "@amadeus/protocol";
+import type {
+  ClientLatencySource,
+  EndReason,
+  ServerJsonEvent,
+} from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import type {
   SttSession,
@@ -338,6 +342,21 @@ export class SessionRuntime {
 
   handleEndCall(): void {
     this.enqueue({ type: "END_CALL", at: this.#clock.now() });
+  }
+
+  handleClientTurnMetrics(
+    turnId: number,
+    totalClientMs: number,
+    clientLatencySource: ClientLatencySource,
+  ): void {
+    if (this.#closed) {
+      return;
+    }
+    this.#ctx.turnStore.updateClientLatency(
+      turnId,
+      totalClientMs,
+      clientLatencySource,
+    );
   }
 
   handleWsClose(): void {

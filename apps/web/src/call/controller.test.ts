@@ -609,6 +609,16 @@ describe("VoiceCallController (agent mode, captions, state)", () => {
       },
     ]);
 
+    const sentJson = ws.sent
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => JSON.parse(item) as Record<string, unknown>);
+    expect(sentJson).toContainEqual({
+      type: "client_turn_metrics",
+      turn_id: 1,
+      total_client_ms: 325,
+      client_latency_source: "outputLatency",
+    });
+
     ctrl.unmount();
   });
 

@@ -1,4 +1,8 @@
-import type { EndReason, SessionMode } from "@amadeus/protocol";
+import type {
+  ClientLatencySource,
+  EndReason,
+  SessionMode,
+} from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import type { AdapterSelection, AgentAdaptersBundle } from "../adapters/factory.js";
 import type { LlmMessage } from "../adapters/types.js";
@@ -106,6 +110,14 @@ export class DbTurnStore implements TurnStore {
   readonly #pendingToolCalls = new Map<number, RepoToolCallInput[]>();
   readonly #pendingErrors: StoredError[] = [];
   readonly #openTurnIds = new Set<number>();
+  readonly #flushedTurnIds = new Set<number>();
+  readonly #pendingClientLatency = new Map<
+    number,
+    {
+      readonly totalClientMs: number;
+      readonly clientLatencySource: ClientLatencySource;
+    }
+  >();
 
   constructor(options: DbTurnStoreOptions) {
     this.#sessionId = options.sessionId;
@@ -260,9 +272,23 @@ export class DbTurnStore implements TurnStore {
     metrics: StoredTurnMetrics,
     options?: { readonly excludeFromHistory?: boolean },
   ): void {
-    this.#memory.flushTurnMetrics(metrics, options);
     const turnId = metrics.turn_id;
+    const pendingClient = this.#pendingClientLatency.get(turnId);
+    if (pendingClient) {
+      this.#pendingClientLatency.delete(turnId);
+    }
+    const mergedMetrics: StoredTurnMetrics =
+      pendingClient && metrics.total_client_ms === null
+        ? {
+            ...metrics,
+            total_client_ms: pendingClient.totalClientMs,
+            client_latency_source: pendingClient.clientLatencySource,
+          }
+        : metrics;
+
+    this.#memory.flushTurnMetrics(mergedMetrics, options);
     this.#openTurnIds.delete(turnId);
+    this.#flushedTurnIds.add(turnId);
 
     const userTurn = this.#pendingUserTurns.get(turnId);
     this.#pendingUserTurns.delete(turnId);
@@ -288,7 +314,7 @@ export class DbTurnStore implements TurnStore {
         ...(userTurn ? { userTurn } : {}),
         ...(agentTurn ? { agentTurn } : {}),
         ...(turnToolCalls.length > 0 ? { toolCalls: turnToolCalls } : {}),
-        metrics,
+        metrics: mergedMetrics,
         ...(turnErrors.length > 0 ? { errors: turnErrors } : {}),
       });
       const durationMs = this.#clock.now() - startMs;
@@ -296,7 +322,7 @@ export class DbTurnStore implements TurnStore {
         {
           sessionId: this.#sessionId,
           turnId,
-          outcome: metrics.outcome,
+          outcome: mergedMetrics.outcome,
           durationMs: Number(durationMs.toFixed(3)),
         },
         "turn_db_flush",
@@ -305,6 +331,37 @@ export class DbTurnStore implements TurnStore {
       this.#log.error(
         { err, sessionId: this.#sessionId, turnId },
         "db_flush_turn_failed",
+      );
+    }
+  }
+
+  updateClientLatency(
+    turnId: number,
+    totalClientMs: number,
+    clientLatencySource: ClientLatencySource,
+  ): void {
+    this.#memory.updateClientLatency(turnId, totalClientMs, clientLatencySource);
+    if (!this.#flushedTurnIds.has(turnId)) {
+      this.#pendingClientLatency.set(turnId, {
+        totalClientMs,
+        clientLatencySource,
+      });
+      return;
+    }
+    if (!this.#sessionCreated) {
+      return;
+    }
+    try {
+      this.#repo.updateTurnClientLatency(
+        this.#sessionId,
+        turnId,
+        totalClientMs,
+        clientLatencySource,
+      );
+    } catch (err) {
+      this.#log.error(
+        { err, sessionId: this.#sessionId, turnId },
+        "db_update_client_latency_failed",
       );
     }
   }
@@ -333,6 +390,11 @@ export class DbTurnStore implements TurnStore {
       this.#pendingAgentTurns.delete(turnId);
       const turnToolCalls = this.#pendingToolCalls.get(turnId) ?? [];
       this.#pendingToolCalls.delete(turnId);
+      const pendingClient = this.#pendingClientLatency.get(turnId);
+      if (pendingClient) {
+        this.#pendingClientLatency.delete(turnId);
+      }
+      this.#flushedTurnIds.add(turnId);
       const abortedMetrics: StoredTurnMetrics = {
         turn_id: turnId,
         t0_seq: null,
@@ -344,8 +406,8 @@ export class DbTurnStore implements TurnStore {
         ack_audio_ms: null,
         tts_first_audio_ms: null,
         total_ms: null,
-        total_client_ms: null,
-        client_latency_source: null,
+        total_client_ms: pendingClient?.totalClientMs ?? null,
+        client_latency_source: pendingClient?.clientLatencySource ?? null,
         detect_to_stop_ms: null,
         llm_provider: null,
         outcome: "aborted",

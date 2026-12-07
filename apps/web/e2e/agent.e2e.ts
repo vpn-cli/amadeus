@@ -437,6 +437,12 @@ async function main(): Promise<void> {
         uiMetricsCount === EXPECTED_TURNS,
         `Expected ${EXPECTED_TURNS} metrics rows in UI, got ${uiMetricsCount}`,
       );
+      for (const m of sessionJson.metrics) {
+        assert(
+          m.total_client_ms !== null && m.client_latency_source !== null,
+          `Expected persisted total_client_ms and client_latency_source for turn ${m.turn_id}, got ${JSON.stringify(m)}`,
+        );
+      }
 
       console.log("=== Web Client Agent E2E Report ===");
       console.log("Status:             PASS");
@@ -449,6 +455,9 @@ async function main(): Promise<void> {
       );
       console.log(`GET /sessions/:id:  ${sessionJson.transcript.length} turns`);
       console.log(`Metrics rows:       ${sessionJson.metrics.length}`);
+      console.log(
+        `Client latencies:   ${sessionJson.metrics.map((m) => `t${m.turn_id}=${m.total_client_ms?.toFixed(1)}ms(${m.client_latency_source})`).join(", ")}`,
+      );
       console.log(`End reason:         ${endReasonText}`);
 
       if (serverStderr.trim().length > 0) {

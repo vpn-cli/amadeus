@@ -270,6 +270,13 @@ export function handleAgentVoiceConnection(
           event.detect_to_stop_ms,
         );
         return;
+      case "client_turn_metrics":
+        runtime.handleClientTurnMetrics(
+          event.turn_id,
+          event.total_client_ms,
+          event.client_latency_source,
+        );
+        return;
       case "end_call":
         runtime.handleEndCall();
         return;

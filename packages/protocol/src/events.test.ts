@@ -41,6 +41,12 @@ describe("protocol JSON event schemas", () => {
       played_ms: 1250,
     },
     {
+      type: "client_turn_metrics",
+      turn_id: 2,
+      total_client_ms: 1280.4,
+      client_latency_source: "outputLatency",
+    },
+    {
       type: "end_call",
     },
   ];

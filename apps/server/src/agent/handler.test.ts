@@ -323,4 +323,114 @@ describe("agent-mode WebSocket wiring and mode selection", () => {
     ws.send(JSON.stringify({ type: "end_call" }));
     await rec.closePromise;
   });
+
+  it("persists client_turn_metrics onto the existing turn_metrics row without adding a second row", async () => {
+    const app = await buildApp({
+      logger: false,
+      voiceMode: "agent",
+      databasePath: ":memory:",
+      agentOptions: {
+        createAdapters: ({ scheduler }) => ({
+          vadAdapter: new FakeVadAdapter({
+            labels: [{ index: 1, startMs: 100, endMs: 300, text: "hi" }],
+          }),
+          sttAdapter: new FakeSttAdapter({
+            scheduler,
+            turns: [{ text: "Hello agent", latencyMs: 10 }],
+          }),
+          llmAdapters: [
+            new FakeLlmAdapter({
+              scheduler,
+              responses: [{ kind: "reply", text: "Hi human.", latencyMs: 10 }],
+            }),
+          ],
+          ttsAdapter: new FakeTtsAdapter({
+            scheduler,
+            turns: [{ durationMs: 60, firstAudioLatencyMs: 10 }],
+          }),
+          toolExecutor: new FakeToolExecutor({ scheduler }),
+        }),
+      },
+    });
+    apps.push(app);
+    const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
+    const wsUrl = baseUrl.replace(/^http/i, "ws");
+
+    const createRes = await fetch(`${baseUrl}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode: "agent" }),
+    });
+    const { session_id } = (await createRes.json()) as { session_id: string };
+
+    const ws = new WebSocket(
+      `${wsUrl}/ws/voice?session_id=${encodeURIComponent(session_id)}`,
+    );
+    sockets.push(ws);
+    const rec = attachWsRecorder(ws);
+    await new Promise<void>((resolve) => ws.once("open", () => resolve()));
+
+    ws.send(
+      JSON.stringify({
+        type: "session_start",
+        timezone: "UTC",
+        protocol_version: 1,
+      }),
+    );
+    await rec.waitForJsonCount(2);
+
+    const frame = new Uint8Array(640);
+    for (let i = 0; i <= 45; i += 1) {
+      ws.send(frame, { binary: true });
+    }
+
+    await rec.waitForJsonCount(8);
+    const audioEnd = rec.jsonEvents.find((e) => e.type === "agent_audio_end");
+    expect(audioEnd).toBeDefined();
+    if (audioEnd?.type === "agent_audio_end") {
+      const rxBytes = rec.binaryFrames.reduce(
+        (sum, f) => sum + decodeAgentAudioFrame(f).pcm24k.byteLength,
+        0,
+      );
+      ws.send(
+        JSON.stringify({
+          type: "playback_done",
+          turn_id: audioEnd.turn_id,
+          played_ms: rxBytes / 48,
+        }),
+      );
+    }
+
+    await rec.waitForJsonCount(10);
+    const metricsEvent = rec.jsonEvents.find((e) => e.type === "turn_metrics");
+    expect(metricsEvent?.type).toBe("turn_metrics");
+    if (metricsEvent?.type === "turn_metrics") {
+      ws.send(
+        JSON.stringify({
+          type: "client_turn_metrics",
+          turn_id: metricsEvent.turn_id,
+          total_client_ms: 2515.8,
+          client_latency_source: "outputLatency",
+        }),
+      );
+    }
+
+    ws.send(JSON.stringify({ type: "end_call" }));
+    await rec.closePromise;
+
+    const sessionRes = await fetch(
+      `${baseUrl}/sessions/${encodeURIComponent(session_id)}`,
+    );
+    expect(sessionRes.status).toBe(200);
+    const sessionJson = (await sessionRes.json()) as {
+      metrics: Array<{
+        turn_id: number;
+        total_client_ms: number | null;
+        client_latency_source: string | null;
+      }>;
+    };
+    expect(sessionJson.metrics).toHaveLength(1);
+    expect(sessionJson.metrics[0]!.total_client_ms).toBe(2515.8);
+    expect(sessionJson.metrics[0]!.client_latency_source).toBe("outputLatency");
+  });
 });

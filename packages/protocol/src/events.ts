@@ -62,10 +62,23 @@ export const InterruptEventSchema = z.object({
   detect_to_stop_ms: z.number().nonnegative(),
 });
 
+export const ClientLatencySourceSchema = z.enum([
+  "outputLatency",
+  "baseLatency",
+  "none",
+]);
+
 export const PlaybackDoneEventSchema = z.object({
   type: z.literal("playback_done"),
   turn_id: z.number().int().positive(),
   played_ms: z.number().nonnegative(),
+});
+
+export const ClientTurnMetricsEventSchema = z.object({
+  type: z.literal("client_turn_metrics"),
+  turn_id: z.number().int().positive(),
+  total_client_ms: z.number().nonnegative(),
+  client_latency_source: ClientLatencySourceSchema,
 });
 
 export const EndCallEventSchema = z.object({
@@ -76,6 +89,7 @@ export const ClientJsonEventSchema = z.discriminatedUnion("type", [
   SessionStartEventSchema,
   InterruptEventSchema,
   PlaybackDoneEventSchema,
+  ClientTurnMetricsEventSchema,
   EndCallEventSchema,
 ]);
 
@@ -154,9 +168,7 @@ export const TurnMetricsEventSchema = z.object({
   tts_first_audio_ms: z.number().nonnegative().nullable(),
   total_ms: z.number().nonnegative().nullable(),
   total_client_ms: z.number().nonnegative().nullable(),
-  client_latency_source: z
-    .enum(["outputLatency", "baseLatency", "none"])
-    .nullable(),
+  client_latency_source: ClientLatencySourceSchema.nullable(),
   detect_to_stop_ms: z.number().nonnegative().nullable(),
   llm_provider: z.string().min(1).nullable(),
   outcome: TurnOutcomeSchema,
@@ -247,7 +259,11 @@ export type EndReason = z.infer<typeof EndReasonSchema>;
 
 export type SessionStartEvent = z.infer<typeof SessionStartEventSchema>;
 export type InterruptEvent = z.infer<typeof InterruptEventSchema>;
+export type ClientLatencySource = z.infer<typeof ClientLatencySourceSchema>;
 export type PlaybackDoneEvent = z.infer<typeof PlaybackDoneEventSchema>;
+export type ClientTurnMetricsEvent = z.infer<
+  typeof ClientTurnMetricsEventSchema
+>;
 export type EndCallEvent = z.infer<typeof EndCallEventSchema>;
 export type ClientJsonEvent = z.infer<typeof ClientJsonEventSchema>;
 
