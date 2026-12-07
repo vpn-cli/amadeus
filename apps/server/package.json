@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/main.ts",
+    "dev": "tsx watch --env-file-if-exists=../../.env src/main.ts",
     "start": "tsx src/main.ts",
     "smoke:echo": "tsx src/echo/smoke.ts",
     "smoke:live": "tsx scripts/smoke-live.ts",
