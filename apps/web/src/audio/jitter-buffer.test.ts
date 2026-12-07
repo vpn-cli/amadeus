@@ -198,4 +198,29 @@ describe("PlaybackRingBuffer (60 ms pre-buffer, per-turn playedSamples, overflow
     expect(ring.getPlayedSamples(1)).toBe(256);
     expect(ring.getStats().bufferedSamples).toBe(0);
   });
+
+  it("clears buffered audio on interruptTurn, returns exact playedSamples, and keeps next turn working", () => {
+    const ring = new PlaybackRingBuffer(4800, 200);
+    const out = new Float32Array(128);
+
+    ring.push(1, makeSamples(1000, 0.4));
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(ring.renderQuantum(out)).toBe(128);
+
+    const played = ring.interruptTurn(1);
+    expect(played).toBe(256);
+    expect(ring.getStats()).toMatchObject({
+      turnId: null,
+      bufferedSamples: 0,
+      playedSamples: 0,
+    });
+    expect(ring.renderQuantum(out)).toBe(0);
+    expect(out.every((v) => v === 0)).toBe(true);
+
+    // Subsequent turn still primes and renders cleanly.
+    ring.push(2, makeSamples(300, -0.3));
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(out[0]).toBeCloseTo(-0.3, 6);
+    expect(ring.getPlayedSamples(2)).toBe(128);
+  });
 });

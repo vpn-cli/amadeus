@@ -197,6 +197,14 @@ export class PlaybackRingBuffer {
     }
   }
 
+  interruptTurn(turnId: number): number {
+    const playedSamples = this.getPlayedSamples(turnId);
+    if (this.#activeTurnId === null || this.#activeTurnId === turnId) {
+      this.flushTurn(null);
+    }
+    return playedSamples;
+  }
+
   drainTurn(turnId: number): void {
     if (this.#activeTurnId === turnId) {
       this.#drainedTurnId = turnId;

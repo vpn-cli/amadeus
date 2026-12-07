@@ -24,19 +24,29 @@ export type PlaybackWorkletInboundMessage =
       turnId: number;
     }
   | {
+      type: "interrupt";
+      turnId: number;
+    }
+  | {
       type: "stop";
     };
 
-export type PlaybackWorkletOutboundMessage = {
-  type: "stats";
-  turnId: number | null;
-  bufferedSamples: number;
-  playedSamples: number;
-  underruns: number;
-  overflows: number;
-  windowRmsDb: number;
-  maxWindowRmsDb: number;
-};
+export type PlaybackWorkletOutboundMessage =
+  | {
+      type: "stats";
+      turnId: number | null;
+      bufferedSamples: number;
+      playedSamples: number;
+      underruns: number;
+      overflows: number;
+      windowRmsDb: number;
+      maxWindowRmsDb: number;
+    }
+  | {
+      type: "interrupted";
+      turnId: number;
+      playedSamples: number;
+    };
 
 class PlaybackProcessor extends AudioWorkletProcessor {
   private readonly ring = new PlaybackRingBuffer(
@@ -66,6 +76,18 @@ class PlaybackProcessor extends AudioWorkletProcessor {
 
       if (msg.type === "flush") {
         this.ring.flushTurn(msg.turnId);
+        this.postStats();
+        return;
+      }
+
+      if (msg.type === "interrupt") {
+        const playedSamples = this.ring.interruptTurn(msg.turnId);
+        const interruptedMsg: PlaybackWorkletOutboundMessage = {
+          type: "interrupted",
+          turnId: msg.turnId,
+          playedSamples,
+        };
+        this.port.postMessage(interruptedMsg);
         this.postStats();
         return;
       }
