@@ -4,7 +4,10 @@ import type {
   ToolDefinition,
 } from "../../adapters/types.js";
 import { G16bLookahead } from "../../pipeline/lookahead.js";
-import { detectOrderIntent } from "../../pipeline/order-intent.js";
+import {
+  detectOrderIntent,
+  extractOrderIdsFromUserText,
+} from "../../pipeline/order-intent.js";
 import { buildSystemPromptWithTime } from "../../pipeline/prompt.js";
 import {
   emitStageError,
@@ -109,6 +112,31 @@ export function buildLlmMessages(
 }
 
 /**
+ * Resolves G21 `tool_choice` for a turn request: `"required"` only on the first
+ * request of an order-intent turn when `turnUserText` contains an order ID or
+ * `knownOrderIds` has exactly one entry; `"auto"` otherwise.
+ */
+export function resolveTurnToolChoice(params: {
+  readonly isFollowUp: boolean;
+  readonly hasTools: boolean;
+  readonly turnUserText: string;
+  readonly knownOrderIds: readonly string[];
+}): "auto" | "required" {
+  if (params.isFollowUp || !params.hasTools) {
+    return "auto";
+  }
+  if (!detectOrderIntent(params.turnUserText)) {
+    return "auto";
+  }
+  const hasOrderIdInText =
+    extractOrderIdsFromUserText(params.turnUserText).length > 0;
+  if (hasOrderIdInText || params.knownOrderIds.length === 1) {
+    return "required";
+  }
+  return "auto";
+}
+
+/**
  * Starts streaming an LLM completion for `(turnId, reqGen)` using the exact `modelIndex`.
  */
 export function runStartLlm(
@@ -139,12 +167,12 @@ export function runStartLlm(
   const toolCtx = ctx.toolContexts.get(turnId);
   const isFollowUp = toolCtx?.hasFollowUp === true;
   const purpose = resolveLlmPurpose(ctx, turnId, modelIndex, isFollowUp);
-  const toolChoice: "auto" | "required" =
-    !isFollowUp &&
-    ctx.toolExecutor.definitions.length > 0 &&
-    detectOrderIntent(state.turnUserText)
-      ? "required"
-      : "auto";
+  const toolChoice = resolveTurnToolChoice({
+    isFollowUp,
+    hasTools: ctx.toolExecutor.definitions.length > 0,
+    turnUserText: state.turnUserText,
+    knownOrderIds: ctx.getKnownOrderIds(),
+  });
   const messages = buildLlmMessages(ctx, turnId);
   ctx.turnTimer.recordLlmProvider(turnId, `${adapter.name}:${adapter.model}`);
 

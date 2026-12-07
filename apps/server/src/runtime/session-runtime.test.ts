@@ -2833,7 +2833,7 @@ describe("SessionRuntime", () => {
     expect(scheduler.liveCount).toBe(0);
   });
 
-  it("sets tool_choice required only on the first request of an order-intent turn and auto on follow-up / non-order turns (G20)", async () => {
+  it("forces tool_choice required only when an order id is resolvable and uses auto on follow-ups or ambiguous/missing ids (G21)", async () => {
     const clock = new VirtualClock(1000);
     const scheduler = new VirtualTimerScheduler(clock);
     const { logger } = createTestLogger();
@@ -2841,17 +2841,25 @@ describe("SessionRuntime", () => {
     const llm = new FakeLlmAdapter({
       scheduler,
       responses: [
+        // Turn 1: non-order -> auto
         {
           kind: "reply",
           text: "It is 3:15 PM right now.",
           latencyMs: 5,
         },
+        // Turn 2 (a): order intent, no id, 0 known ids -> auto (asks for order number)
+        {
+          kind: "reply",
+          text: "Could you share your order number?",
+          latencyMs: 5,
+        },
+        // Turn 3 (b): order intent with id in text ("order 1042") -> required; (e) follow-up -> auto
         {
           kind: "tool_call",
           preToolText: "",
           calls: [
             {
-              id: "tc-g20-1",
+              id: "tc-g21-1",
               name: "get_order_status",
               argumentsJson: '{"order_id":"1042"}',
             },
@@ -2860,7 +2868,49 @@ describe("SessionRuntime", () => {
         },
         {
           kind: "reply",
-          text: "Your order is in transit.",
+          text: "Order 1042 is in transit.",
+          latencyMs: 5,
+        },
+        // Turn 4 (c): order intent, no id in text, 1 known id ("1042") -> required; (e) follow-up -> auto
+        {
+          kind: "tool_call",
+          preToolText: "",
+          calls: [
+            {
+              id: "tc-g21-2",
+              name: "get_order_status",
+              argumentsJson: '{"order_id":"1042"}',
+            },
+          ],
+          latencyMs: 5,
+        },
+        {
+          kind: "reply",
+          text: "Still in transit.",
+          latencyMs: 5,
+        },
+        // Turn 5: order intent with 2nd id in text ("order 2099") -> required; follow-up -> auto
+        {
+          kind: "tool_call",
+          preToolText: "",
+          calls: [
+            {
+              id: "tc-g21-3",
+              name: "get_order_status",
+              argumentsJson: '{"order_id":"2099"}',
+            },
+          ],
+          latencyMs: 5,
+        },
+        {
+          kind: "reply",
+          text: "Order 2099 was delivered.",
+          latencyMs: 5,
+        },
+        // Turn 6 (d): order intent, no id in text, 2 known ids -> auto (asks which order)
+        {
+          kind: "reply",
+          text: "Which order would you like me to check, 1042 or 2099?",
           latencyMs: 5,
         },
       ],
@@ -2870,7 +2920,7 @@ describe("SessionRuntime", () => {
       llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
     };
     const runtime = new SessionRuntime({
-      sessionId: "sess-g20-tool-choice",
+      sessionId: "sess-g21-tool-choice",
       config,
       clock,
       scheduler,
@@ -2878,13 +2928,21 @@ describe("SessionRuntime", () => {
       vadAdapter: new FakeVadAdapter({
         labels: [
           { index: 1, startMs: 100, endMs: 300, text: "time" },
-          { index: 2, startMs: 1200, endMs: 1400, text: "order" },
+          { index: 2, startMs: 1200, endMs: 1400, text: "order no id" },
+          { index: 3, startMs: 2400, endMs: 2600, text: "order 1042" },
+          { index: 4, startMs: 3600, endMs: 3800, text: "order again" },
+          { index: 5, startMs: 4800, endMs: 5000, text: "order 2099" },
+          { index: 6, startMs: 6000, endMs: 6200, text: "order ambiguous" },
         ],
       }),
       sttAdapter: new FakeSttAdapter({
         scheduler,
         turns: [
           { text: "What time is it right now?", latencyMs: 5 },
+          { text: "Can you check my order again?", latencyMs: 5 },
+          { text: "What is the status of order 1042?", latencyMs: 5 },
+          { text: "Can you check my order again?", latencyMs: 5 },
+          { text: "Also check order 2099.", latencyMs: 5 },
           { text: "Can you check my order again?", latencyMs: 5 },
         ],
       }),
@@ -2894,9 +2952,21 @@ describe("SessionRuntime", () => {
         turns: [
           { durationMs: 40, firstAudioLatencyMs: 5 },
           { durationMs: 40, firstAudioLatencyMs: 5 },
+          { durationMs: 40, firstAudioLatencyMs: 5 },
+          { durationMs: 40, firstAudioLatencyMs: 5 },
+          { durationMs: 40, firstAudioLatencyMs: 5 },
+          { durationMs: 40, firstAudioLatencyMs: 5 },
         ],
       }),
-      toolExecutor: new FakeToolExecutor({ scheduler, defaultLatencyMs: 5 }),
+      toolExecutor: new FakeToolExecutor({
+        scheduler,
+        behaviors: {
+          get_order_status: {
+            latencyMs: 5,
+            result: { found: true, status: "ok" },
+          },
+        },
+      }),
       clipSource: new ToneClipSource(config.clips),
       turnStore: new InMemoryTurnStore(),
       turnTimer: new TurnTimer(),
@@ -2918,28 +2988,31 @@ describe("SessionRuntime", () => {
     await flushMicrotasks();
 
     const frame = new Uint8Array(640);
-    // Turn 1 (non-order): frames 0..46
-    for (let seq = 0; seq <= 46; seq += 1) {
-      clock.advance(20);
-      runtime.handleMicFrame(frame);
+    const turnEndFrames = [46, 101, 161, 221, 281, 341];
+    let seq = 0;
+    for (const endSeq of turnEndFrames) {
+      while (seq <= endSeq) {
+        clock.advance(20);
+        runtime.handleMicFrame(frame);
+        seq += 1;
+      }
+      await advanceVirtual(scheduler, 150);
+      expect(runtime.state.state).toBe("SPEAKING");
+      runtime.handlePlaybackDone(runtime.state.activeTurnId!, 100);
+      await flushMicrotasks();
     }
-    await advanceVirtual(scheduler, 150);
-    expect(runtime.state.state).toBe("SPEAKING");
-    runtime.handlePlaybackDone(runtime.state.activeTurnId!, 100);
-    await flushMicrotasks();
 
-    // Turn 2 (order intent without explicit digits): frames 47..101
-    for (let seq = 47; seq <= 101; seq += 1) {
-      clock.advance(20);
-      runtime.handleMicFrame(frame);
-    }
-    await advanceVirtual(scheduler, 150);
-    expect(runtime.state.state).toBe("SPEAKING");
-
-    expect(llm.recordedCalls).toHaveLength(3);
-    expect(llm.recordedCalls[0]!.toolChoice).toBe("auto");
-    expect(llm.recordedCalls[1]!.toolChoice).toBe("required");
-    expect(llm.recordedCalls[2]!.toolChoice).toBe("auto");
+    expect(llm.recordedCalls.map((c) => c.toolChoice)).toEqual([
+      "auto",     // Turn 1: non-order
+      "auto",     // Turn 2 (a): intent, no id, 0 known ids
+      "required", // Turn 3 (b): intent, id in text
+      "auto",     // Turn 3 (e): follow-up
+      "required", // Turn 4 (c): intent, no id in text, 1 known id
+      "auto",     // Turn 4 (e): follow-up
+      "required", // Turn 5: intent, id in text (even with 2 known ids)
+      "auto",     // Turn 5 (e): follow-up
+      "auto",     // Turn 6 (d): intent, no id in text, 2 known ids
+    ]);
 
     runtime.close();
     expect(scheduler.liveCount).toBe(0);
