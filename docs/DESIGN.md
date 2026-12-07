@@ -1182,7 +1182,7 @@ On `session_start`, `src/runtime/` pre-warms all providers in parallel while sta
    - Query: `model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&smart_format=true&numerals=true&endpointing=false`.
    - Keepalive: send Deepgram JSON `{"type":"KeepAlive"}` every `~5 s` between speech turns to prevent 10 s idle timeout; send `{"type":"Finalize"}` on `VAD_END`; send `{"type":"CloseStream"}` on session end. On an unexpected socket close, emit `STT_DROP` and let the runtime decide the next step.
 2. **TTS (`wss://api.in.deepgram.com/v1/speak`):**
-   - Query: `model=aura-2-thalia-en&encoding=linear16&sample_rate=24000`.
+   - Query: `model=aura-2-phoebe-en&encoding=linear16&sample_rate=24000`.
    - **One pre-warmed socket per call:** kept alive between turns with **WebSocket protocol `ping` frames every ~20 s** (verified `300.00 s` idle survival). **NEVER send `{"type":"KeepAlive"}` on `/v1/speak`** — Deepgram closes `/v1/speak` immediately with `1008 DATA-0000`.
    - **Flush policy:** Flush **Sentence 1 immediately** (for `~107 ms` `tts_first_audio`) + **one final `Flush`** at end of LLM turn (intermediate sentences `2..N` stream via `Speak` without extra `Flush`es). If a `Flush`-limit `Warning` occurs, the Deepgram TTS adapter internally disables early sentence-1 `Flush` for `60 s` and emits a log-only event (§6.2 Row 13).
    - **Barge-in:** Send `{"type":"Clear"}`, discard incoming audio until `Cleared` (`~42.5 ms`), keep socket open (`100%` survival in Phase 0).
