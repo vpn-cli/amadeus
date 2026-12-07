@@ -1,0 +1,211 @@
+{
+  "version": 1,
+  "voice": "aura-2-apollo-en",
+  "agentVoice": "aura-2-phoebe-en",
+  "sampleRate": 16000,
+  "channels": 1,
+  "encoding": "pcm16le",
+  "leadSilenceMs": 2000,
+  "clips": [
+    {
+      "index": 1,
+      "file": "line-01.wav",
+      "text": "Hi, can you check the status of order 1042?",
+      "synthesisText": "Hi, can you check the status of order 1 0 4 2?",
+      "expectedClass": "tool",
+      "expectedOrderId": "1042",
+      "gapAfterMs": 15000,
+      "durationMs": 5523.9
+    },
+    {
+      "index": 2,
+      "file": "line-02.wav",
+      "text": "What item is inside that box?",
+      "synthesisText": "What item is inside that box?",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 2281.7
+    },
+    {
+      "index": 3,
+      "file": "line-03.wav",
+      "text": "What time is it right now?",
+      "synthesisText": "What time is it right now?",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 1963.9
+    },
+    {
+      "index": 4,
+      "file": "line-04.wav",
+      "text": "Can you check the status of order 1089 too?",
+      "synthesisText": "Can you check the status of order 1 0 8 9 too?",
+      "expectedClass": "tool",
+      "expectedOrderId": "1089",
+      "gapAfterMs": 15000,
+      "durationMs": 4363.9
+    },
+    {
+      "index": 5,
+      "file": "line-05.wav",
+      "text": "Which carrier handled that one?",
+      "synthesisText": "Which carrier handled that one?",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 2203.9
+    },
+    {
+      "index": 6,
+      "file": "line-06.wav",
+      "text": "What day of the week is it today?",
+      "synthesisText": "What day of the week is it today?",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 2723.9
+    },
+    {
+      "index": 7,
+      "file": "line-07.wav",
+      "text": "How is your day going so far?",
+      "synthesisText": "How is your day going so far?",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 2347.4
+    },
+    {
+      "index": 8,
+      "file": "line-08.wav",
+      "text": "Can you check the status of order 451289?",
+      "synthesisText": "Can you check the status of order 4 5 1 2 8 9?",
+      "expectedClass": "tool",
+      "expectedOrderId": "451289",
+      "gapAfterMs": 15000,
+      "durationMs": 4243.9
+    },
+    {
+      "index": 9,
+      "file": "line-09.wav",
+      "text": "What item did I buy in that one?",
+      "synthesisText": "What item did I buy in that one?",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 2083.9
+    },
+    {
+      "index": 10,
+      "file": "line-10.wav",
+      "text": "How do I reach support if something arrives damaged?",
+      "synthesisText": "How do I reach support if something arrives damaged?",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 3803.9
+    },
+    {
+      "index": 11,
+      "file": "line-11.wav",
+      "text": "Could you tell me the current local time again?",
+      "synthesisText": "Could you tell me the current local time again?",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 2883.9
+    },
+    {
+      "index": 12,
+      "file": "line-12.wav",
+      "text": "I appreciate how quick and clear you are.",
+      "synthesisText": "I appreciate how quick and clear you are.",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 2963.9
+    },
+    {
+      "index": 13,
+      "file": "line-13.wav",
+      "text": "Can you check order 1042 again for any new update?",
+      "synthesisText": "Can you check order 1 0 4 2 again for any new update?",
+      "expectedClass": "tool",
+      "expectedOrderId": "1042",
+      "gapAfterMs": 15000,
+      "durationMs": 3683.9
+    },
+    {
+      "index": 14,
+      "file": "line-14.wav",
+      "text": "Does BlueDart usually send a message before they show up?",
+      "synthesisText": "Does BlueDart usually send a message before they show up?",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 4003.9
+    },
+    {
+      "index": 15,
+      "file": "line-15.wav",
+      "text": "What is today's full date?",
+      "synthesisText": "What is today's full date?",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 1841.7
+    },
+    {
+      "index": 16,
+      "file": "line-16.wav",
+      "text": "I am traveling next week, so I am glad to plan ahead.",
+      "synthesisText": "I am traveling next week, so I am glad to plan ahead.",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 4283.9
+    },
+    {
+      "index": 17,
+      "file": "line-17.wav",
+      "text": "How long have you been helping customers like me?",
+      "synthesisText": "How long have you been helping customers like me?",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 2803.9
+    },
+    {
+      "index": 18,
+      "file": "line-18.wav",
+      "text": "And that one is still scheduled for Friday, right?",
+      "synthesisText": "And that one is still scheduled for Friday, right?",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 3403.9
+    },
+    {
+      "index": 19,
+      "file": "line-19.wav",
+      "text": "Awesome, that really helps me organize my week.",
+      "synthesisText": "Awesome, that really helps me organize my week.",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 3563.9
+    },
+    {
+      "index": 20,
+      "file": "line-20.wav",
+      "text": "Thanks for all your help today, that covers everything I needed.",
+      "synthesisText": "Thanks for all your help today, that covers everything I needed.",
+      "expectedClass": "plain",
+      "expectedOrderId": null,
+      "gapAfterMs": 12000,
+      "durationMs": 2941.2
+    }
+  ]
+}
