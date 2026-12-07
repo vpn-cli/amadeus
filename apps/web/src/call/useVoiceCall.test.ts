@@ -8,6 +8,15 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVoiceCall } from "./useVoiceCall.js";
 
+vi.mock("@ricky0123/vad-web", () => ({
+  MicVAD: {
+    new: vi.fn(async () => ({
+      start: vi.fn(async () => {}),
+      destroy: vi.fn(async () => {}),
+    })),
+  },
+}));
+
 interface MockPort {
   onmessage: ((event: MessageEvent<unknown>) => void) | null;
   postMessage: ReturnType<typeof vi.fn>;

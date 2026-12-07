@@ -125,6 +125,20 @@ export function TelemetryPanel({
               n/a (no protocol ping)
             </dd>
           </div>
+
+          <div>
+            <dt className="text-slate-500">Barge-in / detect-to-stop</dt>
+            <dd data-testid="bargein-telemetry" className="font-mono text-slate-900">
+              {telemetry.bargeInCount} / {formatNumber(telemetry.lastDetectToStopMs, "ms", 1)}
+            </dd>
+          </div>
+
+          <div>
+            <dt className="text-slate-500">Playback VAD triggers / misfires</dt>
+            <dd data-testid="vad-playback-telemetry" className="font-mono text-slate-900">
+              {telemetry.clientVadTriggersDuringPlayback} / {telemetry.clientVadMisfiresDuringPlayback}
+            </dd>
+          </div>
         </dl>
       </div>
 

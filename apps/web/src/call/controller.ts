@@ -2,6 +2,7 @@ import {
   GetSessionResponseSchema,
   PROTOCOL_VERSION,
   ServerJsonEventSchema,
+  type AudioStartKind,
   type EndReason,
   type GetSessionResponse,
   type SessionMode,
@@ -19,6 +20,11 @@ import {
   PLAYBACK_SAMPLE_RATE,
   PlaybackStreamGate,
 } from "../audio/jitter-buffer.js";
+import {
+  createMicVadDetector,
+  type ClientVadDetector,
+  type CreateMicVadDetectorOptions,
+} from "../audio/vad-detector.js";
 import type { PlaybackWorkletOutboundMessage } from "../audio/playback.worklet.js";
 import playbackWorkletUrl from "../audio/playback.worklet.js?worker&url";
 
@@ -99,6 +105,10 @@ export interface CallTelemetry {
   readonly playbackMaxWindowRmsDb: number | null;
   readonly wsBufferedAmount: number;
   readonly maxWsBufferedAmount: number;
+  readonly clientVadTriggersDuringPlayback: number;
+  readonly clientVadMisfiresDuringPlayback: number;
+  readonly bargeInCount: number;
+  readonly lastDetectToStopMs: number | null;
 }
 
 export interface VoiceCallSnapshot {
@@ -123,12 +133,17 @@ export interface VoiceCallSnapshot {
 export interface VoiceCallControllerOptions {
   readonly mode?: SessionMode;
   readonly echoMode?: boolean;
+  readonly createVadDetector?: (
+    options: CreateMicVadDetectorOptions,
+  ) => Promise<ClientVadDetector>;
 }
 
 const FRAME_MS = 20;
 const DRIFT_INTERVAL_MS = 1000;
 const END_CALL_CLOSE_TIMEOUT_MS = 300;
 const MAX_SENT_TIMESTAMPS = 2048;
+const BARGE_IN_GAIN_RAMP_SEC = 0.005;
+const INTERRUPT_PLAYED_SAMPLES_WAIT_MS = 20;
 
 export const INITIAL_TELEMETRY: CallTelemetry = {
   captureSampleRate: null,
@@ -152,6 +167,10 @@ export const INITIAL_TELEMETRY: CallTelemetry = {
   playbackMaxWindowRmsDb: null,
   wsBufferedAmount: 0,
   maxWsBufferedAmount: 0,
+  clientVadTriggersDuringPlayback: 0,
+  clientVadMisfiresDuringPlayback: 0,
+  bargeInCount: 0,
+  lastDetectToStopMs: null,
 };
 
 export function resolveInitialMode(
@@ -336,6 +355,11 @@ interface T1ClientRecord {
   readonly source: ClientLatencySource;
 }
 
+interface PendingInterrupt {
+  readonly detectToStopMs: number;
+  readonly fallbackTimerId: ReturnType<typeof setTimeout>;
+}
+
 interface MutableRuntime {
   ws: WebSocket | null;
   captureCtx: AudioContext | null;
@@ -346,15 +370,20 @@ interface MutableRuntime {
   captureSilentGain: GainNode | null;
   playbackNode: AudioWorkletNode | null;
   playbackGain: GainNode | null;
+  vadDetector: ClientVadDetector | null;
   driftIntervalId: ReturnType<typeof setInterval> | null;
   closeTimeoutId: ReturnType<typeof setTimeout> | null;
   streamGate: PlaybackStreamGate;
   sentAtMs: Map<number, number>;
   replyAnchorSeqByTurn: Map<number, number>;
+  audioKindByTurn: Map<number, AudioStartKind>;
   t1ClientByTurn: Map<number, T1ClientRecord>;
   requiredPlaybackSamplesByTurn: Map<number, number>;
   playedSamplesByTurn: Map<number, number>;
   playbackDoneSentTurns: Set<number>;
+  interruptedSentTurns: Set<number>;
+  pendingInterrupts: Map<number, PendingInterrupt>;
+  playbackGainMutedForBargeIn: boolean;
   sessionReady: boolean;
   userEnded: boolean;
   startClickPerfMs: number | null;
@@ -379,6 +408,10 @@ interface MutableRuntime {
   playbackMaxWindowRmsDb: number | null;
   wsBufferedAmount: number;
   maxWsBufferedAmount: number;
+  clientVadTriggersDuringPlayback: number;
+  clientVadMisfiresDuringPlayback: number;
+  bargeInCount: number;
+  lastDetectToStopMs: number | null;
 }
 
 function createInitialRuntime(): MutableRuntime {
@@ -392,15 +425,20 @@ function createInitialRuntime(): MutableRuntime {
     captureSilentGain: null,
     playbackNode: null,
     playbackGain: null,
+    vadDetector: null,
     driftIntervalId: null,
     closeTimeoutId: null,
     streamGate: new PlaybackStreamGate(),
     sentAtMs: new Map(),
     replyAnchorSeqByTurn: new Map(),
+    audioKindByTurn: new Map(),
     t1ClientByTurn: new Map(),
     requiredPlaybackSamplesByTurn: new Map(),
     playedSamplesByTurn: new Map(),
     playbackDoneSentTurns: new Set(),
+    interruptedSentTurns: new Set(),
+    pendingInterrupts: new Map(),
+    playbackGainMutedForBargeIn: false,
     sessionReady: false,
     userEnded: false,
     startClickPerfMs: null,
@@ -425,6 +463,10 @@ function createInitialRuntime(): MutableRuntime {
     playbackMaxWindowRmsDb: null,
     wsBufferedAmount: 0,
     maxWsBufferedAmount: 0,
+    clientVadTriggersDuringPlayback: 0,
+    clientVadMisfiresDuringPlayback: 0,
+    bargeInCount: 0,
+    lastDetectToStopMs: null,
   };
 }
 
@@ -437,8 +479,12 @@ export class VoiceCallController {
   #mounted = true;
   #snapshot: VoiceCallSnapshot;
   readonly #listeners = new Set<() => void>();
+  readonly #createVadDetector: (
+    options: CreateMicVadDetectorOptions,
+  ) => Promise<ClientVadDetector>;
 
   constructor(options: VoiceCallControllerOptions = {}) {
+    this.#createVadDetector = options.createVadDetector ?? createMicVadDetector;
     const mode: SessionMode =
       options.mode ??
       (options.echoMode !== undefined
@@ -763,7 +809,22 @@ export class VoiceCallController {
         event: MessageEvent<PlaybackWorkletOutboundMessage>,
       ) => {
         const msg = event.data;
-        if (!msg || msg.type !== "stats") {
+        if (!msg) {
+          return;
+        }
+        if (msg.type === "interrupted") {
+          rt.playedSamplesByTurn.set(msg.turnId, msg.playedSamples);
+          const pending = rt.pendingInterrupts.get(msg.turnId);
+          if (pending) {
+            this.#sendInterruptMessage(
+              msg.turnId,
+              msg.playedSamples,
+              pending.detectToStopMs,
+            );
+          }
+          return;
+        }
+        if (msg.type !== "stats") {
           return;
         }
         rt.playbackTurnId = msg.turnId;
@@ -782,6 +843,29 @@ export class VoiceCallController {
 
       playbackNode.connect(playbackGain);
       playbackGain.connect(playbackCtx.destination);
+
+      if (callMode === "agent") {
+        const vadDetector = await this.#createVadDetector({
+          stream,
+          audioContext: captureCtx,
+          onSpeechStart: () => {
+            this.#handleVadSpeechStart();
+          },
+          onSpeechRealStart: () => {
+            this.#handleVadSpeechRealStart();
+          },
+          onVADMisfire: () => {
+            this.#handleVadMisfire();
+          },
+        });
+        if (!this.#mounted || rt.userEnded) {
+          await vadDetector.destroy();
+          await this.#cleanupMediaAndAudio();
+          return;
+        }
+        rt.vadDetector = vadDetector;
+        await vadDetector.start();
+      }
 
       const wsScheme = window.location.protocol === "https:" ? "wss:" : "ws:";
       const wsUrl = `${wsScheme}//${window.location.host}/ws/voice?session_id=${encodeURIComponent(createdSessionId)}`;
@@ -917,6 +1001,7 @@ export class VoiceCallController {
               samples,
             );
             if (outcome.action === "play") {
+              this.#restorePlaybackGainIfNeeded();
               if (outcome.flushed) {
                 playbackNode.port.postMessage({
                   type: "flush",
@@ -1039,10 +1124,14 @@ export class VoiceCallController {
             return;
           }
           case "audio_start": {
+            rt.audioKindByTurn.set(msg.turn_id, msg.kind);
             if (msg.kind === "reply" && !rt.replyAnchorSeqByTurn.has(msg.turn_id)) {
               rt.replyAnchorSeqByTurn.set(msg.turn_id, msg.seq);
             }
             const outcome = rt.streamGate.onAudioStart(msg.turn_id, msg.seq);
+            if (outcome.action !== "drop_stale") {
+              this.#restorePlaybackGainIfNeeded();
+            }
             if (outcome.action === "flush") {
               playbackNode.port.postMessage({
                 type: "flush",
@@ -1052,6 +1141,9 @@ export class VoiceCallController {
             return;
           }
           case "agent_audio_end": {
+            if (rt.interruptedSentTurns.has(msg.turn_id)) {
+              return;
+            }
             rt.requiredPlaybackSamplesByTurn.set(
               msg.turn_id,
               Math.floor(msg.total_bytes / 2),
@@ -1171,9 +1263,164 @@ export class VoiceCallController {
     }
   };
 
+  #getArmedTurnId(): number | null {
+    const rt = this.#runtime;
+    if (
+      this.#snapshot.echoMode ||
+      !rt.sessionReady ||
+      rt.userEnded ||
+      this.#snapshot.endReason !== null
+    ) {
+      return null;
+    }
+    const activeTurnId = rt.streamGate.getCounters().activeTurnId;
+    if (activeTurnId === null) {
+      return null;
+    }
+    if (
+      rt.playbackDoneSentTurns.has(activeTurnId) ||
+      rt.interruptedSentTurns.has(activeTurnId)
+    ) {
+      return null;
+    }
+    const kind = rt.audioKindByTurn.get(activeTurnId);
+    if (kind !== "ack" && kind !== "reply") {
+      return null;
+    }
+    return activeTurnId;
+  }
+
+  #rampPlaybackGain(target: number, durationSec = BARGE_IN_GAIN_RAMP_SEC): void {
+    const rt = this.#runtime;
+    const gainNode = rt.playbackGain;
+    if (!gainNode) {
+      return;
+    }
+    const param = gainNode.gain as AudioParam & {
+      cancelScheduledValues?: (startTime: number) => AudioParam;
+      setValueAtTime?: (value: number, startTime: number) => AudioParam;
+      linearRampToValueAtTime?: (value: number, endTime: number) => AudioParam;
+    };
+    const ctx = rt.playbackCtx;
+    if (
+      ctx &&
+      typeof param.cancelScheduledValues === "function" &&
+      typeof param.setValueAtTime === "function" &&
+      typeof param.linearRampToValueAtTime === "function"
+    ) {
+      const now = ctx.currentTime;
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(param.value, now);
+      param.linearRampToValueAtTime(target, now + durationSec);
+      return;
+    }
+    param.value = target;
+  }
+
+  #restorePlaybackGainIfNeeded(): void {
+    const rt = this.#runtime;
+    if (!rt.playbackGainMutedForBargeIn) {
+      return;
+    }
+    rt.playbackGainMutedForBargeIn = false;
+    if (!this.#snapshot.outputMuted) {
+      this.#rampPlaybackGain(1, BARGE_IN_GAIN_RAMP_SEC);
+    }
+  }
+
+  #handleVadSpeechStart(): void {
+    if (this.#getArmedTurnId() === null) {
+      return;
+    }
+    this.#runtime.clientVadTriggersDuringPlayback += 1;
+    this.#syncTelemetry();
+  }
+
+  #handleVadMisfire(): void {
+    if (this.#getArmedTurnId() === null) {
+      return;
+    }
+    this.#runtime.clientVadMisfiresDuringPlayback += 1;
+    this.#syncTelemetry();
+  }
+
+  #handleVadSpeechRealStart(): void {
+    const detectedAt = performance.now();
+    const turnId = this.#getArmedTurnId();
+    if (turnId === null) {
+      return;
+    }
+
+    const rt = this.#runtime;
+    rt.interruptedSentTurns.add(turnId);
+    rt.streamGate.markInterrupted(turnId);
+    rt.playbackGainMutedForBargeIn = true;
+    this.#rampPlaybackGain(0, BARGE_IN_GAIN_RAMP_SEC);
+    rt.playbackNode?.port.postMessage({
+      type: "interrupt",
+      turnId,
+    });
+
+    const stopAt = performance.now();
+    const detectToStopMs = Math.max(0, stopAt - detectedAt);
+    rt.bargeInCount += 1;
+    rt.lastDetectToStopMs = detectToStopMs;
+    rt.playbackTurnId = null;
+    rt.playbackBufferedMs = 0;
+
+    if (!rt.playbackNode) {
+      const fallbackPlayedSamples = rt.playedSamplesByTurn.get(turnId) ?? 0;
+      this.#sendInterruptMessage(turnId, fallbackPlayedSamples, detectToStopMs);
+      this.#syncTelemetry();
+      return;
+    }
+
+    const fallbackTimerId = setTimeout(() => {
+      const fallbackPlayedSamples = rt.playedSamplesByTurn.get(turnId) ?? 0;
+      this.#sendInterruptMessage(turnId, fallbackPlayedSamples, detectToStopMs);
+    }, INTERRUPT_PLAYED_SAMPLES_WAIT_MS);
+    rt.pendingInterrupts.set(turnId, {
+      detectToStopMs,
+      fallbackTimerId,
+    });
+    this.#syncTelemetry();
+  }
+
+  #sendInterruptMessage(
+    turnId: number,
+    playedSamples: number,
+    detectToStopMs: number,
+  ): void {
+    const rt = this.#runtime;
+    const pending = rt.pendingInterrupts.get(turnId);
+    if (pending) {
+      clearTimeout(pending.fallbackTimerId);
+      rt.pendingInterrupts.delete(turnId);
+    }
+    if (rt.userEnded) {
+      return;
+    }
+    const ws = rt.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    ws.send(
+      JSON.stringify({
+        type: "interrupt",
+        turn_id: turnId,
+        played_ms: playedSamples / 24,
+        detect_to_stop_ms: detectToStopMs,
+      }),
+    );
+  }
+
   #maybeSendPlaybackDone(turnId: number): void {
     const rt = this.#runtime;
-    if (rt.userEnded || rt.playbackDoneSentTurns.has(turnId)) {
+    if (
+      rt.userEnded ||
+      rt.playbackDoneSentTurns.has(turnId) ||
+      rt.interruptedSentTurns.has(turnId)
+    ) {
       return;
     }
     const requiredSamples = rt.requiredPlaybackSamplesByTurn.get(turnId);
@@ -1237,6 +1484,10 @@ export class VoiceCallController {
       playbackMaxWindowRmsDb: rt.playbackMaxWindowRmsDb,
       wsBufferedAmount: rt.wsBufferedAmount,
       maxWsBufferedAmount: rt.maxWsBufferedAmount,
+      clientVadTriggersDuringPlayback: rt.clientVadTriggersDuringPlayback,
+      clientVadMisfiresDuringPlayback: rt.clientVadMisfiresDuringPlayback,
+      bargeInCount: rt.bargeInCount,
+      lastDetectToStopMs: rt.lastDetectToStopMs,
     };
     this.#snapshot = {
       ...this.#snapshot,
@@ -1275,6 +1526,21 @@ export class VoiceCallController {
     if (rt.driftIntervalId !== null) {
       clearInterval(rt.driftIntervalId);
       rt.driftIntervalId = null;
+    }
+
+    for (const pending of rt.pendingInterrupts.values()) {
+      clearTimeout(pending.fallbackTimerId);
+    }
+    rt.pendingInterrupts.clear();
+
+    const vadDetector = rt.vadDetector;
+    rt.vadDetector = null;
+    if (vadDetector) {
+      try {
+        await vadDetector.destroy();
+      } catch {
+        // Ignore VAD destroy errors.
+      }
     }
 
     if (rt.captureNode) {

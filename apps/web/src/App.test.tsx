@@ -64,6 +64,10 @@ describe("App and TelemetryPanel", () => {
           playbackMaxWindowRmsDb: -12.3,
           wsBufferedAmount: 640,
           maxWsBufferedAmount: 1920,
+          clientVadTriggersDuringPlayback: 1,
+          clientVadMisfiresDuringPlayback: 0,
+          bargeInCount: 1,
+          lastDetectToStopMs: 2.5,
         }}
       />,
     );
@@ -104,6 +108,10 @@ describe("App and TelemetryPanel", () => {
             playbackMaxWindowRmsDb: -15,
             wsBufferedAmount: 0,
             maxWsBufferedAmount: 640,
+            clientVadTriggersDuringPlayback: 0,
+            clientVadMisfiresDuringPlayback: 0,
+            bargeInCount: 0,
+            lastDetectToStopMs: null,
           }}
           turnLatencies={[
             {

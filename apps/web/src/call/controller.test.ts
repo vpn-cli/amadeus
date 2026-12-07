@@ -5,7 +5,24 @@ import {
   encodeAgentAudioFrame,
 } from "@amadeus/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CreateMicVadDetectorOptions } from "../audio/vad-detector.js";
 import { VoiceCallController, resolveInitialMode } from "./controller.js";
+
+vi.mock("@ricky0123/vad-web", () => ({
+  MicVAD: {
+    new: vi.fn(async () => ({
+      start: vi.fn(async () => {}),
+      destroy: vi.fn(async () => {}),
+    })),
+  },
+}));
+
+interface MockGainParam {
+  value: number;
+  cancelScheduledValues: ReturnType<typeof vi.fn>;
+  setValueAtTime: ReturnType<typeof vi.fn>;
+  linearRampToValueAtTime: ReturnType<typeof vi.fn>;
+}
 
 interface MockPort {
   onmessage: ((event: MessageEvent<unknown>) => void) | null;
@@ -14,6 +31,7 @@ interface MockPort {
 
 interface MockAudioContextInstance {
   sampleRate: number;
+  currentTime: number;
   state: AudioContextState;
   outputLatency?: number;
   baseLatency?: number;
@@ -23,7 +41,7 @@ interface MockAudioContextInstance {
   audioWorklet: { addModule: ReturnType<typeof vi.fn> };
   createMediaStreamSource: ReturnType<typeof vi.fn>;
   createGain: ReturnType<typeof vi.fn>;
-  gains: Array<{ gain: { value: number } }>;
+  gains: Array<{ gain: MockGainParam }>;
 }
 
 interface MockWorkletNodeInstance {
@@ -61,11 +79,12 @@ function setupMocks(): ControllerTestHarness {
 
   class FakeAudioContext {
     sampleRate: number;
+    currentTime = 1.5;
     state: AudioContextState = "suspended";
     outputLatency?: number;
     baseLatency?: number;
     destination = {};
-    gains: Array<{ gain: { value: number } }> = [];
+    gains: Array<{ gain: MockGainParam }> = [];
     audioWorklet = {
       addModule: vi.fn().mockResolvedValue(undefined),
     };
@@ -74,8 +93,18 @@ function setupMocks(): ControllerTestHarness {
       disconnect: vi.fn(),
     }));
     createGain = vi.fn(() => {
+      const gainParam: MockGainParam = {
+        value: 1,
+        cancelScheduledValues: vi.fn(),
+        setValueAtTime: vi.fn((val: number) => {
+          gainParam.value = val;
+        }),
+        linearRampToValueAtTime: vi.fn((val: number) => {
+          gainParam.value = val;
+        }),
+      };
       const gain = {
-        gain: { value: 1 },
+        gain: gainParam,
         connect: vi.fn(),
         disconnect: vi.fn(),
       };
@@ -658,6 +687,280 @@ describe("VoiceCallController (agent mode, captions, state)", () => {
     expect(ctrl.getSnapshot().transcriptData?.transcript).toHaveLength(2);
     expect(ctrl.getSnapshot().transcriptData?.metrics).toHaveLength(1);
 
+    ctrl.unmount();
+  });
+
+  it("executes local barge-in stop, waits for worklet playedSamples, drops stale frames, and ramps gain back on next turn (I6/I7/Q3)", async () => {
+    const harness = setupMocks();
+    let vadOpts: CreateMicVadDetectorOptions | null = null;
+    const vadStart = vi.fn(async () => {});
+    const vadDestroy = vi.fn(async () => {});
+
+    const ctrl = new VoiceCallController({
+      createVadDetector: async (opts) => {
+        vadOpts = opts;
+        return { start: vadStart, destroy: vadDestroy };
+      },
+    });
+    await ctrl.startCall();
+    expect(vadStart).toHaveBeenCalledTimes(1);
+
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+    const playbackCtx = harness.audioContexts[1]!;
+    const playbackGain = playbackCtx.gains[0]!;
+    const playbackNode = harness.workletNodes.find(
+      (n) => n.name === "playback-processor",
+    )!;
+
+    // Announce reply turn 1 and push frame 0.
+    sendServerJson(ws, {
+      type: "audio_start",
+      turn_id: 1,
+      seq: 0,
+      kind: "reply",
+    });
+    ws.onmessage?.({
+      data: encodeAgentAudioFrame(
+        {
+          kind: AGENT_AUDIO_KIND,
+          version: PROTOCOL_VERSION,
+          turn_id: 1,
+          seq: 0,
+        },
+        new Uint8Array(960),
+      ).buffer.slice(0),
+    } as MessageEvent<unknown>);
+
+    // Trigger vad-web speech start then speech real start.
+    vadOpts!.onSpeechStart();
+    expect(ctrl.getSnapshot().telemetry.clientVadTriggersDuringPlayback).toBe(1);
+
+    const sentCountBeforeInterrupt = ws.sent.length;
+    vadOpts!.onSpeechRealStart();
+
+    // Local stop occurred immediately (5 ms linear ramp + worklet interrupt), before WS interrupt is sent.
+    expect(playbackGain.gain.cancelScheduledValues).toHaveBeenCalledWith(1.5);
+    expect(playbackGain.gain.setValueAtTime).toHaveBeenCalledWith(1, 1.5);
+    expect(playbackGain.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
+      0,
+      1.505,
+    );
+    expect(playbackNode.port.postMessage).toHaveBeenCalledWith({
+      type: "interrupt",
+      turnId: 1,
+    });
+    expect(ws.sent.length).toBe(sentCountBeforeInterrupt);
+
+    // Late Turn 1 frame arriving while waiting for worklet reply is dropped at streamGate.
+    const pushCountBeforeStale = playbackNode.port.postMessage.mock.calls.filter(
+      (call) => (call[0] as { type?: string }).type === "push",
+    ).length;
+    ws.onmessage?.({
+      data: encodeAgentAudioFrame(
+        {
+          kind: AGENT_AUDIO_KIND,
+          version: PROTOCOL_VERSION,
+          turn_id: 1,
+          seq: 1,
+        },
+        new Uint8Array(960),
+      ).buffer.slice(0),
+    } as MessageEvent<unknown>);
+    const pushCountAfterStale = playbackNode.port.postMessage.mock.calls.filter(
+      (call) => (call[0] as { type?: string }).type === "push",
+    ).length;
+    expect(pushCountAfterStale).toBe(pushCountBeforeStale);
+
+    // Worklet acknowledges with exact playedSamples -> WS interrupt sent immediately.
+    playbackNode.port.onmessage?.({
+      data: { type: "interrupted", turnId: 1, playedSamples: 2400 },
+    } as MessageEvent<unknown>);
+
+    const interruptSent = ws.sent
+      .slice(sentCountBeforeInterrupt)
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => JSON.parse(item) as Record<string, unknown>);
+    expect(interruptSent).toHaveLength(1);
+    expect(interruptSent[0]?.type).toBe("interrupt");
+    expect(interruptSent[0]?.turn_id).toBe(1);
+    expect(interruptSent[0]?.played_ms).toBe(100);
+    expect(typeof interruptSent[0]?.detect_to_stop_ms).toBe("number");
+    expect(ctrl.getSnapshot().telemetry.bargeInCount).toBe(1);
+    expect(ctrl.getSnapshot().telemetry.lastDetectToStopMs).not.toBeNull();
+
+    // Advance past 20 ms fallback to make sure no duplicate interrupt is sent.
+    vi.advanceTimersByTime(30);
+    expect(ws.sent.length).toBe(sentCountBeforeInterrupt + 1);
+
+    // Next turn audio_start restores playbackGain via a 5 ms linear ramp (I7).
+    playbackCtx.currentTime = 2.0;
+    sendServerJson(ws, {
+      type: "audio_start",
+      turn_id: 2,
+      seq: 0,
+      kind: "reply",
+    });
+    expect(playbackGain.gain.cancelScheduledValues).toHaveBeenCalledWith(2.0);
+    expect(playbackGain.gain.setValueAtTime).toHaveBeenCalledWith(0, 2.0);
+    expect(playbackGain.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
+      1,
+      2.005,
+    );
+
+    ctrl.unmount();
+    expect(vadDestroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to cached playedSamples after 20 ms if worklet does not emit interrupted (Q3)", async () => {
+    const harness = setupMocks();
+    let vadOpts: CreateMicVadDetectorOptions | null = null;
+
+    const ctrl = new VoiceCallController({
+      createVadDetector: async (opts) => {
+        vadOpts = opts;
+        return { start: async () => {}, destroy: async () => {} };
+      },
+    });
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+    const playbackNode = harness.workletNodes.find(
+      (n) => n.name === "playback-processor",
+    )!;
+
+    sendServerJson(ws, {
+      type: "audio_start",
+      turn_id: 1,
+      seq: 0,
+      kind: "ack",
+    });
+    playbackNode.port.onmessage?.({
+      data: {
+        type: "stats",
+        turnId: 1,
+        bufferedSamples: 480,
+        playedSamples: 1200,
+        underruns: 0,
+        overflows: 0,
+        windowRmsDb: -18,
+        maxWindowRmsDb: -18,
+      },
+    } as MessageEvent<unknown>);
+
+    const beforeCount = ws.sent.length;
+    vadOpts!.onSpeechRealStart();
+    expect(ws.sent.length).toBe(beforeCount);
+
+    vi.advanceTimersByTime(20);
+    expect(ws.sent.length).toBe(beforeCount + 1);
+    const sent = JSON.parse(ws.sent[beforeCount] as string) as Record<
+      string,
+      unknown
+    >;
+    expect(sent.type).toBe("interrupt");
+    expect(sent.turn_id).toBe(1);
+    expect(sent.played_ms).toBe(50);
+
+    ctrl.unmount();
+  });
+
+  it("does not arm barge-in for clip audio (fallback/goodbye) or after playback_done (I6)", async () => {
+    const harness = setupMocks();
+    let vadOpts: CreateMicVadDetectorOptions | null = null;
+
+    const ctrl = new VoiceCallController({
+      createVadDetector: async (opts) => {
+        vadOpts = opts;
+        return { start: async () => {}, destroy: async () => {} };
+      },
+    });
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+    const playbackCtx = harness.audioContexts[1]!;
+    const playbackGain = playbackCtx.gains[0]!;
+    const playbackNode = harness.workletNodes.find(
+      (n) => n.name === "playback-processor",
+    )!;
+
+    // 1. Triggering while no turn is active does nothing.
+    vadOpts!.onSpeechStart();
+    vadOpts!.onVADMisfire();
+    vadOpts!.onSpeechRealStart();
+    expect(ctrl.getSnapshot().telemetry.clientVadTriggersDuringPlayback).toBe(0);
+    expect(ctrl.getSnapshot().telemetry.clientVadMisfiresDuringPlayback).toBe(0);
+    expect(ctrl.getSnapshot().telemetry.bargeInCount).toBe(0);
+
+    // 2. Fallback/goodbye clip (kind: "clip") does NOT arm barge-in.
+    sendServerJson(ws, {
+      type: "audio_start",
+      turn_id: 1,
+      seq: 0,
+      kind: "clip",
+    });
+    ws.onmessage?.({
+      data: encodeAgentAudioFrame(
+        {
+          kind: AGENT_AUDIO_KIND,
+          version: PROTOCOL_VERSION,
+          turn_id: 1,
+          seq: 0,
+        },
+        new Uint8Array(960),
+      ).buffer.slice(0),
+    } as MessageEvent<unknown>);
+
+    const sentBeforeClipVad = ws.sent.length;
+    vadOpts!.onSpeechStart();
+    vadOpts!.onVADMisfire();
+    vadOpts!.onSpeechRealStart();
+    vi.advanceTimersByTime(30);
+
+    expect(playbackGain.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
+    expect(playbackNode.port.postMessage).not.toHaveBeenCalledWith({
+      type: "interrupt",
+      turnId: 1,
+    });
+    expect(ws.sent.length).toBe(sentBeforeClipVad);
+    expect(ctrl.getSnapshot().telemetry.bargeInCount).toBe(0);
+
+    // 3. After reply turn 2 completes playback_done, barge-in disarms.
+    sendServerJson(ws, {
+      type: "audio_start",
+      turn_id: 2,
+      seq: 0,
+      kind: "reply",
+    });
+    vadOpts!.onVADMisfire();
+    expect(ctrl.getSnapshot().telemetry.clientVadMisfiresDuringPlayback).toBe(1);
+
+    sendServerJson(ws, {
+      type: "agent_audio_end",
+      turn_id: 2,
+      total_bytes: 0,
+    });
+    const sentAfterDone = ws.sent.length;
+    vadOpts!.onSpeechRealStart();
+    vi.advanceTimersByTime(30);
+    expect(ws.sent.length).toBe(sentAfterDone);
+    expect(ctrl.getSnapshot().telemetry.bargeInCount).toBe(0);
+
+    ctrl.unmount();
+  });
+
+  it("skips creating vadDetector in echo mode", async () => {
+    setupMocks();
+    const createVad = vi.fn(async () => ({
+      start: async () => {},
+      destroy: async () => {},
+    }));
+    const ctrl = new VoiceCallController({
+      mode: "echo",
+      createVadDetector: createVad,
+    });
+    await ctrl.startCall();
+    expect(createVad).not.toHaveBeenCalled();
     ctrl.unmount();
   });
 });
