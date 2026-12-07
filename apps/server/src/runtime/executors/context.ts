@@ -10,6 +10,7 @@ import {
   type ClipSource,
   type LlmAdapter,
   type LlmMessage,
+  type StageErrorCode,
   type SttAdapter,
   type SttSession,
   type ToolExecutor,
@@ -210,7 +211,7 @@ export function toStageErrorDetails(
   defaultStage: PipelineStage,
 ): {
   readonly stage: PipelineStage;
-  readonly code: string;
+  readonly code: StageErrorCode;
   readonly message: string;
   readonly recoverable: boolean;
 } {

@@ -230,7 +230,12 @@ describe("DeepgramSttAdapter", () => {
     expect(received).toHaveLength(1);
     expect(received[0]).toMatchObject({
       type: "error",
-      error: { stage: "stt", code: "SLOW_READER", retryable: true },
+      error: {
+        stage: "stt",
+        code: "stt_error",
+        message: "[SLOW_READER] buffer full",
+        retryable: true,
+      },
     });
 
     srv.sockets[0]!.close(1011, "boom");

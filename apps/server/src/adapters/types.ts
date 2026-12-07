@@ -2,15 +2,62 @@ import type { z } from "zod";
 
 export type AdapterStage = "vad" | "stt" | "llm" | "tts" | "tool";
 
+export const STAGE_ERROR_CODES = {
+  // VAD
+  VAD_INVALID_WINDOW: "vad_invalid_window",
+  VAD_INFERENCE_ERROR: "vad_inference_error",
+  VAD_UNEXPECTED_OUTPUT: "vad_unexpected_output",
+  VAD_OPEN_FAILED: "vad_open_failed",
+  BAD_FRAME_SIZE: "bad_frame_size",
+  VAD_ERROR: "vad_error",
+  // STT
+  STT_DROP: "stt_drop",
+  STT_WS_ERROR: "stt_ws_error",
+  STT_NOT_OPEN: "stt_not_open",
+  STT_CONNECT_FAILED: "stt_connect_failed",
+  STT_AUTH_ERROR: "stt_auth_error",
+  STT_ERROR: "stt_error",
+  // LLM
+  LLM_AUTH_ERROR: "llm_auth_error",
+  LLM_TOOL_USE_FAILED: "llm_tool_use_failed",
+  LLM_BAD_REQUEST: "llm_bad_request",
+  LLM_RATE_LIMIT: "llm_rate_limit",
+  LLM_NETWORK_ERROR: "llm_network_error",
+  LLM_EMPTY_BODY: "llm_empty_body",
+  LLM_STREAM_ERROR: "llm_stream_error",
+  LLM_MALFORMED_SSE: "llm_malformed_sse",
+  LENGTH_NO_OUTPUT: "length_no_output",
+  LLM_ERROR: "llm_error",
+  // TTS
+  TTS_DROP: "tts_drop",
+  TTS_WS_ERROR: "tts_ws_error",
+  TTS_NOT_OPEN: "tts_not_open",
+  TTS_CONNECT_FAILED: "tts_connect_failed",
+  TTS_AUTH_ERROR: "tts_auth_error",
+  TTS_ERROR: "tts_error",
+  // Tool
+  INVALID_TOOL_ARGS: "invalid_tool_args",
+  UNKNOWN_TOOL: "unknown_tool",
+  ABORTED: "aborted",
+  TOOL_ERROR: "tool_error",
+  // Protocol / WS / Session fallbacks
+  PROTOCOL_ERROR: "protocol_error",
+  WS_ERROR: "ws_error",
+  SESSION_ERROR: "session_error",
+} as const;
+
+export type StageErrorCode =
+  (typeof STAGE_ERROR_CODES)[keyof typeof STAGE_ERROR_CODES];
+
 export class AdapterError extends Error {
   readonly stage: AdapterStage;
-  readonly code: string;
+  readonly code: StageErrorCode;
   readonly retryable: boolean;
   readonly statusCode?: number;
 
   constructor(params: {
     readonly stage: AdapterStage;
-    readonly code: string;
+    readonly code: StageErrorCode;
     readonly message: string;
     readonly retryable: boolean;
     readonly statusCode?: number;

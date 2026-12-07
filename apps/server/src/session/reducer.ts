@@ -2218,7 +2218,7 @@ function handleStageError(
 
     if (
       event.stage === "llm" &&
-      event.code === "tool_use_failed" &&
+      event.code === "llm_tool_use_failed" &&
       !state.toolUseRetried
     ) {
       const nextReqGen = state.reqGen + 1;

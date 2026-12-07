@@ -577,10 +577,11 @@ export class DeepgramTtsSession implements TtsSession {
     }
 
     if (msgType === "Error") {
-      const code = String(parsed.code ?? parsed.err_code ?? "TTS_ERROR");
+      const rawCode = String(parsed.code ?? parsed.err_code ?? "TTS_ERROR");
       const description = String(
         parsed.description ?? parsed.err_msg ?? parsed.message ?? "Deepgram TTS error",
       );
+      const isAuth = isAuthErrorNotice(rawCode, description);
       const turn = this.#activeTurn;
       if (turn) {
         turn.signal.removeEventListener("abort", turn.abortHandler);
@@ -589,9 +590,9 @@ export class DeepgramTtsSession implements TtsSession {
         turn.queue.fail(
           new AdapterError({
             stage: "tts",
-            code,
-            message: description || code,
-            retryable: !isAuthErrorNotice(code, description),
+            code: isAuth ? "tts_auth_error" : "tts_error",
+            message: description ? `[${rawCode}] ${description}` : rawCode,
+            retryable: !isAuth,
           }),
         );
       }

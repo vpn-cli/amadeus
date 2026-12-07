@@ -532,12 +532,12 @@ describe("session reducer — rows 28–44 and N8", () => {
     const ctx = makeContext({ state: "IDLE" });
     const res = reduceWithState(
       ctx,
-      ev.stageError({ stage: "stt", code: "warn", recoverable: true, at: 100 }),
+      ev.stageError({ stage: "stt", code: "stt_error", recoverable: true, at: 100 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state).toBe(ctx);
     expect(res.effects).toEqual([
-      { type: "log", level: "warn", event: "stage_error", details: { stage: "stt", code: "warn" } },
+      { type: "log", level: "warn", event: "stage_error", details: { stage: "stt", code: "stt_error" } },
     ]);
   });
 
@@ -545,7 +545,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     const ctx = makeContext({ state: "LISTENING" });
     const res = reduceWithState(
       ctx,
-      ev.stageError({ stage: "stt", code: "blip", recoverable: true, at: 200 }),
+      ev.stageError({ stage: "stt", code: "stt_drop", recoverable: true, at: 200 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state).toBe(ctx);
@@ -554,14 +554,14 @@ describe("session reducer — rows 28–44 and N8", () => {
         type: "log",
         level: "warn",
         event: "late_stage_error",
-        details: { stage: "stt", code: "blip", turnId: null, reqGen: 0 },
+        details: { stage: "stt", code: "stt_drop", turnId: null, reqGen: 0 },
       },
       {
         type: "persist_error",
         turnId: null,
         stage: "stt",
-        code: "blip",
-        message: "blip",
+        code: "stt_drop",
+        message: "stt_drop",
         recoverable: true,
         at: 200,
       },
@@ -572,7 +572,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     const ctx = makeContext({ state: "LISTENING" });
     const res = reduceWithState(
       ctx,
-      ev.stageError({ stage: "vad", code: "vad_warn", recoverable: true, at: 210 }),
+      ev.stageError({ stage: "vad", code: "vad_inference_error", recoverable: true, at: 210 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state).toBe(ctx);
@@ -581,21 +581,21 @@ describe("session reducer — rows 28–44 and N8", () => {
         type: "log",
         level: "warn",
         event: "stage_error",
-        details: { stage: "vad", code: "vad_warn" },
+        details: { stage: "vad", code: "vad_inference_error" },
       },
       {
         type: "send_error",
-        code: "vad_warn",
+        code: "vad_inference_error",
         stage: "vad",
-        message: "vad_warn",
+        message: "vad_inference_error",
         recoverable: true,
       },
       {
         type: "persist_error",
         turnId: null,
         stage: "vad",
-        code: "vad_warn",
-        message: "vad_warn",
+        code: "vad_inference_error",
+        message: "vad_inference_error",
         recoverable: true,
         at: 210,
       },
@@ -727,16 +727,16 @@ describe("session reducer — rows 28–44 and N8", () => {
     });
     const res = reduceWithState(
       ctx,
-      ev.stageError({ stage: "stt", code: "stt_error_2", recoverable: true, turnId: 1, at: 350 }),
+      ev.stageError({ stage: "stt", code: "stt_ws_error", recoverable: true, turnId: 1, at: 350 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state.state).toBe("LISTENING");
     expect(res.state.fallbackPending).toBe(true);
     expect(res.state.fallbackDeferredSource).toBe("stt_drop");
     expect(res.effects).toEqual([
-      { type: "log", level: "warn", event: "stage_error", turnId: 1, details: { stage: "stt", code: "stt_error_2" } },
-      { type: "send_error", code: "stt_error_2", stage: "stt", message: "stt_error_2", recoverable: true },
-      { type: "persist_error", turnId: 1, stage: "stt", code: "stt_error_2", message: "stt_error_2", recoverable: true, at: 350 },
+      { type: "log", level: "warn", event: "stage_error", turnId: 1, details: { stage: "stt", code: "stt_ws_error" } },
+      { type: "send_error", code: "stt_ws_error", stage: "stt", message: "stt_ws_error", recoverable: true },
+      { type: "persist_error", turnId: 1, stage: "stt", code: "stt_ws_error", message: "stt_ws_error", recoverable: true, at: 350 },
     ]);
   });
 
@@ -771,7 +771,7 @@ describe("session reducer — rows 28–44 and N8", () => {
 
     const fatalRes = reduceWithState(
       pending,
-      ev.stageError({ stage: "stt", code: "fatal_err", recoverable: false, turnId: 1, at: 5000 }),
+      ev.stageError({ stage: "stt", code: "stt_auth_error", recoverable: false, turnId: 1, at: 5000 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(fatalRes.state.state).toBe("ENDED");
@@ -816,7 +816,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     ]);
   });
 
-  it("#37 STAGE_ERROR (tool_use_failed) THINKING retries once on same model then falls back", () => {
+  it("#37 STAGE_ERROR (llm_tool_use_failed) THINKING retries once on same model then falls back", () => {
     const ctx = makeContext({
       state: "THINKING",
       activeTurnId: 1,
@@ -829,7 +829,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     });
     const r1 = reduceWithState(
       ctx,
-      ev.stageError({ stage: "llm", code: "tool_use_failed", recoverable: true, turnId: 1, reqGen: 1, at: 400 }),
+      ev.stageError({ stage: "llm", code: "llm_tool_use_failed", recoverable: true, turnId: 1, reqGen: 1, at: 400 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(r1.state.toolUseRetried).toBe(true);
@@ -843,12 +843,84 @@ describe("session reducer — rows 28–44 and N8", () => {
 
     const r2 = reduceWithState(
       r1.state,
-      ev.stageError({ stage: "llm", code: "tool_use_failed", recoverable: true, turnId: 1, reqGen: 2, at: 500 }),
+      ev.stageError({ stage: "llm", code: "llm_tool_use_failed", recoverable: true, turnId: 1, reqGen: 2, at: 500 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(r2.state.state).toBe("SPEAKING");
     expect(r2.state.activeTurnId).toBe(2);
     expect(r2.effects.some((e) => e.type === "flush_turn_metrics" && e.outcome === "failed")).toBe(true);
+  });
+
+  it("#37 STAGE_ERROR (llm_tool_use_failed) THINKING on last llmModels entry retries once on same model", () => {
+    const lastIdx = DEFAULT_SESSION_CONFIG.llmModels.length - 1;
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      nextTurnId: 2,
+      reqGen: 1,
+      llmModelIndex: lastIdx,
+      toolUseRetried: false,
+      timerGen: { llm_first_token: 1, llm_budget: 1 },
+    });
+    const r1 = reduceWithState(
+      ctx,
+      ev.stageError({
+        stage: "llm",
+        code: "llm_tool_use_failed",
+        recoverable: true,
+        preFirstToken: true,
+        turnId: 1,
+        reqGen: 1,
+        at: 400,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(r1.state.state).toBe("THINKING");
+    expect(r1.state.toolUseRetried).toBe(true);
+    expect(r1.state.llmModelIndex).toBe(lastIdx);
+    expect(r1.state.reqGen).toBe(2);
+    expect(r1.effects).toEqual([
+      { type: "cancel_timeout", key: "llm_first_token", gen: 1, turnId: 1 },
+      { type: "start_llm", turnId: 1, reqGen: 2, modelIndex: lastIdx },
+      { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 1 },
+    ]);
+  });
+
+  it("#37 STAGE_ERROR (llm_tool_use_failed, preFirstToken false) THINKING retries once on same model", () => {
+    expect(DEFAULT_SESSION_CONFIG.llmModels.length).toBeGreaterThan(1);
+    const ctx = makeContext({
+      state: "THINKING",
+      activeTurnId: 1,
+      activeTurnKind: "reply",
+      nextTurnId: 2,
+      reqGen: 1,
+      llmModelIndex: 0,
+      toolUseRetried: false,
+      timerGen: { llm_first_token: 1, llm_budget: 1 },
+    });
+    const r1 = reduceWithState(
+      ctx,
+      ev.stageError({
+        stage: "llm",
+        code: "llm_tool_use_failed",
+        recoverable: true,
+        preFirstToken: false,
+        turnId: 1,
+        reqGen: 1,
+        at: 400,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(r1.state.state).toBe("THINKING");
+    expect(r1.state.toolUseRetried).toBe(true);
+    expect(r1.state.llmModelIndex).toBe(0);
+    expect(r1.state.reqGen).toBe(2);
+    expect(r1.effects).toEqual([
+      { type: "cancel_timeout", key: "llm_first_token", gen: 1, turnId: 1 },
+      { type: "start_llm", turnId: 1, reqGen: 2, modelIndex: 0 },
+      { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 1 },
+    ]);
   });
 
   it("#37 STAGE_ERROR (recoverable, tts open) SPEAKING reply aborts with clearTts=true and plays fallback", () => {
@@ -862,7 +934,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     });
     const res = reduceWithState(
       ctx,
-      ev.stageError({ stage: "tts", code: "tts_stream_aborted", recoverable: true, turnId: 1, reqGen: 1, at: 600 }),
+      ev.stageError({ stage: "tts", code: "tts_drop", recoverable: true, turnId: 1, reqGen: 1, at: 600 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state.state).toBe("SPEAKING");
@@ -879,7 +951,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     });
     const res = reduceWithState(
       ctx,
-      ev.stageError({ stage: "vad", code: "warn", recoverable: true, at: 600 }),
+      ev.stageError({ stage: "vad", code: "vad_inference_error", recoverable: true, at: 600 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state).toBe(ctx);
@@ -895,7 +967,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     });
     const rStt = reduceWithState(
       sttClosedInThinking,
-      ev.stageError({ stage: "stt", code: "stt_late", recoverable: true, at: 610 }),
+      ev.stageError({ stage: "stt", code: "stt_drop", recoverable: true, at: 610 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(rStt.state).toBe(sttClosedInThinking);
@@ -905,14 +977,14 @@ describe("session reducer — rows 28–44 and N8", () => {
         level: "warn",
         event: "late_stage_error",
         turnId: 1,
-        details: { stage: "stt", code: "stt_late", turnId: 1, reqGen: 1 },
+        details: { stage: "stt", code: "stt_drop", turnId: 1, reqGen: 1 },
       },
       {
         type: "persist_error",
         turnId: 1,
         stage: "stt",
-        code: "stt_late",
-        message: "stt_late",
+        code: "stt_drop",
+        message: "stt_drop",
         recoverable: true,
         at: 610,
       },
@@ -926,7 +998,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     });
     const rLlm = reduceWithState(
       llmClosedInSpeaking,
-      ev.stageError({ stage: "llm", code: "llm_late", recoverable: true, turnId: 1, reqGen: 1, at: 620 }),
+      ev.stageError({ stage: "llm", code: "llm_stream_error", recoverable: true, turnId: 1, reqGen: 1, at: 620 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(rLlm.state).toBe(llmClosedInSpeaking);
@@ -936,14 +1008,14 @@ describe("session reducer — rows 28–44 and N8", () => {
         level: "warn",
         event: "late_stage_error",
         turnId: 1,
-        details: { stage: "llm", code: "llm_late", turnId: 1, reqGen: 1 },
+        details: { stage: "llm", code: "llm_stream_error", turnId: 1, reqGen: 1 },
       },
       {
         type: "persist_error",
         turnId: 1,
         stage: "llm",
-        code: "llm_late",
-        message: "llm_late",
+        code: "llm_stream_error",
+        message: "llm_stream_error",
         recoverable: true,
         at: 620,
       },
@@ -958,7 +1030,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     });
     const rTool = reduceWithState(
       toolClosedInThinking,
-      ev.stageError({ stage: "tool", code: "tool_late", recoverable: true, turnId: 1, reqGen: 1, at: 630 }),
+      ev.stageError({ stage: "tool", code: "tool_error", recoverable: true, turnId: 1, reqGen: 1, at: 630 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(rTool.state).toBe(toolClosedInThinking);
@@ -968,14 +1040,14 @@ describe("session reducer — rows 28–44 and N8", () => {
         level: "warn",
         event: "late_stage_error",
         turnId: 1,
-        details: { stage: "tool", code: "tool_late", turnId: 1, reqGen: 1 },
+        details: { stage: "tool", code: "tool_error", turnId: 1, reqGen: 1 },
       },
       {
         type: "persist_error",
         turnId: 1,
         stage: "tool",
-        code: "tool_late",
-        message: "tool_late",
+        code: "tool_error",
+        message: "tool_error",
         recoverable: true,
         at: 630,
       },
@@ -990,7 +1062,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     });
     const rTts1 = reduceWithState(
       ttsClosedInThinking,
-      ev.stageError({ stage: "tts", code: "tts_late_1", recoverable: true, turnId: 1, reqGen: 1, at: 640 }),
+      ev.stageError({ stage: "tts", code: "tts_ws_error", recoverable: true, turnId: 1, reqGen: 1, at: 640 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(rTts1.state).toBe(ttsClosedInThinking);
@@ -1000,14 +1072,14 @@ describe("session reducer — rows 28–44 and N8", () => {
         level: "warn",
         event: "late_stage_error",
         turnId: 1,
-        details: { stage: "tts", code: "tts_late_1", turnId: 1, reqGen: 1 },
+        details: { stage: "tts", code: "tts_ws_error", turnId: 1, reqGen: 1 },
       },
       {
         type: "persist_error",
         turnId: 1,
         stage: "tts",
-        code: "tts_late_1",
-        message: "tts_late_1",
+        code: "tts_ws_error",
+        message: "tts_ws_error",
         recoverable: true,
         at: 640,
       },
@@ -1022,7 +1094,7 @@ describe("session reducer — rows 28–44 and N8", () => {
     });
     const rTts2 = reduceWithState(
       ttsClosedAfterDone,
-      ev.stageError({ stage: "tts", code: "tts_late_2", recoverable: true, turnId: 1, reqGen: 1, at: 650 }),
+      ev.stageError({ stage: "tts", code: "tts_error", recoverable: true, turnId: 1, reqGen: 1, at: 650 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(rTts2.state).toBe(ttsClosedAfterDone);
@@ -1032,14 +1104,14 @@ describe("session reducer — rows 28–44 and N8", () => {
         level: "warn",
         event: "late_stage_error",
         turnId: 1,
-        details: { stage: "tts", code: "tts_late_2", turnId: 1, reqGen: 1 },
+        details: { stage: "tts", code: "tts_error", turnId: 1, reqGen: 1 },
       },
       {
         type: "persist_error",
         turnId: 1,
         stage: "tts",
-        code: "tts_late_2",
-        message: "tts_late_2",
+        code: "tts_error",
+        message: "tts_error",
         recoverable: true,
         at: 650,
       },
@@ -1069,7 +1141,7 @@ describe("session reducer — rows 28–44 and N8", () => {
       state,
       ev.stageError({
         stage: "llm",
-        code: "tool_use_failed",
+        code: "llm_tool_use_failed",
         recoverable: true,
         preFirstToken: false,
         turnId: 1,
@@ -1085,14 +1157,14 @@ describe("session reducer — rows 28–44 and N8", () => {
         level: "warn",
         event: "late_stage_error",
         turnId: 1,
-        details: { stage: "llm", code: "tool_use_failed", turnId: 1, reqGen: 1 },
+        details: { stage: "llm", code: "llm_tool_use_failed", turnId: 1, reqGen: 1 },
       },
       {
         type: "persist_error",
         turnId: 1,
         stage: "llm",
-        code: "tool_use_failed",
-        message: "tool_use_failed",
+        code: "llm_tool_use_failed",
+        message: "llm_tool_use_failed",
         recoverable: true,
         at: 1000,
       },
@@ -1139,7 +1211,7 @@ describe("session reducer — rows 28–44 and N8", () => {
         ctx,
         ev.stageError({
           stage,
-          code: "tool_use_failed",
+          code: "llm_tool_use_failed",
           recoverable: true,
           turnId: 2,
           reqGen: 2,
@@ -1170,7 +1242,7 @@ describe("session reducer — rows 28–44 and N8", () => {
       });
       const res = reduceWithState(
         ctx,
-        ev.stageError({ stage, code: "late_err", recoverable: true, turnId: 2, reqGen: 2, at: 600 }),
+        ev.stageError({ stage, code: "llm_error", recoverable: true, turnId: 2, reqGen: 2, at: 600 }),
         DEFAULT_SESSION_CONFIG,
       );
       expect(res.state).toBe(ctx);
@@ -1200,8 +1272,8 @@ describe("session reducer — rows 28–44 and N8", () => {
         ctx,
         ev.stageError(
           st === "THINKING" || st === "SPEAKING"
-            ? { stage: "llm", code: "fatal_auth", recoverable: false, turnId: 1, reqGen: 1, at: 700 }
-            : { stage: "stt", code: "fatal_auth", recoverable: false, at: 700 },
+            ? { stage: "llm", code: "llm_auth_error", recoverable: false, turnId: 1, reqGen: 1, at: 700 }
+            : { stage: "stt", code: "stt_auth_error", recoverable: false, at: 700 },
         ),
         DEFAULT_SESSION_CONFIG,
       );

@@ -3,6 +3,7 @@ import type {
   PipelineStage,
   ReducerEvent,
   SessionContext,
+  StageErrorCode,
   TimeoutKey,
   ToolCallRef,
   TtsSegment,
@@ -352,7 +353,7 @@ export function createEventFactory(initialAt = 1000, step = 10) {
             readonly turnId: number;
             readonly reqGen: number;
             readonly preFirstToken?: boolean;
-            readonly code: string;
+            readonly code: StageErrorCode;
             readonly message?: string;
             readonly recoverable: boolean;
             readonly at?: number;
@@ -360,14 +361,14 @@ export function createEventFactory(initialAt = 1000, step = 10) {
         | {
             readonly stage: "stt";
             readonly turnId?: number;
-            readonly code: string;
+            readonly code: StageErrorCode;
             readonly message?: string;
             readonly recoverable: boolean;
             readonly at?: number;
           }
         | {
             readonly stage: Exclude<PipelineStage, "stt" | "llm" | "tool" | "tts">;
-            readonly code: string;
+            readonly code: StageErrorCode;
             readonly message?: string;
             readonly recoverable: boolean;
             readonly at?: number;

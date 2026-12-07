@@ -253,10 +253,10 @@ describe("runtime/executors branch coverage", () => {
     });
     expect(
       toStageErrorDetails(
-        new AdapterError({ stage: "tts", code: "tts_bad", message: "bad", retryable: false }),
+        new AdapterError({ stage: "tts", code: "tts_error", message: "bad", retryable: false }),
         "llm",
       ),
-    ).toEqual({ stage: "tts", code: "tts_bad", message: "bad", recoverable: false });
+    ).toEqual({ stage: "tts", code: "tts_error", message: "bad", recoverable: false });
 
     emitStageError(h.ctx, "llm", "ignored");
     emitStageError(h.ctx, "stt", "stt boom");

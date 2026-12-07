@@ -448,7 +448,7 @@ describe("session reducer — regressions (G7–G9)", () => {
           // Shrunk failure: STAGE_ERROR(stage="llm") with turnId = activeTurnId + 1 = captureTurnId (2)
           return ev.stageError({
             stage: "llm",
-            code: "tool_use_failed",
+            code: "llm_tool_use_failed",
             recoverable: true,
             preFirstToken: false,
             turnId: s.activeTurnId! + 1,

@@ -545,7 +545,7 @@ describe("SessionRuntime", () => {
           kind: "error",
           error: new AdapterError({
             stage: "llm",
-            code: "llm_sync_boom",
+            code: "llm_error",
             message: "sync fail",
             retryable: true,
           }),
@@ -555,7 +555,7 @@ describe("SessionRuntime", () => {
           kind: "error",
           error: new AdapterError({
             stage: "llm",
-            code: "llm_async_boom",
+            code: "llm_stream_error",
             message: "async fail",
             retryable: true,
           }),
@@ -575,7 +575,7 @@ describe("SessionRuntime", () => {
 
     // Sync throw fell back cleanly to fallback clip in SPEAKING
     expect(
-      h.sentJson.some((e) => e.type === "error" && e.code === "llm_sync_boom"),
+      h.sentJson.some((e) => e.type === "error" && e.code === "llm_error"),
     ).toBe(true);
     expect(h.runtime.state.state).toBe("SPEAKING");
     h.runtime.handlePlaybackDone(h.runtime.state.activeTurnId!, 2000);
@@ -589,7 +589,7 @@ describe("SessionRuntime", () => {
     await advanceVirtual(h.scheduler, 100);
 
     expect(
-      h.sentJson.some((e) => e.type === "error" && e.code === "llm_async_boom"),
+      h.sentJson.some((e) => e.type === "error" && e.code === "llm_stream_error"),
     ).toBe(true);
 
     h.runtime.close();
@@ -948,7 +948,7 @@ describe("SessionRuntime", () => {
         {
           error: new AdapterError({
             stage: "tts",
-            code: "tts_boom",
+            code: "tts_error",
             message: "tts failed",
             retryable: true,
           }),
@@ -1011,7 +1011,7 @@ describe("SessionRuntime", () => {
     }
     await advanceVirtual(scheduler, 80);
     expect(
-      sentJson.some((e) => e.type === "error" && e.code === "tts_boom"),
+      sentJson.some((e) => e.type === "error" && e.code === "tts_error"),
     ).toBe(true);
 
     runtime.close();
@@ -1112,13 +1112,13 @@ describe("SessionRuntime", () => {
       type: "error",
       error: new AdapterError({
         stage: "stt",
-        code: "stt_injected",
+        code: "stt_error",
         message: "bad",
         retryable: true,
       }),
     });
     await flushMicrotasks();
-    expect(sentJson.some((e) => e.type === "error" && e.code === "stt_injected")).toBe(true);
+    expect(sentJson.some((e) => e.type === "error" && e.code === "stt_error")).toBe(true);
     rt1.close();
 
     // 2. Test empty llmAdapters -> fallback
@@ -1209,7 +1209,7 @@ describe("SessionRuntime", () => {
             if (seq === 2) {
               throw new AdapterError({
                 stage: "vad",
-                code: "vad_boom",
+                code: "vad_error",
                 message: "vad failed",
                 retryable: false,
               });
@@ -1240,7 +1240,7 @@ describe("SessionRuntime", () => {
       rt4.handleMicFrame(frame);
       await flushMicrotasks(4);
     }
-    expect(sentJson4.some((e) => e.type === "error" && e.code === "vad_boom")).toBe(true);
+    expect(sentJson4.some((e) => e.type === "error" && e.code === "vad_error")).toBe(true);
     expect(rt4.isClosed).toBe(true);
     expect(scheduler.liveCount).toBe(0);
 
@@ -1347,7 +1347,7 @@ describe("SessionRuntime", () => {
             throwSync: true,
             error: new AdapterError({
               stage: "tts",
-              code: "tts_sync",
+              code: "tts_not_open",
               message: "sync",
               retryable: true,
             }),
@@ -1355,7 +1355,7 @@ describe("SessionRuntime", () => {
           {
             error: new AdapterError({
               stage: "tts",
-              code: "ack_tts_err",
+              code: "tts_ws_error",
               message: "ack failed",
               retryable: true,
             }),
@@ -1381,14 +1381,14 @@ describe("SessionRuntime", () => {
       rt6.handleMicFrame(frame);
     }
     await advanceVirtual(scheduler, 50);
-    expect(turnStore6.errors.some((e) => e.code === "tts_sync")).toBe(true);
+    expect(turnStore6.errors.some((e) => e.code === "tts_not_open")).toBe(true);
     // Aborted by next turn's speech or end
     for (let i = 46; i <= 105; i += 1) {
       clock.advance(20);
       rt6.handleMicFrame(frame);
     }
     await advanceVirtual(scheduler, 60);
-    expect(turnStore6.errors.some((e) => e.code === "ack_tts_err")).toBe(true);
+    expect(turnStore6.errors.some((e) => e.code === "tts_ws_error")).toBe(true);
     rt6.close();
     rt6.close(); // idempotent close
     rt6.handlePong(); // no-op when closed
@@ -2692,7 +2692,7 @@ describe("SessionRuntime", () => {
       turnId: 1,
       reqGen: 1,
       stage: "llm",
-      code: "tool_use_failed",
+      code: "llm_tool_use_failed",
       message: "bad tool call",
       recoverable: true,
       preFirstToken: false,

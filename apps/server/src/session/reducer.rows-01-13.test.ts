@@ -148,7 +148,7 @@ describe("session reducer — scope & stale guards (R3, R7, R14, N4)", () => {
     });
     const r1 = reduce(
       ctx,
-      ev.stageError({ stage: "llm", code: "429", recoverable: true, turnId: 1, reqGen: 4, at: 100 }),
+      ev.stageError({ stage: "llm", code: "llm_rate_limit", recoverable: true, turnId: 1, reqGen: 4, at: 100 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(r1.state).toBe(ctx);
@@ -156,7 +156,7 @@ describe("session reducer — scope & stale guards (R3, R7, R14, N4)", () => {
 
     const r2 = reduce(
       ctx,
-      ev.stageError({ stage: "llm", code: "429", recoverable: true, turnId: 2, reqGen: 3, at: 100 }),
+      ev.stageError({ stage: "llm", code: "llm_rate_limit", recoverable: true, turnId: 2, reqGen: 3, at: 100 }),
       DEFAULT_SESSION_CONFIG,
     );
     expect(r2.state).toBe(ctx);

@@ -240,16 +240,21 @@ export class DeepgramSttSession implements SttSession {
     }
 
     if (parsed.type === "Error" || parsed.type === "error") {
+      const detail =
+        parsed.err_msg ??
+        parsed.description ??
+        parsed.message ??
+        "Deepgram STT error";
+      const message =
+        typeof parsed.err_code === "string" && parsed.err_code.length > 0
+          ? `[${parsed.err_code}] ${detail}`
+          : detail;
       this.#events.push({
         type: "error",
         error: new AdapterError({
           stage: "stt",
-          code: parsed.err_code ?? "stt_error",
-          message:
-            parsed.err_msg ??
-            parsed.description ??
-            parsed.message ??
-            "Deepgram STT error",
+          code: "stt_error",
+          message,
           retryable: true,
         }),
       });

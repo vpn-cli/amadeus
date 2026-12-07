@@ -5,12 +5,14 @@ import type {
   SessionState,
   TurnOutcome,
 } from "@amadeus/protocol";
+import type { StageErrorCode } from "../adapters/types.js";
 
 export type {
   AudioStartKind,
   EndReason,
   PipelineStage,
   SessionState,
+  StageErrorCode,
   TurnOutcome,
 };
 
@@ -268,7 +270,7 @@ export type ReducerEvent =
       readonly turnId: number;
       readonly reqGen: number;
       readonly stage: "llm" | "tool" | "tts";
-      readonly code: string;
+      readonly code: StageErrorCode;
       readonly message: string;
       readonly recoverable: boolean;
       readonly preFirstToken?: boolean;
@@ -278,7 +280,7 @@ export type ReducerEvent =
       readonly at: number;
       readonly turnId?: number;
       readonly stage: "stt";
-      readonly code: string;
+      readonly code: StageErrorCode;
       readonly message: string;
       readonly recoverable: boolean;
     }
@@ -286,7 +288,7 @@ export type ReducerEvent =
       readonly type: "STAGE_ERROR";
       readonly at: number;
       readonly stage: Exclude<PipelineStage, "stt" | "llm" | "tool" | "tts">;
-      readonly code: string;
+      readonly code: StageErrorCode;
       readonly message: string;
       readonly recoverable: boolean;
     }

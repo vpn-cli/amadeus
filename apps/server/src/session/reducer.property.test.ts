@@ -45,7 +45,7 @@ interface StepSpec {
   readonly toolOk: boolean;
   readonly recoverable: boolean;
   readonly preFirstToken: boolean;
-  readonly errorCode: "tool_use_failed" | "llm_rate_limit" | "stt_error";
+  readonly errorCode: "llm_tool_use_failed" | "llm_rate_limit" | "stt_error";
   readonly audioMs: number;
 }
 
@@ -78,8 +78,8 @@ const stepSpecArb: fc.Arbitrary<StepSpec> = fc.record({
   recoverable: fc.integer({ min: 0, max: 99 }).map((n) => n < 96),
   preFirstToken: fc.boolean(),
   errorCode: fc.constantFrom<
-    "tool_use_failed" | "llm_rate_limit" | "stt_error"
-  >("tool_use_failed", "llm_rate_limit", "stt_error"),
+    "llm_tool_use_failed" | "llm_rate_limit" | "stt_error"
+  >("llm_tool_use_failed", "llm_rate_limit", "stt_error"),
   audioMs: fc.constantFrom(400, 1200),
 });
 
