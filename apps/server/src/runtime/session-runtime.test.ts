@@ -3244,4 +3244,89 @@ describe("SessionRuntime", () => {
     runtime.close();
     expect(scheduler.liveCount).toBe(0);
   });
+
+  it("clears echoRefAt when an event clears echoSuspect after set_echo_reference runs", async () => {
+    const clock = new VirtualClock(1000);
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      maxCallMs: 5000,
+    };
+
+    const runtime = new SessionRuntime({
+      sessionId: "sess-echo-ref-clear",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [
+          { index: 1, startMs: 100, endMs: 300, text: "turn 1" },
+          // Starts during SPEAKING (~1040 ms) and stays open past PLAYBACK_DONE
+          { index: 2, startMs: 1040, endMs: 5000, text: "echo" },
+        ],
+      }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [{ text: "Hello", latencyMs: 5 }],
+      }),
+      llmAdapters: [
+        new FakeLlmAdapter({
+          scheduler,
+          responses: [{ kind: "reply", text: "Hi there.", latencyMs: 5 }],
+        }),
+      ],
+      ttsAdapter: new FakeTtsAdapter({
+        scheduler,
+        turns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
+      }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore: new InMemoryTurnStore(),
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: () => {},
+        sendBinary: () => {},
+        close: () => {},
+        getBufferedAmount: () => 0,
+      },
+      createAudioSink: (cb) =>
+        new MockSink(cb, clock, {
+          sendJson: () => {},
+          sendBinary: () => {},
+          close: () => {},
+        }),
+    });
+
+    runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    // Turn 1 reaches SPEAKING at seq 46 (~920 ms); label 2 starts at 1040 ms and confirms after ~256 ms (~seq 65)
+    for (let seq = 0; seq <= 70; seq += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+      if (seq === 46) {
+        await advanceVirtual(scheduler, 150);
+        expect(runtime.state.state).toBe("SPEAKING");
+      }
+    }
+    await flushMicrotasks();
+    expect(runtime.state.captureTurnId).toBe(2);
+
+    // PLAYBACK_DONE sets echoSuspect = true and executes set_echo_reference
+    runtime.handlePlaybackDone(1, 40);
+    await flushMicrotasks();
+    expect(runtime.state.echoSuspect).toBe(true);
+    expect(runtime.getEchoRefAt()).not.toBeNull();
+
+    // TIMEOUT(max_call) enters goodbye clip, clearing echoSuspect without VAD_END/VOICED_AFTER_REF
+    await advanceVirtual(scheduler, 5000);
+    expect(runtime.state.echoSuspect).toBe(false);
+    expect(runtime.getEchoRefAt()).toBeNull();
+
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
+  });
 });

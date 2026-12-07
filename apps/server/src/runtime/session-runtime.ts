@@ -272,6 +272,11 @@ export class SessionRuntime {
     return this.#closed;
   }
 
+  /** Visible for tests. */
+  getEchoRefAt(): number | null {
+    return this.#echoRefAt;
+  }
+
   startSession(timezone: string, protocolVersion: number): void {
     this.enqueue({
       type: "SESSION_START",
