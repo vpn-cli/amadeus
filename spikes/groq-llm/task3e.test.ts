@@ -1040,15 +1040,41 @@ describe("task3e v3tf-H1 order-intent forcing, known ids, and voice-v3.1 (G20 / 
     );
   });
 
-  it("forces tool_choice=required only on v3tf-H1 when detectOrderIntent matches", () => {
-    expect(resolveTask3eToolChoice(TASK3E_V3TF_H1_CELL, "What time is it right now?")).toBe("auto");
-    expect(resolveTask3eToolChoice(TASK3E_V3TF_H1_CELL, "Can you check my order again?")).toBe(
-      "required",
-    );
-    expect(resolveTask3eToolChoice(TASK3E_V3TF_H1_CELL, "Thanks. That's all.")).toBe("auto");
-    expect(resolveTask3eToolChoice(TASK3E_V3T_H1_CELL, "Can you check my order again?")).toBe(
+  it("forces tool_choice=required on v3tf-H1 only when order intent has a resolvable order id (G21)", () => {
+    expect(resolveTask3eToolChoice(TASK3E_V3TF_H1_CELL, "What time is it right now?", ["1042"])).toBe(
       "auto",
     );
+    // (a) intent with no id and no known ids -> auto
+    expect(resolveTask3eToolChoice(TASK3E_V3TF_H1_CELL, "Can you check my order again?")).toBe(
+      "auto",
+    );
+    // (b) intent with id in text -> required
+    expect(resolveTask3eToolChoice(TASK3E_V3TF_H1_CELL, "What's the status of order 1042?")).toBe(
+      "required",
+    );
+    // (c) intent with no id in text and 1 known id -> required
+    expect(
+      resolveTask3eToolChoice(TASK3E_V3TF_H1_CELL, "Can you check my order again?", ["1042"]),
+    ).toBe("required");
+    // (d) intent with no id in text and 2 known ids -> auto
+    expect(
+      resolveTask3eToolChoice(TASK3E_V3TF_H1_CELL, "Can you check my order again?", ["1042", "2099"]),
+    ).toBe("auto");
+    // (e) follow-up request -> always auto
+    expect(
+      resolveTask3eToolChoice(
+        TASK3E_V3TF_H1_CELL,
+        "What's the status of order 1042?",
+        ["1042"],
+        true,
+      ),
+    ).toBe("auto");
+    expect(resolveTask3eToolChoice(TASK3E_V3TF_H1_CELL, "Thanks. That's all.", ["1042"])).toBe(
+      "auto",
+    );
+    expect(
+      resolveTask3eToolChoice(TASK3E_V3T_H1_CELL, "Can you check my order again?", ["1042"]),
+    ).toBe("auto");
   });
 
   it("runs executeTask3eRun on v3tf-H1 passing toolChoice per probe and requiring order_id 1042 on P2", async () => {

@@ -231,13 +231,45 @@ export const TASK3E_PROBES: readonly Task3eProbeSpec[] = [
 ];
 
 /**
- * Resolves the G20 `tool_choice` value for a Task 3e request.
+ * Collects deduped G20/G21 known order IDs from Task 3e Turn 1 and probe text.
+ */
+export function getTask3eKnownOrderIds(
+  cell: Pick<Task3eCellSpec, "historyVariant" | "forceOrderIntent">,
+  probePrompt: string,
+): string[] {
+  if (!cell.forceOrderIntent) {
+    return [];
+  }
+  let knownOrderIds = mergeKnownOrderIds(
+    extractOrderIdsFromUserText(TURN1_USER_MESSAGE),
+    extractOrderIdsFromUserText(probePrompt),
+  );
+  if (cell.historyVariant === "H2") {
+    knownOrderIds = mergeKnownOrderIds(knownOrderIds, [SEEDED_ORDER_1042_RESULT.order_id]);
+  }
+  return knownOrderIds;
+}
+
+/**
+ * Resolves the G21 `tool_choice` value for a Task 3e request.
  */
 export function resolveTask3eToolChoice(
   cell: Pick<Task3eCellSpec, "forceOrderIntent">,
   userText: string,
+  knownOrderIds: readonly string[] = [],
+  isFollowUp: boolean = false,
 ): "auto" | "required" {
-  return cell.forceOrderIntent && detectOrderIntent(userText) ? "required" : "auto";
+  if (!cell.forceOrderIntent || isFollowUp) {
+    return "auto";
+  }
+  if (!detectOrderIntent(userText)) {
+    return "auto";
+  }
+  const hasOrderIdInText = extractOrderIdsFromUserText(userText).length > 0;
+  if (hasOrderIdInText || mergeKnownOrderIds(knownOrderIds, []).length === 1) {
+    return "required";
+  }
+  return "auto";
 }
 
 /**
@@ -251,16 +283,7 @@ export function buildTask3eMessages(
   probePrompt: string,
   timeOptions?: { readonly wallNow?: () => number; readonly timezone?: string },
 ): readonly Task3eMessage[] {
-  let knownOrderIds: string[] = [];
-  if (cell.forceOrderIntent) {
-    knownOrderIds = mergeKnownOrderIds(
-      extractOrderIdsFromUserText(TURN1_USER_MESSAGE),
-      extractOrderIdsFromUserText(probePrompt),
-    );
-    if (cell.historyVariant === "H2") {
-      knownOrderIds = mergeKnownOrderIds(knownOrderIds, [SEEDED_ORDER_1042_RESULT.order_id]);
-    }
-  }
+  const knownOrderIds = getTask3eKnownOrderIds(cell, probePrompt);
 
   const systemContent = cell.injectTime
     ? buildSystemPromptWithTime(
@@ -1489,7 +1512,8 @@ export async function executeTask3eRun(params: Task3eExecuteParams): Promise<Tas
             wallNow: () => requestNowMs,
             timezone: sessionTimezone,
           });
-          const toolChoice = resolveTask3eToolChoice(cell, probe.prompt);
+          const knownOrderIds = getTask3eKnownOrderIds(cell, probe.prompt);
+          const toolChoice = resolveTask3eToolChoice(cell, probe.prompt, knownOrderIds);
           const outcome = await params.sendRequest({
             cell,
             probe,
