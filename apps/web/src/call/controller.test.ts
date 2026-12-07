@@ -365,6 +365,7 @@ describe("VoiceCallController (agent mode, captions, state)", () => {
           { idx: 2, text: "It arrives tomorrow." },
         ],
         text: "Let me check that for you. Order 1042 has shipped. It arrives tomorrow.",
+        interrupted: false,
       },
     ]);
 
@@ -973,6 +974,62 @@ describe("VoiceCallController (agent mode, captions, state)", () => {
     });
     await ctrl.startCall();
     expect(createVad).not.toHaveBeenCalled();
+    ctrl.unmount();
+  });
+
+  it("marks interrupted agent captions when turn_metrics reports interrupted: true", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    sendServerJson(ws, {
+      type: "transcript_final",
+      turn_id: 1,
+      text: "Check my order",
+    });
+    sendServerJson(ws, {
+      type: "agent_text",
+      turn_id: 1,
+      sentence_idx: 0,
+      text: "Your order has shipped.",
+    });
+
+    expect(ctrl.getSnapshot().captions[1]).toMatchObject({
+      kind: "agent",
+      turnId: 1,
+      text: "Your order has shipped.",
+      interrupted: false,
+    });
+
+    sendServerJson(ws, {
+      type: "turn_metrics",
+      turn_id: 1,
+      t0_seq: 10,
+      vad_end_ms: 576,
+      stt_final_ms: 80,
+      llm_first_token_ms: 150,
+      first_sentence_ms: 20,
+      tool_ms: null,
+      ack_audio_ms: null,
+      tts_first_audio_ms: 90,
+      total_ms: 300,
+      total_client_ms: null,
+      client_latency_source: null,
+      detect_to_stop_ms: 2.1,
+      llm_provider: "fake-qwen",
+      outcome: "interrupted",
+      interrupted: true,
+    });
+
+    expect(ctrl.getSnapshot().captions[1]).toMatchObject({
+      kind: "agent",
+      turnId: 1,
+      text: "Your order has shipped.",
+      interrupted: true,
+    });
+
     ctrl.unmount();
   });
 });

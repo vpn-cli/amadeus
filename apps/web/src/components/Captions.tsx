@@ -71,6 +71,14 @@ export function Captions({ captions, activeTool }: CaptionsProps) {
                 <span className="mr-2 font-mono text-xs uppercase text-sky-700">
                   Agent
                 </span>
+                {item.interrupted && (
+                  <span
+                    data-testid="caption-agent-interrupted"
+                    className="mr-2 rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] text-amber-900"
+                  >
+                    interrupted
+                  </span>
+                )}
                 <span>{item.text}</span>
               </div>
             );

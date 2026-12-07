@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.js";
+import { Captions } from "./components/Captions.js";
 import { TelemetryPanel } from "./components/TelemetryPanel.js";
 import { TranscriptView } from "./components/TranscriptView.js";
 
@@ -185,5 +186,35 @@ describe("App and TelemetryPanel", () => {
     expect(screen.getByTestId("session-transcript-item").textContent).toContain("Hello.");
     expect(screen.getByTestId("session-metrics-row").textContent).toContain("576.0 ms");
     expect(screen.getByTestId("session-metrics-row").textContent).toContain("210.5 ms");
+  });
+
+  it("renders interrupted label on interrupted agent turns in live Captions", () => {
+    render(
+      <Captions
+        activeTool={null}
+        captions={[
+          {
+            kind: "agent",
+            id: "agent-1",
+            turnId: 1,
+            sentences: [{ idx: 0, text: "First sentence." }],
+            text: "First sentence.",
+            interrupted: true,
+          },
+          {
+            kind: "agent",
+            id: "agent-2",
+            turnId: 2,
+            sentences: [{ idx: 0, text: "Second sentence." }],
+            text: "Second sentence.",
+            interrupted: false,
+          },
+        ]}
+      />,
+    );
+
+    const badges = screen.getAllByTestId("caption-agent-interrupted");
+    expect(badges).toHaveLength(1);
+    expect(badges[0]!.textContent).toBe("interrupted");
   });
 });

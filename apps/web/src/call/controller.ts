@@ -60,6 +60,7 @@ export interface AgentCaption {
   readonly turnId: number;
   readonly sentences: readonly AgentSentencePart[];
   readonly text: string;
+  readonly interrupted: boolean;
 }
 
 export type CaptionItem = UserPartialCaption | UserFinalCaption | AgentCaption;
@@ -337,6 +338,7 @@ function applyAgentText(
     turnId,
     sentences,
     text: joinSentences(sentences),
+    interrupted: false,
   };
 
   const partialIdx = captions.findIndex((c) => c.kind === "user_partial");
@@ -348,6 +350,21 @@ function applyAgentText(
     ];
   }
   return [...captions, created];
+}
+
+function markAgentCaptionInterrupted(
+  captions: readonly CaptionItem[],
+  turnId: number,
+): readonly CaptionItem[] {
+  let changed = false;
+  const next = captions.map((item) => {
+    if (item.kind === "agent" && item.turnId === turnId && !item.interrupted) {
+      changed = true;
+      return { ...item, interrupted: true };
+    }
+    return item;
+  });
+  return changed ? next : captions;
 }
 
 interface T1ClientRecord {
@@ -1200,7 +1217,19 @@ export class VoiceCallController {
                       idx === existingIdx ? entry : item,
                     )
                   : [...this.#snapshot.turnLatencies, entry];
-              this.#setSnapshot({ turnLatencies: nextLatencies });
+              const nextCaptions =
+                msg.interrupted || msg.outcome === "interrupted"
+                  ? markAgentCaptionInterrupted(
+                      this.#snapshot.captions,
+                      msg.turn_id,
+                    )
+                  : this.#snapshot.captions;
+              this.#setSnapshot({
+                turnLatencies: nextLatencies,
+                ...(nextCaptions !== this.#snapshot.captions
+                  ? { captions: nextCaptions }
+                  : {}),
+              });
             }
             return;
           }
@@ -1428,6 +1457,15 @@ export class VoiceCallController {
         detect_to_stop_ms: detectToStopMs,
       }),
     );
+    if (this.#mounted) {
+      const nextCaptions = markAgentCaptionInterrupted(
+        this.#snapshot.captions,
+        turnId,
+      );
+      if (nextCaptions !== this.#snapshot.captions) {
+        this.#setSnapshot({ captions: nextCaptions });
+      }
+    }
   }
 
   #maybeSendPlaybackDone(turnId: number): void {
