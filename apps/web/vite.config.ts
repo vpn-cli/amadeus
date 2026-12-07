@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
@@ -9,6 +9,10 @@ import { defineConfig, type Plugin } from "vite";
 const apiTarget = process.env.VITE_API_TARGET ?? "http://127.0.0.1:8787";
 
 const VAD_ASSET_FILES = ["vad.worklet.bundle.min.js", "silero_vad_v5.onnx"] as const;
+const ORT_WASM_FILES = [
+  "ort-wasm-simd-threaded.mjs",
+  "ort-wasm-simd-threaded.wasm",
+] as const;
 
 function resolveVadAssetPaths(): ReadonlyMap<string, string> {
   const require = createRequire(import.meta.url);
@@ -24,9 +28,10 @@ function resolveVadAssetPaths(): ReadonlyMap<string, string> {
       assets.set(name, fullPath);
     }
   }
-  for (const name of readdirSync(ortDistDir)) {
-    if (name.startsWith("ort-wasm") && (name.endsWith(".wasm") || name.endsWith(".mjs"))) {
-      assets.set(name, path.join(ortDistDir, name));
+  for (const name of ORT_WASM_FILES) {
+    const fullPath = path.join(ortDistDir, name);
+    if (existsSync(fullPath)) {
+      assets.set(name, fullPath);
     }
   }
   return assets;
