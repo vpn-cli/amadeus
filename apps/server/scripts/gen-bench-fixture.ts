@@ -64,8 +64,8 @@ export const BENCH_LINES: readonly BenchLineSpec[] = [
   },
   {
     index: 4,
-    text: "Can you check the status of order 1089 too?",
-    synthesisText: "Can you check the status of order 1 0 8 9 too?",
+    text: "Can you also check the status of order 1089?",
+    synthesisText: "Can you also check the status of order 1 0 8 9?",
     expectedClass: "tool",
     expectedOrderId: "1089",
     gapAfterMs: TOOL_TURN_GAP_MS,

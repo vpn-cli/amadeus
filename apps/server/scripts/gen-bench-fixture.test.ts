@@ -46,12 +46,21 @@ describe("gen-bench-fixture", () => {
     expect(toolLines).toHaveLength(4);
     expect(plainLines).toHaveLength(16);
 
+    const homophoneOrNumberRe =
+      /^(?:to|too|for|won|oh|zero|one|two|three|four|five|six|seven|eight|nine|ten)$/i;
     for (const tool of toolLines) {
       expect(tool.expectedOrderId).toBeTruthy();
       expect(tool.gapAfterMs).toBe(TOOL_TURN_GAP_MS);
       expect(detectOrderIntent(tool.text)).toBe(true);
       const spacedDigits = tool.expectedOrderId!.split("").join(" ");
       expect(tool.synthesisText).toContain(`order ${spacedDigits}`);
+      const match = new RegExp(
+        `(?:(\\S+)\\s+)?${spacedDigits}(?:\\s+(\\S+))?`,
+      ).exec(tool.synthesisText);
+      const before = (match?.[1] ?? "").replace(/[^a-z0-9]/gi, "");
+      const after = (match?.[2] ?? "").replace(/[^a-z0-9]/gi, "");
+      expect(before).not.toMatch(homophoneOrNumberRe);
+      expect(after).not.toMatch(homophoneOrNumberRe);
     }
 
     for (const plain of plainLines) {
