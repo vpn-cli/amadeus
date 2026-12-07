@@ -194,7 +194,7 @@ export function runStartLlm(
     knownOrderIds: ctx.getKnownOrderIds(),
   });
   const messages = buildLlmMessages(ctx, turnId);
-  ctx.turnTimer.recordLlmProvider(turnId, `${adapter.name}:${adapter.model}`);
+  const providerLabel = `${adapter.name}:${adapter.model}`;
 
   const lookahead = new G16bLookahead();
   let releasedFirstToken = false;
@@ -238,7 +238,12 @@ export function runStartLlm(
               releasedFirstToken = true;
               const tokenAt = ctx.clock.now();
               markConsumerEmit(iterable);
-              ctx.turnTimer.recordLlmFirstToken(turnId, tokenAt, isFollowUp);
+              ctx.turnTimer.recordLlmFirstToken(
+                turnId,
+                tokenAt,
+                isFollowUp,
+                providerLabel,
+              );
               ctx.enqueue({
                 type: "LLM_FIRST_TOKEN",
                 at: tokenAt,
@@ -286,6 +291,7 @@ export function runStartLlm(
                   turnId,
                   doneTokenAt,
                   isFollowUp,
+                  providerLabel,
                 );
                 ctx.enqueue({
                   type: "LLM_FIRST_TOKEN",
@@ -330,7 +336,7 @@ export function runStartLlm(
         });
         ctx.toolContexts.set(turnId, nextToolCtx);
 
-        ctx.turnTimer.recordLlmToolCall(turnId, now, isFollowUp);
+        ctx.turnTimer.recordLlmToolCall(turnId, now, isFollowUp, providerLabel);
         ctx.enqueue({
           type: "LLM_TOOL_CALL",
           at: now,
@@ -354,7 +360,12 @@ export function runStartLlm(
         }
         if (!releasedFirstToken) {
           releasedFirstToken = true;
-          ctx.turnTimer.recordLlmFirstToken(turnId, now, isFollowUp);
+          ctx.turnTimer.recordLlmFirstToken(
+            turnId,
+            now,
+            isFollowUp,
+            providerLabel,
+          );
           ctx.enqueue({ type: "LLM_FIRST_TOKEN", at: now, turnId, reqGen });
         }
         flushReplyBufferedSentences(ctx, turnId, reqGen, stream);

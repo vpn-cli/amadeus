@@ -139,6 +139,7 @@ export class TurnTimer {
     turnId: number,
     at: number,
     isFollowUp: boolean,
+    providerLabel?: string,
   ): void {
     const entry = this.getOrCreate(turnId);
     if (isFollowUp) {
@@ -150,13 +151,21 @@ export class TurnTimer {
       if (entry.tSttFinal !== null) {
         entry.llmFirstTokenMs = Math.max(0, at - entry.tSttFinal);
       }
+      if (providerLabel !== undefined) {
+        entry.llmProvider = providerLabel;
+      }
     }
     if (entry.tLlmFirstContent === null) {
       entry.tLlmFirstContent = at;
     }
   }
 
-  recordLlmToolCall(turnId: number, at: number, isFollowUp: boolean): void {
+  recordLlmToolCall(
+    turnId: number,
+    at: number,
+    isFollowUp: boolean,
+    providerLabel?: string,
+  ): void {
     const entry = this.getOrCreate(turnId);
     if (isFollowUp) {
       if (entry.tToolComplete !== null && entry.toolMs === null) {
@@ -166,6 +175,9 @@ export class TurnTimer {
       entry.tLlmFirstContentOrTool = at;
       if (entry.tSttFinal !== null) {
         entry.llmFirstTokenMs = Math.max(0, at - entry.tSttFinal);
+      }
+      if (providerLabel !== undefined) {
+        entry.llmProvider = providerLabel;
       }
     }
   }

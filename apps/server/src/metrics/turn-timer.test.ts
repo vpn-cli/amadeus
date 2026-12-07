@@ -84,4 +84,19 @@ describe("TurnTimer", () => {
       timer.buildMetrics(1, "interrupted", true).detect_to_stop_ms,
     ).toBe(12.4);
   });
+
+  it("keeps llm_provider from the first LLM phase and ignores follow-up updates (D2)", () => {
+    const timer = new TurnTimer();
+    timer.recordMicFrame(10, 200);
+    timer.recordVadEnd(1, 10, 776, 576);
+    timer.recordSttFinal(1, 856);
+    timer.recordLlmToolCall(1, 956, false, "groq:openai/gpt-oss-120b");
+    timer.recordToolComplete(1, 960);
+    timer.recordLlmFirstToken(1, 1100, true, "groq:qwen/qwen3.8-27b");
+
+    const metrics = timer.buildMetrics(1, "ok", false);
+    expect(metrics.llm_provider).toBe("groq:openai/gpt-oss-120b");
+    expect(metrics.llm_first_token_ms).toBe(100);
+    expect(metrics.tool_ms).toBe(140);
+  });
 });

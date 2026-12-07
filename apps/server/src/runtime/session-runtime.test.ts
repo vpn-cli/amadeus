@@ -3609,4 +3609,95 @@ describe("SessionRuntime", () => {
 
     h.runtime.close();
   });
+
+  it("sets turn_metrics.llm_provider to the model that made the tool call after failover, ignoring follow-up model (D2)", async () => {
+    const { dispatcher } = createMockGroqDispatcher({
+      onModels: (r) => r.json(200, '{"data":[]}'),
+      onChat(r, callIndex) {
+        if (callIndex === 1) {
+          // qwen/qwen3.8-27b fails pre-first-token
+          r.sse([`event: error\ndata: ${JSON.stringify({ error: { message: "transient" } })}\n\n`]);
+          return;
+        }
+        if (callIndex === 2) {
+          // openai/gpt-oss-120b makes the tool call
+          r.sse([
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_d2",
+                        function: {
+                          name: "get_order_status",
+                          arguments: '{"order_id":"1042"}',
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: "tool_calls",
+                },
+              ],
+            })}\n\ndata: [DONE]\n\n`,
+          ]);
+          return;
+        }
+        // qwen/qwen3.8-27b handles the follow-up
+        r.sse([
+          `data: ${JSON.stringify({
+            choices: [{ delta: { content: "Your order shipped." }, finish_reason: "stop" }],
+          })}\n\ndata: [DONE]\n\n`,
+        ]);
+      },
+    });
+
+    const h = createHarness({
+      config: { ...DEFAULT_SESSION_CONFIG, llmModels: DEFAULT_SESSION_CONFIG.llmModels.slice(0, 2) },
+      labels: [{ index: 1, startMs: 100, endMs: 300, text: "order" }],
+      sttTurns: [{ text: "Check order 1042", latencyMs: 5 }],
+      ttsTurns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
+      toolDefaultLatencyMs: 5,
+      createLlmAdapters: (logger) =>
+        makeGroqAdapters(dispatcher, ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"], logger),
+    });
+
+    h.runtime.startSession("UTC", 1);
+    await vi.waitFor(() => expect(h.runtime.state.state).toBe("LISTENING"), { timeout: 2000 });
+    await flushMicrotasks();
+
+    feedMicFrames(h);
+    await advanceVirtual(h.scheduler, 30);
+    await vi.waitFor(
+      () => expect(h.entries.filter((e) => e.msg === "llm_request_summary")).toHaveLength(2),
+      { timeout: 2000 },
+    );
+    await advanceVirtual(h.scheduler, 30);
+    await vi.waitFor(
+      () => expect(h.entries.filter((e) => e.msg === "llm_request_summary")).toHaveLength(3),
+      { timeout: 2000 },
+    );
+    await advanceVirtual(h.scheduler, 100);
+    await vi.waitFor(
+      () => expect(h.sentJson.some((e) => e.type === "agent_audio_end" && e.turn_id === 1)).toBe(true),
+      { timeout: 2000 },
+    );
+
+    const audioEnd = h.sentJson.find(
+      (e): e is Extract<ServerJsonEvent, { type: "agent_audio_end" }> =>
+        e.type === "agent_audio_end" && e.turn_id === 1,
+    )!;
+    h.runtime.handlePlaybackDone(1, audioEnd.total_bytes / 48);
+    await flushMicrotasks();
+
+    const metrics = h.sentJson.find(
+      (e): e is Extract<ServerJsonEvent, { type: "turn_metrics" }> =>
+        e.type === "turn_metrics" && e.turn_id === 1,
+    );
+    expect(metrics?.llm_provider).toBe("groq:openai/gpt-oss-120b");
+    expect(h.turnStore.metrics[0]?.llm_provider).toBe("groq:openai/gpt-oss-120b");
+
+    h.runtime.close();
+  });
 });

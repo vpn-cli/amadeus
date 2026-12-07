@@ -255,7 +255,7 @@ export const TurnMetricsEventSchema = z.object({
   total_client_ms: z.number().nonnegative().nullable(),
   client_latency_source: z.enum(["outputLatency", "baseLatency", "none"]).nullable(),
   detect_to_stop_ms: z.number().nonnegative().nullable(), // client render stop - vad-web detect on INTERRUPT; null otherwise
-  llm_provider: z.string().min(1).nullable(),
+  llm_provider: z.string().min(1).nullable(), // [DECIDED D2] model producing first token or tool call of phase 1
   outcome: TurnOutcomeSchema,
   interrupted: z.boolean(),
 });
@@ -908,6 +908,7 @@ export interface ToolExecutor {
 | `tts_first_audio_ms` | `t1_server - t_first_flush_sent` (first **real reply** `agent_audio` anchored on `audio_start { kind: "reply" }`, excluding `"One moment"` ack clip; nullable) | `107.0 ms` med / `111.1 ms` p90 (`api.in.deepgram.com` warm WS) |
 | `total_ms` | `t1_server - t0_server` (excluding `"One moment"` ack clip; nullable) | `≈ 1,000 ms` med (`qwen/qwen3.8-27b`); `≈ 1,258 ms` med (`gpt-oss-120b`) |
 | `total_client_ms` | `t1_client - t0_client` (client same-clock subtraction via `t0_seq` + `outputLatency`/`baseLatency`; nullable) | Measured on client in Phase 1/2 |
+| `llm_provider` | `[DECIDED D2]` `"<provider>:<model>"` of the model that produced the first token or tool call of the first LLM phase (same model measured by `llm_first_token_ms`; follow-up requests do not change it; nullable) | — |
 
 ### 5.3 Barge-In Metric (`onset_to_stop_ms`) (`[PROPOSED]`)
 
@@ -1075,7 +1076,7 @@ Covers all fields in `Technical Assignment.pdf` §3 (*"Data saved per session"*)
 //   total_client_ms REAL,
 //   client_latency_source TEXT,
 //   detect_to_stop_ms REAL,
-//   llm_provider TEXT,
+//   llm_provider TEXT, -- [DECIDED D2] model of first LLM phase (first token or tool call); unchanged on follow-up
 //   outcome TEXT NOT NULL -- "ok" | "interrupted" | "fallback" | "failed" | "aborted" ([DECIDED R15])
 //
 // errors:
