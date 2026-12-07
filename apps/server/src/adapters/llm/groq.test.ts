@@ -1182,4 +1182,72 @@ describe("GroqLlmAdapter", () => {
       { type: "done", finishReason: "length" },
     ]);
   });
+
+  it("throws recoverable AdapterError immediately with no retry or wait on HTTP 429 and 5xx", async () => {
+    let statusToSend = 429;
+    const srv = await startMockGroqServer((_req, res) => {
+      if (statusToSend === 429) {
+        res.writeHead(429, {
+          "content-type": "application/json",
+          "retry-after": "10",
+        });
+        res.end(JSON.stringify({ error: { message: "Too many requests" } }));
+        return;
+      }
+      res.writeHead(statusToSend, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "Upstream error" } }));
+    });
+    servers.push(srv);
+
+    const dispatcher = new Agent({ allowH2: false });
+    agents.push(dispatcher);
+    const adapter = new GroqLlmAdapter({
+      apiKey: "groq-secret",
+      model: "qwen/qwen3.8-27b",
+      baseUrl: srv.baseUrl,
+      dispatcher,
+    });
+
+    const drain = async (): Promise<unknown> => {
+      try {
+        for await (const ev of adapter.stream(
+          [{ role: "user", content: "Hi" }],
+          [],
+          new AbortController().signal,
+        )) {
+          void ev;
+        }
+        return null;
+      } catch (err) {
+        return err;
+      }
+    };
+
+    const t0 = performance.now();
+    const err429 = await drain();
+    const elapsed429 = performance.now() - t0;
+    expect(srv.requests).toHaveLength(1);
+    expect(elapsed429).toBeLessThan(500);
+    expect(err429).toBeInstanceOf(AdapterError);
+    expect(err429).toMatchObject({
+      stage: "llm",
+      code: "llm_rate_limit",
+      retryable: true,
+      statusCode: 429,
+    });
+
+    statusToSend = 503;
+    const t1 = performance.now();
+    const err503 = await drain();
+    const elapsed503 = performance.now() - t1;
+    expect(srv.requests).toHaveLength(2);
+    expect(elapsed503).toBeLessThan(500);
+    expect(err503).toBeInstanceOf(AdapterError);
+    expect(err503).toMatchObject({
+      stage: "llm",
+      code: "llm_error",
+      retryable: true,
+      statusCode: 503,
+    });
+  });
 });
