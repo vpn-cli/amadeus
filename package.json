@@ -9,7 +9,9 @@
     "dev": "pnpm --parallel --filter @amadeus/server --filter @amadeus/web dev",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "bench": "pnpm --filter @amadeus/web test:e2e:bench",
+    "bench:pool": "pnpm --filter @amadeus/web test:e2e:bench:pool"
   },
   "devDependencies": {
     "@eslint/js": "^9.25.0",
