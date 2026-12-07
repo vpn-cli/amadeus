@@ -166,10 +166,23 @@ export const InterruptEventSchema = z.object({
   detect_to_stop_ms: z.number().nonnegative(), // diagnostic only; acceptance uses onset_to_stop_ms
 });
 
+export const ClientLatencySourceSchema = z.enum([
+  "outputLatency",
+  "baseLatency",
+  "none",
+]);
+
 export const PlaybackDoneEventSchema = z.object({
   type: z.literal("playback_done"),
   turn_id: z.number().int().positive(),
   played_ms: z.number().nonnegative(),
+});
+
+export const ClientTurnMetricsEventSchema = z.object({
+  type: z.literal("client_turn_metrics"),
+  turn_id: z.number().int().positive(),
+  total_client_ms: z.number().nonnegative(),
+  client_latency_source: ClientLatencySourceSchema,
 });
 
 export const EndCallEventSchema = z.object({
@@ -180,6 +193,7 @@ export const ClientJsonEventSchema = z.discriminatedUnion("type", [
   SessionStartEventSchema,
   InterruptEventSchema,
   PlaybackDoneEventSchema,
+  ClientTurnMetricsEventSchema,
   EndCallEventSchema,
 ]);
 
@@ -253,7 +267,7 @@ export const TurnMetricsEventSchema = z.object({
   tts_first_audio_ms: z.number().nonnegative().nullable(),
   total_ms: z.number().nonnegative().nullable(),
   total_client_ms: z.number().nonnegative().nullable(),
-  client_latency_source: z.enum(["outputLatency", "baseLatency", "none"]).nullable(),
+  client_latency_source: ClientLatencySourceSchema.nullable(),
   detect_to_stop_ms: z.number().nonnegative().nullable(), // client render stop - vad-web detect on INTERRUPT; null otherwise
   llm_provider: z.string().min(1).nullable(), // [DECIDED D2] model producing first token or tool call of phase 1
   outcome: TurnOutcomeSchema,
@@ -289,6 +303,7 @@ export const ServerJsonEventSchema = z.discriminatedUnion("type", [
 ```
 
 - **Protocol version mismatch (`[DECIDED]`):** If `session_start.protocol_version !== 1`, server responds with `error { code: "protocol_mismatch", stage: "protocol", message: "Unsupported protocol_version", recoverable: false }` and closes the WS (`1002`).
+- **Client latency feedback (`client_turn_metrics`, `client -> server`):** Fields: `type` (`"client_turn_metrics"`), `turn_id`, `total_client_ms`, and `client_latency_source` (`"outputLatency" | "baseLatency" | "none"`). After the client receives `turn_metrics` and computes a non-null `total_client_ms` from `t0_seq` and `t1_client`, the client sends `client_turn_metrics`. The server updates `total_client_ms` and `client_latency_source` on the existing `turn_metrics` row for `(session_id, turn_id)` and does not insert a second row.
 
 ### 2.3 Strict-Superset Mapping to Spec §4 Event Table
 
@@ -309,6 +324,7 @@ export const ServerJsonEventSchema = z.discriminatedUnion("type", [
 | *(Extension)* `session_start` | — | `{ type: "session_start", timezone, protocol_version }` | `[DECIDED, G19]` IANA timezone (for the system prompt time line in §9.3) + version negotiation |
 | *(Extension)* `session_ready` | — | `{ type: "session_ready", session_id, protocol_version, timezone }` | `[DECIDED]` Warm-provider & version handshake ack |
 | *(Extension)* `playback_done` | — | `{ type: "playback_done", turn_id, played_ms }` | `[DECIDED]` Exact `SPEAKING -> LISTENING` boundary |
+| *(Extension)* `client_turn_metrics` | — | `{ type: "client_turn_metrics", turn_id, total_client_ms, client_latency_source }` | `client -> server` after `turn_metrics` when `total_client_ms` is known; server updates the existing `turn_metrics` row |
 | *(Extension)* `end_call` | — | `{ type: "end_call" }` | `[DECIDED]` Clean client hang-up signal |
 | *(Extension)* `tool_status` | — | `{ type: "tool_status", turn_id, name, phase }` | `[PROPOSED]` Live tool execution indicator |
 | *(Extension)* `audio_start` | — | `{ type: "audio_start", turn_id, kind, seq }` | `[PROPOSED]` Sent immediately before first frame of every audio segment (`"ack" \| "reply" \| "clip"`); `kind = "reply"` anchors `t1_server` / `t1_client` |
