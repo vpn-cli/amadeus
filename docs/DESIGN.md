@@ -887,11 +887,12 @@ export interface ToolExecutor {
 
 1. **Batch STT swap (`GroqWhisperSttAdapter`):**
    - `capabilities = { streaming: false, partials: false }`.
-   - `open(cfg)` initializes a session state holding an `undici` HTTP/2 `Agent` (no persistent WS).
-   - `push(frame640B)` appends frames to an in-memory PCM buffer for the active turn; emits no `partial` events (UI gracefully skips live partials when `!stt.capabilities.partials`).
-   - `finalize(turnId)` wraps the buffered PCM in a 44-byte WAV header, `POST`s multipart audio to `/openai/v1/audio/transcriptions`, and pushes `{ type: "final", turnId, text }` onto `events`.
-   - `close()` destroys the `Agent`. **Zero pipeline changes** in `session/` or `pipeline/`.
-2. **REST TTS swap (`DeepgramRestTtsAdapter`):**
+   - `open(cfg)` initializes a session state holding an `undici` HTTP/2 `Agent` (no persistent WS), or reuses the shared Groq `Agent` from `adapters/factory.ts` and prewarms it with `GET https://api.groq.com/openai/v1/models` when `prewarm: true`.
+   - `startTurn(turnId)` resets the active turn's PCM buffer. `push(frame640B)` appends frames to the in-memory PCM buffer for the active turn; emits no `partial` events (UI gracefully skips live partials when `!stt.capabilities.partials`).
+   - `finalize(turnId)` emits `{ type: "final", turnId, text: "", fromFinalize: true }` with no HTTP request when zero bytes were buffered; otherwise wraps the buffered PCM in a 44-byte WAV header, `POST`s multipart audio (`model: "whisper-large-v3-turbo"`, `language: "en"`, `response_format: "json"`) to `https://api.groq.com/openai/v1/audio/transcriptions`, and pushes `{ type: "final", turnId, text, fromFinalize: true }` onto `events`.
+   - The batch STT adapter cancels its request internally, because `SttSession` has no signal parameter (it aborts the in-flight `fetch` on `close()` and on `startTurn()` of a new turn). `adapters/factory.ts` sets `sttFinalMs` to `2500` when `STT_PROVIDER="groq-whisper"`.
+   - `close()` destroys a session-owned `Agent` (or leaves an externally shared `Agent` open). **Zero pipeline changes** in `session/` or `pipeline/`.
+2. **REST TTS swap (`DeepgramRestTtsAdapter`, not built):**
    - `capabilities = { streamingInput: false, supportsClear: false }`.
    - `open(cfg)` creates a warm `undici` `Agent` pool.
    - `startTurn(turnId, signal)` returns a `TtsTurn` that issues **one `POST` per sentence** (`/v1/speak?container=none&encoding=linear16&sample_rate=24000`, passing `signal` to `fetch`), issued in order, streaming audio chunks through as each response body arrives.
@@ -1199,7 +1200,7 @@ On `session_start`, `src/runtime/` pre-warms all providers in parallel while sta
    - `24 kHz` mono `PCM16LE` clips loaded into memory at server boot (`fallback.pcm`, `goodbye.pcm`, `one-moment.pcm`) so error fallbacks, goodbyes, and tool acknowledgments require zero network/TTS calls.
 5. **Adapter selection (`[DECIDED I9]`):**
    - `VOICE_ADAPTERS` (`"fake" | "real"`, default `"fake"`) selects fake or real adapters.
-   - `VAD_PROVIDER` (`"fake" | "silero"`), `STT_PROVIDER` (`"fake" | "deepgram"`), `LLM_PROVIDER` (`"fake" | "groq"`), and `TTS_PROVIDER` (`"fake" | "deepgram"`) override `VOICE_ADAPTERS` for their stage.
+   - `VAD_PROVIDER` (`"fake" | "silero"`), `STT_PROVIDER` (`"fake" | "deepgram" | "groq-whisper"`), `LLM_PROVIDER` (`"fake" | "groq"`), and `TTS_PROVIDER` (`"fake" | "deepgram"`) override `VOICE_ADAPTERS` for their stage. When `STT_PROVIDER` is `"groq-whisper"`, `adapters/factory.ts` requires `GROQ_API_KEY` and sets `sessionConfig.sttFinalMs` to `2500`.
    - Only `adapters/factory.ts` reads `VOICE_ADAPTERS` and `*_PROVIDER` values.
    - In agent mode, a real stage with an empty API key stops the server at startup, names the missing env var, and never prints its value.
    - `adapters/factory.ts` filters out unimplemented entries (such as `gemini` in 5b) from `SessionConfig.llmModels` in one place and logs the skipped entries once at startup.

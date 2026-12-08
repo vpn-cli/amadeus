@@ -101,13 +101,13 @@ VOICE_ADAPTERS=real VOICE_MODE=agent pnpm dev
 | `VOICE_MODE` | `echo` | Default server session mode (`echo` or `agent`) when `POST /sessions` omits `mode` |
 | `VOICE_ADAPTERS` | `fake` | Global adapter mode (`fake` or `real`) |
 | `VAD_PROVIDER` | Follows `VOICE_ADAPTERS` (`fake` / `silero`) | Server VAD stage override (`fake` or `silero`) |
-| `STT_PROVIDER` | Follows `VOICE_ADAPTERS` (`fake` / `deepgram`) | STT stage override (`fake` or `deepgram`) |
+| `STT_PROVIDER` | Follows `VOICE_ADAPTERS` (`fake` / `deepgram`) | STT stage override (`fake`, `deepgram`, or `groq-whisper`) |
 | `LLM_PROVIDER` | Follows `VOICE_ADAPTERS` (`fake` / `groq`) | LLM stage override (`fake` or `groq`) |
 | `TTS_PROVIDER` | Follows `VOICE_ADAPTERS` (`fake` / `deepgram`) | TTS stage override (`fake` or `deepgram`) |
 | `TTS_VOICE` | `aura-2-phoebe-en` | Deepgram Aura-2 voice model (`aura-2-*-en`) |
 | `DATABASE_PATH` | `apps/server/data/amadeus.db` (`:memory:` under `VITEST`) | SQLite database file path resolved from the repo root |
 | `DEEPGRAM_API_KEY` | None | Deepgram API key, required when `STT_PROVIDER=deepgram` or `TTS_PROVIDER=deepgram` |
-| `GROQ_API_KEY` | None | Groq API key, required when `LLM_PROVIDER=groq` |
+| `GROQ_API_KEY` | None | Groq API key, required when `LLM_PROVIDER=groq` or `STT_PROVIDER=groq-whisper` |
 | `GROQ_API_KEY_2`, `GROQ_API_KEY_3` | None | Extra Groq API keys in `.env.example` for `spikes/groq-llm` only |
 | `GROQ_MODEL_FAST`, `GROQ_MODEL_RELIABLE`, `GROQ_MODEL_NOREASON` | None | Optional model overrides in `.env.example` for `spikes/groq-llm` only |
 | `GROQ_FAST_REASONING_EFFORT`, `GROQ_RELIABLE_REASONING_EFFORT`, `GROQ_NOREASON_REASONING_EFFORT` | None | Optional effort overrides in `.env.example` for `spikes/groq-llm` only |
@@ -167,6 +167,13 @@ To add a provider adapter (from `.agents/skills/new-adapter/SKILL.md`):
 3. Add keyless unit tests in `apps/server/src/adapters/<kind>/<vendor>.test.ts` with a local mock `ws` server or mocked `fetch`.
 4. Register the provider in `apps/server/src/adapters/factory.ts`, and add any new environment variables to `apps/server/src/config.ts`, `.env.example`, and `README.md`.
 5. Run `pnpm -r typecheck`, `pnpm lint`, and `pnpm -r test`.
+
+### Worked example: Groq Whisper batch STT
+
+- **Files:** `apps/server/src/adapters/stt/groq-whisper.ts` and `apps/server/src/adapters/stt/groq-whisper.test.ts` (`session/`, `pipeline/`, and `vad/` stay unchanged).
+- **Factory line:** `apps/server/src/adapters/factory.ts` adds `"groq-whisper"` to `SttProviderSchema`, builds `GroqWhisperSttAdapter` with `GROQ_API_KEY` and `prewarm: true` on the shared `groqDispatcher`, and sets `sttFinalMs` to `2500`.
+- **Env value:** Set `STT_PROVIDER=groq-whisper` with `GROQ_API_KEY` (for example, alongside `VOICE_ADAPTERS=real`).
+- **Effect:** `GroqWhisperSttAdapter` emits zero partial captions (`capabilities.partials` is `false`), and final text arrives after the `POST` to `https://api.groq.com/openai/v1/audio/transcriptions` at `VAD_END`. `stt_final_ms` with `groq-whisper` against Deepgram (`110.4 ms` med / `156.9 ms` p90, `n = 20`) is measured after the live smoke run.
 
 ## Tests
 
