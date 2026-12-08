@@ -1032,4 +1032,28 @@ describe("VoiceCallController (agent mode, captions, state)", () => {
 
     ctrl.unmount();
   });
+
+  it("sets error banner state and makes no POST /sessions call in agent mode (echoMode: false) when getUserMedia rejects", async () => {
+    const harness = setupMocks();
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi
+          .fn()
+          .mockRejectedValue(new DOMException("Permission denied", "NotAllowedError")),
+      },
+    });
+    const ctrl = new VoiceCallController({ echoMode: false });
+    await ctrl.startCall();
+
+    const snap = ctrl.getSnapshot();
+    expect(snap.echoMode).toBe(false);
+    expect(snap.mode).toBe("agent");
+    expect(snap.connectionStatus).toBe("idle");
+    expect(snap.errorMessage).toMatch(/Microphone permission was denied/i);
+    expect(snap.errorRecoverable).toBe(false);
+    expect(harness.fetchMock).not.toHaveBeenCalled();
+
+    ctrl.unmount();
+  });
 });
