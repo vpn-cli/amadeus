@@ -502,6 +502,15 @@ describe("session reducer — rows 14–27", () => {
     expect(res.effects).toEqual([
       { type: "send_tool_status", turnId: 1, name: "get_order_status", phase: "failed" },
       { type: "enqueue_tool_call", turnId: 1, callId: "c2", name: "get_order_status", ok: false, durationMs: 4 },
+      {
+        type: "persist_error",
+        turnId: 1,
+        stage: "tool",
+        code: "tool_error",
+        message: "get_order_status",
+        recoverable: true,
+        at: 1950,
+      },
       { type: "cancel_timeout", key: "tool", gen: 1, turnId: 1 },
       { type: "start_llm", turnId: 1, reqGen: 2, modelIndex: 0 },
       { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 1 },

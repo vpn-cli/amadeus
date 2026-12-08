@@ -25,6 +25,7 @@ export function runTools(
 
     void (async () => {
       let ok = true;
+      let errorMessage: string | undefined;
       let resultPayload: unknown;
       try {
         resultPayload = await ctx.toolExecutor.execute(call.name, argsJson, {
@@ -38,6 +39,7 @@ export function runTools(
         }
         ok = false;
         const message = err instanceof Error ? err.message : String(err);
+        errorMessage = message;
         resultPayload = { error: message };
       }
 
@@ -83,6 +85,7 @@ export function runTools(
         name: call.name,
         ok,
         durationMs: Math.max(0, doneAt - callStart),
+        ...(errorMessage !== undefined ? { error: errorMessage } : {}),
       });
     })();
   }

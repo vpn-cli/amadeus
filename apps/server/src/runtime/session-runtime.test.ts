@@ -871,6 +871,20 @@ describe("SessionRuntime", () => {
         (e) => e.type === "tool_status" && e.phase === "failed",
       ),
     ).toBe(true);
+    expect(h.turnStore.errors).toHaveLength(1);
+    expect(h.turnStore.errors[0]).toMatchObject({
+      turnId: 1,
+      stage: "tool",
+      code: "tool_error",
+      recoverable: true,
+    });
+    expect(h.turnStore.errors[0]!.message).toContain("get_order_status");
+    const followUpMessages = h.llmAdapter.recordedCalls[1]?.messages ?? [];
+    expect(
+      followUpMessages.some(
+        (m) => m.role === "tool" && m.content?.includes("error") === true,
+      ),
+    ).toBe(true);
     expect(
       h.sentJson.some(
         (e) =>

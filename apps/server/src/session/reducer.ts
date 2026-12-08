@@ -1167,6 +1167,19 @@ function handleToolResult(
       ok: event.ok,
       durationMs: event.durationMs,
     },
+    ...(event.ok
+      ? []
+      : [
+          {
+            type: "persist_error" as const,
+            turnId,
+            stage: "tool" as const,
+            code: "tool_error",
+            message: event.error ? `${event.name}: ${event.error}` : event.name,
+            recoverable: true,
+            at: event.at,
+          },
+        ]),
   ];
 
   let nextState: SessionContext = {

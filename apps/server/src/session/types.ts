@@ -199,6 +199,7 @@ export type ReducerEvent =
       readonly name: string;
       readonly ok: boolean;
       readonly durationMs: number;
+      readonly error?: string;
     }
   | {
       readonly type: "TTS_FIRST_FLUSH";
