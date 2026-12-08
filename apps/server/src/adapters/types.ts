@@ -16,6 +16,7 @@ export const STAGE_ERROR_CODES = {
   STT_NOT_OPEN: "stt_not_open",
   STT_CONNECT_FAILED: "stt_connect_failed",
   STT_AUTH_ERROR: "stt_auth_error",
+  STT_TIMEOUT: "stt_timeout",
   STT_ERROR: "stt_error",
   // LLM
   LLM_AUTH_ERROR: "llm_auth_error",
@@ -27,6 +28,7 @@ export const STAGE_ERROR_CODES = {
   LLM_STREAM_ERROR: "llm_stream_error",
   LLM_MALFORMED_SSE: "llm_malformed_sse",
   LENGTH_NO_OUTPUT: "length_no_output",
+  LLM_TIMEOUT: "llm_timeout",
   LLM_ERROR: "llm_error",
   // TTS
   TTS_DROP: "tts_drop",
@@ -34,6 +36,8 @@ export const STAGE_ERROR_CODES = {
   TTS_NOT_OPEN: "tts_not_open",
   TTS_CONNECT_FAILED: "tts_connect_failed",
   TTS_AUTH_ERROR: "tts_auth_error",
+  TTS_TIMEOUT: "tts_timeout",
+  TTS_STALL: "tts_stall",
   TTS_ERROR: "tts_error",
   // Tool
   INVALID_TOOL_ARGS: "invalid_tool_args",

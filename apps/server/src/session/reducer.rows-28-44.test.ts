@@ -30,6 +30,15 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(res.state.captureFinalText).toBe("");
     expect(res.effects).toEqual([
       { type: "log", level: "warn", event: "stt_timeout", turnId: 2 },
+      {
+        type: "persist_error",
+        turnId: 2,
+        stage: "stt",
+        code: "stt_timeout",
+        message: "stt_final",
+        recoverable: true,
+        at: 3000,
+      },
       { type: "send_transcript_final", turnId: 2, text: "check order 1042" },
       { type: "upsert_user_turn", turnId: 2, text: "check order 1042" },
       { type: "create_turn_abort", turnId: 2, reqGen: 3 },
@@ -149,6 +158,15 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(res.state.activeTurnKind).toBe("clip");
     expect(res.state.captureTurnId).toBeNull();
     expect(res.effects).toEqual([
+      {
+        type: "persist_error",
+        turnId: 1,
+        stage: "stt",
+        code: "stt_timeout",
+        message: "stt_final",
+        recoverable: true,
+        at: 3000,
+      },
       { type: "log", level: "warn", event: "stt_timeout", turnId: 1 },
       { type: "flush_turn_metrics", turnId: 1, outcome: "fallback", interrupted: false },
       { type: "store_clip_turn", turnId: 2, clip: "fallback" },
@@ -178,6 +196,15 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(res.state.llmModelIndex).toBe(1);
     expect(res.state.reqGen).toBe(2);
     expect(res.effects).toEqual([
+      {
+        type: "persist_error",
+        turnId: 1,
+        stage: "llm",
+        code: "llm_timeout",
+        message: `[failover model=${DEFAULT_SESSION_CONFIG.llmModels[0]!.model}] llm_first_token`,
+        recoverable: true,
+        at: 4000,
+      },
       { type: "start_llm", turnId: 1, reqGen: 2, modelIndex: 1 },
       { type: "schedule_timeout", key: "llm_first_token", delayMs: 2000, gen: 2, turnId: 1 },
     ]);
@@ -211,6 +238,15 @@ describe("session reducer — rows 28–44 and N8", () => {
       { type: "cancel_timeout", key: "tool", gen: 0, turnId: 1 },
       { type: "cancel_timeout", key: "tts_first_audio", gen: 0, turnId: 1 },
       { type: "cancel_timeout", key: "ack_end", gen: 1, turnId: 1 },
+      {
+        type: "persist_error",
+        turnId: 1,
+        stage: "llm",
+        code: "llm_timeout",
+        message: `[fallback model=${DEFAULT_SESSION_CONFIG.llmModels.at(-1)!.model}] llm_first_token`,
+        recoverable: true,
+        at: 5000,
+      },
       { type: "log", level: "warn", event: "llm_timeout", turnId: 1 },
       { type: "flush_turn_metrics", turnId: 1, outcome: "fallback", interrupted: false },
       { type: "store_clip_turn", turnId: 2, clip: "fallback" },
@@ -239,6 +275,15 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(res.state.state).toBe("SPEAKING");
     expect(res.state.activeTurnId).toBe(2);
     expect(res.effects.some((e) => e.type === "send_clip" && e.clip === "fallback")).toBe(true);
+    expect(res.effects.some((e) =>
+      e.type === "persist_error" &&
+      e.stage === "llm" &&
+      e.code === "llm_timeout" &&
+      e.message === `[fallback model=${DEFAULT_SESSION_CONFIG.llmModels[0]!.model}] llm_budget` &&
+      e.recoverable === true &&
+      e.turnId === 1 &&
+      e.at === 5500
+    )).toBe(true);
     expect(res.effects.at(-1)).toEqual({ type: "send_state", state: "SPEAKING" });
   });
 
@@ -312,6 +357,15 @@ describe("session reducer — rows 28–44 and N8", () => {
       event: "tts_timeout",
       turnId: 1,
     });
+    expect(res.effects.find((e) => e.type === "persist_error")).toEqual({
+      type: "persist_error",
+      turnId: 1,
+      stage: "tts",
+      code: "tts_timeout",
+      message: "tts_first_audio",
+      recoverable: true,
+      at: 6500,
+    });
   });
 
   // Row 33: TIMEOUT(tts_stall)
@@ -336,6 +390,15 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(res.state.replyAudioMsTotal).toBeNull();
     expect(res.effects).toEqual([
       { type: "abort_turn", turnId: 1, reqGen: 2, clearTts: true },
+      {
+        type: "persist_error",
+        turnId: 1,
+        stage: "tts",
+        code: "tts_stall",
+        message: "tts_stall",
+        recoverable: true,
+        at: 7000,
+      },
       { type: "log", level: "warn", event: "tts_stall", turnId: 1 },
       { type: "flush_turn_metrics", turnId: 1, outcome: "fallback", interrupted: false },
       { type: "store_clip_turn", turnId: 2, clip: "fallback" },
@@ -1522,6 +1585,15 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(res.state.activeTurnId).toBe(2);
     expect(res.effects.some((e) => e.type === "flush_turn_metrics" && e.outcome === "failed")).toBe(true);
     expect(res.effects.some((e) => e.type === "send_clip" && e.clip === "fallback")).toBe(true);
+    expect(res.effects.find((e) => e.type === "persist_error")).toEqual({
+      type: "persist_error",
+      turnId: 1,
+      stage: "tts",
+      code: "tts_drop",
+      message: "tts socket closed",
+      recoverable: true,
+      at: 900,
+    });
   });
 
   it("#40 TTS_DROP SPEAKING reply aborts with clearTts=true, flushes failed, plays fallback", () => {
@@ -1537,6 +1609,43 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(res.state.activeTurnId).toBe(2);
     expect(res.effects[0]).toEqual({ type: "abort_turn", turnId: 1, reqGen: 2, clearTts: true });
     expect(res.effects.some((e) => e.type === "flush_turn_metrics" && e.outcome === "failed")).toBe(true);
+    expect(res.effects.find((e) => e.type === "persist_error")).toEqual({
+      type: "persist_error",
+      turnId: 1,
+      stage: "tts",
+      code: "tts_drop",
+      message: "tts socket closed",
+      recoverable: true,
+      at: 900,
+    });
+  });
+
+  it("#40 TTS_DROP LISTENING and SPEAKING clip persist errors without changing state", () => {
+    const listening = makeContext({ state: "LISTENING", captureTurnId: 1, sttTurnOpen: true });
+    const resListening = reduceWithState(listening, ev.ttsDrop({ at: 910 }), DEFAULT_SESSION_CONFIG);
+    expect(resListening.state).toBe(listening);
+    expect(resListening.effects.find((e) => e.type === "persist_error")).toEqual({
+      type: "persist_error",
+      turnId: 1,
+      stage: "tts",
+      code: "tts_drop",
+      message: "tts socket closed",
+      recoverable: true,
+      at: 910,
+    });
+
+    const speakingClip = makeContext({ state: "SPEAKING", activeTurnId: 2, activeTurnKind: "clip" });
+    const resClip = reduceWithState(speakingClip, ev.ttsDrop({ at: 920 }), DEFAULT_SESSION_CONFIG);
+    expect(resClip.state).toBe(speakingClip);
+    expect(resClip.effects.find((e) => e.type === "persist_error")).toEqual({
+      type: "persist_error",
+      turnId: 2,
+      stage: "tts",
+      code: "tts_drop",
+      message: "tts socket closed",
+      recoverable: true,
+      at: 920,
+    });
   });
 
   it("#40 TTS_DROP ignored in IDLE", () => {

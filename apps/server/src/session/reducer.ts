@@ -1681,6 +1681,15 @@ function handleTimeout(
             event: "stt_timeout",
             turnId: state.captureTurnId!,
           },
+          {
+            type: "persist_error",
+            turnId: state.captureTurnId!,
+            stage: "stt",
+            code: "stt_timeout",
+            message: "stt_final",
+            recoverable: true,
+            at: event.at,
+          },
         ]);
       }
       const combined = `${state.turnUserText} ${state.lastInterimText}`.trim();
@@ -1690,7 +1699,17 @@ function handleTimeout(
       if (state.turnUserText.trim() !== "") {
         return startTurn(state, state.turnUserText.trim(), event.at, config);
       }
-      return gateListeningFallback(state, "stt_timeout", []);
+      return gateListeningFallback(state, "stt_timeout", [
+        {
+          type: "persist_error",
+          turnId: state.captureTurnId,
+          stage: "stt",
+          code: "stt_timeout",
+          message: "stt_final",
+          recoverable: true,
+          at: event.at,
+        },
+      ]);
     }
 
     case "llm_first_token": {
@@ -1698,6 +1717,7 @@ function handleTimeout(
         return ignored(state);
       }
       const turnId = state.activeTurnId!;
+      const currentModel = config.llmModels[state.llmModelIndex]?.model ?? null;
       if (state.llmModelIndex + 1 < config.llmModels.length) {
         const nextModelIndex = state.llmModelIndex + 1;
         const nextReqGen = state.reqGen + 1;
@@ -1718,6 +1738,15 @@ function handleTimeout(
         return {
           state: timer.state,
           effects: [
+            {
+              type: "persist_error",
+              turnId,
+              stage: "llm",
+              code: "llm_timeout",
+              message: `[failover model=${currentModel ?? "unknown"}] llm_first_token`,
+              recoverable: true,
+              at: event.at,
+            },
             ...cancelTts,
             {
               type: "start_llm",
@@ -1733,6 +1762,15 @@ function handleTimeout(
       const preEffects: Effect[] = [
         { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: false },
         ...cancelThinkingTimers(state, turnId),
+        {
+          type: "persist_error",
+          turnId,
+          stage: "llm",
+          code: "llm_timeout",
+          message: `[fallback model=${currentModel ?? "unknown"}] llm_first_token`,
+          recoverable: true,
+          at: event.at,
+        },
       ];
       const cleared: SessionContext = {
         ...clearActiveTurnFields(state),
@@ -1752,10 +1790,20 @@ function handleTimeout(
         return ignored(state);
       }
       const turnId = state.activeTurnId!;
+      const currentModel = config.llmModels[state.llmModelIndex]?.model ?? null;
       const nextReqGen = state.reqGen + 1;
       const preEffects: Effect[] = [
         { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: false },
         ...cancelThinkingTimers(state, turnId),
+        {
+          type: "persist_error",
+          turnId,
+          stage: "llm",
+          code: "llm_timeout",
+          message: `[fallback model=${currentModel ?? "unknown"}] llm_budget`,
+          recoverable: true,
+          at: event.at,
+        },
       ];
       const cleared: SessionContext = {
         ...clearActiveTurnFields(state),
@@ -1835,6 +1883,15 @@ function handleTimeout(
       const preEffects: Effect[] = [
         { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: false },
         ...cancelThinkingTimers(state, turnId),
+        {
+          type: "persist_error",
+          turnId,
+          stage: "tts",
+          code: "tts_timeout",
+          message: "tts_first_audio",
+          recoverable: true,
+          at: event.at,
+        },
       ];
       const cleared: SessionContext = {
         ...clearActiveTurnFields(state),
@@ -1858,6 +1915,15 @@ function handleTimeout(
       const isReply = state.activeTurnKind === "reply";
       const preEffects: Effect[] = [
         { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: isReply },
+        {
+          type: "persist_error",
+          turnId: isReply ? turnId : null,
+          stage: "tts",
+          code: "tts_stall",
+          message: "tts_stall",
+          recoverable: true,
+          at: event.at,
+        },
       ];
       const cleared: SessionContext = {
         ...clearActiveTurnFields(state),
@@ -2529,6 +2595,15 @@ function handleTtsDrop(
           event: "tts_drop",
           details: { code: event.code },
         },
+        {
+          type: "persist_error",
+          turnId: state.captureTurnId,
+          stage: "tts",
+          code: event.code,
+          message: event.message,
+          recoverable: true,
+          at: event.at,
+        },
       ],
     };
   }
@@ -2538,6 +2613,15 @@ function handleTtsDrop(
     const preEffects: Effect[] = [
       { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: false },
       ...cancelThinkingTimers(state, turnId),
+      {
+        type: "persist_error",
+        turnId,
+        stage: "tts",
+        code: event.code,
+        message: event.message,
+        recoverable: true,
+        at: event.at,
+      },
     ];
     const cleared: SessionContext = {
       ...clearActiveTurnFields(state),
@@ -2558,6 +2642,15 @@ function handleTtsDrop(
           event: "tts_drop",
           details: { code: event.code },
         },
+        {
+          type: "persist_error",
+          turnId: state.activeTurnId!,
+          stage: "tts",
+          code: event.code,
+          message: event.message,
+          recoverable: true,
+          at: event.at,
+        },
       ],
     };
   }
@@ -2566,6 +2659,15 @@ function handleTtsDrop(
   const preEffects: Effect[] = [
     { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: true },
     ...cancelReplyPlaybackTimers(state, turnId),
+    {
+      type: "persist_error",
+      turnId,
+      stage: "tts",
+      code: event.code,
+      message: event.message,
+      recoverable: true,
+      at: event.at,
+    },
   ];
   const cleared: SessionContext = {
     ...clearActiveTurnFields(state),

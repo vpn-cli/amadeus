@@ -990,7 +990,7 @@ describe("session reducer — property invariants (G9)", () => {
     );
   });
 
-  it("holds all 15 reducer invariants across state-aware random runs", () => {
+  it("holds all 16 reducer invariants across state-aware random runs", () => {
     fc.assert(
       fc.property(
         fc.array(stepSpecArb, { minLength: 20, maxLength: 60 }),
@@ -1211,6 +1211,16 @@ describe("session reducer — property invariants (G9)", () => {
               res1.state.speechInProgress
             ) {
               expect(res1.state.captureOrigin).toBe("playback");
+            }
+
+            // Invariant 16: In LISTENING, captureTurnId !== null implies sttTurnOpen || speechInProgress
+            if (
+              res1.state.state === "LISTENING" &&
+              res1.state.captureTurnId !== null
+            ) {
+              expect(
+                res1.state.sttTurnOpen || res1.state.speechInProgress,
+              ).toBe(true);
             }
 
             // C1 branch counters
