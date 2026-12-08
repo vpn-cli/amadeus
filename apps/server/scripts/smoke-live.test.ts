@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AbsoluteFramePacer } from "./smoke-live.js";
+import { AbsoluteFramePacer, inferStageMixStep } from "./smoke-live.js";
 
 describe("AbsoluteFramePacer", () => {
   it("sends 50 frames by start + 1,000 ms ± 20 ms under a 31 ms Windows timer tick", async () => {
@@ -28,5 +28,21 @@ describe("AbsoluteFramePacer", () => {
     // Verify catch-up tick sends multiple due frames (e.g. at +62 ms: frames 2 and 3)
     const sentAt62 = sentAt.filter((entry) => entry.at === start + 62);
     expect(sentAt62.map((entry) => entry.index)).toEqual([2, 3]);
+  });
+});
+
+describe("inferStageMixStep", () => {
+  it("assigns step 5 to VOICE_ADAPTERS=real with STT_PROVIDER=groq-whisper (K6)", () => {
+    expect(
+      inferStageMixStep({
+        VOICE_ADAPTERS: "real",
+      }),
+    ).toBe(4);
+    expect(
+      inferStageMixStep({
+        VOICE_ADAPTERS: "real",
+        STT_PROVIDER: "groq-whisper",
+      }),
+    ).toBe(5);
   });
 });

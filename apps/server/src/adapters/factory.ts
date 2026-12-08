@@ -12,6 +12,7 @@ import { FakeLlmAdapter } from "./fakes/fake-llm.js";
 import { FakeSttAdapter } from "./fakes/fake-stt.js";
 import { createGroqHttpAgent, GroqLlmAdapter } from "./llm/groq.js";
 import { DeepgramSttAdapter } from "./stt/deepgram.js";
+import { GroqWhisperSttAdapter } from "./stt/groq-whisper.js";
 import { DEFAULT_TTS_MODEL, DeepgramTtsAdapter } from "./tts/deepgram.js";
 import { FakeToolExecutor } from "./fakes/fake-tools.js";
 import { FakeTtsAdapter } from "./fakes/fake-tts.js";
@@ -32,7 +33,7 @@ export type VoiceAdaptersMode = z.infer<typeof VoiceAdaptersModeSchema>;
 export const VadProviderSchema = z.enum(["fake", "silero"]);
 export type VadProvider = z.infer<typeof VadProviderSchema>;
 
-export const SttProviderSchema = z.enum(["fake", "deepgram"]);
+export const SttProviderSchema = z.enum(["fake", "deepgram", "groq-whisper"]);
 export type SttProvider = z.infer<typeof SttProviderSchema>;
 
 export const LlmProviderSettingSchema = z.enum(["fake", "groq"]);
@@ -159,8 +160,11 @@ export function prepareAgentAdapters(options: {
   const env = options.env ?? process.env;
   const selection = resolveAdapterSelection(env);
   const ttsVoice = resolveTtsVoice(env);
+  const defaultSttFinalMs =
+    selection.stt === "groq-whisper" ? 2500 : DEFAULT_SESSION_CONFIG.sttFinalMs;
   const rawConfig: SessionConfig = {
     ...DEFAULT_SESSION_CONFIG,
+    sttFinalMs: defaultSttFinalMs,
     ...options.baseConfig,
   };
 
@@ -170,7 +174,7 @@ export function prepareAgentAdapters(options: {
   if (selection.stt === "deepgram" || selection.tts === "deepgram") {
     deepgramApiKey = requireEnvKey(env, "DEEPGRAM_API_KEY");
   }
-  if (selection.llm === "groq") {
+  if (selection.llm === "groq" || selection.stt === "groq-whisper") {
     groqApiKey = requireEnvKey(env, "GROQ_API_KEY");
   }
 
@@ -201,7 +205,9 @@ export function prepareAgentAdapters(options: {
   };
 
   const groqDispatcher =
-    selection.llm === "groq" ? createGroqHttpAgent() : undefined;
+    selection.llm === "groq" || selection.stt === "groq-whisper"
+      ? createGroqHttpAgent()
+      : undefined;
   const fileClipSource =
     selection.tts === "deepgram" ? new FileClipSource() : undefined;
 
@@ -221,7 +227,13 @@ export function prepareAgentAdapters(options: {
               scheduler: ctx.scheduler,
               defaultText: "Hello.",
             })
-          : new DeepgramSttAdapter({ apiKey: deepgramApiKey! });
+          : selection.stt === "groq-whisper"
+            ? new GroqWhisperSttAdapter({
+                apiKey: groqApiKey!,
+                dispatcher: groqDispatcher!,
+                prewarm: true,
+              })
+            : new DeepgramSttAdapter({ apiKey: deepgramApiKey! });
 
       const llmAdapters: readonly LlmAdapter[] =
         selection.llm === "fake"

@@ -19,6 +19,7 @@ import {
   TtsVoiceSchema,
 } from "./factory.js";
 import { DEFAULT_TTS_MODEL, DeepgramTtsAdapter } from "./tts/deepgram.js";
+import { buildSessionConfigSnapshot } from "../db/turn-store.js";
 
 function createTestLogger() {
   const warnings: Array<{ readonly obj: unknown; readonly msg?: string | undefined }> = [];
@@ -343,5 +344,45 @@ describe("adapter factory (I9)", () => {
     expect(() => resolveTtsVoice({ TTS_VOICE: "aura-2-luna-es" })).toThrow();
     expect(() => resolveTtsVoice({ TTS_VOICE: "luna" })).toThrow();
     expect(() => resolveAdapterSelection({ TTS_VOICE: "bad-voice" })).toThrow();
+  });
+
+  it("selects GroqWhisperSttAdapter with GROQ_API_KEY and sets sttFinalMs to 2500 (K2, K4)", () => {
+    expect(() =>
+      prepareAgentAdapters({
+        env: { STT_PROVIDER: "groq-whisper" },
+      }),
+    ).toThrow(/GROQ_API_KEY/);
+
+    const defaultPrepared = prepareAgentAdapters({ env: {} });
+    expect(defaultPrepared.sessionConfig.sttFinalMs).toBe(1000);
+
+    const clock = new SystemClock();
+    const scheduler = new NodeTimerScheduler();
+    const whisperPrepared = prepareAgentAdapters({
+      env: { STT_PROVIDER: "groq-whisper", GROQ_API_KEY: "groq-stt-key" },
+    });
+    expect(whisperPrepared.selection.stt).toBe("groq-whisper");
+    expect(whisperPrepared.sessionConfig.sttFinalMs).toBe(2500);
+
+    const bundle = whisperPrepared.createAdapters({
+      sessionId: "s-whisper",
+      clock,
+      scheduler,
+      config: whisperPrepared.sessionConfig,
+    });
+    expect(bundle.sttAdapter.name).toBe("groq-whisper");
+    expect(bundle.sttAdapter.capabilities).toEqual({
+      streaming: false,
+      partials: false,
+    });
+
+    const snapshot = buildSessionConfigSnapshot({
+      mode: "agent",
+      config: whisperPrepared.sessionConfig,
+      selection: whisperPrepared.selection,
+      adapters: bundle,
+    });
+    expect(snapshot.providers).toMatchObject({ stt: "groq-whisper" });
+    expect(snapshot.timeouts).toMatchObject({ sttFinalMs: 2500 });
   });
 });

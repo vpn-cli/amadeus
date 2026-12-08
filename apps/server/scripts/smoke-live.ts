@@ -100,8 +100,10 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
   return { fixtureTiming, stepOverride };
 }
 
-function inferStageMixStep(): number {
-  const sel = resolveAdapterSelection(process.env);
+export function inferStageMixStep(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const sel = resolveAdapterSelection(env);
   if (
     sel.vad === "silero" &&
     sel.stt === "fake" &&
@@ -133,6 +135,14 @@ function inferStageMixStep(): number {
     sel.tts === "deepgram"
   ) {
     return 4;
+  }
+  if (
+    sel.vad === "silero" &&
+    sel.stt === "groq-whisper" &&
+    sel.llm === "groq" &&
+    sel.tts === "deepgram"
+  ) {
+    return 5;
   }
   return 0;
 }
