@@ -16,7 +16,8 @@ import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
 import { FakeToolExecutor } from "../adapters/fakes/fake-tools.js";
 import { FakeTtsAdapter } from "../adapters/fakes/fake-tts.js";
 import { FakeVadAdapter, parseAudacityLabels } from "../adapters/fakes/fake-vad.js";
-import type { VadSegmenter } from "../adapters/types.js";
+import { SileroVadSegmenterAdapter } from "../adapters/vad/silero.js";
+import type { VadSegmenter, VadSegmenterAdapter } from "../adapters/types.js";
 import type { AgentSessionHandle } from "../agent/handler.js";
 import { buildApp } from "../app.js";
 import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
@@ -39,6 +40,8 @@ const PCM_24K_BYTES_PER_MS = 48;
 interface TurnTimingRow {
   readonly turnIndex: number;
   readonly turnId: number;
+  readonly labelEndMs: number;
+  readonly detectedEndMs: number;
   readonly vadEndAtMs: number;
   readonly firstReplyFrameAtMs: number | null;
   readonly playbackDoneAtMs: number;
@@ -73,82 +76,87 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
     }
   });
 
-  it(
-    "streams speech-normal.wav through agent runtime on fake adapters with tool turns and strict margins",
-    async () => {
-      const wavBytes = new Uint8Array(await readFile(SPEECH_NORMAL_WAV));
-      const parsedWav = parseWav(wavBytes);
-      expect(parsedWav.sampleRate).toBe(16_000);
-      expect(parsedWav.channels).toBe(1);
-      expect(parsedWav.format).toBe("pcm16");
+  async function runRecordedAudioScenario(options: {
+    readonly createVadAdapter: (
+      labels: ReturnType<typeof parseAudacityLabels>,
+    ) => VadSegmenterAdapter;
+    readonly vadLabel: string;
+  }): Promise<void> {
+    const wavBytes = new Uint8Array(await readFile(SPEECH_NORMAL_WAV));
+    const parsedWav = parseWav(wavBytes);
+    expect(parsedWav.sampleRate).toBe(16_000);
+    expect(parsedWav.channels).toBe(1);
+    expect(parsedWav.format).toBe("pcm16");
 
-      const labelsRaw = await readFile(SPEECH_NORMAL_LABELS, "utf8");
-      const labels = parseAudacityLabels(labelsRaw);
-      expect(labels).toHaveLength(4);
+    const labelsRaw = await readFile(SPEECH_NORMAL_LABELS, "utf8");
+    const labels = parseAudacityLabels(labelsRaw);
+    expect(labels).toHaveLength(4);
 
-      const pcm16Bytes = new Uint8Array(parsedWav.samples.byteLength);
-      const pcmView = new DataView(
-        pcm16Bytes.buffer,
-        pcm16Bytes.byteOffset,
-        pcm16Bytes.byteLength,
-      );
-      for (let i = 0; i < parsedWav.samples.length; i += 1) {
-        pcmView.setInt16(i * 2, parsedWav.samples[i] ?? 0, true);
-      }
-      expect(pcm16Bytes.byteLength % MIC_FRAME_BYTES).toBe(0);
-      const totalFrames = pcm16Bytes.byteLength / MIC_FRAME_BYTES;
+    const pcm16Bytes = new Uint8Array(parsedWav.samples.byteLength);
+    const pcmView = new DataView(
+      pcm16Bytes.buffer,
+      pcm16Bytes.byteOffset,
+      pcm16Bytes.byteLength,
+    );
+    for (let i = 0; i < parsedWav.samples.length; i += 1) {
+      pcmView.setInt16(i * 2, parsedWav.samples[i] ?? 0, true);
+    }
+    expect(pcm16Bytes.byteLength % MIC_FRAME_BYTES).toBe(0);
+    const totalFrames = pcm16Bytes.byteLength / MIC_FRAME_BYTES;
 
-      // H15: Capture all pino logs via injected stream
-      const logEntries: Array<Record<string, unknown>> = [];
-      let sessionHandle: AgentSessionHandle | null = null;
-      let streamStartMs = 0;
+    // H15: Capture all pino logs via injected stream
+    const logEntries: Array<Record<string, unknown>> = [];
+    let sessionHandle: AgentSessionHandle | null = null;
+    let streamStartMs = 0;
 
-      const vadConfirmAtMs: number[] = [];
-      const vadEndAtMs: number[] = [];
+    const vadConfirmAtMs: number[] = [];
+    const vadEndAtMs: number[] = [];
+    const vadDetectedEndMs: number[] = [];
 
-      let fakeLlm!: FakeLlmAdapter;
+    let fakeLlm!: FakeLlmAdapter;
 
-      const app = await buildApp({
-        logger: {
-          level: "debug",
-          stream: {
-            write(chunk: string) {
-              logEntries.push(JSON.parse(chunk) as Record<string, unknown>);
-            },
+    const app = await buildApp({
+      logger: {
+        level: "debug",
+        stream: {
+          write(chunk: string) {
+            logEntries.push(JSON.parse(chunk) as Record<string, unknown>);
           },
         },
-        voiceMode: "agent",
-        agentOptions: {
-          sessionConfig: {
-            clips: {
-              ...DEFAULT_SESSION_CONFIG.clips,
-              ack: { bytes: 5760 }, // H4: 120 ms
-            },
+      },
+      voiceMode: "agent",
+      agentOptions: {
+        sessionConfig: {
+          clips: {
+            ...DEFAULT_SESSION_CONFIG.clips,
+            ack: { bytes: 5760 }, // H4: 120 ms
           },
-          createAdapters: ({ scheduler }) => {
-            const innerVad = new FakeVadAdapter({ labels });
-            const instrumentedVad = {
-              name: "instrumented-fake-vad",
-              async open(): Promise<VadSegmenter> {
-                const seg = await innerVad.open();
-                return {
-                  async feedFrame(frame, seq) {
-                    const events = await seg.feedFrame(frame, seq);
-                    const nowRel = performance.now() - streamStartMs;
-                    for (const ev of events) {
-                      if (ev.type === "speech_confirm") {
-                        vadConfirmAtMs.push(nowRel);
-                      } else if (ev.type === "speech_end") {
-                        vadEndAtMs.push(nowRel);
-                      }
+        },
+        createAdapters: ({ scheduler }) => {
+          const innerVad = options.createVadAdapter(labels);
+          const instrumentedVad: VadSegmenterAdapter = {
+            name: `instrumented-${options.vadLabel}`,
+            async open(): Promise<VadSegmenter> {
+              const seg = await innerVad.open();
+              return {
+                async feedFrame(frame, seq) {
+                  const events = await seg.feedFrame(frame, seq);
+                  const nowRel = performance.now() - streamStartMs;
+                  for (const ev of events) {
+                    if (ev.type === "speech_confirm") {
+                      vadConfirmAtMs.push(nowRel);
+                    } else if (ev.type === "speech_end") {
+                      vadEndAtMs.push(nowRel);
+                      vadDetectedEndMs.push((ev.t0Seq + 1) * FRAME_MS);
                     }
-                    return events;
-                  },
-                  reset: () => seg.reset(),
-                  close: () => seg.close(),
-                };
-              },
-            };
+                  }
+                  return events;
+                },
+                reset: () => seg.reset(),
+                close: () => seg.close(),
+              };
+            },
+          };
 
             const sttAdapter = new FakeSttAdapter({
               scheduler,
@@ -555,6 +563,8 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
 
       // 6. H4 margins and timing table
       const timingRows: TurnTimingRow[] = turnIds.map((turnId, idx) => {
+        const labelEndMs = labels[idx]!.endMs;
+        const detectedEndMs = vadDetectedEndMs[idx]!;
         const vadEndAt = vadEndAtMs[idx]!;
         const firstReplyAt = firstReplyAtByTurn.get(turnId) ?? null;
         const playbackDoneAt = playbackDoneAtByTurn.get(turnId)!;
@@ -564,6 +574,8 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
         return {
           turnIndex: idx + 1,
           turnId,
+          labelEndMs: Number(labelEndMs.toFixed(1)),
+          detectedEndMs: Number(detectedEndMs.toFixed(1)),
           vadEndAtMs: Number(vadEndAt.toFixed(1)),
           firstReplyFrameAtMs:
             firstReplyAt !== null ? Number(firstReplyAt.toFixed(1)) : null,
@@ -583,7 +595,7 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
       });
 
       console.info(
-        "[H4 timing table]",
+        `[H4 timing table:${options.vadLabel}]`,
         JSON.stringify(timingRows),
       );
 
@@ -633,6 +645,26 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
         .map((entry) => entry.durationMs as number);
       expect(flushDurationsMs).toHaveLength(4);
       console.info("[turn_db_flush]", JSON.stringify(flushDurationsMs));
+  }
+
+  it(
+    "streams speech-normal.wav through agent runtime on fake adapters with tool turns and strict margins",
+    async () => {
+      await runRecordedAudioScenario({
+        createVadAdapter: (labels) => new FakeVadAdapter({ labels }),
+        vadLabel: "fake-vad",
+      });
+    },
+    30_000,
+  );
+
+  it(
+    "streams speech-normal.wav through real Silero VadSegmenter with fake STT/LLM/TTS, tool turns, and strict margins",
+    async () => {
+      await runRecordedAudioScenario({
+        createVadAdapter: () => new SileroVadSegmenterAdapter(),
+        vadLabel: "silero-vad",
+      });
     },
     30_000,
   );
