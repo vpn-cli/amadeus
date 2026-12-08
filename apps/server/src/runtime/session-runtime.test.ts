@@ -3700,4 +3700,422 @@ describe("SessionRuntime", () => {
 
     h.runtime.close();
   });
+
+  it("B1: persists stt_timeout, sends fallback clip, returns to LISTENING, and completes next turn", async () => {
+    const h = createHarness({
+      labels: [
+        { index: 1, startMs: 100, endMs: 500, text: "one" },
+        { index: 2, startMs: 1400, endMs: 1800, text: "two" },
+      ],
+      sttTurns: [
+        { text: "", latencyMs: 5000 },
+        { text: "hello again", latencyMs: 20 },
+      ],
+      llmResponses: [{ kind: "reply", text: "Normal reply.", latencyMs: 20 }],
+    });
+    h.runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    for (let i = 0; i <= 54; i += 1) {
+      h.clock.advance(20);
+      h.runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(h.scheduler, 1050);
+
+    expect(h.turnStore.errors).toHaveLength(1);
+    expect(h.turnStore.errors[0]).toMatchObject({
+      turnId: 1,
+      stage: "stt",
+      code: "stt_timeout",
+      message: "stt_final",
+      recoverable: true,
+    });
+    expect(h.runtime.state.state).toBe("SPEAKING");
+    expect(h.runtime.state.activeTurnKind).toBe("clip");
+    const clipTurnId = h.runtime.state.activeTurnId!;
+    expect(
+      h.sentJson.some(
+        (e) => e.type === "audio_start" && e.turn_id === clipTurnId && e.kind === "clip",
+      ),
+    ).toBe(true);
+    expect(
+      h.sentJson.some(
+        (e) =>
+          e.type === "agent_audio_end" &&
+          e.turn_id === clipTurnId &&
+          e.total_bytes === DEFAULT_SESSION_CONFIG.clips.fallback.bytes,
+      ),
+    ).toBe(true);
+    expect(
+      h.turnStore.turns.some(
+        (t) => t.turnId === clipTurnId && t.role === "agent" && t.kind === "clip",
+      ),
+    ).toBe(true);
+
+    h.runtime.handlePlaybackDone(
+      clipTurnId,
+      DEFAULT_SESSION_CONFIG.clips.fallback.bytes / 48,
+    );
+    await flushMicrotasks();
+    expect(h.runtime.state.state).toBe("LISTENING");
+
+    for (let i = 55; i <= 125; i += 1) {
+      h.clock.advance(20);
+      h.runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(h.scheduler, 200);
+    expect(h.runtime.state.state).toBe("SPEAKING");
+    const replyTurnId = h.runtime.state.activeTurnId!;
+    h.runtime.handlePlaybackDone(replyTurnId, 100);
+    await flushMicrotasks();
+
+    expect(h.runtime.state.state).toBe("LISTENING");
+    expect(h.turnStore.errors).toHaveLength(1);
+    expect(
+      h.turnStore.turns.some(
+        (t) => t.turnId === replyTurnId && t.role === "agent" && t.kind === "reply" && t.text === "Normal reply.",
+      ),
+    ).toBe(true);
+    expect(
+      h.turnStore.metrics.some((m) => m.turn_id === replyTurnId && m.outcome === "ok"),
+    ).toBe(true);
+
+    h.runtime.close();
+    expect(h.scheduler.liveCount).toBe(0);
+  });
+
+  it("B2: exhausts multi-model LLM chain, logs one row per failure, sends fallback clip, and completes next turn", async () => {
+    const clock = new VirtualClock();
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+    const sentJson: ServerJsonEvent[] = [];
+    const transport: SessionTransport = {
+      sendJson: (ev) => sentJson.push(ev),
+      sendBinary: () => {},
+      close: () => {},
+      getBufferedAmount: () => 0,
+    };
+
+    const config: SessionConfig = {
+      ...DEFAULT_SESSION_CONFIG,
+      llmModels: DEFAULT_SESSION_CONFIG.llmModels.slice(0, 2),
+    };
+    const llm0 = new FakeLlmAdapter({
+      scheduler,
+      model: config.llmModels[0]!.model,
+      responses: [
+        {
+          kind: "error",
+          error: new AdapterError({
+            stage: "llm",
+            code: "llm_rate_limit",
+            message: "rate limited",
+            retryable: true,
+          }),
+          latencyMs: 10,
+        },
+        { kind: "reply", text: "Recovered on next turn.", latencyMs: 15 },
+      ],
+    });
+    const llm1 = new FakeLlmAdapter({
+      scheduler,
+      model: config.llmModels[1]!.model,
+      responses: [
+        {
+          kind: "error",
+          error: new AdapterError({
+            stage: "llm",
+            code: "llm_error",
+            message: "chain exhausted",
+            retryable: true,
+          }),
+          latencyMs: 10,
+        },
+      ],
+    });
+    const turnStore = new InMemoryTurnStore();
+    const runtime = new SessionRuntime({
+      sessionId: "sess-b2",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [
+          { index: 1, startMs: 100, endMs: 500, text: "one" },
+          { index: 2, startMs: 1400, endMs: 1800, text: "two" },
+        ],
+      }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [
+          { text: "one", latencyMs: 20 },
+          { text: "two", latencyMs: 20 },
+        ],
+      }),
+      llmAdapters: [llm0, llm1],
+      ttsAdapter: new FakeTtsAdapter({
+        scheduler,
+        turns: [{ durationMs: 80, firstAudioLatencyMs: 10 }],
+      }),
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore,
+      turnTimer: new TurnTimer(),
+      transport,
+      createAudioSink: (cb) => new MockSink(cb, clock, transport),
+    });
+
+    runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    for (let i = 0; i <= 54; i += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 100);
+
+    expect(llm0.recordedCalls).toHaveLength(1);
+    expect(llm1.recordedCalls).toHaveLength(1);
+    expect(turnStore.errors).toHaveLength(2);
+    expect(turnStore.errors[0]).toMatchObject({
+      turnId: 1,
+      stage: "llm",
+      code: "llm_rate_limit",
+      message: `[failover model=${config.llmModels[0]!.model}] rate limited`,
+      recoverable: true,
+    });
+    expect(turnStore.errors[1]).toMatchObject({
+      turnId: 1,
+      stage: "llm",
+      code: "llm_error",
+      message: "chain exhausted",
+      recoverable: true,
+    });
+    expect(runtime.state.state).toBe("SPEAKING");
+    expect(runtime.state.activeTurnKind).toBe("clip");
+    const clipTurnId = runtime.state.activeTurnId!;
+    expect(
+      sentJson.some(
+        (e) => e.type === "audio_start" && e.turn_id === clipTurnId && e.kind === "clip",
+      ),
+    ).toBe(true);
+    expect(
+      sentJson.some(
+        (e) =>
+          e.type === "agent_audio_end" &&
+          e.turn_id === clipTurnId &&
+          e.total_bytes === config.clips.fallback.bytes,
+      ),
+    ).toBe(true);
+
+    runtime.handlePlaybackDone(clipTurnId, config.clips.fallback.bytes / 48);
+    await flushMicrotasks();
+    expect(runtime.state.state).toBe("LISTENING");
+
+    for (let i = 55; i <= 125; i += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 200);
+    expect(runtime.state.state).toBe("SPEAKING");
+    const replyTurnId = runtime.state.activeTurnId!;
+    runtime.handlePlaybackDone(replyTurnId, 80);
+    await flushMicrotasks();
+
+    expect(runtime.state.state).toBe("LISTENING");
+    expect(turnStore.errors).toHaveLength(2);
+    expect(
+      turnStore.turns.some(
+        (t) =>
+          t.turnId === replyTurnId &&
+          t.role === "agent" &&
+          t.kind === "reply" &&
+          t.text === "Recovered on next turn.",
+      ),
+    ).toBe(true);
+    expect(
+      turnStore.metrics.some((m) => m.turn_id === replyTurnId && m.outcome === "ok"),
+    ).toBe(true);
+
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("B3: persists exactly one tts_timeout row even if abort rejects adapter stream, sends fallback clip, and completes next turn", async () => {
+    const clock = new VirtualClock();
+    const scheduler = new VirtualTimerScheduler(clock);
+    const { logger } = createTestLogger();
+    const sentJson: ServerJsonEvent[] = [];
+    const transport: SessionTransport = {
+      sendJson: (ev) => sentJson.push(ev),
+      sendBinary: () => {},
+      close: () => {},
+      getBufferedAmount: () => 0,
+    };
+
+    const config = DEFAULT_SESSION_CONFIG;
+    const baseTts = new FakeTtsAdapter({
+      scheduler,
+      turns: [{ durationMs: 80, firstAudioLatencyMs: 10 }],
+    });
+    let ttsTurnCount = 0;
+    const ttsAdapter: import("../adapters/types.js").TtsAdapter = {
+      name: "abort-on-timeout-tts",
+      capabilities: baseTts.capabilities,
+      open: async (cfg) => {
+        const inner = await baseTts.open(cfg);
+        return {
+          startTurn: (turnId, signal) => {
+            ttsTurnCount += 1;
+            if (ttsTurnCount === 1) {
+              return {
+                push() {},
+                end() {},
+                audio: {
+                  [Symbol.asyncIterator]() {
+                    return {
+                      next: () =>
+                        new Promise<IteratorResult<import("../adapters/types.js").TtsAudioChunk>>(
+                          (_resolve, reject) => {
+                            const abortErr = new AdapterError({
+                              stage: "tts",
+                              code: "tts_error",
+                              message: "aborted by timeout",
+                              retryable: true,
+                            });
+                            if (signal.aborted) {
+                              reject(abortErr);
+                              return;
+                            }
+                            signal.addEventListener("abort", () => reject(abortErr), {
+                              once: true,
+                            });
+                          },
+                        ),
+                    };
+                  },
+                },
+              };
+            }
+            return inner.startTurn(turnId, signal);
+          },
+          ping: () => inner.ping(),
+          close: () => inner.close(),
+        };
+      },
+    };
+
+    const turnStore = new InMemoryTurnStore();
+    const runtime = new SessionRuntime({
+      sessionId: "sess-b3",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [
+          { index: 1, startMs: 100, endMs: 500, text: "one" },
+          { index: 2, startMs: 1400, endMs: 1800, text: "two" },
+        ],
+      }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [
+          { text: "one", latencyMs: 20 },
+          { text: "two", latencyMs: 20 },
+        ],
+      }),
+      llmAdapters: [
+        new FakeLlmAdapter({
+          scheduler,
+          responses: [
+            { kind: "reply", text: "First reply.", latencyMs: 10 },
+            { kind: "reply", text: "Turn 2 ok.", latencyMs: 10 },
+          ],
+        }),
+      ],
+      ttsAdapter,
+      toolExecutor: new FakeToolExecutor({ scheduler }),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore,
+      turnTimer: new TurnTimer(),
+      transport,
+      createAudioSink: (cb) => new MockSink(cb, clock, transport),
+    });
+
+    runtime.startSession("UTC", 1);
+    await flushMicrotasks();
+
+    const frame = new Uint8Array(640);
+    for (let i = 0; i <= 54; i += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 1600);
+
+    expect(turnStore.errors).toHaveLength(1);
+    expect(turnStore.errors[0]).toMatchObject({
+      turnId: 1,
+      stage: "tts",
+      code: "tts_timeout",
+      message: "tts_first_audio",
+      recoverable: true,
+    });
+    expect(runtime.state.state).toBe("SPEAKING");
+    expect(runtime.state.activeTurnKind).toBe("clip");
+    const clipTurnId = runtime.state.activeTurnId!;
+    expect(
+      sentJson.some(
+        (e) => e.type === "audio_start" && e.turn_id === clipTurnId && e.kind === "clip",
+      ),
+    ).toBe(true);
+    expect(
+      sentJson.some(
+        (e) =>
+          e.type === "agent_audio_end" &&
+          e.turn_id === clipTurnId &&
+          e.total_bytes === config.clips.fallback.bytes,
+      ),
+    ).toBe(true);
+    expect(
+      turnStore.turns.some(
+        (t) => t.turnId === clipTurnId && t.role === "agent" && t.kind === "clip",
+      ),
+    ).toBe(true);
+
+    runtime.handlePlaybackDone(clipTurnId, config.clips.fallback.bytes / 48);
+    await flushMicrotasks();
+    expect(runtime.state.state).toBe("LISTENING");
+
+    for (let i = 55; i <= 125; i += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+    await advanceVirtual(scheduler, 200);
+    expect(runtime.state.state).toBe("SPEAKING");
+    const replyTurnId = runtime.state.activeTurnId!;
+    runtime.handlePlaybackDone(replyTurnId, 80);
+    await flushMicrotasks();
+
+    expect(runtime.state.state).toBe("LISTENING");
+    expect(turnStore.errors).toHaveLength(1);
+    expect(
+      turnStore.turns.some(
+        (t) =>
+          t.turnId === replyTurnId &&
+          t.role === "agent" &&
+          t.kind === "reply" &&
+          t.text === "Turn 2 ok.",
+      ),
+    ).toBe(true);
+    expect(
+      turnStore.metrics.some((m) => m.turn_id === replyTurnId && m.outcome === "ok"),
+    ).toBe(true);
+
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
+  });
 });
