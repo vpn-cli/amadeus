@@ -3,8 +3,10 @@ import { toSpokenForm } from "../../pipeline/spoken-form.js";
 import type { Effect } from "../../session/types.js";
 import type { RuntimeExecutorContext } from "./context.js";
 
+export const FALLBACK_CLIP_TEXT = "Sorry, I didn't catch that, could you repeat?";
+
 const CLIP_TEXT: Readonly<Record<"fallback" | "goodbye", string>> = {
-  fallback: "Sorry, I didn't catch that. Could you repeat?",
+  fallback: FALLBACK_CLIP_TEXT,
   goodbye: "Goodbye.",
 };
 

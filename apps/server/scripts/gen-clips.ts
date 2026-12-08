@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { resolveTtsVoice } from "../src/adapters/factory.js";
 import { DeepgramTtsAdapter } from "../src/adapters/tts/deepgram.js";
 import { trimClipSilence } from "../src/assets/clip-trim.js";
+import { FALLBACK_CLIP_TEXT } from "../src/runtime/executors/store.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = path.resolve(__dirname, "../src/assets/clips");
@@ -23,7 +24,7 @@ const CLIP_SPECS: readonly ClipSpec[] = [
   {
     key: "fallback",
     filename: "fallback.pcm",
-    text: "Sorry, I didn't catch that, could you repeat?",
+    text: FALLBACK_CLIP_TEXT,
   },
   {
     key: "goodbye",
