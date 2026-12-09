@@ -155,9 +155,11 @@ Measured in headless Chrome with fake-mic playback (`apps/web/e2e/bargein.e2e.ts
 
 | Run | Sample size | `onset_to_stop_ms` median | `onset_to_stop_ms` p90 | `onset_to_stop_ms` max | Source |
 | --- | --- | --- | --- | --- | --- |
-| Run 1 | `n = 10` | `94.2 ms` | `123.1 ms` | `123.9 ms` | [bargein-e2e2.txt](handoff/out/bargein-e2e2.txt) |
-| Run 2 | `n = 10` | `108.8 ms` | `124.3 ms` | `124.6 ms` | [livefix-bargein.txt](handoff/out/livefix-bargein.txt) |
-| Combined | `n = 20` | `103.7 ms` | `123.9 ms` | `124.6 ms` | Range `92.4–124.6 ms`, `0` misfires |
+| Run 1 | `n = 10` | `98.4 ms` | `124.2 ms` | `134.2 ms` | [docs/bargein-report.md](docs/bargein-report.md#complete-e2e-runs) |
+| Run 2 | `n = 10` | `94.2 ms` | `123.1 ms` | `123.9 ms` | [docs/bargein-report.md](docs/bargein-report.md#complete-e2e-runs) |
+| Run 3 | `n = 10` | `108.8 ms` | `124.3 ms` | `124.6 ms` | [docs/bargein-report.md](docs/bargein-report.md#complete-e2e-runs) |
+| Run 4 | `n = 10` | `113.3 ms` | `123.8 ms` | `123.8 ms` | [docs/bargein-report.md](docs/bargein-report.md#complete-e2e-runs) |
+| Combined | `n = 40` | `104.3 ms` | `123.8 ms` | `134.2 ms` | Range `92.4–134.2 ms`, `0` misfires ([pooled results](docs/bargein-report.md#pooled-results)) |
 
 ## Swapping a provider
 
@@ -221,7 +223,7 @@ VOICE_ADAPTERS=real STT_PROVIDER=groq-whisper pnpm --filter @amadeus/server exec
 | 1 | User completes a 5+ turn conversation and the agent remembers earlier turns. | Pass | [docs/latency-report.md](docs/latency-report.md#L18) (`20` turns/run, `60/60` `ok`; turns `5`, `9`, `18` recall earlier orders); `apps/server/src/runtime/session-runtime.test.ts:2272` (`sends turn-2 history with only the heard prefix after a barge-in truncation and omits ack clip text`) |
 | 2 | Median time from end of user speech to first agent audio ≤ 1.5 s (from logs, 20 test turns). | Pass | [docs/latency-report.md](docs/latency-report.md#L18-L29) (pooled `n = 60` across `3` `20`-turn runs: `1227 ms` server median, `1302 ms` client median) |
 | 3 | Live captions show partial and final transcripts. | Pass | `apps/server/src/runtime/session-runtime.test.ts:809` (`handles model ack (preToolText), STT partials, tool error, and barge-in INTERRUPT`); `apps/web/src/call/controller.test.ts:265` (`handles server state transitions and builds user and agent captions by turn_id and sentence_idx`) |
-| 4 | Barge-in works: agent audio stops within ~300 ms of user speaking. | Pass | `apps/web/e2e/bargein.e2e.ts:31`; [bargein-e2e2.txt](handoff/out/bargein-e2e2.txt#L48) and [livefix-bargein.txt](handoff/out/livefix-bargein.txt#L48) (`n = 20`: `104 ms` median, `124 ms` p90, `125 ms` max `onset_to_stop_ms`, `0` misfires) |
+| 4 | Barge-in works: agent audio stops within ~300 ms of user speaking. | Pass | `apps/web/e2e/bargein.e2e.ts:31`; [docs/bargein-report.md](docs/bargein-report.md#pooled-results) (`n = 40` across `4` runs: `104 ms` median, `124 ms` p90, `134 ms` max `onset_to_stop_ms`, `0` misfires) |
 | 5 | Sample tool is invoked correctly when asked a relevant question. | Pass | `apps/server/src/runtime/session-runtime.test.ts:599` (`runs a tool turn with clip ack, updates TurnStore, and drops late callbacks after close`); [docs/latency-report.md](docs/latency-report.md#L28) (`12/12` tool turns invoked `get_order_status` with matching order IDs) |
 | 6 | All failure cases in section 6 behave as described. | Pass | Section 6 failure table below |
 | 7 | Each session's transcript and per-stage latencies are persisted and retrievable by session_id. | Pass | `apps/server/src/sessions.test.ts:65` (`returns 200 with persisted transcript and metrics for an ended session`); `apps/server/src/db/turn-store.test.ts:70` (`defers DB writes until turn flush, logs flush duration at debug, and flushes aborted turns on session end`) |
@@ -307,7 +309,7 @@ The spec names no language. One language from browser to server lets both sides 
 - `apps` — `apps/server` (Fastify, WS runtime, adapters, SQLite) and `apps/web` (React, Vite, AudioWorklet client)
 - `docs` — `ARCHITECTURE.md`, `DESIGN.md`, and `latency-report.md`
 - `fixtures` — `16 kHz` WAV fixtures and Audacity labels for unit, integration, and bench runs
-- `handoff` — Session logs, task prompts, and verification outputs
+- `handoff/` — local working notes (gitignored, not in the repo)
 - `handoffs` — Earlier Phase 0 handoff notes
 - `packages` — `@amadeus/protocol` (Zod events, `10 B` audio codec) and `@amadeus/audio` (resampler, PCM/WAV helpers)
 - `spikes` — Phase 0 standalone provider and browser audio spikes
