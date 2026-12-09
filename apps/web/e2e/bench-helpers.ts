@@ -253,7 +253,7 @@ export function buildDocsLatencyReportMarkdown(
     "## Known Limits",
     "",
     "- **Synthesized user voice:** User turns come from Deepgram Aura-2 (`aura-2-apollo-en`) rather than live human microphones; pacing, acoustics, and disfluencies differ from real callers.",
-    "- **Free-tier Groq queue variance:** Groq free-tier limits (`30 RPM`, `8,000 TPM` per model) and load produce queue times from `~50 ms` up to `>10 s`, which can trigger the `2,000 ms` `llm_first_token` failover.",
+    "- **Free-tier Groq queue variance:** Groq free-tier rate limits and load produce queue times from `~50 ms` up to `>10 s`, which can trigger the `2,000 ms` `llm_first_token` failover.",
     "- **Tool turns wait behind the ack clip:** On tool turns, the server plays the pre-rendered `" + '"One moment"' + "` clip (`~746 ms`) before streaming the reply audio, so client-perceived time to the real reply reflects both the follow-up LLM call and ack clip playback.",
     "",
   ];
