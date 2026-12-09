@@ -125,24 +125,29 @@ VOICE_ADAPTERS=real VOICE_MODE=agent pnpm dev
 
 ## Results
 
-### Latency bench (run 1 of 3, n = 20)
+### Latency bench (pooled, n = 60 turns across 3 runs)
 
-[docs/latency-report.md](docs/latency-report.md) does not have pooled 3-run numbers yet. The table below shows run 1 (`2026-12-07T14:45:51.384Z`) from [handoff/out/latency-bench-2026-12-07T14-45-51-384Z.md](handoff/out/latency-bench-2026-12-07T14-45-51-384Z.md), measured in headless Chrome with `aura-2-apollo-en` user clips (`16` plain turns, `4` tool turns, `20/20` ok, `2` `llm_tool_use_failed` failovers).
+All `3` runs (`20` turns each, `60` turns total) passed with `60/60` `ok` outcomes in headless Chrome (`aura-2-apollo-en` user clips: `48` plain turns and `12` tool turns). Run times: `2026-12-07 20:15 IST` (`2026-12-07T14-45-51-384Z`), `2026-12-09 15:06 IST` (`2026-12-09T09-36-41-082Z`), and `2026-12-09 15:16 IST` (`2026-12-09T09-46-22-658Z`).
 
-Headline `total_ms` median: server `1277.3 ms` (target `<= 1500 ms`, pass), client `1324.2 ms` (pass).
-
-| Stage | All turns (med / p90) | Plain turns (med / p90) | Tool turns (med / p90) |
+| Stage (`n = 60`) | Spec budget | Median | p90 |
 | --- | --- | --- | --- |
-| `total_ms` (server) | `1277.3 ms` / `2055.0 ms` (`n = 20`) | `1243.3 ms` / `1374.9 ms` (`n = 16`) | `2070.0 ms` / `2354.1 ms` (`n = 4`) |
-| `total_client_ms` (client) | `1324.2 ms` / `2096.5 ms` (`n = 20`) | `1294.9 ms` / `1438.2 ms` (`n = 16`) | `2111.7 ms` / `2396.3 ms` (`n = 4`) |
-| `ack_audio_ms` (tool ack clip) | `1339.3 ms` / `1923.3 ms` (`n = 4`) | — | `1339.3 ms` / `1923.3 ms` (`n = 4`) |
-| `vad_end_ms` | `572.6 ms` / `590.6 ms` (`n = 20`) | `571.7 ms` / `590.7 ms` (`n = 16`) | `589.8 ms` / `590.2 ms` (`n = 4`) |
-| `stt_final_ms` | `110.4 ms` / `156.9 ms` (`n = 20`) | `113.5 ms` / `158.4 ms` (`n = 16`) | `99.6 ms` / `126.6 ms` (`n = 4`) |
-| `llm_first_token_ms` | `447.0 ms` / `689.1 ms` (`n = 20`) | `443.1 ms` / `578.3 ms` (`n = 16`) | `634.8 ms` / `1241.6 ms` (`n = 4`) |
-| `first_sentence_ms` | `0.0 ms` / `0.1 ms` (`n = 20`) | `0.0 ms` / `0.1 ms` (`n = 16`) | `0.1 ms` / `0.3 ms` (`n = 4`) |
-| `tool_ms` | `368.0 ms` / `682.4 ms` (`n = 4`) | — | `368.0 ms` / `682.4 ms` (`n = 4`) |
-| `tts_first_audio_ms` | `103.6 ms` / `107.6 ms` (`n = 20`) | `103.6 ms` / `107.4 ms` (`n = 16`) | `104.7 ms` / `107.8 ms` (`n = 4`) |
-| `groq_queue_time_ms` | `60.4 ms` / `167.4 ms` (`n = 20`) | `58.5 ms` / `129.4 ms` (`n = 16`) | `148.8 ms` / `306.0 ms` (`n = 4`) |
+| `vad_end_ms` | `~600 ms` | `590 ms` | `591 ms` |
+| `stt_final_ms` | `~200 ms` | `107 ms` | `147 ms` |
+| `llm_first_token_ms` | `~400 ms` | `394 ms` | `737 ms` |
+| `tts_first_audio_ms` | `~250 ms` | `102 ms` | `107 ms` |
+| `total_ms` (server) | `median <= 1500 ms` | `1227 ms` | `2019 ms` |
+| `total_client_ms` | `—` | `1302 ms` | `2047 ms` |
+
+| Stage | Plain turns (`n = 48`, med / p90) | Tool turns (`n = 12`, med / p90) |
+| --- | --- | --- |
+| `total_ms` (server) | `1194 ms` / `1443 ms` | `1690 ms` / `2087 ms` |
+| `total_client_ms` (client) | `1273 ms` / `1514 ms` | `1796 ms` / `2255 ms` |
+| `ack_audio_ms` (tool ack clip) | `—` | `1083 ms` / `1591 ms` |
+
+`4` of `60` turns failed over (`3` `llm_tool_use_failed`, `1` `llm_timeout`); all `60` turns have outcome `ok`. See [docs/latency-report.md](docs/latency-report.md) for per-run and per-turn data.
+
+- **Tool turns:** Median `total_ms` (`1690 ms`) is above `1500 ms`; the user hears the ack clip first (`ack_audio_ms` median `1083 ms`).
+- **Client output latency:** `total_client_ms` includes `AudioContext.outputLatency` of the output device, so it changes with the device. In run `2026-12-09T09-46-22-658Z`, `total_client_ms` minus `total_ms` is about `190 ms` on every turn; in most other turns it is `25–65 ms`.
 
 ### Barge-in (`onset_to_stop_ms`)
 
@@ -173,19 +178,70 @@ To add a provider adapter (from `.agents/skills/new-adapter/SKILL.md`):
 - **Files:** `apps/server/src/adapters/stt/groq-whisper.ts` and `apps/server/src/adapters/stt/groq-whisper.test.ts` (`session/`, `pipeline/`, and `vad/` stay unchanged).
 - **Factory line:** `apps/server/src/adapters/factory.ts` adds `"groq-whisper"` to `SttProviderSchema`, builds `GroqWhisperSttAdapter` with `GROQ_API_KEY` and `prewarm: true` on the shared `groqDispatcher`, and sets `sttFinalMs` to `2500`.
 - **Env value:** Set `STT_PROVIDER=groq-whisper` with `GROQ_API_KEY` (for example, alongside `VOICE_ADAPTERS=real`).
-- **Effect:** `GroqWhisperSttAdapter` emits zero partial captions (`capabilities.partials` is `false`), and final text arrives after the `POST` to `https://api.groq.com/openai/v1/audio/transcriptions` at `VAD_END`. `stt_final_ms` with `groq-whisper` against Deepgram (`110.4 ms` med / `156.9 ms` p90, `n = 20`) is measured after the live smoke run.
+- **Effect:** Deepgram streams audio and only finalizes at VAD end; Groq Whisper sends the whole utterance after VAD end. Groq Whisper sends no `transcript_partial` (`capabilities.partials` is `false` at `apps/server/src/adapters/stt/groq-whisper.ts:424`), and `groq-whisper` uses `sttFinalMs` `2500` (`K4`, `apps/server/src/adapters/factory.ts:163-167`).
+
+| Turn | Deepgram (`smoke-4.txt`) | Groq Whisper (`smoke-5.txt`) |
+| --- | --- | --- |
+| `1` | `210 ms` | `308 ms` |
+| `2` | `101 ms` | `229 ms` |
+| `3` | `89 ms` | `215 ms` |
+| `4` | `95 ms` | `217 ms` |
+| Median (`n = 4`) | `98 ms` | `223 ms` |
+
+The smoke script does not load `.env`. Run step `5` with:
+
+PowerShell:
+
+```powershell
+$env:VOICE_ADAPTERS="real"; $env:STT_PROVIDER="groq-whisper"; pnpm --filter @amadeus/server exec tsx --env-file-if-exists=../../.env scripts/smoke-live.ts --step=5
+```
+
+Bash:
+
+```bash
+VOICE_ADAPTERS=real STT_PROVIDER=groq-whisper pnpm --filter @amadeus/server exec tsx --env-file-if-exists=../../.env scripts/smoke-live.ts --step=5
+```
 
 ## Tests
 
 | Suite | Command | Current count | What it proves |
 | --- | --- | --- | --- |
-| Full workspace unit and integration | `pnpm -r test` | `652` tests across `53` files (`packages/protocol`: `75`, `packages/audio`: `8`, `apps/web`: `55`, `apps/server`: `514`) | Pure reducer rows and `2,000`-run property invariants, chunker, spoken-form rules, protocol codecs, resampler, mocked adapters, SQLite persistence, and web hooks/UI with zero API keys |
-| Server coverage | `pnpm --filter @amadeus/server exec vitest run --coverage` | `514` tests across `41` files | Enforces `apps/server/vitest.config.ts` V8 coverage gates on `session/`, `runtime/`, `runtime/executors/`, and `db/` |
+| Full workspace unit and integration | `pnpm -r test` | `657` tests across `53` files (`packages/protocol`: `75`, `packages/audio`: `8`, `apps/web`: `56`, `apps/server`: `518`) | Pure reducer rows and `2,000`-run property invariants, chunker, spoken-form rules, protocol codecs, resampler, mocked adapters, SQLite persistence, and web hooks/UI with zero API keys |
+| Server coverage | `pnpm --filter @amadeus/server exec vitest run --coverage` | `518` tests across `41` files | Enforces `apps/server/vitest.config.ts` V8 coverage gates on `session/`, `runtime/`, `runtime/executors/`, and `db/` |
 | Recorded-audio integration (fake VAD) | `pnpm --filter @amadeus/server exec vitest run src/runtime/recorded-audio.int.test.ts` | `1` of `2` tests (`4` turns in `speech-normal.wav`) | Streams `speech-normal.wav` through `SessionRuntime` with `FakeVadAdapter`, `FakeSttAdapter`, `FakeLlmAdapter`, `FakeTtsAdapter`, and `FakeToolExecutor`, and asserts turn order, H4 margins, and DB rows |
 | Recorded-audio integration (real Silero VAD) | `pnpm --filter @amadeus/server exec vitest run src/runtime/recorded-audio.int.test.ts` | `2` of `2` tests (`4` turns in `speech-normal.wav`) | Streams `speech-normal.wav` through `SessionRuntime` with `SileroVadSegmenterAdapter` and fake STT/LLM/TTS/tools, and asserts turn order, H4 margins, and DB rows with zero API keys |
 | Web agent E2E | `pnpm --filter @amadeus/web test:e2e:agent` | `1` Playwright flow (`4` turns) | Streams `speech-normal.wav` in Chromium through real Silero server VAD (`VAD_PROVIDER=silero`) and fake STT/LLM/TTS, and asserts captions, `playback_done`, states, and `GET /sessions/:id` |
 | Web barge-in E2E | `pnpm --filter @amadeus/web test:e2e:bargein` | `n = 10` Chromium trials | Proves `@ricky0123/vad-web` stops playback in Chromium with median `onset_to_stop_ms <= 300 ms` and persists interrupted metrics |
 | Live 20-turn bench | `pnpm --filter @amadeus/server gen:bench` then `pnpm bench` (3 runs) then `pnpm bench:pool` | `20` turns per run (`16` plain, `4` tool) | Measures real end-to-end server and client latency in Chromium against Silero VAD, Deepgram STT/TTS, and Groq LLM and writes `docs/latency-report.md` |
+
+## Acceptance criteria
+
+| # | Criterion | Status | Evidence |
+| --- | --- | --- | --- |
+| 1 | User completes a 5+ turn conversation and the agent remembers earlier turns. | Pass | [docs/latency-report.md](docs/latency-report.md#L18) (`20` turns/run, `60/60` `ok`; turns `5`, `9`, `18` recall earlier orders); `apps/server/src/runtime/session-runtime.test.ts:2272` (`sends turn-2 history with only the heard prefix after a barge-in truncation and omits ack clip text`) |
+| 2 | Median time from end of user speech to first agent audio ≤ 1.5 s (from logs, 20 test turns). | Pass | [docs/latency-report.md](docs/latency-report.md#L18-L29) (pooled `n = 60` across `3` `20`-turn runs: `1227 ms` server median, `1302 ms` client median) |
+| 3 | Live captions show partial and final transcripts. | Pass | `apps/server/src/runtime/session-runtime.test.ts:809` (`handles model ack (preToolText), STT partials, tool error, and barge-in INTERRUPT`); `apps/web/src/call/controller.test.ts:265` (`handles server state transitions and builds user and agent captions by turn_id and sentence_idx`) |
+| 4 | Barge-in works: agent audio stops within ~300 ms of user speaking. | Pass | `apps/web/e2e/bargein.e2e.ts:31`; [bargein-e2e2.txt](handoff/out/bargein-e2e2.txt#L48) and [livefix-bargein.txt](handoff/out/livefix-bargein.txt#L48) (`n = 20`: `104 ms` median, `124 ms` p90, `125 ms` max `onset_to_stop_ms`, `0` misfires) |
+| 5 | Sample tool is invoked correctly when asked a relevant question. | Pass | `apps/server/src/runtime/session-runtime.test.ts:599` (`runs a tool turn with clip ack, updates TurnStore, and drops late callbacks after close`); [docs/latency-report.md](docs/latency-report.md#L28) (`12/12` tool turns invoked `get_order_status` with matching order IDs) |
+| 6 | All failure cases in section 6 behave as described. | Pass | Section 6 failure table below |
+| 7 | Each session's transcript and per-stage latencies are persisted and retrievable by session_id. | Pass | `apps/server/src/sessions.test.ts:65` (`returns 200 with persisted transcript and metrics for an ended session`); `apps/server/src/db/turn-store.test.ts:70` (`defers DB writes until turn flush, logs flush duration at debug, and flushes aborted turns on session end`) |
+| 8 | Swapping one provider (e.g. TTS) needs only config + a new adapter, no pipeline changes. | Pass | `apps/server/src/adapters/stt/groq-whisper.test.ts:92` (`buffers audio, posts 16 kHz WAV to Groq transcriptions API, and emits final transcript`); `apps/server/src/adapters/factory.test.ts:349` (`selects GroqWhisperSttAdapter with GROQ_API_KEY and sets sttFinalMs to 2500 (K2, K4)`) |
+| 9 | Unit tests for state transitions and adapters (mocked); one integration test running a recorded audio file through the full pipeline. | Pass | `apps/server/src/session/reducer.rows-01-13.test.ts:1`, `apps/server/src/adapters/stt/deepgram.test.ts:1`, `apps/server/src/adapters/llm/groq.test.ts:1`, `apps/server/src/adapters/tts/deepgram.test.ts:1`, and `apps/server/src/runtime/recorded-audio.int.test.ts:650,661` |
+| 10 | README with setup, env vars, architecture diagram and how to run locally. | Pass | [README.md](README.md#L7-L115) (`Architecture`, `Quick start`, `Environment variables`) |
+
+### Spec section 6 failure cases
+
+| Spec failure | Behavior | Test name and file |
+| --- | --- | --- |
+| `A`: Mic permission denied | Shows permission banner and makes no `POST /sessions` call. | `sets error banner state and makes no POST /sessions call in agent mode (echoMode: false) when getUserMedia rejects` (`apps/web/src/call/controller.test.ts:1036`) |
+| `B1`: STT timeout or error | Persists `stt_timeout` / STT error row, plays fallback clip, returns to `LISTENING`, and completes next turn. | `B1: persists stt_timeout, sends fallback clip, returns to LISTENING, and completes next turn` (`apps/server/src/runtime/session-runtime.test.ts:3718`) |
+| `B2`: LLM timeout or error | Fails over across `llmModels` on pre-first-token error/timeout (`D1`); if all models fail, logs one error row per failure, plays fallback clip, and completes next turn. | `persists recoverable LLM failover and retry errors to SQLite errors table (D1)` (`apps/server/src/db/turn-store.test.ts:280`); `B2: exhausts multi-model LLM chain, logs one row per failure, sends fallback clip, and completes next turn` (`apps/server/src/runtime/session-runtime.test.ts:3802`) |
+| `B3`: TTS timeout or error | Persists `tts_timeout` / `tts_stall` / TTS error row, plays fallback clip, returns to `LISTENING`, and completes next turn. | `B3: persists exactly one tts_timeout row even if abort rejects adapter stream, sends fallback clip, and completes next turn` (`apps/server/src/runtime/session-runtime.test.ts:3961`) |
+| `C`: WebSocket drops | Client shows `"Disconnected"`, server ends session with `ws_drop`, and flushes open turn as `"aborted"`. | `marks session ended with ws_drop and flushes the open turn as aborted when socket drops mid-turn` (`apps/server/src/ws-drop.int.test.ts:36`); `starts unmuted when echoMode is false and sets Disconnected when socket drops (F1)` (`apps/web/src/call/useVoiceCall.test.ts:329`) |
+| `D`: Empty or noise-only utterance | Drops `< 250 ms` bursts and empty `STT_FINAL` silently, returns to `LISTENING`, and makes zero LLM calls. | `starts zero LLM calls on an empty STT_FINAL` (`apps/server/src/runtime/session-runtime.test.ts:507`); `drops short bursts (< 250 ms) silently` (`apps/server/src/vad/segmenter.test.ts:63`) |
+| `E`: Tool call fails | Persists `tool_error`, emits `tool_status` (`failed`), passes `{ error }` to follow-up LLM, and replies. | `handles model ack (preToolText), STT partials, tool error, and barge-in INTERRUPT` (`apps/server/src/runtime/session-runtime.test.ts:809`) |
+| `F1`: Silence timeout (`120,000 ms`) | Plays goodbye clip, emits `state(ENDED)` and `call_ended("silence_timeout")`, and closes WebSocket `1000`. | `#35 TIMEOUT(silence) LISTENING -> SPEAKING plays goodbye clip and schedules goodbye_close` (`apps/server/src/session/reducer.rows-28-44.test.ts:437`); `defers state(ENDED) and call_ended until queued goodbye audio drains on PLAYBACK_DONE` (`apps/server/src/runtime/session-runtime.test.ts:1539`) |
+| `F2`: Max call duration (`600,000 ms`) | Aborts active turn if any, plays goodbye clip, emits `state(ENDED)` and `call_ended("max_duration")`, and closes WebSocket `1000`. | `#36 TIMEOUT(max_call) LISTENING (carried turnUserText) flushes aborted (G6) and plays goodbye` (`apps/server/src/session/reducer.rows-28-44.test.ts:470`); `drains queued goodbye audio unpaced before state(ENDED)/call_ended/close on graceful goodbye_close (H13)` (`apps/server/src/runtime/session-runtime.test.ts:650`) |
 
 ## Error handling
 
@@ -230,10 +286,14 @@ pnpm --dir spikes/groq-llm task3d -- --models=qwen_low --n=30 --groq-key=1
 
 Alias `1` reads `GROQ_API_KEY`. Alias `N` reads `GROQ_API_KEY_N`.
 
+## Why TypeScript
+
+The spec names no language. One language from browser to server lets both sides share `packages/protocol` Zod schemas, so a schema change breaks the build on both sides. The server work is network I/O streams, which suits Node. Silero VAD runs from its ONNX model (`onnxruntime-node` on the server and `@ricky0123/vad-web` on the client), so no Python ML runtime is needed.
+
 ## Known limits
 
-- **Free-tier Groq queue spikes:** Free-tier limits (`30 RPM`, `8,000 TPM` per model) cause variable queue delays; `11.39 s` server `queue_time` (`11.7 s` dispatch-to-headers) appeared in a live smoke run, which triggers `2,000 ms` `llm_first_token` failover.
-- **Forced tool calls fail occasionally:** In bench run 1, `2` forced `get_order_status` requests failed with `llm_tool_use_failed` and switched to `openai/gpt-oss-120b`.
+- **Free-tier Groq queue spikes:** Free-tier rate limits cause variable queue delays; `11.39 s` server `queue_time` (`11.7 s` dispatch-to-headers) appeared in a live smoke run, which triggers `2,000 ms` `llm_first_token` failover.
+- **Forced tool calls fail occasionally:** Forced `get_order_status` calls (`G21`) failed with `llm_tool_use_failed` on `3` of `12` tool turns and failed over to `openai/gpt-oss-120b` (about `500 ms` added per failover): run `2026-12-07T14-45-51-384Z` turn `4` (order `1089`, `2468 ms`) and turn `8` (order `451289`, `2089 ms`), and run `2026-12-09T09-46-22-658Z` turn `8` (order `451289`, `1624 ms`).
 - **Synthesized bench speech:** `pnpm bench` uses Deepgram `aura-2-apollo-en` clips in headless Chromium instead of live human microphones.
 - **Ack clip precedes tool replies:** Tool turns play the `"One moment"` clip (`~746 ms`) before reply audio starts.
 - **Chrome target only:** Client capture and `@ricky0123/vad-web` target Chrome and were tested on Chromium; other browsers are untested.
