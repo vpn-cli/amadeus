@@ -182,7 +182,7 @@ To add a provider adapter (from `.agents/skills/new-adapter/SKILL.md`):
 - **Env value:** Set `STT_PROVIDER=groq-whisper` with `GROQ_API_KEY` (for example, alongside `VOICE_ADAPTERS=real`).
 - **Effect:** Deepgram streams audio and only finalizes at VAD end; Groq Whisper sends the whole utterance after VAD end. Groq Whisper sends no `transcript_partial` (`capabilities.partials` is `false` at `apps/server/src/adapters/stt/groq-whisper.ts:424`), and `groq-whisper` uses `sttFinalMs` `2500` (`K4`, `apps/server/src/adapters/factory.ts:163-167`).
 
-| Turn | Deepgram (`smoke-4.txt`) | Groq Whisper (`smoke-5.txt`) |
+| Turn | Deepgram (smoke step 4, 2026-12-07) | Groq Whisper (smoke step 5, 2026-12-09) |
 | --- | --- | --- |
 | `1` | `210 ms` | `308 ms` |
 | `2` | `101 ms` | `229 ms` |
@@ -196,7 +196,10 @@ PowerShell:
 
 ```powershell
 $env:VOICE_ADAPTERS="real"; $env:STT_PROVIDER="groq-whisper"; pnpm --filter @amadeus/server exec tsx --env-file-if-exists=../../.env scripts/smoke-live.ts --step=5
+Remove-Item Env:VOICE_ADAPTERS; Remove-Item Env:STT_PROVIDER
 ```
+
+The variables stay set in that PowerShell window until removed.
 
 Bash:
 
@@ -220,16 +223,16 @@ VOICE_ADAPTERS=real STT_PROVIDER=groq-whisper pnpm --filter @amadeus/server exec
 
 | # | Criterion | Status | Evidence |
 | --- | --- | --- | --- |
-| 1 | User completes a 5+ turn conversation and the agent remembers earlier turns. | Pass | [docs/latency-report.md](docs/latency-report.md#L18) (`20` turns/run, `60/60` `ok`; turns `5`, `9`, `18` recall earlier orders); `apps/server/src/runtime/session-runtime.test.ts:2272` (`sends turn-2 history with only the heard prefix after a barge-in truncation and omits ack clip text`) |
-| 2 | Median time from end of user speech to first agent audio ≤ 1.5 s (from logs, 20 test turns). | Pass | [docs/latency-report.md](docs/latency-report.md#L18-L29) (pooled `n = 60` across `3` `20`-turn runs: `1227 ms` server median, `1302 ms` client median) |
+| 1 | User completes a 5+ turn conversation and the agent remembers earlier turns. | Pass | [docs/latency-report.md](docs/latency-report.md#pooled-results-n60-turns-across-3-runs) (`20` turns per run, `60/60` `ok`; turns `5`, `9`, `18` recall earlier orders); `apps/server/src/runtime/recorded-audio.int.test.ts:539-547` (turn-3 LLM request contains turn-1 user text and agent text) |
+| 2 | Median time from end of user speech to first agent audio ≤ 1.5 s (from logs, 20 test turns). | Pass | [docs/latency-report.md](docs/latency-report.md#pooled-results-n60-turns-across-3-runs) (pooled `n = 60` across `3` `20`-turn runs: `1227 ms` server median, `1302 ms` client median) |
 | 3 | Live captions show partial and final transcripts. | Pass | `apps/server/src/runtime/session-runtime.test.ts:809` (`handles model ack (preToolText), STT partials, tool error, and barge-in INTERRUPT`); `apps/web/src/call/controller.test.ts:265` (`handles server state transitions and builds user and agent captions by turn_id and sentence_idx`) |
 | 4 | Barge-in works: agent audio stops within ~300 ms of user speaking. | Pass | `apps/web/e2e/bargein.e2e.ts:31`; [docs/bargein-report.md](docs/bargein-report.md#pooled-results) (`n = 40` across `4` runs: `104 ms` median, `124 ms` p90, `134 ms` max `onset_to_stop_ms`, `0` misfires) |
-| 5 | Sample tool is invoked correctly when asked a relevant question. | Pass | `apps/server/src/runtime/session-runtime.test.ts:599` (`runs a tool turn with clip ack, updates TurnStore, and drops late callbacks after close`); [docs/latency-report.md](docs/latency-report.md#L28) (`12/12` tool turns invoked `get_order_status` with matching order IDs) |
+| 5 | Sample tool is invoked correctly when asked a relevant question. | Pass | `apps/server/src/runtime/session-runtime.test.ts:599` (`runs a tool turn with clip ack, updates TurnStore, and drops late callbacks after close`); [docs/latency-report.md](docs/latency-report.md#pooled-stage-summary-n60) (`12/12` tool turns invoked `get_order_status` with matching order IDs) |
 | 6 | All failure cases in section 6 behave as described. | Pass | Section 6 failure table below |
 | 7 | Each session's transcript and per-stage latencies are persisted and retrievable by session_id. | Pass | `apps/server/src/sessions.test.ts:65` (`returns 200 with persisted transcript and metrics for an ended session`); `apps/server/src/db/turn-store.test.ts:70` (`defers DB writes until turn flush, logs flush duration at debug, and flushes aborted turns on session end`) |
-| 8 | Swapping one provider (e.g. TTS) needs only config + a new adapter, no pipeline changes. | Pass | `apps/server/src/adapters/stt/groq-whisper.test.ts:92` (`buffers audio, posts 16 kHz WAV to Groq transcriptions API, and emits final transcript`); `apps/server/src/adapters/factory.test.ts:349` (`selects GroqWhisperSttAdapter with GROQ_API_KEY and sets sttFinalMs to 2500 (K2, K4)`) |
+| 8 | Swapping one provider (e.g. TTS) needs only config + a new adapter, no pipeline changes. | Pass | `apps/server/src/adapters/stt/groq-whisper.test.ts:92` (`buffers audio, posts 16 kHz WAV to Groq transcriptions API, and emits final transcript`); `apps/server/src/adapters/factory.test.ts:349` (`selects GroqWhisperSttAdapter with GROQ_API_KEY and sets sttFinalMs to 2500 (K2, K4)`); the swap commit `72920d5` changes only `.env.example`, `apps/server/scripts/smoke-live.ts`, `apps/server/scripts/smoke-live.test.ts`, `apps/server/src/adapters/factory.ts`, `apps/server/src/adapters/factory.test.ts`, `apps/server/src/adapters/stt/groq-whisper.ts`, and `apps/server/src/adapters/stt/groq-whisper.test.ts` |
 | 9 | Unit tests for state transitions and adapters (mocked); one integration test running a recorded audio file through the full pipeline. | Pass | `apps/server/src/session/reducer.rows-01-13.test.ts:1`, `apps/server/src/adapters/stt/deepgram.test.ts:1`, `apps/server/src/adapters/llm/groq.test.ts:1`, `apps/server/src/adapters/tts/deepgram.test.ts:1`, and `apps/server/src/runtime/recorded-audio.int.test.ts:650,661` |
-| 10 | README with setup, env vars, architecture diagram and how to run locally. | Pass | [README.md](README.md#L7-L115) (`Architecture`, `Quick start`, `Environment variables`) |
+| 10 | README with setup, env vars, architecture diagram and how to run locally. | Pass | [Architecture](#architecture), [Quick start](#quick-start), [Environment variables](#environment-variables) |
 
 ### Spec section 6 failure cases
 
