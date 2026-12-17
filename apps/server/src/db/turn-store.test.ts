@@ -75,7 +75,7 @@ describe("DbTurnStore", () => {
 
     store.createSession({ timezone: "Asia/Kolkata", startedAt: 1000 });
     expect(repo.getSession(sessionId)?.session.config).toMatchObject({
-      prompt_version: "voice-v3.1",
+      prompt_version: "voice-v3.3",
       tool_schema_version: "tools-v4",
     });
     store.upsertUserTurn(1, "Hello", 1100);
