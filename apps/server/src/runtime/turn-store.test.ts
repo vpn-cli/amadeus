@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { InMemoryTurnStore } from "./turn-store.js";
+import type { LlmMessage } from "../adapters/types.js";
+import {
+  estimateMessageTokens,
+  InMemoryTurnStore,
+  type StoredTurnMetrics,
+} from "./turn-store.js";
 
 describe("InMemoryTurnStore", () => {
   it("stores user, agent, clip, tool calls, metrics, errors, and session end", () => {
@@ -52,6 +57,18 @@ describe("InMemoryTurnStore", () => {
     expect(store.sessionEnd).toEqual({ reason: "user_end_call", at: 2500 });
     expect(store.getLlmHistory()).toEqual([
       { role: "user", content: "Check order 1042" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "c1",
+            name: "get_order_status",
+            argumentsJson: '{"order_id":"1042"}',
+          },
+        ],
+      },
+      { role: "tool", tool_call_id: "c1", content: '{"status":"shipped"}' },
       { role: "assistant", content: "Your order 1042 has shipped." },
     ]);
   });
@@ -101,5 +118,242 @@ describe("InMemoryTurnStore", () => {
     expect(history.some((m) => m.content === "Turn 1")).toBe(false);
     expect(history.length).toBeLessThanOrEqual(4);
     expect(history.at(-1)?.content).toContain("5:");
+  });
+});
+
+describe("InMemoryTurnStore LLM history with tool exchanges (G25)", () => {
+  const ORDER_1042 = '{"order_id":"1042","status":"in_transit","carrier":"BlueDart"}';
+
+  function commit(
+    store: InMemoryTurnStore,
+    turnId: number,
+    text: string,
+    extra: { readonly ackText?: string; readonly interrupted?: boolean } = {},
+  ): void {
+    store.commitAgentTurn({
+      turnId,
+      text,
+      ackText: extra.ackText ?? "",
+      replyText: text,
+      playedMs: 500,
+      interrupted: extra.interrupted ?? false,
+      heardEstimated: false,
+      createdAt: turnId * 100 + 50,
+    });
+  }
+
+  function tool(
+    store: InMemoryTurnStore,
+    turnId: number,
+    callId: string,
+    argsJson: string,
+    resultJson: string,
+    ok = true,
+  ): void {
+    store.enqueueToolCall({
+      turnId,
+      callId,
+      name: "get_order_status",
+      argsJson,
+      resultJson,
+      ok,
+      durationMs: 10,
+      createdAt: turnId * 100 + 10,
+    });
+  }
+
+  function abortedMetrics(turnId: number): StoredTurnMetrics {
+    return {
+      turn_id: turnId,
+      t0_seq: null,
+      vad_end_ms: null,
+      stt_final_ms: null,
+      llm_first_token_ms: null,
+      first_sentence_ms: null,
+      tool_ms: null,
+      ack_audio_ms: null,
+      tts_first_audio_ms: null,
+      total_ms: null,
+      total_client_ms: null,
+      client_latency_source: null,
+      detect_to_stop_ms: null,
+      llm_provider: null,
+      outcome: "aborted",
+      interrupted: false,
+    };
+  }
+
+  function expectNoOrphanToolMessage(history: readonly LlmMessage[]): void {
+    const announced = new Set<string>();
+    for (const msg of history) {
+      for (const tc of msg.tool_calls ?? []) {
+        announced.add(tc.id);
+      }
+      if (msg.role === "tool") {
+        expect(announced.has(msg.tool_call_id!)).toBe(true);
+      }
+    }
+    if (history.length > 0) {
+      expect(history[0]!.role).toBe("user");
+    }
+  }
+
+  it("keeps the tool exchange of 2 tool turns in a 3-turn call, in turn order, with the real call IDs", () => {
+    const store = new InMemoryTurnStore();
+    store.upsertUserTurn(1, "Check order 1042", 100);
+    tool(store, 1, "call_abc", '{"order_id":"1042"}', ORDER_1042);
+    commit(store, 1, "Good news! Order 1042 is in transit with BlueDart.");
+    store.upsertUserTurn(2, "Thanks!", 200);
+    commit(store, 2, "You're welcome.");
+    store.upsertUserTurn(3, "Can you check it again to be sure?", 300);
+    tool(store, 3, "call_def", '{"order_id":"1042"}', ORDER_1042);
+    commit(store, 3, "Sure thing. It's still in transit.", { ackText: "" });
+
+    expect(store.getLlmHistory()).toEqual([
+      { role: "user", content: "Check order 1042" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: "call_abc", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' }],
+      },
+      { role: "tool", tool_call_id: "call_abc", content: ORDER_1042 },
+      { role: "assistant", content: "Good news! Order 1042 is in transit with BlueDart." },
+      { role: "user", content: "Thanks!" },
+      { role: "assistant", content: "You're welcome." },
+      { role: "user", content: "Can you check it again to be sure?" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: "call_def", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' }],
+      },
+      { role: "tool", tool_call_id: "call_def", content: ORDER_1042 },
+      { role: "assistant", content: "Sure thing. It's still in transit." },
+    ]);
+  });
+
+  it("puts 2 tool calls of one turn in one tool_calls message, followed by one tool message for each call", () => {
+    const store = new InMemoryTurnStore();
+    store.upsertUserTurn(1, "Check orders 1042 and 1089", 100);
+    tool(store, 1, "c1", '{"order_id":"1042"}', ORDER_1042);
+    tool(store, 1, "c2", '{"order_id":"1089"}', '{"order_id":"1089","status":"delivered"}');
+    commit(store, 1, "1042 is in transit, and 1089 was delivered.", {
+      ackText: "Let me check both.",
+    });
+
+    expect(store.getLlmHistory()).toEqual([
+      { role: "user", content: "Check orders 1042 and 1089" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          { id: "c1", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' },
+          { id: "c2", name: "get_order_status", argumentsJson: '{"order_id":"1089"}' },
+        ],
+      },
+      { role: "tool", tool_call_id: "c1", content: ORDER_1042 },
+      { role: "tool", tool_call_id: "c2", content: '{"order_id":"1089","status":"delivered"}' },
+      { role: "assistant", content: "1042 is in transit, and 1089 was delivered." },
+    ]);
+  });
+
+  it("keeps a tool error result as its error JSON and keeps one row for a repeated call ID", () => {
+    const store = new InMemoryTurnStore();
+    store.upsertUserTurn(1, "Check order 7777", 100);
+    tool(store, 1, "c1", '{"order_id":"7777"}', '{"error":"tool_timeout"}', false);
+    tool(store, 1, "c1", '{"order_id":"7777"}', '{"found":false}', true);
+    commit(store, 1, "Sorry, I couldn't get that order right now.");
+
+    expect(store.getLlmHistory()).toEqual([
+      { role: "user", content: "Check order 7777" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: "c1", name: "get_order_status", argumentsJson: '{"order_id":"7777"}' }],
+      },
+      { role: "tool", tool_call_id: "c1", content: '{"error":"tool_timeout"}' },
+      { role: "assistant", content: "Sorry, I couldn't get that order right now." },
+    ]);
+  });
+
+  it("keeps the tool exchange and adds no assistant text message when heardCaptionText is empty", () => {
+    const store = new InMemoryTurnStore();
+    store.upsertUserTurn(1, "Where is order 1042?", 100);
+    tool(store, 1, "c1", '{"order_id":"1042"}', ORDER_1042);
+    commit(store, 1, "", { interrupted: true });
+    store.upsertUserTurn(2, "Sorry, go on.", 200);
+    commit(store, 2, "It's in transit with BlueDart.");
+
+    expect(store.getLlmHistory()).toEqual([
+      { role: "user", content: "Where is order 1042?" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: "c1", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' }],
+      },
+      { role: "tool", tool_call_id: "c1", content: ORDER_1042 },
+      { role: "user", content: "Sorry, go on." },
+      { role: "assistant", content: "It's in transit with BlueDart." },
+    ]);
+  });
+
+  it("adds no tool messages for a turn that is excluded from the history (aborted)", () => {
+    const store = new InMemoryTurnStore();
+    store.upsertUserTurn(1, "Check order 1042", 100);
+    tool(store, 1, "c1", '{"order_id":"1042"}', ORDER_1042);
+    store.flushTurnMetrics(abortedMetrics(1), { excludeFromHistory: true });
+    commit(store, 1, "Order 1042 is in transit.");
+    store.upsertUserTurn(2, "Hello?", 200);
+    commit(store, 2, "Hi there!");
+
+    const history = store.getLlmHistory();
+    expect(history).toEqual([
+      { role: "user", content: "Hello?" },
+      { role: "assistant", content: "Hi there!" },
+    ]);
+    expect(store.toolCalls).toHaveLength(1);
+  });
+
+  it("trims whole turns at the cap, oldest first, and leaves no tool message without its tool_calls message", () => {
+    const store = new InMemoryTurnStore();
+    const longResult = JSON.stringify({ order_id: "1042", note: "x".repeat(1600) }); // ~400 tokens
+    for (let id = 1; id <= 6; id += 1) {
+      store.upsertUserTurn(id, `Check order 1042, turn ${id}`, id * 100);
+      tool(store, id, `call_${id}`, '{"order_id":"1042"}', longResult);
+      commit(store, id, `Turn ${id}: it's in transit.`);
+    }
+
+    const full = store.getLlmHistory(100_000);
+    expect(full).toHaveLength(6 * 4);
+    const perTurnTokens = full
+      .slice(0, 4)
+      .reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+
+    for (const cap of [1500, perTurnTokens * 2, perTurnTokens * 2 - 1, perTurnTokens - 1, 1]) {
+      const history = store.getLlmHistory(cap);
+      const total = history.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+      expect(total).toBeLessThanOrEqual(cap);
+      expect(history.length % 4).toBe(0);
+      expectNoOrphanToolMessage(history);
+      if (history.length > 0) {
+        expect(history.at(-1)).toEqual({ role: "assistant", content: "Turn 6: it's in transit." });
+      }
+    }
+    expect(store.getLlmHistory(perTurnTokens * 2)).toHaveLength(8);
+    expect(store.getLlmHistory(perTurnTokens * 2)[0]).toEqual({
+      role: "user",
+      content: "Check order 1042, turn 5",
+    });
+    expect(store.getLlmHistory(perTurnTokens * 2 - 1)).toHaveLength(4);
+    expect(store.getLlmHistory(perTurnTokens - 1)).toEqual([]);
+  });
+
+  it("counts tool names and arguments JSON in the token estimate of a tool_calls message", () => {
+    const msg: LlmMessage = {
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "c1", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' }],
+    };
+    // 16 + 19 = 35 chars -> ceil(35 / 4) = 9, plus 4 overhead.
+    expect(estimateMessageTokens(msg)).toBe(13);
   });
 });

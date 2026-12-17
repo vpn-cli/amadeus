@@ -7,9 +7,9 @@ import {
   resolveValidTimeZone,
 } from "./prompt.js";
 
-describe("pipeline/prompt (G19/G20 voice-v3.1)", () => {
-  it("exports voice-v3.1 base prompt with Personality after Speaking style and R2 time/date + Orders rules", () => {
-    expect(PROMPT_VERSION).toBe("voice-v3.1");
+describe("pipeline/prompt (G19/G20/G23 voice-v3.3)", () => {
+  it("exports voice-v3.3 base prompt with Personality after Speaking style, R2 time/date rule and the G23 Orders paragraph", () => {
+    expect(PROMPT_VERSION).toBe("voice-v3.3");
     expect(BASE_SYSTEM_PROMPT_V3).toContain(
       "Speaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.",
     );
@@ -26,8 +26,12 @@ describe("pipeline/prompt (G19/G20 voice-v3.1)", () => {
       "Time and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.",
     );
     expect(BASE_SYSTEM_PROMPT_V3).toContain(
-      "Orders: When the user asks about an order, call get_order_status for that order every time, even if you already checked it earlier in the call. Never say that you checked an order unless you called get_order_status in the current turn.",
+      "Orders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.",
     );
+    // G23: the Orders paragraph is the last paragraph, and the voice-v3.1 Orders text is gone.
+    expect(BASE_SYSTEM_PROMPT_V3.split("\n\n")).toHaveLength(5);
+    expect(BASE_SYSTEM_PROMPT_V3.split("\n\n").at(-1)!.startsWith("Orders:")).toBe(true);
+    expect(BASE_SYSTEM_PROMPT_V3).not.toContain("call get_order_status for that order every time");
     expect(BASE_SYSTEM_PROMPT_V3).not.toContain("get_current_time");
   });
 
