@@ -144,16 +144,37 @@ function getTurn(turnId: number): PracticeCallTurn {
   return turn;
 }
 
+/** T5: replaces the committed assistant text of one past turn (the tool results stay the same). */
+export interface PracticeCallAssistantTextOverride {
+  readonly turnId: number;
+  readonly text: string;
+}
+
+export interface PracticeCallProbeContextOptions {
+  readonly assistantTextOverride?: PracticeCallAssistantTextOverride;
+}
+
 /**
  * Replays turns `1..probeTurnId-1` through the runtime turn store and the runtime known-ID rules,
  * then returns the LLM context for the user text of `probeTurnId` (or `userTextOverride`).
+ * `options.assistantTextOverride` replaces the assistant text of one replayed turn.
  */
 export function buildPracticeCallProbeContext(
   probeTurnId: number,
   userTextOverride?: string,
+  options: PracticeCallProbeContextOptions = {},
 ): PracticeCallProbeContext {
   const probeTurn = getTurn(probeTurnId);
   const userText = userTextOverride ?? probeTurn.userText;
+  const override = options.assistantTextOverride;
+  if (override !== undefined) {
+    getTurn(override.turnId);
+    if (override.turnId >= probeTurnId) {
+      throw new Error(
+        `assistantTextOverride turn ${override.turnId} is not before probe turn ${probeTurnId}`,
+      );
+    }
+  }
   const store = new InMemoryTurnStore();
   let knownOrderIds: string[] = [];
   let clock = 0;
@@ -167,11 +188,12 @@ export function buildPracticeCallProbeContext(
     for (const result of turn.toolResults) {
       knownOrderIds = mergeKnownOrderIds(knownOrderIds, extractKnownIdsFromToolResult(result));
     }
+    const agentText = override?.turnId === turn.turnId ? override.text : turn.agentText;
     store.commitAgentTurn({
       turnId: turn.turnId,
-      text: turn.agentText,
+      text: agentText,
       ackText: "",
-      replyText: turn.agentText,
+      replyText: agentText,
       playedMs: 0,
       interrupted: turn.interrupted,
       heardEstimated: false,

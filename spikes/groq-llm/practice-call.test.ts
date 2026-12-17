@@ -96,3 +96,29 @@ describe("practice call 9e56d523 history (runtime InMemoryTurnStore, DESIGN §7.
     },
   );
 });
+
+describe("T5: assistantTextOverride option of buildPracticeCallProbeContext", () => {
+  const clean = "Your first order, 1042, is in transit and should arrive tomorrow by 6 PM.";
+
+  it("replaces only the assistant text of the given turn", () => {
+    const plain = buildPracticeCallProbeContext(9);
+    const ctx = buildPracticeCallProbeContext(9, "Can you check it again to be sure?", {
+      assistantTextOverride: { turnId: 8, text: clean },
+    });
+    expect(ctx.userText).toBe("Can you check it again to be sure?");
+    expect(ctx.history).toHaveLength(16);
+    expect(ctx.history.slice(0, 15)).toEqual(plain.history.slice(0, 15));
+    expect(ctx.history[15]).toEqual({ role: "assistant", content: clean });
+    expect(ctx.history.some((m) => m.content.includes("I need to check order 1042"))).toBe(false);
+    expect(ctx.knownOrderIds).toEqual(plain.knownOrderIds);
+  });
+
+  it("rejects a turn that is not before the probe turn, or that does not exist", () => {
+    expect(() =>
+      buildPracticeCallProbeContext(8, undefined, { assistantTextOverride: { turnId: 8, text: clean } }),
+    ).toThrow(/not before probe turn 8/);
+    expect(() =>
+      buildPracticeCallProbeContext(9, undefined, { assistantTextOverride: { turnId: 99, text: clean } }),
+    ).toThrow(/no turn 99/);
+  });
+});

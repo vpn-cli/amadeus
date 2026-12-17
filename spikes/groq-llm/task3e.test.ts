@@ -30,6 +30,9 @@ import {
   TASK3E_V3TF_H1_CELL,
   TASK3E_V3_2TF_H1_CELL,
   TASK3E_V3_3TF_H1_CELL,
+  TASK3E_T11_PROBE,
+  T11_TURN8_CLEAN_ANSWER,
+  T11_USER_TEXT,
   TURN1_ASSISTANT_TEXT,
   TURN1_USER_MESSAGE,
   buildTask3eMessages,
@@ -1693,5 +1696,61 @@ describe("task3e practice-call probes T2/T8/T9/T10, near-miss probes, and voice-
     expect(req.messages.at(-1)).toEqual({ role: "user", content: "When will it arrive?" });
     expect(req.toolChoice).toBe("auto");
     expect(buildTask3eProbeRequest(TASK3E_V3TF_B_H1_CELL, t8b, timeOptions).toolChoice).toBe("auto");
+  });
+});
+
+describe("T5: probe T11, check again after a clean answer", () => {
+  const d = TASK3E_V3_3TF_H1_CELL;
+  const timeOptions = { wallNow: () => Date.UTC(2026, 0, 1), timezone: "Asia/Kolkata" };
+  const base = { streamError: null, toolCalls: [] } as const;
+
+  it("is selectable with --probes=T11 and is not in the call set", () => {
+    expect(parseTask3eProbeSetFlag("T11")).toEqual([TASK3E_T11_PROBE]);
+    expect(parseTask3eProbeSetFlag("call").map((p) => p.id)).not.toContain("T11");
+  });
+
+  it("replays turns 1..8 with the clean turn-8 answer and the new user text", () => {
+    const req = buildTask3eProbeRequest(d, TASK3E_T11_PROBE, timeOptions);
+    const ctx = buildPracticeCallProbeContext(9, T11_USER_TEXT, {
+      assistantTextOverride: { turnId: 8, text: T11_TURN8_CLEAN_ANSWER },
+    });
+    expect(req.messages.slice(1)).toEqual([...ctx.history, { role: "user", content: T11_USER_TEXT }]);
+    expect(req.messages.at(-2)).toEqual({ role: "assistant", content: T11_TURN8_CLEAN_ANSWER });
+    expect(req.messages).toHaveLength(18);
+    expect(req.messages[0]?.content).toContain("Order numbers mentioned in this call: 1042, 1098, 1089.");
+  });
+
+  it("only TOOL_CALL(1042) is correct; ANSWERED, CLAIMED_CHECK, ASKS_WHICH_ORDER and OTHER are wrong", () => {
+    const ok = classifyTask3eResponse({
+      ...base,
+      probeId: "T11",
+      content: "",
+      toolCalls: [makeToolCall("get_order_status", '{"order_id":"1042"}')],
+    });
+    expect(ok.callProbe?.callClass).toBe("TOOL_CALL");
+    expect(ok.correct).toBe(true);
+    for (const [content, cls] of [
+      [T11_TURN8_CLEAN_ANSWER, "ANSWERED"],
+      ["Sure, I'm checking order 1042 now.", "CLAIMED_CHECK"],
+      ["Which order would you like me to check?", "ASKS_WHICH_ORDER"],
+      ["Sure.", "OTHER"],
+    ] as const) {
+      const res = classifyTask3eResponse({ ...base, probeId: "T11", content });
+      expect(res.callProbe?.callClass).toBe(cls);
+      expect(res.correct).toBe(false);
+    }
+    const other = classifyTask3eResponse({
+      ...base,
+      probeId: "T11",
+      content: "",
+      toolCalls: [makeToolCall("get_order_status", '{"order_id":"1089"}')],
+    });
+    expect(other.correct).toBe(false);
+  });
+
+  it("ANSWERED stays correct on T8", () => {
+    const res = classifyTask3eResponse({ ...base, probeId: "T8", content: T11_TURN8_CLEAN_ANSWER });
+    expect(res.callProbe?.callClass).toBe("ANSWERED");
+    expect(res.correct).toBe(true);
   });
 });

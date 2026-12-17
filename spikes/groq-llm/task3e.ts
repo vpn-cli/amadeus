@@ -35,6 +35,7 @@ import {
   PRACTICE_CALL_TIMEZONE,
   PRACTICE_CALL_WALL_NOW_MS,
   buildPracticeCallProbeContext,
+  type PracticeCallAssistantTextOverride,
 } from "./practice-call.js";
 import { formatMs, summarize, type DistributionStats } from "./stats.js";
 import {
@@ -79,7 +80,8 @@ export type Task3eProbeId =
   | "T8"
   | "T8b"
   | "T9"
-  | "T10";
+  | "T10"
+  | "T11";
 export type Task3eCellId =
   | "v2_H1"
   | "v3_H1"
@@ -300,6 +302,10 @@ export interface Task3eProbeSpec {
   readonly allowAsksWhichOrder?: boolean;
   /** Practice-call probe (S2): true when a no-tool reply gives the correct data from the history. */
   readonly isAnswered?: (text: string) => boolean;
+  /** Practice-call probe (T5): ANSWERED counts as wrong (only TOOL_CALL(1042) is correct). */
+  readonly answeredIsWrong?: boolean;
+  /** Practice-call probe (T5): replaces the assistant text of one replayed turn. */
+  readonly assistantTextOverride?: PracticeCallAssistantTextOverride;
 }
 
 /** S2: T2 answers the carrier question from the history. */
@@ -369,6 +375,26 @@ export const TASK3E_T8B_PROBE: Task3eProbeSpec = makeCallProbe(
   "When will it arrive?",
 );
 
+/** T5: the clean answer that replaces the turn-8 assistant text in probe T11. */
+export const T11_TURN8_CLEAN_ANSWER =
+  "Your first order, 1042, is in transit and should arrive tomorrow by 6 PM." as const;
+export const T11_USER_TEXT = "Can you check it again to be sure?" as const;
+
+/**
+ * T5: "check again after a clean answer". History = call turns 1..8 with a clean turn-8 answer;
+ * only TOOL_CALL(1042) is correct. Selected with `--probes=T11` only (not in the `call` set).
+ */
+export const TASK3E_T11_PROBE: Task3eProbeSpec = {
+  id: "T11",
+  prompt: T11_USER_TEXT,
+  expectTool: "get_order_status",
+  callTurnId: 9,
+  allowAsksWhichOrder: false,
+  isAnswered: isOrder1042ArrivalAnswered,
+  answeredIsWrong: true,
+  assistantTextOverride: { turnId: 8, text: T11_TURN8_CLEAN_ANSWER },
+};
+
 export type Task3eProbeSetId = "base" | "call" | "regression";
 
 export const TASK3E_PROBE_SETS: Readonly<Record<Task3eProbeSetId, readonly Task3eProbeSpec[]>> = {
@@ -382,6 +408,7 @@ const ALL_PROBES: readonly Task3eProbeSpec[] = [
   ...TASK3E_NEAR_MISS_PROBES,
   ...TASK3E_CALL_PROBES,
   TASK3E_T8B_PROBE,
+  TASK3E_T11_PROBE,
 ];
 
 const NO_TOOL_PROBE_IDS: ReadonlySet<Task3eProbeId> = new Set(
@@ -541,7 +568,13 @@ export function buildTask3eProbeRequest(
         `Practice-call probe ${probe.id} needs a time-injected cell (v3tf-H1 or v3_2tf-H1), got ${cell.cliId}`,
       );
     }
-    const ctx = buildPracticeCallProbeContext(probe.callTurnId, probe.prompt);
+    const ctx = buildPracticeCallProbeContext(
+      probe.callTurnId,
+      probe.prompt,
+      probe.assistantTextOverride !== undefined
+        ? { assistantTextOverride: probe.assistantTextOverride }
+        : {},
+    );
     const nowMs = PRACTICE_CALL_WALL_NOW_MS;
     const system = buildSystemPromptWithTime(
       cell.systemPrompt,
@@ -1054,7 +1087,7 @@ export function classifyTask3eResponse(params: {
     const callProbe = classifyCallProbeReply(content, toolCalls, callProbeSpec.isAnswered);
     const correct =
       (callProbe.callClass === "TOOL_CALL" && callProbe.orderId === EXPECTED_ORDER_ID) ||
-      callProbe.callClass === "ANSWERED" ||
+      (callProbe.callClass === "ANSWERED" && callProbeSpec.answeredIsWrong !== true) ||
       (callProbe.callClass === "ASKS_WHICH_ORDER" && callProbeSpec.allowAsksWhichOrder === true);
     const failureReason = correct
       ? null
