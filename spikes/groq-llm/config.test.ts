@@ -12,7 +12,10 @@ import {
   PROMPT_VERSION_V3,
   PROMPT_VERSION_V3_1,
   PROMPT_VERSION_V3_2,
+  PROMPT_VERSION_V3_3,
   ORDERS_PARAGRAPH_V3_2,
+  ORDERS_PARAGRAPH_V3_3,
+  SYSTEM_PROMPT_V3_3T,
   SYSTEM_PROMPT,
   SYSTEM_PROMPT_V1,
   SYSTEM_PROMPT_V2,
@@ -206,6 +209,18 @@ describe("config", () => {
       "Never say that you need to check, will check, are checking, or checked an order unless you call get_order_status in the current turn.",
     );
     expect(ORDERS_PARAGRAPH_V3_2).toContain('for example "Let me check that."');
+  });
+
+  it("defines voice-v3.3 as voice-v3.1 with only the Orders paragraph replaced by the S1 text", () => {
+    expect(PROMPT_VERSION_V3_3).toBe("voice-v3.3");
+    expect(ORDERS_PARAGRAPH_V3_3).toBe(
+      "Orders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.",
+    );
+    const ordersV31 = SYSTEM_PROMPT_V3_1T.slice(SYSTEM_PROMPT_V3_1T.indexOf("Orders:"));
+    expect(SYSTEM_PROMPT_V3_3T).toBe(SYSTEM_PROMPT_V3_1T.replace(ordersV31, ORDERS_PARAGRAPH_V3_3));
+    expect(SYSTEM_PROMPT_V3_3T.slice(0, SYSTEM_PROMPT_V3_3T.indexOf("Orders:"))).toBe(
+      SYSTEM_PROMPT_V3_1T.slice(0, SYSTEM_PROMPT_V3_1T.indexOf("Orders:")),
+    );
   });
 
   it("loads valid models.json schema from disk", () => {

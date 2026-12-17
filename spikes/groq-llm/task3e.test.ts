@@ -10,6 +10,7 @@ import {
   SYSTEM_PROMPT_V3T,
   SYSTEM_PROMPT_V3_1T,
   SYSTEM_PROMPT_V3_2T,
+  SYSTEM_PROMPT_V3_3T,
   VOICE_TOOLS_V3,
   VOICE_TOOLS_V4,
 } from "./config.js";
@@ -28,6 +29,7 @@ import {
   TASK3E_V3TF_B_H1_CELL,
   TASK3E_V3TF_H1_CELL,
   TASK3E_V3_2TF_H1_CELL,
+  TASK3E_V3_3TF_H1_CELL,
   TURN1_ASSISTANT_TEXT,
   TURN1_USER_MESSAGE,
   buildTask3eMessages,
@@ -1458,6 +1460,20 @@ describe("task3e practice-call probes T2/T8/T9/T10, near-miss probes, and voice-
     expect(buildTask3eProbeRequest(b, probe("T10"), timeOptions).toolChoice).toBe("auto");
     expect(resolveTask3eToolChoice(b, "Where is my order?", [])).toBe("auto");
     expect(resolveTask3eToolChoice(b, "Where is my order?", ["1042"])).toBe("required");
+  });
+
+  it("S1: the v3_3tf-H1 cell uses voice-v3.3 with tools-v4, the time line, and the same G21 rule as v3tf-H1", () => {
+    const d = TASK3E_V3_3TF_H1_CELL;
+    expect(parseTask3eCellsFlag("v3_3tf-H1")).toEqual([d]);
+    expect(d.promptVersion).toBe("voice-v3.3");
+    expect(d.systemPrompt).toBe(SYSTEM_PROMPT_V3_3T);
+    expect(d.tools).toEqual(VOICE_TOOLS_V4);
+    expect(d.toolSchemaVersion).toBe("tools-v4");
+    expect(d.injectTime).toBe(true);
+    expect(d.g21AnyKnownId).toBeUndefined();
+    for (const id of ["T2", "T8", "T9", "T10"]) {
+      expect(buildTask3eProbeRequest(d, probe(id), timeOptions).toolChoice).toBe("auto");
+    }
   });
 
   it('R3: T8b replays the T8 history with the user text "When will it arrive?" (detectOrderIntent false, auto)', () => {

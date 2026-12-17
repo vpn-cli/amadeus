@@ -9,11 +9,13 @@ import {
   PROMPT_VERSION_V3,
   PROMPT_VERSION_V3_1,
   PROMPT_VERSION_V3_2,
+  PROMPT_VERSION_V3_3,
   SYSTEM_PROMPT_V2,
   SYSTEM_PROMPT_V3,
   SYSTEM_PROMPT_V3T,
   SYSTEM_PROMPT_V3_1T,
   SYSTEM_PROMPT_V3_2T,
+  SYSTEM_PROMPT_V3_3T,
   TOOL_SCHEMA_VERSION_V3,
   TOOL_SCHEMA_VERSION_V4,
   VOICE_TOOLS_V3,
@@ -82,7 +84,8 @@ export type Task3eCellId =
   | "v3t_H1"
   | "v3tf_H1"
   | "v3tfB_H1"
-  | "v3_2tf_H1";
+  | "v3_2tf_H1"
+  | "v3_3tf_H1";
 export type Task3eCliCellId =
   | "v2-H1"
   | "v3-H1"
@@ -90,7 +93,8 @@ export type Task3eCliCellId =
   | "v3t-H1"
   | "v3tf-H1"
   | "v3tfB-H1"
-  | "v3_2tf-H1";
+  | "v3_2tf-H1"
+  | "v3_3tf-H1";
 
 export type Task3eMessage =
   | { readonly role: "system" | "user" | "assistant"; readonly content: string }
@@ -225,12 +229,25 @@ export const TASK3E_V3_2TF_H1_CELL: Task3eCellSpec = {
   tools: VOICE_TOOLS_V4,
 };
 
+/**
+ * Candidate D (S1): the v3tf-H1 cell with prompt voice-v3.3.
+ */
+export const TASK3E_V3_3TF_H1_CELL: Task3eCellSpec = {
+  ...TASK3E_V3TF_H1_CELL,
+  id: "v3_3tf_H1",
+  cliId: "v3_3tf-H1",
+  label: "(v3.3tf, H1)",
+  promptVersion: PROMPT_VERSION_V3_3,
+  systemPrompt: SYSTEM_PROMPT_V3_3T,
+};
+
 export const TASK3E_ALL_CELLS: readonly Task3eCellSpec[] = [
   ...TASK3E_CELLS,
   TASK3E_V3T_H1_CELL,
   TASK3E_V3TF_H1_CELL,
   TASK3E_V3TF_B_H1_CELL,
   TASK3E_V3_2TF_H1_CELL,
+  TASK3E_V3_3TF_H1_CELL,
 ];
 
 const CELL_BY_CLI_ID = new Map<string, Task3eCellSpec>(
@@ -250,7 +267,7 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     .filter((part) => part.length > 0);
   if (parts.length === 0) {
     throw new Error(
-      "Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1",
+      "Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1, v3_3tf-H1",
     );
   }
   const seen = new Set<Task3eCellId>();
@@ -259,7 +276,7 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     const cell = CELL_BY_CLI_ID.get(token);
     if (!cell) {
       throw new Error(
-        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1`,
+        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1, v3_3tf-H1`,
       );
     }
     if (!seen.has(cell.id)) {

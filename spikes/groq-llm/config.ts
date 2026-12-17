@@ -10,6 +10,7 @@ export const PROMPT_VERSION_V2 = "voice-v2" as const;
 export const PROMPT_VERSION_V3 = "voice-v3" as const;
 export const PROMPT_VERSION_V3_1 = "voice-v3.1" as const;
 export const PROMPT_VERSION_V3_2 = "voice-v3.2" as const;
+export const PROMPT_VERSION_V3_3 = "voice-v3.3" as const;
 export const PROMPT_VERSION = PROMPT_VERSION_V1;
 
 export const TOOL_SCHEMA_VERSION_V1 = "tools-v1" as const;
@@ -25,7 +26,8 @@ export type PromptVersion =
   | typeof PROMPT_VERSION_V2
   | typeof PROMPT_VERSION_V3
   | typeof PROMPT_VERSION_V3_1
-  | typeof PROMPT_VERSION_V3_2;
+  | typeof PROMPT_VERSION_V3_2
+  | typeof PROMPT_VERSION_V3_3;
 export type ToolSchemaVersion =
   | typeof TOOL_SCHEMA_VERSION_V1
   | typeof TOOL_SCHEMA_VERSION_V2
@@ -82,6 +84,23 @@ ${PERSONALITY_PARAGRAPH_V3_1}
 Time and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.
 
 ${ORDERS_PARAGRAPH_V3_2}`;
+
+/**
+ * Candidate D (S1): voice-v3.1 with only the `Orders:` paragraph replaced. It permits an answer
+ * from an earlier reply, and it forbids a check promise without a tool call.
+ */
+export const ORDERS_PARAGRAPH_V3_3 =
+  "Orders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.";
+
+export const SYSTEM_PROMPT_V3_3T = `${SYSTEM_PROMPT_V2}
+
+Speaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.
+
+${PERSONALITY_PARAGRAPH_V3_1}
+
+Time and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.
+
+${ORDERS_PARAGRAPH_V3_3}`;
 
 export function resolveValidTimeZone(requested: string): string {
   const candidate = requested.trim() || "UTC";
@@ -299,6 +318,12 @@ export const PROMPT_PROFILES: Readonly<Record<PromptVersion, PromptProfile>> = {
     promptVersion: PROMPT_VERSION_V3_2,
     toolSchemaVersion: TOOL_SCHEMA_VERSION_V4,
     systemPrompt: SYSTEM_PROMPT_V3_2T,
+    tools: VOICE_TOOLS_V4,
+  },
+  "voice-v3.3": {
+    promptVersion: PROMPT_VERSION_V3_3,
+    toolSchemaVersion: TOOL_SCHEMA_VERSION_V4,
+    systemPrompt: SYSTEM_PROMPT_V3_3T,
     tools: VOICE_TOOLS_V4,
   },
 };
