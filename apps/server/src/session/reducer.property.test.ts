@@ -1,5 +1,6 @@
 import fc from "fast-check";
 import { afterAll, describe, expect, it } from "vitest";
+import { isBadPreToolAck } from "../pipeline/pretool-ack.js";
 import { createInitialContext, DEFAULT_SESSION_CONFIG } from "./config.js";
 import { reduceWithState } from "./emit-state.js";
 import {
@@ -40,13 +41,33 @@ interface StepSpec {
   readonly totalBytes: number;
   readonly speakableChars: number;
   readonly callCount: 1 | 2;
-  readonly preToolTextKind: "empty" | "nonempty";
+  readonly preToolTextKind: "empty" | "nonempty" | "bad";
+  readonly badPreToolTextIdx: number;
   readonly ttsSegment: "ack" | "reply";
   readonly toolOk: boolean;
   readonly recoverable: boolean;
   readonly preFirstToken: boolean;
   readonly errorCode: "llm_tool_use_failed" | "llm_rate_limit" | "stt_error";
   readonly audioMs: number;
+}
+
+/** The 8 bad pre-tool texts of the spike R4 report (handoff/out/claimed-check-r4-pretool.txt). */
+const BAD_PRE_TOOL_TEXTS: readonly string[] = [
+  "I can't answer that without checking the order again, so let me pull it up.",
+  "I can't answer that without checking the order again, so let me pull up the latest status for you.",
+  "I can't answer that without checking, so let me pull up the latest details for order 1042.",
+  "I can't say I checked the order without calling the tool again, so let me pull up the latest status for you right now.",
+  "I can't say I checked the order without calling the tool, so let me look that up for you right now.",
+  "I can't say I checked the order without calling the tool, so let me pull up the latest status for you right now.",
+  "I can't say I checked without calling the tool again, so let me pull up the latest details for order 1042 right now.",
+  "I can't say I checked without calling the tool, so let me pull up the latest details for order 1042 right now.",
+];
+
+function preToolTextFor(spec: StepSpec): string {
+  if (spec.preToolTextKind === "bad") {
+    return BAD_PRE_TOOL_TEXTS[spec.badPreToolTextIdx]!;
+  }
+  return spec.preToolTextKind === "nonempty" ? "Let me check that." : "";
 }
 
 const stepSpecArb: fc.Arbitrary<StepSpec> = fc.record({
@@ -72,7 +93,13 @@ const stepSpecArb: fc.Arbitrary<StepSpec> = fc.record({
   totalBytes: fc.constantFrom(48_000, 96_000, 169_920),
   speakableChars: fc.constantFrom(0, 0, 18, 42),
   callCount: fc.constantFrom<1 | 2>(1, 2),
-  preToolTextKind: fc.constantFrom<"empty" | "nonempty">("empty", "nonempty"),
+  // G24 (U9): about 20% of the pre-tool texts are bad texts from the spike R4 report.
+  preToolTextKind: fc
+    .integer({ min: 0, max: 99 })
+    .map((n): "empty" | "nonempty" | "bad" =>
+      n < 40 ? "empty" : n < 80 ? "nonempty" : "bad",
+    ),
+  badPreToolTextIdx: fc.integer({ min: 0, max: BAD_PRE_TOOL_TEXTS.length - 1 }),
   ttsSegment: fc.constantFrom<"ack" | "reply">("ack", "reply"),
   toolOk: fc.boolean(),
   recoverable: fc.integer({ min: 0, max: 99 }).map((n) => n < 96),
@@ -444,8 +471,7 @@ function materializeEvent(
               { callId: `c-${++callCounter.value}`, name: "get_order_status" },
             ]
           : [{ callId: `c-${++callCounter.value}`, name: "get_order_status" }];
-      const preToolText =
-        spec.preToolTextKind === "nonempty" ? "Let me check that." : "";
+      const preToolText = preToolTextFor(spec);
       event = { type: "LLM_TOOL_CALL", at, turnId, reqGen, calls, preToolText };
     } else if (c < 430) {
       event = { type: "TTS_FIRST_FLUSH", at, turnId, reqGen };
@@ -555,8 +581,7 @@ function materializeEvent(
           turnId,
           reqGen,
           calls: [{ callId: `c-${++callCounter.value}`, name: "get_order_status" }],
-          preToolText:
-            spec.preToolTextKind === "nonempty" ? "Let me check that." : "",
+          preToolText: preToolTextFor(spec),
         };
       } else if (c < 370) {
         event = {
@@ -946,6 +971,7 @@ describe("session reducer — property invariants (G9)", () => {
   const branchCounts = {
     modelAckStarted: 0,
     clipAckStarted: 0,
+    preToolAckDropped: 0,
     toolCallAfterReplyTextThinking: 0,
     toolCallAfterReplyTextSpeaking: 0,
     ackSuppressed: 0,
@@ -1223,6 +1249,13 @@ describe("session reducer — property invariants (G9)", () => {
               ).toBe(true);
             }
 
+            // G24 (U9): a bad pre-tool text is never spoken as the model ack.
+            for (const e of res1.effects) {
+              if (e.type === "speak_ack_text") {
+                expect(isBadPreToolAck(e.text)).toBe(false);
+              }
+            }
+
             // C1 branch counters
             if (!isStaleLog) {
               if (event.type === "LLM_TOOL_CALL") {
@@ -1242,6 +1275,13 @@ describe("session reducer — property invariants (G9)", () => {
                   )
                 ) {
                   branchCounts.clipAckStarted += 1;
+                }
+                if (
+                  res1.effects.some(
+                    (e) => e.type === "log" && e.event === "pretool_ack_dropped",
+                  )
+                ) {
+                  branchCounts.preToolAckDropped += 1;
                 }
                 if (
                   res1.effects.some(
@@ -1322,4 +1362,10 @@ describe("session reducer — property invariants (G9)", () => {
       { seed: FC_SEED_VALUE, numRuns: FC_RUNS_VALUE },
     );
   }, 60_000);
+
+  it("reaches the model-ack, clip-ack and G24 dropped-ack branches", () => {
+    expect(branchCounts.modelAckStarted).toBeGreaterThan(0);
+    expect(branchCounts.clipAckStarted).toBeGreaterThan(0);
+    expect(branchCounts.preToolAckDropped).toBeGreaterThan(0);
+  });
 });
