@@ -32,9 +32,11 @@ import {
   TASK3E_V3_3TF_H1_CELL,
   TASK3E_T11_PROBE,
   TASK3E_V3_3TF_E_CELL,
+  TASK3E_V3_3TF_H2E_CELL,
   T11_TURN8_CLEAN_ANSWER,
   T11_USER_TEXT,
   TURN1_ASSISTANT_TEXT,
+  TURN1_TOOL_CALL_ID,
   TURN1_USER_MESSAGE,
   buildTask3eMessages,
   buildTask3eProbeRequest,
@@ -1808,5 +1810,66 @@ describe("T7: candidate E cell v3_3tf-E (tool messages in the practice-call hist
       { role: "assistant", content: T11_TURN8_CLEAN_ANSWER },
       { role: "user", content: T11_USER_TEXT },
     ]);
+  });
+});
+
+describe("T10: cell v3_3tf-H2E (full candidate E config)", () => {
+  const h1 = TASK3E_V3_3TF_H1_CELL;
+  const e = TASK3E_V3_3TF_E_CELL;
+  const h2e = TASK3E_V3_3TF_H2E_CELL;
+  const timeOptions = { wallNow: () => Date.UTC(2026, 0, 1), timezone: "Asia/Kolkata" };
+  const baseProbes = parseTask3eProbeSetFlag("P1,P2,P3,NM1,NM2");
+  const callProbes = [...parseTask3eProbeSetFlag("T2,T8,T9,T10,T8b"), TASK3E_T11_PROBE];
+  const isToolMsg = (m: { role: string }) => m.role === "tool" || "tool_calls" in m;
+
+  it("parses v3_3tf-H2E; it is v3_3tf-E with history variant H2", () => {
+    expect(parseTask3eCellsFlag("v3_3tf-H2E")).toEqual([h2e]);
+    expect(h2e).toEqual({ ...e, id: "v3_3tf_H2E", cliId: "v3_3tf-H2E", label: "(v3.3tf, H2E)", historyVariant: "H2" });
+  });
+
+  it("base-probe requests contain the H2 turn-1 tool messages; the rest is the H1 request", () => {
+    for (const probe of baseProbes) {
+      const req = buildTask3eProbeRequest(h2e, probe, timeOptions);
+      expect(req.messages.slice(2, 4)).toEqual([
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: TURN1_TOOL_CALL_ID,
+              type: "function",
+              function: { name: "get_order_status", arguments: JSON.stringify({ order_id: "1042" }) },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: TURN1_TOOL_CALL_ID, content: JSON.stringify(SEEDED_ORDER_1042_RESULT) },
+      ]);
+      expect(req.messages.filter((m) => !isToolMsg(m))).toEqual(
+        buildTask3eProbeRequest(h1, probe, timeOptions).messages,
+      );
+    }
+  });
+
+  it("call-probe requests are the same as v3_3tf-E", () => {
+    for (const probe of callProbes) {
+      expect(buildTask3eProbeRequest(h2e, probe, timeOptions)).toEqual(
+        buildTask3eProbeRequest(e, probe, timeOptions),
+      );
+    }
+  });
+
+  it("v3_3tf-H1 and v3_3tf-E base requests have no tool messages and are equal", () => {
+    for (const probe of baseProbes) {
+      const reqH1 = buildTask3eProbeRequest(h1, probe, timeOptions);
+      expect(reqH1.messages.some(isToolMsg)).toBe(false);
+      expect(buildTask3eProbeRequest(e, probe, timeOptions)).toEqual(reqH1);
+    }
+  });
+
+  it("G21 tool_choice of the base probes under v3_3tf-H2E (known ids [1042])", () => {
+    const choices = Object.fromEntries(
+      baseProbes.map((p) => [p.id, buildTask3eProbeRequest(h2e, p, timeOptions).toolChoice]),
+    );
+    expect(choices).toEqual({ P1: "auto", P2: "required", P3: "auto", NM1: "auto", NM2: "auto" });
   });
 });

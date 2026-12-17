@@ -91,7 +91,8 @@ export type Task3eCellId =
   | "v3tfB_H1"
   | "v3_2tf_H1"
   | "v3_3tf_H1"
-  | "v3_3tf_E";
+  | "v3_3tf_E"
+  | "v3_3tf_H2E";
 export type Task3eCliCellId =
   | "v2-H1"
   | "v3-H1"
@@ -101,7 +102,8 @@ export type Task3eCliCellId =
   | "v3tfB-H1"
   | "v3_2tf-H1"
   | "v3_3tf-H1"
-  | "v3_3tf-E";
+  | "v3_3tf-E"
+  | "v3_3tf-H2E";
 
 export type Task3eMessage =
   | { readonly role: "system" | "user" | "assistant"; readonly content: string }
@@ -262,6 +264,18 @@ export const TASK3E_V3_3TF_E_CELL: Task3eCellSpec = {
   callHistoryToolMessages: true,
 };
 
+/**
+ * Full candidate E config (T10): the v3_3tf-E cell with history variant H2. Base probes get the
+ * turn-1 tool messages (H2); call probes get the practice-call history with tool messages (E).
+ */
+export const TASK3E_V3_3TF_H2E_CELL: Task3eCellSpec = {
+  ...TASK3E_V3_3TF_E_CELL,
+  id: "v3_3tf_H2E",
+  cliId: "v3_3tf-H2E",
+  label: "(v3.3tf, H2E)",
+  historyVariant: "H2",
+};
+
 export const TASK3E_ALL_CELLS: readonly Task3eCellSpec[] = [
   ...TASK3E_CELLS,
   TASK3E_V3T_H1_CELL,
@@ -270,6 +284,7 @@ export const TASK3E_ALL_CELLS: readonly Task3eCellSpec[] = [
   TASK3E_V3_2TF_H1_CELL,
   TASK3E_V3_3TF_H1_CELL,
   TASK3E_V3_3TF_E_CELL,
+  TASK3E_V3_3TF_H2E_CELL,
 ];
 
 const CELL_BY_CLI_ID = new Map<string, Task3eCellSpec>(
@@ -289,7 +304,7 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     .filter((part) => part.length > 0);
   if (parts.length === 0) {
     throw new Error(
-      "Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1, v3_3tf-H1, v3_3tf-E",
+      "Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1, v3_3tf-H1, v3_3tf-E, v3_3tf-H2E",
     );
   }
   const seen = new Set<Task3eCellId>();
@@ -298,7 +313,7 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     const cell = CELL_BY_CLI_ID.get(token);
     if (!cell) {
       throw new Error(
-        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1, v3_3tf-H1, v3_3tf-E`,
+        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1, v3_3tf-H1, v3_3tf-E, v3_3tf-H2E`,
       );
     }
     if (!seen.has(cell.id)) {
