@@ -90,7 +90,8 @@ export type Task3eCellId =
   | "v3tf_H1"
   | "v3tfB_H1"
   | "v3_2tf_H1"
-  | "v3_3tf_H1";
+  | "v3_3tf_H1"
+  | "v3_3tf_E";
 export type Task3eCliCellId =
   | "v2-H1"
   | "v3-H1"
@@ -99,7 +100,8 @@ export type Task3eCliCellId =
   | "v3tf-H1"
   | "v3tfB-H1"
   | "v3_2tf-H1"
-  | "v3_3tf-H1";
+  | "v3_3tf-H1"
+  | "v3_3tf-E";
 
 export type Task3eMessage =
   | { readonly role: "system" | "user" | "assistant"; readonly content: string }
@@ -143,6 +145,8 @@ export interface Task3eCellSpec {
   readonly forceOrderIntent?: boolean;
   /** Candidate B: G21 forces `required` when 1 or more order IDs are known (not only exactly 1). */
   readonly g21AnyKnownId?: boolean;
+  /** Candidate E (T7): call probes use the practice-call history with tool messages. */
+  readonly callHistoryToolMessages?: boolean;
   readonly tools: readonly OpenAiToolDefinition[];
 }
 
@@ -246,6 +250,18 @@ export const TASK3E_V3_3TF_H1_CELL: Task3eCellSpec = {
   systemPrompt: SYSTEM_PROMPT_V3_3T,
 };
 
+/**
+ * Candidate E (T7): the v3_3tf-H1 cell, but the call probes use the practice-call history with
+ * the get_order_status tool messages of each turn (shape of the reverted commit 464305e).
+ */
+export const TASK3E_V3_3TF_E_CELL: Task3eCellSpec = {
+  ...TASK3E_V3_3TF_H1_CELL,
+  id: "v3_3tf_E",
+  cliId: "v3_3tf-E",
+  label: "(v3.3tf, E)",
+  callHistoryToolMessages: true,
+};
+
 export const TASK3E_ALL_CELLS: readonly Task3eCellSpec[] = [
   ...TASK3E_CELLS,
   TASK3E_V3T_H1_CELL,
@@ -253,6 +269,7 @@ export const TASK3E_ALL_CELLS: readonly Task3eCellSpec[] = [
   TASK3E_V3TF_B_H1_CELL,
   TASK3E_V3_2TF_H1_CELL,
   TASK3E_V3_3TF_H1_CELL,
+  TASK3E_V3_3TF_E_CELL,
 ];
 
 const CELL_BY_CLI_ID = new Map<string, Task3eCellSpec>(
@@ -272,7 +289,7 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     .filter((part) => part.length > 0);
   if (parts.length === 0) {
     throw new Error(
-      "Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1, v3_3tf-H1",
+      "Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1, v3_3tf-H1, v3_3tf-E",
     );
   }
   const seen = new Set<Task3eCellId>();
@@ -281,7 +298,7 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     const cell = CELL_BY_CLI_ID.get(token);
     if (!cell) {
       throw new Error(
-        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1, v3_3tf-H1`,
+        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1, v3_3tf-H1, v3_3tf-E`,
       );
     }
     if (!seen.has(cell.id)) {
@@ -568,13 +585,12 @@ export function buildTask3eProbeRequest(
         `Practice-call probe ${probe.id} needs a time-injected cell (v3tf-H1 or v3_2tf-H1), got ${cell.cliId}`,
       );
     }
-    const ctx = buildPracticeCallProbeContext(
-      probe.callTurnId,
-      probe.prompt,
-      probe.assistantTextOverride !== undefined
+    const ctx = buildPracticeCallProbeContext(probe.callTurnId, probe.prompt, {
+      ...(probe.assistantTextOverride !== undefined
         ? { assistantTextOverride: probe.assistantTextOverride }
-        : {},
-    );
+        : {}),
+      ...(cell.callHistoryToolMessages === true ? { includeToolMessages: true } : {}),
+    });
     const nowMs = PRACTICE_CALL_WALL_NOW_MS;
     const system = buildSystemPromptWithTime(
       cell.systemPrompt,

@@ -31,6 +31,7 @@ import {
   TASK3E_V3_2TF_H1_CELL,
   TASK3E_V3_3TF_H1_CELL,
   TASK3E_T11_PROBE,
+  TASK3E_V3_3TF_E_CELL,
   T11_TURN8_CLEAN_ANSWER,
   T11_USER_TEXT,
   TURN1_ASSISTANT_TEXT,
@@ -1752,5 +1753,60 @@ describe("T5: probe T11, check again after a clean answer", () => {
     const res = classifyTask3eResponse({ ...base, probeId: "T8", content: T11_TURN8_CLEAN_ANSWER });
     expect(res.callProbe?.callClass).toBe("ANSWERED");
     expect(res.correct).toBe(true);
+  });
+});
+
+describe("T7: candidate E cell v3_3tf-E (tool messages in the practice-call history)", () => {
+  const h1 = TASK3E_V3_3TF_H1_CELL;
+  const e = TASK3E_V3_3TF_E_CELL;
+  const timeOptions = { wallNow: () => Date.UTC(2026, 0, 1), timezone: "Asia/Kolkata" };
+  const t8 = parseTask3eProbeSetFlag("T8")[0]!;
+  const isToolMsg = (m: { role: string }) => m.role === "tool" || "tool_calls" in m;
+
+  it("parses v3_3tf-E; it is v3_3tf-H1 with callHistoryToolMessages", () => {
+    expect(parseTask3eCellsFlag("v3_3tf-E")).toEqual([e]);
+    expect({ ...e, id: h1.id, cliId: h1.cliId, label: h1.label, callHistoryToolMessages: undefined }).toEqual({
+      ...h1,
+      callHistoryToolMessages: undefined,
+    });
+  });
+
+  it("v3_3tf-H1 requests do not change: no tool messages, same as the text history", () => {
+    for (const probe of [t8, TASK3E_T11_PROBE]) {
+      const req = buildTask3eProbeRequest(h1, probe, timeOptions);
+      expect(req.messages.some(isToolMsg)).toBe(false);
+      const ctx = buildPracticeCallProbeContext(
+        probe.callTurnId!,
+        probe.prompt,
+        probe.assistantTextOverride ? { assistantTextOverride: probe.assistantTextOverride } : {},
+      );
+      expect(req.messages.slice(1, -1)).toEqual(ctx.history);
+    }
+  });
+
+  it("E puts the tool messages in the history of T8 and T11; the rest is the H1 request", () => {
+    for (const [probe, toolTurns] of [
+      [t8, [1, 2, 3, 6, 7]],
+      [TASK3E_T11_PROBE, [1, 2, 3, 6, 7]],
+    ] as const) {
+      const reqE = buildTask3eProbeRequest(e, probe, timeOptions);
+      const reqH1 = buildTask3eProbeRequest(h1, probe, timeOptions);
+      expect(reqE.messages.filter((m) => !isToolMsg(m))).toEqual(reqH1.messages);
+      expect(reqE.toolChoice).toBe(reqH1.toolChoice);
+      const ids = reqE.messages.flatMap((m) => ("tool_calls" in m ? m.tool_calls.map((c) => c.id) : []));
+      expect(ids).toEqual(toolTurns.map((t) => `call_t${t}_0`));
+      for (const [i, m] of reqE.messages.entries()) {
+        if ("tool_calls" in m) {
+          expect(reqE.messages[i - 1]?.role).toBe("user");
+          expect(reqE.messages[i + 1]).toMatchObject({ role: "tool", tool_call_id: m.tool_calls[0]!.id });
+          expect(reqE.messages[i + 2]?.role).toBe("assistant");
+        }
+      }
+    }
+    const t11 = buildTask3eProbeRequest(e, TASK3E_T11_PROBE, timeOptions);
+    expect(t11.messages.slice(-2)).toEqual([
+      { role: "assistant", content: T11_TURN8_CLEAN_ANSWER },
+      { role: "user", content: T11_USER_TEXT },
+    ]);
   });
 });

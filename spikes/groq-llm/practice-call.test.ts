@@ -109,7 +109,7 @@ describe("T5: assistantTextOverride option of buildPracticeCallProbeContext", ()
     expect(ctx.history).toHaveLength(16);
     expect(ctx.history.slice(0, 15)).toEqual(plain.history.slice(0, 15));
     expect(ctx.history[15]).toEqual({ role: "assistant", content: clean });
-    expect(ctx.history.some((m) => m.content.includes("I need to check order 1042"))).toBe(false);
+    expect(ctx.history.some((m) => m.content?.includes("I need to check order 1042"))).toBe(false);
     expect(ctx.knownOrderIds).toEqual(plain.knownOrderIds);
   });
 
@@ -121,4 +121,86 @@ describe("T5: assistantTextOverride option of buildPracticeCallProbeContext", ()
       buildPracticeCallProbeContext(9, undefined, { assistantTextOverride: { turnId: 99, text: clean } }),
     ).toThrow(/no turn 99/);
   });
+});
+
+describe("T7: includeToolMessages option (candidate E)", () => {
+  const toolPair = (turnId: number, orderId: string) => {
+    const turn = PRACTICE_CALL_TURNS.find((t) => t.turnId === turnId)!;
+    return [
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: `call_t${turnId}_0`,
+            type: "function",
+            function: { name: "get_order_status", arguments: JSON.stringify({ order_id: orderId }) },
+          },
+        ],
+      },
+      { role: "tool", tool_call_id: `call_t${turnId}_0`, content: JSON.stringify(turn.toolResults[0]) },
+    ];
+  };
+  const turnMsgs = (turnId: number, orderId?: string, agentText?: string) => {
+    const turn = PRACTICE_CALL_TURNS.find((t) => t.turnId === turnId)!;
+    return [
+      { role: "user", content: turn.userText },
+      ...(orderId !== undefined ? toolPair(turnId, orderId) : []),
+      { role: "assistant", content: agentText ?? turn.agentText },
+    ];
+  };
+
+  it("T8: inserts the tool messages of turns 1, 2, 3, 6 and 7 before their assistant text", () => {
+    const ctx = buildPracticeCallProbeContext(8, undefined, { includeToolMessages: true });
+    expect(ctx.history).toEqual([
+      ...turnMsgs(1, "1042"),
+      ...turnMsgs(2, "1042"),
+      ...turnMsgs(3, "1042"),
+      ...turnMsgs(4),
+      ...turnMsgs(5),
+      ...turnMsgs(6, "1098"),
+      ...turnMsgs(7, "1089"),
+    ]);
+    expect(ctx.history).toHaveLength(24);
+    expect(ctx.knownOrderIds).toEqual(buildPracticeCallProbeContext(8).knownOrderIds);
+  });
+
+  it("T11: turn 8 (no tool call) keeps only its replaced assistant text", () => {
+    const clean = "Your first order, 1042, is in transit and should arrive tomorrow by 6 PM.";
+    const ctx = buildPracticeCallProbeContext(9, "Can you check it again to be sure?", {
+      includeToolMessages: true,
+      assistantTextOverride: { turnId: 8, text: clean },
+    });
+    expect(ctx.history).toHaveLength(26);
+    expect(ctx.history.slice(-2)).toEqual(turnMsgs(8, undefined, clean));
+  });
+
+  it("without the option, the history has no tool messages", () => {
+    const ctx = buildPracticeCallProbeContext(9);
+    expect(ctx.history.every((m) => m.role !== "tool" && !("tool_calls" in m))).toBe(true);
+  });
+
+  it.runIf(existsSync(TRANSCRIPT_PATH))(
+    "uses the order_id and result that the runtime recorded in call 9e56d523",
+    () => {
+      const transcript = JSON.parse(readFileSync(TRANSCRIPT_PATH, "utf8")) as {
+        transcript: Array<{
+          turn_id: number;
+          role: string;
+          tool_calls?: Array<{ name: string; args: unknown; result: unknown; ok: boolean }>;
+        }>;
+      };
+      const ctx = buildPracticeCallProbeContext(10, undefined, { includeToolMessages: true });
+      const calls = ctx.history.flatMap((m) =>
+        "tool_calls" in m ? m.tool_calls.map((c) => JSON.parse(c.function.arguments)) : [],
+      );
+      const results = ctx.history.flatMap((m) => (m.role === "tool" ? [JSON.parse(m.content)] : []));
+      const recorded = transcript.transcript
+        .filter((t) => t.role === "agent" && t.turn_id < 10)
+        .flatMap((t) => (t.tool_calls ?? []).filter((c) => c.ok));
+      expect(recorded.every((c) => c.name === "get_order_status")).toBe(true);
+      expect(calls).toEqual(recorded.map((c) => c.args));
+      expect(results).toEqual(recorded.map((c) => c.result));
+    },
+  );
 });

@@ -121,10 +121,33 @@ export const PRACTICE_CALL_TURNS: readonly PracticeCallTurn[] = [
   },
 ];
 
-export interface PracticeCallHistoryMessage {
+export interface PracticeCallTextMessage {
   readonly role: "user" | "assistant";
   readonly content: string;
 }
+
+/** T7 (candidate E): the assistant message with the tool calls of a turn (shape of reverted 464305e). */
+export interface PracticeCallToolCallMessage {
+  readonly role: "assistant";
+  readonly content: null;
+  readonly tool_calls: ReadonlyArray<{
+    readonly id: string;
+    readonly type: "function";
+    readonly function: { readonly name: string; readonly arguments: string };
+  }>;
+}
+
+/** T7 (candidate E): one tool result message. */
+export interface PracticeCallToolResultMessage {
+  readonly role: "tool";
+  readonly tool_call_id: string;
+  readonly content: string;
+}
+
+export type PracticeCallHistoryMessage =
+  | PracticeCallTextMessage
+  | PracticeCallToolCallMessage
+  | PracticeCallToolResultMessage;
 
 export interface PracticeCallProbeContext {
   /** The turn whose user text is the probe. */
@@ -152,6 +175,57 @@ export interface PracticeCallAssistantTextOverride {
 
 export interface PracticeCallProbeContextOptions {
   readonly assistantTextOverride?: PracticeCallAssistantTextOverride;
+  /**
+   * T7 (candidate E): for each replayed turn with get_order_status results, insert before the
+   * turn's assistant text one assistant message with tool_calls and one tool message per result.
+   */
+  readonly includeToolMessages?: boolean;
+}
+
+/** T7: the tool_call id of result `index` of a turn (the transcript does not record call IDs). */
+export function practiceCallToolCallId(turnId: number, index: number): string {
+  return `call_t${turnId}_${index}`;
+}
+
+function readResultOrderId(result: unknown): string {
+  const id = (result as { order_id?: unknown } | null)?.order_id;
+  if (typeof id !== "string") {
+    throw new Error("Practice-call tool result has no string order_id");
+  }
+  return id;
+}
+
+/**
+ * T7: the tool messages of one turn. The order_id argument is the `order_id` of the recorded
+ * result; it equals the recorded `args.order_id` of call 9e56d523 (checked in the tests).
+ */
+export function buildPracticeCallToolMessages(
+  turn: PracticeCallTurn,
+): readonly PracticeCallHistoryMessage[] {
+  if (turn.toolResults.length === 0) {
+    return [];
+  }
+  return [
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: turn.toolResults.map((result, i) => ({
+        id: practiceCallToolCallId(turn.turnId, i),
+        type: "function" as const,
+        function: {
+          name: "get_order_status",
+          arguments: JSON.stringify({ order_id: readResultOrderId(result) }),
+        },
+      })),
+    },
+    ...turn.toolResults.map(
+      (result, i): PracticeCallToolResultMessage => ({
+        role: "tool",
+        tool_call_id: practiceCallToolCallId(turn.turnId, i),
+        content: JSON.stringify(result),
+      }),
+    ),
+  ];
 }
 
 /**
@@ -202,12 +276,51 @@ export function buildPracticeCallProbeContext(
   }
   knownOrderIds = mergeKnownOrderIds(knownOrderIds, extractOrderIdsFromUserText(userText));
 
-  const history = store.getLlmHistory().map((msg): PracticeCallHistoryMessage => {
+  const textHistory = store.getLlmHistory().map((msg): PracticeCallTextMessage => {
     if ((msg.role !== "user" && msg.role !== "assistant") || typeof msg.content !== "string") {
       throw new Error(`Unexpected history message role=${msg.role}`);
     }
     return { role: msg.role, content: msg.content };
   });
 
+  const history = options.includeToolMessages
+    ? insertToolMessages(
+        textHistory,
+        PRACTICE_CALL_TURNS.filter((t) => t.turnId < probeTurnId),
+      )
+    : textHistory;
+
   return { probeTurnId, userText, history, knownOrderIds };
+}
+
+/**
+ * T7: walks the runtime text history (user, then assistant, for each kept turn) and inserts the
+ * tool messages of each turn between its user text and its assistant text. A turn that the
+ * runtime left out of the history (token cap) gets no tool messages.
+ */
+function insertToolMessages(
+  textHistory: readonly PracticeCallTextMessage[],
+  replayedTurns: readonly PracticeCallTurn[],
+): PracticeCallHistoryMessage[] {
+  const out: PracticeCallHistoryMessage[] = [];
+  let turnIdx = 0;
+  for (let i = 0; i < textHistory.length; i += 1) {
+    const msg = textHistory[i]!;
+    out.push(msg);
+    if (msg.role !== "user") {
+      continue;
+    }
+    while (turnIdx < replayedTurns.length && replayedTurns[turnIdx]!.userText !== msg.content) {
+      turnIdx += 1;
+    }
+    const turn = replayedTurns[turnIdx];
+    if (turn === undefined) {
+      throw new Error(`No replayed turn for history user text ${JSON.stringify(msg.content)}`);
+    }
+    turnIdx += 1;
+    if (textHistory[i + 1]?.role === "assistant") {
+      out.push(...buildPracticeCallToolMessages(turn));
+    }
+  }
+  return out;
 }
