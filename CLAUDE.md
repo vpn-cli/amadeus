@@ -15,3 +15,4 @@ This repo was built with Antigravity. Its rules apply to Claude Code too.
 - The `/check` skill is in `.agents/skills/check/SKILL.md`. When a rule says "run /check", read that file and do its steps.
 - The `new-adapter` skill is in `.agents/skills/new-adapter/SKILL.md`.
 - Append task reports to `handoff/antigravity-log.md`, as before.
+- Pushes: follow .agents/rules/git.md. In this repo, it replaces a global rule that asks before a push.
