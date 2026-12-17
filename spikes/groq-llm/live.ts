@@ -96,7 +96,9 @@ import {
   formatTask3eSummaryFromFile,
   parseTask3eCellsFlag,
   formatTask3eRpdLine,
+  parseStopEarlyOnFlag,
   parseTask3eProbeSetFlag,
+  TASK3E_STOP_EARLY_PASS_N,
   toCallProbeSampleFields,
   type Task3eAttemptResult,
 } from "./task3e.js";
@@ -4207,6 +4209,12 @@ async function runTask3eExperiment(): Promise<void> {
   const groqAlias = parseGroqKeyAlias(argv);
   const assumedUsed = parseAssumeUsedArgs(argv);
   const rpdScope = parseRpdScopeFlag(parseCliStringFlag(argv, "--rpd-scope"));
+  const stopEarlyOn = parseStopEarlyOnFlag(parseCliStringFlag(argv, "--stop-early-on"));
+  if (stopEarlyOn !== null && !selectedProbes.some((p) => p.id === stopEarlyOn.probeId)) {
+    throw new Error(
+      `--stop-early-on probe ${stopEarlyOn.probeId} is not in --probes (${selectedProbes.map((p) => p.id).join(", ")})`,
+    );
+  }
 
   const cfg = loadTask3dEnvConfig(process.env, {
     needGroq: true,
@@ -4268,6 +4276,13 @@ async function runTask3eExperiment(): Promise<void> {
       `projected=${budgetEval.budget.projectedTotalTokens.toLocaleString("en-US")}/${budgetEval.ledgerLimits.limitTpd.toLocaleString("en-US")} tok -> ${budgetEval.withinTpdLimit ? "OK" : "STOP"}`,
   );
   console.log(formatTask3eRpdLine(budgetEval.rpd));
+  if (stopEarlyOn !== null) {
+    console.log(
+      `  Early stop: after the first pass (n=${TASK3E_STOP_EARLY_PASS_N}), stop if ${stopEarlyOn.probeId} has ` +
+        `>= ${stopEarlyOn.claimedCheckCount} CLAIMED_CHECK replies ` +
+        `(${selectedCells.length * selectedProbes.length * Math.min(nTask3e, TASK3E_STOP_EARLY_PASS_N)} requests in the first pass)`,
+    );
+  }
 
   if (!budgetEval.withinRpdLimit) {
     throw new Error(
@@ -4329,6 +4344,7 @@ async function runTask3eExperiment(): Promise<void> {
       model,
       cells: selectedCells,
       probes: selectedProbes,
+      ...(stopEarlyOn !== null ? { stopEarlyOn } : {}),
       nPerProbePerCell: nTask3e,
       outPath,
       fallbackTokensPerRequest: budgetEval.budget.medianTokensPerRequest,
@@ -4454,7 +4470,8 @@ async function runTask3eExperiment(): Promise<void> {
   }
   console.log(`\nSaved Task 3e results to ${outPath}`);
 
-  if (runResult.stopReason !== "complete") {
+  // An early stop (S6) is an expected result, not a failure of the run.
+  if (runResult.stopReason !== "complete" && runResult.stopReason !== "early_stop") {
     process.exitCode = 1;
   }
 }

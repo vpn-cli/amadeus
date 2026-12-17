@@ -1894,6 +1894,11 @@ export interface Task3eExecuteParams {
   readonly cells: readonly Task3eCellSpec[];
   /** Defaults to `TASK3E_PROBES` (P1 to P3). */
   readonly probes?: readonly Task3eProbeSpec[];
+  /**
+   * S6: after the first pass (`TASK3E_STOP_EARLY_PASS_N` iterations), stop when the probe has
+   * `claimedCheckCount` or more CLAIMED_CHECK replies (all cells of the run together).
+   */
+  readonly stopEarlyOn?: Task3eStopEarlyRule;
   readonly nPerProbePerCell: number;
   readonly outPath: string;
   readonly tools?: unknown;
@@ -1921,8 +1926,35 @@ export interface Task3eExecuteParams {
   readonly error?: (line: string) => void;
 }
 
+/** S6: the early-stop check runs after this many iterations (the first pass). */
+export const TASK3E_STOP_EARLY_PASS_N = 5;
+
+export interface Task3eStopEarlyRule {
+  readonly probeId: Task3eProbeId;
+  /** Stop when the probe has this many CLAIMED_CHECK replies or more after the first pass. */
+  readonly claimedCheckCount: number;
+}
+
+/**
+ * Parses `--stop-early-on=<probe>:<count>`, for example `T8:2`. Returns null when the flag is absent.
+ */
+export function parseStopEarlyOnFlag(raw: string | null): Task3eStopEarlyRule | null {
+  if (raw === null) {
+    return null;
+  }
+  const match = /^\s*([A-Za-z0-9]+)\s*:\s*(\d+)\s*$/.exec(raw);
+  const probe = match ? ALL_PROBES.find((p) => p.id === match[1]) : undefined;
+  const count = match ? Number(match[2]) : NaN;
+  if (!match || probe === undefined || !Number.isSafeInteger(count) || count < 1) {
+    throw new Error(
+      `Invalid --stop-early-on value '${raw}': expected <probe>:<count>, for example T8:2 (count >= 1)`,
+    );
+  }
+  return { probeId: probe.id, claimedCheckCount: count };
+}
+
 export interface Task3eExecuteResult {
-  readonly stopReason: "complete" | "rate_limit_429" | "daily_quota";
+  readonly stopReason: "complete" | "rate_limit_429" | "daily_quota" | "early_stop";
   readonly outPath: string;
   readonly writtenCount: number;
   readonly last429Headers: Readonly<Record<string, string>> | null;
@@ -1991,7 +2023,8 @@ export async function executeTask3eRun(params: Task3eExecuteParams): Promise<Tas
   let writtenCount = 0;
   let last429Headers: Readonly<Record<string, string>> | null = null;
   let last429Body: string | null = null;
-  let stopReason: "complete" | "rate_limit_429" | "daily_quota" = "complete";
+  let stopReason: Task3eExecuteResult["stopReason"] = "complete";
+  const claimedCheckCountByProbe = new Map<Task3eProbeId, number>();
 
   const ensureJsonlExists = (): void => {
     if (!existsSync(params.outPath)) {
@@ -2055,6 +2088,12 @@ export async function executeTask3eRun(params: Task3eExecuteParams): Promise<Tas
               toolChoice: request.toolChoice,
             };
             appendTask3eSampleJsonl(params.outPath, sample);
+            if (sample.errorClass === null && sample.claimedCheck) {
+              claimedCheckCountByProbe.set(
+                probe.id,
+                (claimedCheckCountByProbe.get(probe.id) ?? 0) + 1,
+              );
+            }
             writtenCount += 1;
             logFn(
               `[Task3e] cell=${cell.cliId} probe=${probe.id} iter=${i + 1}/${params.nPerProbePerCell} ` +
@@ -2150,6 +2189,27 @@ export async function executeTask3eRun(params: Task3eExecuteParams): Promise<Tas
           break;
         }
       }
+    }
+
+    const rule = params.stopEarlyOn;
+    if (
+      rule !== undefined &&
+      i + 1 === TASK3E_STOP_EARLY_PASS_N &&
+      params.nPerProbePerCell > TASK3E_STOP_EARLY_PASS_N
+    ) {
+      const claimed = claimedCheckCountByProbe.get(rule.probeId) ?? 0;
+      if (claimed >= rule.claimedCheckCount) {
+        logFn(
+          `\n[Task3e] Early stop after the first pass (n=${TASK3E_STOP_EARLY_PASS_N}): ` +
+            `${rule.probeId} has ${claimed} CLAIMED_CHECK replies (limit ${rule.claimedCheckCount}).`,
+        );
+        stopReason = "early_stop";
+        break outer;
+      }
+      logFn(
+        `[Task3e] Early-stop check after the first pass: ${rule.probeId} has ${claimed} CLAIMED_CHECK ` +
+          `replies (limit ${rule.claimedCheckCount}); continuing.`,
+      );
     }
   }
 

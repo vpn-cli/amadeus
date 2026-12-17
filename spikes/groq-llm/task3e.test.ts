@@ -36,6 +36,7 @@ import {
   buildTask3eProbeRequest,
   formatTask3eCallClassTable,
   formatTask3eRpdLine,
+  parseStopEarlyOnFlag,
   isOrder1042ArrivalAnswered,
   isT2Answered,
   parseTask3eProbeSetFlag,
@@ -1574,6 +1575,98 @@ describe("task3e practice-call probes T2/T8/T9/T10, near-miss probes, and voice-
     expect(keyOnly.rpd).toMatchObject({ usedRequests24h: 20, remainingRequests: 80, withinLimit: true });
     expect(keyOnly.ok).toBe(true);
     expect(formatTask3eRpdLine(keyOnly.rpd)).toContain("key groq:3): used=20/100");
+  });
+
+  describe("S6: --stop-early-on", () => {
+    it("parses <probe>:<count>", () => {
+      expect(parseStopEarlyOnFlag(null)).toBeNull();
+      expect(parseStopEarlyOnFlag("T8:2")).toEqual({ probeId: "T8", claimedCheckCount: 2 });
+      expect(parseStopEarlyOnFlag(" T10 : 3 ")).toEqual({ probeId: "T10", claimedCheckCount: 3 });
+      for (const bad of ["T8", "T8:0", "T99:2", "T8:x", ":2"]) {
+        expect(() => parseStopEarlyOnFlag(bad)).toThrow(/expected <probe>:<count>/);
+      }
+    });
+
+    async function runWithClaims(params: {
+      readonly n: number;
+      readonly claimedT8Iterations: readonly number[];
+    }): Promise<{ result: Awaited<ReturnType<typeof executeTask3eRun>>; sent: number; logs: string[] }> {
+      const dir = makeTempDir();
+      let sent = 0;
+      const logs: string[] = [];
+      const result = await executeTask3eRun({
+        model: TASK3E_MODEL,
+        cells: [TASK3E_V3_3TF_H1_CELL],
+        probes: TASK3E_PROBE_SETS.call,
+        stopEarlyOn: { probeId: "T8", claimedCheckCount: 2 },
+        nPerProbePerCell: params.n,
+        outPath: path.join(dir, "task3e-early.jsonl"),
+        fallbackTokensPerRequest: 600,
+        sleep: async () => undefined,
+        log: (line) => logs.push(line),
+        warn: () => undefined,
+        error: () => undefined,
+        sendRequest: async ({ probe: p, iteration }) => {
+          sent += 1;
+          const ok = makeOkAttempt();
+          const claimed = p.id === "T8" && params.claimedT8Iterations.includes(iteration);
+          return {
+            ...ok,
+            sample: {
+              ...ok.sample,
+              claimedCheck: claimed,
+              callClass: claimed ? ("CLAIMED_CHECK" as const) : ("TOOL_CALL" as const),
+            },
+          };
+        },
+      });
+      return { result, sent, logs };
+    }
+
+    it("stops after the first pass of n = 5 (20 requests) when T8 has 2 or more CLAIMED_CHECK replies", async () => {
+      const { result, sent, logs } = await runWithClaims({ n: 10, claimedT8Iterations: [0, 3] });
+      expect(result.stopReason).toBe("early_stop");
+      expect(sent).toBe(20);
+      expect(result.writtenCount).toBe(20);
+      expect(logs.some((l) => l.includes("Early stop after the first pass (n=5): T8 has 2 CLAIMED_CHECK"))).toBe(true);
+    });
+
+    it("continues to n = 10 (40 requests) when T8 has fewer CLAIMED_CHECK replies than the limit", async () => {
+      const { result, sent, logs } = await runWithClaims({ n: 10, claimedT8Iterations: [1, 7, 8] });
+      expect(result.stopReason).toBe("complete");
+      expect(sent).toBe(40);
+      expect(logs.some((l) => l.includes("T8 has 1 CLAIMED_CHECK replies (limit 2); continuing."))).toBe(true);
+    });
+
+    it("does not check when n is 5 or less", async () => {
+      const { result, sent } = await runWithClaims({ n: 5, claimedT8Iterations: [0, 1, 2] });
+      expect(result.stopReason).toBe("complete");
+      expect(sent).toBe(20);
+    });
+
+    it("does not count error samples as CLAIMED_CHECK", async () => {
+      const dir = makeTempDir();
+      let sent = 0;
+      const result = await executeTask3eRun({
+        model: TASK3E_MODEL,
+        cells: [TASK3E_V3_3TF_H1_CELL],
+        probes: parseTask3eProbeSetFlag("T8"),
+        stopEarlyOn: { probeId: "T8", claimedCheckCount: 1 },
+        nPerProbePerCell: 10,
+        outPath: path.join(dir, "task3e-early-errors.jsonl"),
+        fallbackTokensPerRequest: 600,
+        sleep: async () => undefined,
+        log: () => undefined,
+        warn: () => undefined,
+        error: () => undefined,
+        sendRequest: async () => {
+          sent += 1;
+          return { ok: false, kind: "transport_error", errorClass: "timeout", message: "t", totalMs: 1 };
+        },
+      });
+      expect(result.stopReason).toBe("complete");
+      expect(sent).toBe(10);
+    });
   });
 
   it("S1: the v3_3tf-H1 cell uses voice-v3.3 with tools-v4, the time line, and the same G21 rule as v3tf-H1", () => {
