@@ -102,6 +102,7 @@ import {
   toCallProbeSampleFields,
   type Task3eAttemptResult,
 } from "./task3e.js";
+import { formatHeaderRpdLine, parseRpdSourceFlag, runHeaderRpdCheck } from "./rpd-headers.js";
 import {
   GROQ_TPD_LIMIT,
   appendUsageLedgerEntry,
@@ -4209,6 +4210,7 @@ async function runTask3eExperiment(): Promise<void> {
   const groqAlias = parseGroqKeyAlias(argv);
   const assumedUsed = parseAssumeUsedArgs(argv);
   const rpdScope = parseRpdScopeFlag(parseCliStringFlag(argv, "--rpd-scope"));
+  const rpdSource = parseRpdSourceFlag(parseCliStringFlag(argv, "--rpd-source"));
   const stopEarlyOn = parseStopEarlyOnFlag(parseCliStringFlag(argv, "--stop-early-on"));
   if (stopEarlyOn !== null && !selectedProbes.some((p) => p.id === stopEarlyOn.probeId)) {
     throw new Error(
@@ -4284,7 +4286,27 @@ async function runTask3eExperiment(): Promise<void> {
     );
   }
 
-  if (!budgetEval.withinRpdLimit) {
+  if (rpdSource === "headers") {
+    // T13: the stop rule uses the Groq header remaining value; the ledger values are printed beside it.
+    const headerCheck = await runHeaderRpdCheck({
+      dryRun,
+      plannedRequests: budgetEval.rpd.plannedRequests,
+      fetchImpl: globalThis.fetch,
+      baseUrl: GROQ_BASE_URL,
+      apiKey: groqApiKey,
+      model,
+      keyAlias: cfg.groqKeyAlias,
+      recordLedger: (entry) => appendUsageLedgerEntry(USAGE_LEDGER_PATH, entry),
+    });
+    console.log(formatHeaderRpdLine(budgetEval.rpd, headerCheck, budgetEval.rpd.plannedRequests));
+    if (headerCheck.kind === "checked" && !headerCheck.evaluation.ok) {
+      const ev = headerCheck.evaluation;
+      throw new Error(
+        `Stopping before Task 3e: RPD header remaining=${ev.remaining}, required=${ev.required} ` +
+          `(${ev.plannedRequests} + 10% retries + 1) for ${model} (--rpd-source=headers)`,
+      );
+    }
+  } else if (!budgetEval.withinRpdLimit) {
     throw new Error(
       `Stopping before Task 3e: RPD used=${budgetEval.rpd.usedRequests24h}, ` +
         `remaining=${budgetEval.rpd.remainingRequests}, planned=${budgetEval.rpd.plannedWithRetries} ` +
