@@ -223,7 +223,7 @@ VOICE_ADAPTERS=real STT_PROVIDER=groq-whisper pnpm --filter @amadeus/server exec
 
 | # | Criterion | Status | Evidence |
 | --- | --- | --- | --- |
-| 1 | User completes a 5+ turn conversation and the agent remembers earlier turns. | Pass | [docs/latency-report.md](docs/latency-report.md#pooled-results-n60-turns-across-3-runs) (`20` turns per run, `60/60` `ok`; turns `5`, `9`, `18` recall earlier orders); `apps/server/src/runtime/recorded-audio.int.test.ts:539-547` (turn-3 LLM request contains turn-1 user text and agent text) |
+| 1 | User completes a 5+ turn conversation and the agent remembers earlier turns. | Pass | [docs/latency-report.md](docs/latency-report.md#pooled-results-n60-turns-across-3-runs) (`20` turns per run, `60/60` `ok`; turns `5`, `9` and `18` ask about an earlier order (`fixtures/audio/bench-20turns/manifest.json`)); `apps/server/src/runtime/recorded-audio.int.test.ts:539-547` (turn-3 LLM request contains turn-1 user text and agent text) |
 | 2 | Median time from end of user speech to first agent audio ≤ 1.5 s (from logs, 20 test turns). | Pass | [docs/latency-report.md](docs/latency-report.md#pooled-results-n60-turns-across-3-runs) (pooled `n = 60` across `3` `20`-turn runs: `1227 ms` server median, `1302 ms` client median) |
 | 3 | Live captions show partial and final transcripts. | Pass | `apps/server/src/runtime/session-runtime.test.ts:809` (`handles model ack (preToolText), STT partials, tool error, and barge-in INTERRUPT`); `apps/web/src/call/controller.test.ts:265` (`handles server state transitions and builds user and agent captions by turn_id and sentence_idx`) |
 | 4 | Barge-in works: agent audio stops within ~300 ms of user speaking. | Pass | `apps/web/e2e/bargein.e2e.ts:31`; [docs/bargein-report.md](docs/bargein-report.md#pooled-results) (`n = 40` across `4` runs: `104 ms` median, `124 ms` p90, `134 ms` max `onset_to_stop_ms`, `0` misfires) |
@@ -310,9 +310,7 @@ The spec names no language. One language from browser to server lets both sides 
 - `.agents` — Agent rules and skills (`check`, `new-adapter`)
 - `.github` — GitHub Actions CI workflow (`ci.yml`)
 - `apps` — `apps/server` (Fastify, WS runtime, adapters, SQLite) and `apps/web` (React, Vite, AudioWorklet client)
-- `docs` — `ARCHITECTURE.md`, `DESIGN.md`, and `latency-report.md`
+- `docs` — `ARCHITECTURE.md`, `DESIGN.md`, `latency-report.md`, and `bargein-report.md`
 - `fixtures` — `16 kHz` WAV fixtures and Audacity labels for unit, integration, and bench runs
-- `handoff/` — local working notes (gitignored, not in the repo)
-- `handoffs` — Earlier Phase 0 handoff notes
 - `packages` — `@amadeus/protocol` (Zod events, `10 B` audio codec) and `@amadeus/audio` (resampler, PCM/WAV helpers)
 - `spikes` — Phase 0 standalone provider and browser audio spikes

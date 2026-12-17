@@ -22,15 +22,15 @@
 
 ## Complete E2E Runs
 
-Four local output files in the gitignored output directory contain complete `n = 10` runs of `pnpm --filter @amadeus/web test:e2e:bargein`. `readme-bargein-e2e.txt` (`2026-12-07 20:39:19`) is the `113.3 ms` run from Handoff 09. `bargein-e2e.txt` (`2026-12-07 18:12:15`, `98.4 ms` median) is also a complete `n = 10` run, so this report includes all four runs (`n = 40` total).
+Four complete runs of `pnpm --filter @amadeus/web test:e2e:bargein` (`n = 10` each, `n = 40` total), all on 2026-12-07. The run logs are local and not in the repo; the per-trial values are copied below.
 
-| Run | Source log (gitignored) | Date (local) | Sample size | `onset_to_stop_ms` median | `onset_to_stop_ms` p90 | `onset_to_stop_ms` max | Misfires | `onset_to_stop_acoustic_ms` median / max | `detect_to_stop_ms` median / p90 / max |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Run 1 | `bargein-e2e.txt` | `2026-12-07 18:12:15` | `n = 10` | `98.4 ms` | `124.2 ms` | `134.2 ms` | `0` | `138.4 ms` / `174.2 ms` | `0.2 ms` / `0.3 ms` / `0.3 ms` |
-| Run 2 | `bargein-e2e2.txt` | `2026-12-07 18:14:55` | `n = 10` | `94.2 ms` | `123.1 ms` | `123.9 ms` | `0` | `134.2 ms` / `163.9 ms` | `0.2 ms` / `0.4 ms` / `0.5 ms` |
-| Run 3 | `livefix-bargein.txt` | `2026-12-07 19:08:33` | `n = 10` | `108.8 ms` | `124.3 ms` | `124.6 ms` | `0` | `148.8 ms` / `164.6 ms` | `0.2 ms` / `0.3 ms` / `0.3 ms` |
-| Run 4 | `readme-bargein-e2e.txt` | `2026-12-07 20:39:19` | `n = 10` | `113.3 ms` | `123.8 ms` | `123.8 ms` | `0` | `153.3 ms` / `163.8 ms` | `0.2 ms` / `0.3 ms` / `0.3 ms` |
-| Pooled | All 4 complete runs | `2026-12-07` | `n = 40` | `104.3 ms` | `123.8 ms` | `134.2 ms` | `0` | `144.3 ms` / `174.2 ms` | `0.2 ms` / `0.3 ms` / `0.5 ms` |
+| Run | Date (local) | Sample size | `onset_to_stop_ms` median | `onset_to_stop_ms` p90 | `onset_to_stop_ms` max | Misfires | `onset_to_stop_acoustic_ms` median / max | `detect_to_stop_ms` median / p90 / max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Run 1 | `2026-12-07 18:12:15` | `n = 10` | `98.4 ms` | `124.2 ms` | `134.2 ms` | `0` | `138.4 ms` / `174.2 ms` | `0.2 ms` / `0.3 ms` / `0.3 ms` |
+| Run 2 | `2026-12-07 18:14:55` | `n = 10` | `94.2 ms` | `123.1 ms` | `123.9 ms` | `0` | `134.2 ms` / `163.9 ms` | `0.2 ms` / `0.4 ms` / `0.5 ms` |
+| Run 3 | `2026-12-07 19:08:33` | `n = 10` | `108.8 ms` | `124.3 ms` | `124.6 ms` | `0` | `148.8 ms` / `164.6 ms` | `0.2 ms` / `0.3 ms` / `0.3 ms` |
+| Run 4 | `2026-12-07 20:39:19` | `n = 10` | `113.3 ms` | `123.8 ms` | `123.8 ms` | `0` | `153.3 ms` / `163.8 ms` | `0.2 ms` / `0.3 ms` / `0.3 ms` |
+| Pooled | `2026-12-07` | `n = 40` | `104.3 ms` | `123.8 ms` | `134.2 ms` | `0` | `144.3 ms` / `174.2 ms` | `0.2 ms` / `0.3 ms` / `0.5 ms` |
 
 `audioCtxLatencyMs` (`outputLatency` / `baseLatency` per `docs/DESIGN.md:934`) is `40.0 ms` in `38` of `40` trials and `48.0 ms` in `2` of `40` trials (`bargein-e2e.txt` run 3 and `readme-bargein-e2e.txt` run 10).
 
@@ -62,9 +62,9 @@ The `40` `onset_to_stop_ms` values (ms) from the four runs, sorted in ascending 
 - **Pooled `detect_to_stop_ms` (`n = 40`):** median `0.2 ms` (`idx = 19.5`, `(0.2 + 0.2) / 2`), p90 `0.3 ms` (`idx = 35.1`, `0.3 * 0.9 + 0.3 * 0.1`), max `0.5 ms`.
 - **Pooled `onset_to_stop_acoustic_ms` (`n = 40`):** median `144.3 ms` (`idx = 19.5`, `(144.1 + 144.5) / 2`), p90 `163.8 ms` (`idx = 35.1`, `163.8 * 0.9 + 163.9 * 0.1`), max `174.2 ms`.
 
-## Extracted Select-String Output
+## Per-trial data
 
-Exact lines from `Select-String` on the four `*bargein*` logs (`-Pattern "^Runs \(n\):|^onset_to_stop_ms \(ms\):|^detect_to_stop_ms \(ms\):|^onset_to_stop_acoustic_ms \(ms\):|^vad-web during playback:|^\s+run=\d+"`):
+Lines copied from the four run logs.
 
 ```text
 bargein-e2e.txt:47: Runs (n): 10
@@ -128,83 +128,3 @@ readme-bargein-e2e.txt:53:   run=8 onset_to_stop_ms=123.8 detect_to_stop_ms=0.20
 readme-bargein-e2e.txt:54:   run=9 onset_to_stop_ms=112.9 detect_to_stop_ms=0.20 audioCtxLatencyMs=40.0 afterStartMs=1839.5 beforeEndMs=2160.5 triggers=1 misfires=0 ncc=0.646
 readme-bargein-e2e.txt:55:   run=10 onset_to_stop_ms=104.5 detect_to_stop_ms=0.20 audioCtxLatencyMs=48.0 afterStartMs=1865.2 beforeEndMs=2134.8 triggers=1 misfires=0 ncc=0.646
 ```
-
-## All Local Bargein Output Files
-
-`Get-ChildItem -Filter "*bargein*"` in the local output directory (gitignored) returns `68` files:
-
-| File | Bytes | LastWriteTime | Contents |
-| --- | --- | --- | --- |
-| `bargein-plan-search.txt` | `540712` | `2026-12-07 17:39:27` | Plan search log |
-| `bargein-plan-search2.txt` | `27713` | `2026-12-07 17:39:38` | Plan search log |
-| `bargein-plan-design-lines.txt` | `27604` | `2026-12-07 17:40:26` | Design line extract |
-| `bargein-design-905-920.txt` | `3302` | `2026-12-07 17:47:14` | Design line extract |
-| `bargein-c1-tc.txt` | `554` | `2026-12-07 17:48:57` | Typecheck log |
-| `bargein-c1-lint.txt` | `652` | `2026-12-07 17:48:57` | Lint log |
-| `bargein-c2-install.txt` | `4012` | `2026-12-07 17:51:21` | Package install log |
-| `bargein-c2-pnpm.txt` | `890` | `2026-12-07 17:51:36` | Package command log |
-| `bargein-c2-tc.txt` | `10370` | `2026-12-07 17:52:25` | Typecheck log |
-| `bargein-c2-lint.txt` | `652` | `2026-12-07 17:52:25` | Lint log |
-| `bargein-c2-build.txt` | `6738` | `2026-12-07 17:52:37` | Build log |
-| `bargein-c2-test.txt` | `964` | `2026-12-07 17:52:41` | Unit test log |
-| `bargein-c2-tc2.txt` | `554` | `2026-12-07 17:53:03` | Typecheck log |
-| `bargein-c2-lint2.txt` | `652` | `2026-12-07 17:53:03` | Lint log |
-| `bargein-c2-test2.txt` | `966` | `2026-12-07 17:53:10` | Unit test log |
-| `bargein-c3-tc.txt` | `554` | `2026-12-07 17:53:39` | Typecheck log |
-| `bargein-c3-lint.txt` | `652` | `2026-12-07 17:53:39` | Lint log |
-| `bargein-c3-test.txt` | `974` | `2026-12-07 17:53:46` | Unit test log |
-| `bargein-c4-tc.txt` | `2288` | `2026-12-07 17:57:12` | Typecheck log |
-| `bargein-c4-lint.txt` | `652` | `2026-12-07 17:57:12` | Lint log |
-| `bargein-c4-test.txt` | `21292` | `2026-12-07 17:57:22` | Unit test log |
-| `bargein-c4-tc2.txt` | `554` | `2026-12-07 17:57:49` | Typecheck log |
-| `bargein-c4-lint2.txt` | `652` | `2026-12-07 17:57:49` | Lint log |
-| `bargein-c4-test2.txt` | `3274` | `2026-12-07 17:57:57` | Unit test log |
-| `bargein-c5-tc.txt` | `3714` | `2026-12-07 17:59:08` | Typecheck log |
-| `bargein-c5-lint.txt` | `652` | `2026-12-07 17:59:08` | Lint log |
-| `bargein-c5-proto.txt` | `20584` | `2026-12-07 17:59:14` | Protocol test log |
-| `bargein-c5-web.txt` | `3274` | `2026-12-07 17:59:18` | Web test log |
-| `bargein-c5-tc2.txt` | `554` | `2026-12-07 17:59:41` | Typecheck log |
-| `bargein-c5-lint2.txt` | `652` | `2026-12-07 17:59:41` | Lint log |
-| `bargein-c5-proto2.txt` | `1988` | `2026-12-07 17:59:47` | Protocol test log |
-| `bargein-c5-srv2.txt` | `1584` | `2026-12-07 17:59:51` | Server test log |
-| `bargein-c5-web2.txt` | `1162` | `2026-12-07 17:59:59` | Web test log |
-| `bargein-c6-tc.txt` | `9710` | `2026-12-07 18:02:28` | Typecheck log |
-| `bargein-c6-lint.txt` | `652` | `2026-12-07 18:02:28` | Lint log |
-| `bargein-c6-test.txt` | `16534` | `2026-12-07 18:02:37` | Server test log |
-| `bargein-c6-tc2.txt` | `554` | `2026-12-07 18:03:42` | Typecheck log |
-| `bargein-c6-lint2.txt` | `652` | `2026-12-07 18:03:42` | Lint log |
-| `bargein-c6-test2.txt` | `16312` | `2026-12-07 18:03:51` | Server test log |
-| `bargein-c6-tc3.txt` | `554` | `2026-12-07 18:04:30` | Typecheck log |
-| `bargein-c6-lint3.txt` | `652` | `2026-12-07 18:04:30` | Lint log |
-| `bargein-c6-test3.txt` | `14338` | `2026-12-07 18:04:39` | Server test log |
-| `bargein-c6-tc4.txt` | `554` | `2026-12-07 18:05:16` | Typecheck log |
-| `bargein-c6-lint4.txt` | `652` | `2026-12-07 18:05:16` | Lint log |
-| `bargein-c6-alltests.txt` | `19404` | `2026-12-07 18:05:55` | Server test log |
-| `bargein-i9-prop.txt` | `6348` | `2026-12-07 18:06:37` | Reducer property test log |
-| `bargein-i9-rec1.txt` | `3718` | `2026-12-07 18:06:54` | Recorded-audio integration log |
-| `bargein-i9-rec2.txt` | `3736` | `2026-12-07 18:07:12` | Recorded-audio integration log |
-| `bargein-i9-rec3.txt` | `3730` | `2026-12-07 18:07:29` | Recorded-audio integration log |
-| `bargein-c7-tc.txt` | `1960` | `2026-12-07 18:10:04` | Typecheck log |
-| `bargein-c7-lint.txt` | `652` | `2026-12-07 18:10:04` | Lint log |
-| `bargein-e2e.txt` | `10876` | `2026-12-07 18:12:15` | Complete E2E run 1 (`n = 10`) |
-| `bargein-c7-tc2.txt` | `554` | `2026-12-07 18:12:45` | Typecheck log |
-| `bargein-c7-lint2.txt` | `652` | `2026-12-07 18:12:45` | Lint log |
-| `bargein-e2e2.txt` | `10872` | `2026-12-07 18:14:55` | Complete E2E run 2 (`n = 10`) |
-| `bargein-final-tc.txt` | `554` | `2026-12-07 18:15:31` | Typecheck log |
-| `bargein-final-lint.txt` | `652` | `2026-12-07 18:15:31` | Lint log |
-| `bargein-final-audio.txt` | `1798` | `2026-12-07 18:15:38` | Audio test log |
-| `bargein-final-proto.txt` | `1988` | `2026-12-07 18:15:40` | Protocol test log |
-| `bargein-final-web.txt` | `3272` | `2026-12-07 18:15:44` | Web test log |
-| `bargein-final-srv.txt` | `19420` | `2026-12-07 18:16:21` | Server test log |
-| `bargein-docs.txt` | `12580` | `2026-12-07 18:23:42` | Docs diff log |
-| `bargein-cov.txt` | `13522` | `2026-12-07 18:24:20` | Server coverage log |
-| `bargein-diag.txt` | `8788` | `2026-12-07 18:27:02` | Trial timing diagnostic JSON |
-| `bargein-cov2.txt` | `24058` | `2026-12-07 18:27:55` | Server coverage log |
-| `bargein-check.txt` | `29448` | `2026-12-07 18:28:15` | Verification summary log |
-| `livefix-bargein.txt` | `10886` | `2026-12-07 19:08:33` | Complete E2E run 3 (`n = 10`) |
-| `readme-bargein-e2e.txt` | `9386` | `2026-12-07 20:39:19` | Complete E2E run 4 (`n = 10`) |
-
-## Scope Notes
-
-- No local output file or file in `docs/` states the reason why some `onset_to_stop_ms` values fall below `96 ms`.
-- No local output file or file in `docs/` records manual headphones or speakers barge-in checks.
