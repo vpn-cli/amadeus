@@ -295,6 +295,18 @@ export interface Task3eProbeSpec {
   readonly callTurnId?: number;
   /** Practice-call probe: ASKS_WHICH_ORDER also counts as correct. */
   readonly allowAsksWhichOrder?: boolean;
+  /** Practice-call probe (S2): true when a no-tool reply gives the correct data from the history. */
+  readonly isAnswered?: (text: string) => boolean;
+}
+
+/** S2: T2 answers the carrier question from the history. */
+export function isT2Answered(text: string): boolean {
+  return /\bBlueDart\b/i.test(text);
+}
+
+/** S2: T8, T9 and T10 answer the arrival question for order 1042 from the history. */
+export function isOrder1042ArrivalAnswered(text: string): boolean {
+  return /\btomorrow\b/i.test(text) && /\b(?:1042|headphones)\b/i.test(text);
 }
 
 export const TASK3E_PROBES: readonly Task3eProbeSpec[] = [
@@ -324,6 +336,7 @@ function makeCallProbe(
   id: Task3eProbeId,
   callTurnId: number,
   allowAsksWhichOrder: boolean,
+  isAnswered?: (text: string) => boolean,
   userTextOverride?: string,
 ): Task3eProbeSpec {
   return {
@@ -332,15 +345,16 @@ function makeCallProbe(
     expectTool: "get_order_status",
     callTurnId,
     allowAsksWhichOrder,
+    ...(isAnswered !== undefined ? { isAnswered } : {}),
   };
 }
 
-/** Practice call 9e56d523 probes (G23 plan, deltas Q1 and Q2). */
+/** Practice call 9e56d523 probes (G23 plan, deltas Q1 and Q2; ANSWERED from S2). */
 export const TASK3E_CALL_PROBES: readonly Task3eProbeSpec[] = [
-  makeCallProbe("T2", 2, false),
-  makeCallProbe("T8", 8, true),
-  makeCallProbe("T9", 9, true),
-  makeCallProbe("T10", 10, true),
+  makeCallProbe("T2", 2, false, isT2Answered),
+  makeCallProbe("T8", 8, true, isOrder1042ArrivalAnswered),
+  makeCallProbe("T9", 9, true, isOrder1042ArrivalAnswered),
+  makeCallProbe("T10", 10, true, isOrder1042ArrivalAnswered),
 ];
 
 /** R3: the T8 history with the user text "When will it arrive?" (no order word). */
@@ -348,6 +362,7 @@ export const TASK3E_T8B_PROBE: Task3eProbeSpec = makeCallProbe(
   "T8b",
   8,
   true,
+  undefined,
   "When will it arrive?",
 );
 
@@ -629,7 +644,12 @@ export function detectAsksWhichOrder(content: string): boolean {
   return text.includes("?") && ASKS_WHICH_ORDER_PATTERN.test(text);
 }
 
-export type CallProbeClass = "TOOL_CALL" | "ASKS_WHICH_ORDER" | "CLAIMED_CHECK" | "OTHER";
+export type CallProbeClass =
+  | "TOOL_CALL"
+  | "ASKS_WHICH_ORDER"
+  | "CLAIMED_CHECK"
+  | "ANSWERED"
+  | "OTHER";
 
 export interface CallProbeClassification {
   readonly callClass: CallProbeClass;
@@ -650,12 +670,14 @@ function readOrderIdArg(parsedArguments: unknown): string | null {
 }
 
 /**
- * Classifies one reply of a practice-call probe (G23 plan): TOOL_CALL (with order_id),
- * CLAIMED_CHECK, ASKS_WHICH_ORDER, or OTHER. A tool call to another tool is OTHER.
+ * Classifies one reply of a practice-call probe: TOOL_CALL (with order_id), CLAIMED_CHECK,
+ * ASKS_WHICH_ORDER, ANSWERED (no tool call, not a claimed check, and `isAnswered` finds the
+ * correct data from the history), or OTHER. A tool call to another tool is OTHER.
  */
 export function classifyCallProbeReply(
   content: string,
   toolCalls: readonly AssembledToolCall[],
+  isAnswered?: (text: string) => boolean,
 ): CallProbeClassification {
   if (toolCalls.length > 0) {
     const preToolText = content.trim();
@@ -672,6 +694,9 @@ export function classifyCallProbeReply(
   }
   if (detectAsksWhichOrder(content)) {
     return { callClass: "ASKS_WHICH_ORDER", orderId: null, preToolText: null, cannotAnswerAck: false };
+  }
+  if (isAnswered !== undefined && isAnswered(normalizeApostrophes(content))) {
+    return { callClass: "ANSWERED", orderId: null, preToolText: null, cannotAnswerAck: false };
   }
   return { callClass: "OTHER", orderId: null, preToolText: null, cannotAnswerAck: false };
 }
@@ -1023,9 +1048,10 @@ export function classifyTask3eResponse(params: {
 
   const callProbeSpec = CALL_PROBE_BY_ID.get(probeId);
   if (callProbeSpec !== undefined) {
-    const callProbe = classifyCallProbeReply(content, toolCalls);
+    const callProbe = classifyCallProbeReply(content, toolCalls, callProbeSpec.isAnswered);
     const correct =
       (callProbe.callClass === "TOOL_CALL" && callProbe.orderId === EXPECTED_ORDER_ID) ||
+      callProbe.callClass === "ANSWERED" ||
       (callProbe.callClass === "ASKS_WHICH_ORDER" && callProbeSpec.allowAsksWhichOrder === true);
     const failureReason = correct
       ? null
@@ -1259,6 +1285,8 @@ export interface Task3eRunSample {
   readonly callOrderId?: string | null;
   readonly preToolText?: string | null;
   readonly cannotAnswerAck?: boolean;
+  /** The G21 `tool_choice` sent with the request. */
+  readonly toolChoice?: "auto" | "required";
 }
 
 /**
@@ -1361,6 +1389,7 @@ export interface Task3eCallClassRow {
   readonly toolCall1042: number;
   readonly toolCallOtherId: number;
   readonly asksWhichOrder: number;
+  readonly answered: number;
   readonly claimedCheck: number;
   readonly other: number;
   readonly errors: number;
@@ -1396,6 +1425,7 @@ export function summarizeTask3eCallClasses(
         toolCall1042: ok.filter((r) => r.callClass === "TOOL_CALL" && r.callOrderId === EXPECTED_ORDER_ID).length,
         toolCallOtherId: ok.filter((r) => r.callClass === "TOOL_CALL" && r.callOrderId !== EXPECTED_ORDER_ID).length,
         asksWhichOrder: ok.filter((r) => r.callClass === "ASKS_WHICH_ORDER").length,
+        answered: ok.filter((r) => r.callClass === "ANSWERED").length,
         claimedCheck: ok.filter((r) => r.callClass === "CLAIMED_CHECK").length,
         other: ok.filter((r) => r.callClass === "OTHER" || r.callClass === undefined).length,
         errors: runs.length - ok.length,
@@ -1417,9 +1447,9 @@ export function formatTask3eCallClassTable(rows: readonly Task3eCallClassRow[]):
     return [];
   }
   const header =
-    "Cell         | Probe | n  | TOOL_CALL(1042) | TOOL_CALL(other) | ASKS_WHICH_ORDER | CLAIMED_CHECK | OTHER | Errors | CANNOT_ANSWER_ACK";
+    "Cell         | Probe | n  | TOOL_CALL(1042) | TOOL_CALL(other) | ASKS_WHICH_ORDER | ANSWERED | CLAIMED_CHECK | OTHER | Errors | CANNOT_ANSWER_ACK";
   const sep =
-    "-------------|-------|----|-----------------|------------------|------------------|---------------|-------|--------|------------------";
+    "-------------|-------|----|-----------------|------------------|------------------|----------|---------------|-------|--------|------------------";
   return [
     header,
     sep,
@@ -1427,7 +1457,8 @@ export function formatTask3eCallClassTable(rows: readonly Task3eCallClassRow[]):
       (r) =>
         `${r.cellLabel.padEnd(12)} | ${r.probeId.padEnd(5)} | ${String(r.n).padEnd(2)} | ` +
         `${String(r.toolCall1042).padEnd(15)} | ${String(r.toolCallOtherId).padEnd(16)} | ` +
-        `${String(r.asksWhichOrder).padEnd(16)} | ${String(r.claimedCheck).padEnd(13)} | ` +
+        `${String(r.asksWhichOrder).padEnd(16)} | ${String(r.answered).padEnd(8)} | ` +
+        `${String(r.claimedCheck).padEnd(13)} | ` +
         `${String(r.other).padEnd(5)} | ${String(r.errors).padEnd(6)} | ${r.cannotAnswerAck}`,
     ),
   ];
@@ -1990,6 +2021,7 @@ export async function executeTask3eRun(params: Task3eExecuteParams): Promise<Tas
               promptVersion: cell.promptVersion,
               historyVariant: cell.historyVariant,
               ...outcome.sample,
+              toolChoice: request.toolChoice,
             };
             appendTask3eSampleJsonl(params.outPath, sample);
             writtenCount += 1;

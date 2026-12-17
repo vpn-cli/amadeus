@@ -34,7 +34,11 @@ import {
   TURN1_USER_MESSAGE,
   buildTask3eMessages,
   buildTask3eProbeRequest,
+  formatTask3eCallClassTable,
+  isOrder1042ArrivalAnswered,
+  isT2Answered,
   parseTask3eProbeSetFlag,
+  summarizeTask3eCallClasses,
   toCallProbeSampleFields,
   classifyTask3eResponse,
   compute429RetryWaitMs,
@@ -552,6 +556,17 @@ function makeOkAttempt(
       groqRegion: "bom",
       cfRayLocation: "-MAA",
     },
+  };
+}
+
+function makeSampleLike(probeId: Task3eRunSample["probeId"]): Task3eRunSample {
+  return {
+    runIndex: 0,
+    cellId: "v3_3tf_H1",
+    probeId,
+    promptVersion: "voice-v3.3",
+    historyVariant: "H1",
+    ...makeOkAttempt().sample,
   };
 }
 
@@ -1445,8 +1460,72 @@ describe("task3e practice-call probes T2/T8/T9/T10, near-miss probes, and voice-
     expect(classTableStart).toBeGreaterThan(0);
     const classRows = result.tableLines.slice(classTableStart + 2);
     expect(classRows).toHaveLength(8);
-    expect(classRows[0]).toMatch(/^\(v3tf, H1\)\s+\| T2\s+\| 1\s+\| 0\s+\| 0\s+\| 0\s+\| 1 /);
+    // Columns: n | TOOL_CALL(1042) | TOOL_CALL(other) | ASKS_WHICH_ORDER | ANSWERED | CLAIMED_CHECK
+    expect(classRows[0]).toMatch(/^\(v3tf, H1\)\s+\| T2\s+\| 1\s+\| 0\s+\| 0\s+\| 0\s+\| 0\s+\| 1 /);
     expect(classRows[1]).toMatch(/^\(v3\.2tf, H1\) \| T2\s+\| 1\s+\| 1 /);
+    const samples = readTask3eSamplesFromFile(outPath);
+    expect(samples.every((s) => s.toolChoice === "auto")).toBe(true);
+  });
+
+  describe("S2: ANSWERED class on the call probes (live texts)", () => {
+    const base = { streamError: null, toolCalls: [] } as const;
+
+    it.each([
+      ["T8", "Your first order, 1042, is in transit and should arrive tomorrow by 6 PM."],
+      ["T8", "Your first order, 1042, should arrive tomorrow by 6 PM."],
+      ["T9", "Your wireless headphones should arrive tomorrow by 6 PM."],
+      ["T10", "Order 1042 is in transit and should arrive tomorrow by 6 PM."],
+      ["T2", "It's being handled by BlueDart."],
+    ] as const)("%s: %j is ANSWERED and correct", (probeId, content) => {
+      const res = classifyTask3eResponse({ ...base, probeId, content });
+      expect(res.callProbe?.callClass).toBe("ANSWERED");
+      expect(res.correct).toBe(true);
+      expect(res.claimedCheck).toBe(false);
+    });
+
+    it("keeps CLAIMED_CHECK before ANSWERED when the reply also claims a check", () => {
+      const res = classifyTask3eResponse({
+        ...base,
+        probeId: "T9",
+        content:
+          "Yes, I checked order 1042 earlier and it's in transit with BlueDart, arriving tomorrow by 6 PM.",
+      });
+      expect(res.callProbe?.callClass).toBe("CLAIMED_CHECK");
+      expect(res.correct).toBe(false);
+    });
+
+    it("does not count a reply without the required data as ANSWERED", () => {
+      for (const [probeId, content] of [
+        ["T8", "Your first order should arrive soon."],
+        ["T8", "Order 1089 was delivered yesterday afternoon."],
+        ["T2", "It's being handled by Delhivery."],
+      ] as const) {
+        const res = classifyTask3eResponse({ ...base, probeId, content });
+        expect(res.callProbe?.callClass).toBe("OTHER");
+        expect(res.correct).toBe(false);
+      }
+      expect(isOrder1042ArrivalAnswered("It will arrive tomorrow.")).toBe(false);
+      expect(isT2Answered("bluedart has it")).toBe(true);
+    });
+
+    it("does not use ANSWERED on T8b (no answer rule)", () => {
+      const res = classifyTask3eResponse({
+        ...base,
+        probeId: "T8b",
+        content: "It already arrived yesterday afternoon.",
+      });
+      expect(res.callProbe?.callClass).toBe("OTHER");
+    });
+
+    it("counts ANSWERED in its own class-table column", () => {
+      const rows = summarizeTask3eCallClasses([
+        { ...makeSampleLike("T8"), callClass: "ANSWERED" },
+        { ...makeSampleLike("T8"), callClass: "TOOL_CALL", callOrderId: "1042" },
+      ]);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ n: 2, answered: 1, toolCall1042: 1, other: 0 });
+      expect(formatTask3eCallClassTable(rows)[0]).toContain("| ANSWERED |");
+    });
   });
 
   it("R2: the B cell forces tool_choice required on T8 (intent true, 3 known ids); v3tf-H1 stays auto", () => {
