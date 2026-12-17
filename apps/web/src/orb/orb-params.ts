@@ -57,7 +57,7 @@ export function orbParamsForState(
         displacement: 0.1 + 0.14 * l,
         speed: 0.5 + 0.6 * l,
         glow: 0.5 + 0.4 * l,
-        scale: 1 + 0.06 * l,
+        scale: 1 + 0.1 * l,
         spin: 0.05,
         pulse: 0,
       };
@@ -77,7 +77,7 @@ export function orbParamsForState(
         displacement: 0.1 + 0.18 * l,
         speed: 0.55 + 0.8 * l,
         glow: 0.6 + 0.4 * l,
-        scale: 1 + 0.08 * l,
+        scale: 1 + 0.12 * l,
         spin: 0.06,
         pulse: 0,
       };

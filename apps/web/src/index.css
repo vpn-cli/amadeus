@@ -65,12 +65,18 @@ html.lenis body {
 }
 
 .css-orb {
-  background: radial-gradient(
-    circle at 34% 30%,
-    color-mix(in oklab, var(--color-accent) 50%, var(--color-raised)) 0%,
-    var(--color-raised) 45%,
-    var(--color-bg) 100%
-  );
+  background:
+    radial-gradient(
+      circle at 62% 70%,
+      color-mix(in oklab, var(--color-accent) 70%, var(--color-text)) 0%,
+      transparent 38%
+    ),
+    radial-gradient(
+      circle at 50% 22%,
+      color-mix(in oklab, var(--color-accent) 30%, var(--color-text)) 0%,
+      var(--color-accent) 45%,
+      color-mix(in oklab, var(--color-accent) 45%, var(--color-raised)) 100%
+    );
   box-shadow: inset 0 0 calc(var(--spacing) * 10) color-mix(in oklab, var(--color-accent) 22%, transparent);
   transform: scale(var(--orb-scale)) rotate(var(--orb-rotate));
 }
