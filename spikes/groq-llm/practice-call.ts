@@ -146,10 +146,14 @@ function getTurn(turnId: number): PracticeCallTurn {
 
 /**
  * Replays turns `1..probeTurnId-1` through the runtime turn store and the runtime known-ID rules,
- * then returns the LLM context for the user text of `probeTurnId`.
+ * then returns the LLM context for the user text of `probeTurnId` (or `userTextOverride`).
  */
-export function buildPracticeCallProbeContext(probeTurnId: number): PracticeCallProbeContext {
+export function buildPracticeCallProbeContext(
+  probeTurnId: number,
+  userTextOverride?: string,
+): PracticeCallProbeContext {
   const probeTurn = getTurn(probeTurnId);
+  const userText = userTextOverride ?? probeTurn.userText;
   const store = new InMemoryTurnStore();
   let knownOrderIds: string[] = [];
   let clock = 0;
@@ -174,10 +178,7 @@ export function buildPracticeCallProbeContext(probeTurnId: number): PracticeCall
       createdAt: (clock += 1),
     });
   }
-  knownOrderIds = mergeKnownOrderIds(
-    knownOrderIds,
-    extractOrderIdsFromUserText(probeTurn.userText),
-  );
+  knownOrderIds = mergeKnownOrderIds(knownOrderIds, extractOrderIdsFromUserText(userText));
 
   const history = store.getLlmHistory().map((msg): PracticeCallHistoryMessage => {
     if ((msg.role !== "user" && msg.role !== "assistant") || typeof msg.content !== "string") {
@@ -186,5 +187,5 @@ export function buildPracticeCallProbeContext(probeTurnId: number): PracticeCall
     return { role: msg.role, content: msg.content };
   });
 
-  return { probeTurnId, userText: probeTurn.userText, history, knownOrderIds };
+  return { probeTurnId, userText, history, knownOrderIds };
 }

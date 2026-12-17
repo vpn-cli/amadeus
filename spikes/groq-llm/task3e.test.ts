@@ -13,6 +13,7 @@ import {
   VOICE_TOOLS_V3,
   VOICE_TOOLS_V4,
 } from "./config.js";
+import { detectOrderIntent } from "./order-intent.js";
 import { buildPracticeCallProbeContext } from "./practice-call.js";
 import type { AssembledToolCall } from "./stream-parser.js";
 import {
@@ -24,6 +25,7 @@ import {
   TASK3E_PROBES,
   TASK3E_PROBE_SETS,
   TASK3E_V3T_H1_CELL,
+  TASK3E_V3TF_B_H1_CELL,
   TASK3E_V3TF_H1_CELL,
   TASK3E_V3_2TF_H1_CELL,
   TURN1_ASSISTANT_TEXT,
@@ -1260,7 +1262,10 @@ describe("task3e practice-call probes T2/T8/T9/T10, near-miss probes, and voice-
       "NM1",
       "NM2",
     ]);
-    expect(() => parseTask3eProbeSetFlag("all")).toThrow(/expected base, call, or regression/);
+    expect(() => parseTask3eProbeSetFlag("all")).toThrow(/expected base, call, regression, or a comma list/);
+    expect(parseTask3eProbeSetFlag("T8").map((p) => p.id)).toEqual(["T8"]);
+    expect(parseTask3eProbeSetFlag("T8b, T8").map((p) => p.id)).toEqual(["T8b", "T8"]);
+    expect(() => parseTask3eProbeSetFlag("T8,T99")).toThrow(/comma list/);
     expect(parseTask3eCellsFlag("v3tf-H1,v3_2tf-H1")).toEqual([v31, v32]);
     expect(v32.promptVersion).toBe("voice-v3.2");
     expect(v32.systemPrompt).toBe(SYSTEM_PROMPT_V3_2T);
@@ -1440,5 +1445,30 @@ describe("task3e practice-call probes T2/T8/T9/T10, near-miss probes, and voice-
     expect(classRows).toHaveLength(8);
     expect(classRows[0]).toMatch(/^\(v3tf, H1\)\s+\| T2\s+\| 1\s+\| 0\s+\| 0\s+\| 0\s+\| 1 /);
     expect(classRows[1]).toMatch(/^\(v3\.2tf, H1\) \| T2\s+\| 1\s+\| 1 /);
+  });
+
+  it("R2: the B cell forces tool_choice required on T8 (intent true, 3 known ids); v3tf-H1 stays auto", () => {
+    const b = TASK3E_V3TF_B_H1_CELL;
+    expect(parseTask3eCellsFlag("v3tfB-H1")).toEqual([b]);
+    expect(b.systemPrompt).toBe(SYSTEM_PROMPT_V3_1T);
+    expect(b.promptVersion).toBe("voice-v3.1");
+    expect(buildTask3eProbeRequest(b, probe("T8"), timeOptions).toolChoice).toBe("required");
+    expect(buildTask3eProbeRequest(v31, probe("T8"), timeOptions).toolChoice).toBe("auto");
+    expect(buildTask3eProbeRequest(b, probe("T9"), timeOptions).toolChoice).toBe("auto");
+    expect(buildTask3eProbeRequest(b, probe("T10"), timeOptions).toolChoice).toBe("auto");
+    expect(resolveTask3eToolChoice(b, "Where is my order?", [])).toBe("auto");
+    expect(resolveTask3eToolChoice(b, "Where is my order?", ["1042"])).toBe("required");
+  });
+
+  it('R3: T8b replays the T8 history with the user text "When will it arrive?" (detectOrderIntent false, auto)', () => {
+    const t8b = parseTask3eProbeSetFlag("T8b")[0]!;
+    expect(t8b.prompt).toBe("When will it arrive?");
+    expect(detectOrderIntent("When will it arrive?")).toBe(false);
+    const req = buildTask3eProbeRequest(v31, t8b, timeOptions);
+    const t8 = buildTask3eProbeRequest(v31, probe("T8"), timeOptions);
+    expect(req.messages.slice(0, -1)).toEqual(t8.messages.slice(0, -1));
+    expect(req.messages.at(-1)).toEqual({ role: "user", content: "When will it arrive?" });
+    expect(req.toolChoice).toBe("auto");
+    expect(buildTask3eProbeRequest(TASK3E_V3TF_B_H1_CELL, t8b, timeOptions).toolChoice).toBe("auto");
   });
 });

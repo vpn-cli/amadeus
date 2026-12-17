@@ -64,13 +64,24 @@ export const TASK3E_PACING_MS = 4000;
 export const TASK3E_MAX_ATTEMPTS = 5;
 
 export type Task3eHistoryVariant = "H1" | "H2";
-export type Task3eProbeId = "P1" | "P2" | "P3" | "NM1" | "NM2" | "T2" | "T8" | "T9" | "T10";
+export type Task3eProbeId =
+  | "P1"
+  | "P2"
+  | "P3"
+  | "NM1"
+  | "NM2"
+  | "T2"
+  | "T8"
+  | "T8b"
+  | "T9"
+  | "T10";
 export type Task3eCellId =
   | "v2_H1"
   | "v3_H1"
   | "v3_H2"
   | "v3t_H1"
   | "v3tf_H1"
+  | "v3tfB_H1"
   | "v3_2tf_H1";
 export type Task3eCliCellId =
   | "v2-H1"
@@ -78,6 +89,7 @@ export type Task3eCliCellId =
   | "v3-H2"
   | "v3t-H1"
   | "v3tf-H1"
+  | "v3tfB-H1"
   | "v3_2tf-H1";
 
 export type Task3eMessage =
@@ -120,6 +132,8 @@ export interface Task3eCellSpec {
   readonly historyVariant: Task3eHistoryVariant;
   readonly injectTime: boolean;
   readonly forceOrderIntent?: boolean;
+  /** Candidate B: G21 forces `required` when 1 or more order IDs are known (not only exactly 1). */
+  readonly g21AnyKnownId?: boolean;
   readonly tools: readonly OpenAiToolDefinition[];
 }
 
@@ -185,6 +199,17 @@ export const TASK3E_V3TF_H1_CELL: Task3eCellSpec = {
 };
 
 /**
+ * Candidate B (R2): the v3tf-H1 cell (voice-v3.1) with the G21 rule widened to 1 or more known IDs.
+ */
+export const TASK3E_V3TF_B_H1_CELL: Task3eCellSpec = {
+  ...TASK3E_V3TF_H1_CELL,
+  id: "v3tfB_H1",
+  cliId: "v3tfB-H1",
+  label: "(v3tfB, H1)",
+  g21AnyKnownId: true,
+};
+
+/**
  * Candidate C (G23 draft): the v3tf-H1 cell with prompt voice-v3.2.
  */
 export const TASK3E_V3_2TF_H1_CELL: Task3eCellSpec = {
@@ -204,6 +229,7 @@ export const TASK3E_ALL_CELLS: readonly Task3eCellSpec[] = [
   ...TASK3E_CELLS,
   TASK3E_V3T_H1_CELL,
   TASK3E_V3TF_H1_CELL,
+  TASK3E_V3TF_B_H1_CELL,
   TASK3E_V3_2TF_H1_CELL,
 ];
 
@@ -224,7 +250,7 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     .filter((part) => part.length > 0);
   if (parts.length === 0) {
     throw new Error(
-      "Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3_2tf-H1",
+      "Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1",
     );
   }
   const seen = new Set<Task3eCellId>();
@@ -233,7 +259,7 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     const cell = CELL_BY_CLI_ID.get(token);
     if (!cell) {
       throw new Error(
-        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3_2tf-H1`,
+        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3tfB-H1, v3_2tf-H1`,
       );
     }
     if (!seen.has(cell.id)) {
@@ -281,10 +307,11 @@ function makeCallProbe(
   id: Task3eProbeId,
   callTurnId: number,
   allowAsksWhichOrder: boolean,
+  userTextOverride?: string,
 ): Task3eProbeSpec {
   return {
     id,
-    prompt: buildPracticeCallProbeContext(callTurnId).userText,
+    prompt: buildPracticeCallProbeContext(callTurnId, userTextOverride).userText,
     expectTool: "get_order_status",
     callTurnId,
     allowAsksWhichOrder,
@@ -299,6 +326,14 @@ export const TASK3E_CALL_PROBES: readonly Task3eProbeSpec[] = [
   makeCallProbe("T10", 10, true),
 ];
 
+/** R3: the T8 history with the user text "When will it arrive?" (no order word). */
+export const TASK3E_T8B_PROBE: Task3eProbeSpec = makeCallProbe(
+  "T8b",
+  8,
+  true,
+  "When will it arrive?",
+);
+
 export type Task3eProbeSetId = "base" | "call" | "regression";
 
 export const TASK3E_PROBE_SETS: Readonly<Record<Task3eProbeSetId, readonly Task3eProbeSpec[]>> = {
@@ -311,6 +346,7 @@ const ALL_PROBES: readonly Task3eProbeSpec[] = [
   ...TASK3E_PROBES,
   ...TASK3E_NEAR_MISS_PROBES,
   ...TASK3E_CALL_PROBES,
+  TASK3E_T8B_PROBE,
 ];
 
 const NO_TOOL_PROBE_IDS: ReadonlySet<Task3eProbeId> = new Set(
@@ -318,11 +354,12 @@ const NO_TOOL_PROBE_IDS: ReadonlySet<Task3eProbeId> = new Set(
 );
 
 const CALL_PROBE_BY_ID: ReadonlyMap<Task3eProbeId, Task3eProbeSpec> = new Map(
-  TASK3E_CALL_PROBES.map((p) => [p.id, p]),
+  ALL_PROBES.filter((p) => p.callTurnId !== undefined).map((p) => [p.id, p]),
 );
 
 /**
- * Parses `--probes=<base|call|regression>` (defaults to `base`, the original P1 to P3).
+ * Parses `--probes=<base|call|regression>` or a comma list of probe IDs (for example `T8` or
+ * `T8b`). Defaults to `base`, the original P1 to P3.
  */
 export function parseTask3eProbeSetFlag(raw: string | null): readonly Task3eProbeSpec[] {
   if (raw === null) {
@@ -332,7 +369,17 @@ export function parseTask3eProbeSetFlag(raw: string | null): readonly Task3eProb
   if (key === "base" || key === "call" || key === "regression") {
     return TASK3E_PROBE_SETS[key];
   }
-  throw new Error(`Invalid --probes value '${raw}': expected base, call, or regression`);
+  const ids = key
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  const selected = ids.map((id) => ALL_PROBES.find((p) => p.id === id));
+  if (ids.length === 0 || selected.some((p) => p === undefined)) {
+    throw new Error(
+      `Invalid --probes value '${raw}': expected base, call, regression, or a comma list of ${ALL_PROBES.map((p) => p.id).join(", ")}`,
+    );
+  }
+  return [...new Set(selected as Task3eProbeSpec[])];
 }
 
 /**
@@ -359,7 +406,7 @@ export function getTask3eKnownOrderIds(
  * Resolves the G21 `tool_choice` value for a Task 3e request.
  */
 export function resolveTask3eToolChoice(
-  cell: Pick<Task3eCellSpec, "forceOrderIntent">,
+  cell: Pick<Task3eCellSpec, "forceOrderIntent" | "g21AnyKnownId">,
   userText: string,
   knownOrderIds: readonly string[] = [],
   isFollowUp: boolean = false,
@@ -371,7 +418,9 @@ export function resolveTask3eToolChoice(
     return "auto";
   }
   const hasOrderIdInText = extractOrderIdsFromUserText(userText).length > 0;
-  if (hasOrderIdInText || mergeKnownOrderIds(knownOrderIds, []).length === 1) {
+  const knownCount = mergeKnownOrderIds(knownOrderIds, []).length;
+  const resolvable = cell.g21AnyKnownId === true ? knownCount >= 1 : knownCount === 1;
+  if (hasOrderIdInText || resolvable) {
     return "required";
   }
   return "auto";
@@ -457,7 +506,7 @@ export function buildTask3eProbeRequest(
         `Practice-call probe ${probe.id} needs a time-injected cell (v3tf-H1 or v3_2tf-H1), got ${cell.cliId}`,
       );
     }
-    const ctx = buildPracticeCallProbeContext(probe.callTurnId);
+    const ctx = buildPracticeCallProbeContext(probe.callTurnId, probe.prompt);
     const nowMs = PRACTICE_CALL_WALL_NOW_MS;
     const system = buildSystemPromptWithTime(
       cell.systemPrompt,
@@ -1316,7 +1365,7 @@ export function summarizeTask3eCallClasses(
     rows.set(key, [...(rows.get(key) ?? []), s]);
   }
   const labelByCell = new Map(TASK3E_ALL_CELLS.map((c) => [c.id, c.label]));
-  const probeOrder = TASK3E_CALL_PROBES.map((p) => p.id);
+  const probeOrder = ALL_PROBES.map((p) => p.id);
   const cellOrder = TASK3E_ALL_CELLS.map((c) => c.id);
   return Array.from(rows.values())
     .map((runs): Task3eCallClassRow => {
