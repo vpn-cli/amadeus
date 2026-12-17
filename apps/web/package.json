@@ -18,6 +18,8 @@
   "dependencies": {
     "@amadeus/audio": "workspace:*",
     "@amadeus/protocol": "workspace:*",
+    "@fontsource-variable/hanken-grotesk": "5.3.1",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
     "@ricky0123/vad-web": "0.0.31",
     "react": "19.3.1",
     "react-dom": "19.3.1"
