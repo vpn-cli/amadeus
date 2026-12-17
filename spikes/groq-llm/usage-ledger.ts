@@ -3,6 +3,10 @@ import path from "node:path";
 import { percentile } from "./stats.js";
 
 export const GROQ_TPD_LIMIT = 200_000;
+/** Groq on_demand requests per day for each model (seen in a 2026-12-17 RPD 429 body). */
+export const GROQ_RPD_LIMIT = 100;
+/** S5: planned requests plus 10% for 429 retries (integer percent: no float rounding). */
+export const RPD_RETRY_MARGIN_PERCENT = 10;
 export const DEFAULT_TOKENS_PER_REQUEST = 600;
 export const LEDGER_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -14,6 +18,8 @@ export interface UsageLedgerEntry {
   readonly completion_tokens: number;
   readonly total_tokens: number;
   readonly estimated?: boolean;
+  /** Set for a chat request that got an HTTP error (for example a 429 retry): 0 tokens, 1 request. */
+  readonly http_status?: number;
 }
 
 export interface PlannedModelRequests {
@@ -76,7 +82,9 @@ function isValidLedgerRecord(value: unknown): value is UsageLedgerEntry {
     typeof r.total_tokens === "number" &&
     Number.isFinite(r.total_tokens) &&
     r.total_tokens >= 0 &&
-    (r.estimated === undefined || typeof r.estimated === "boolean")
+    (r.estimated === undefined || typeof r.estimated === "boolean") &&
+    (r.http_status === undefined ||
+      (typeof r.http_status === "number" && Number.isInteger(r.http_status)))
   );
 }
 
@@ -99,6 +107,7 @@ export function parseUsageLedger(raw: string): UsageLedgerEntry[] {
           completion_tokens: parsed.completion_tokens,
           total_tokens: parsed.total_tokens,
           ...(parsed.estimated !== undefined ? { estimated: parsed.estimated } : {}),
+          ...(parsed.http_status !== undefined ? { http_status: parsed.http_status } : {}),
         });
       }
     } catch {
@@ -128,7 +137,8 @@ export function estimateMedianTokensForModel(
   entries: readonly UsageLedgerEntry[],
   model: string,
 ): { readonly tokens: number; readonly source: "ledger_median" | "default_600"; readonly samples: number } {
-  const modelEntries = entries.filter((e) => e.model === model);
+  // HTTP error entries have 0 tokens: they count as requests (RPD), not as token samples.
+  const modelEntries = entries.filter((e) => e.model === model && e.http_status === undefined);
   const measuredEntries = modelEntries.filter((e) => e.estimated !== true);
   const sourceEntries = measuredEntries.length > 0 ? measuredEntries : modelEntries;
   const median = percentile(
@@ -341,6 +351,102 @@ export function evaluateGroqTokenBudgets(
     models,
     ok: models.every((m) => m.withinLimit),
   };
+}
+
+export type RpdScope = "all" | "key";
+
+export interface RpdBudgetEvaluation {
+  readonly model: string;
+  readonly scope: RpdScope;
+  /** The key alias that is counted when `scope` is `"key"`. */
+  readonly keyAlias: string;
+  readonly rpdLimit: number;
+  readonly usedRequests24h: number;
+  readonly remainingRequests: number;
+  readonly plannedRequests: number;
+  /** `ceil(plannedRequests * 110 / 100)`. */
+  readonly plannedWithRetries: number;
+  readonly withinLimit: boolean;
+}
+
+/**
+ * Counts chat requests (successful, estimated, and HTTP error entries such as 429 retries) for
+ * `model` in the last 24 h. Scope `"all"` counts every key alias (keys can share one Groq
+ * organization); scope `"key"` counts only `keyAlias`.
+ */
+export function countChatRequestsLast24h(
+  entries: readonly UsageLedgerEntry[],
+  model: string,
+  scope: RpdScope,
+  keyAlias: string,
+  nowMs: number = Date.now(),
+): number {
+  const windowStartMs = nowMs - LEDGER_WINDOW_MS;
+  let count = 0;
+  for (const entry of entries) {
+    if (entry.model !== model) continue;
+    if (scope === "key" && resolveEntryKeyAlias(entry) !== keyAlias) continue;
+    const tsMs = Date.parse(entry.ts);
+    if (Number.isFinite(tsMs) && tsMs >= windowStartMs && tsMs <= nowMs + 60_000) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * S5: checks the requests-per-day headroom. The run may start only when
+ * `ceil(planned * 1.1) <= rpdLimit - usedRequests24h`.
+ */
+export function evaluateRpdBudget(
+  entries: readonly UsageLedgerEntry[],
+  params: {
+    readonly model: string;
+    readonly keyAlias: string;
+    readonly plannedRequests: number;
+    readonly scope?: RpdScope;
+    readonly rpdLimit?: number;
+    readonly nowMs?: number;
+  },
+): RpdBudgetEvaluation {
+  const scope = params.scope ?? "all";
+  const rpdLimit = params.rpdLimit ?? GROQ_RPD_LIMIT;
+  const usedRequests24h = countChatRequestsLast24h(
+    entries,
+    params.model,
+    scope,
+    params.keyAlias,
+    params.nowMs ?? Date.now(),
+  );
+  const remainingRequests = Math.max(0, rpdLimit - usedRequests24h);
+  const plannedWithRetries = Math.ceil(
+    (params.plannedRequests * (100 + RPD_RETRY_MARGIN_PERCENT)) / 100,
+  );
+  return {
+    model: params.model,
+    scope,
+    keyAlias: params.keyAlias,
+    rpdLimit,
+    usedRequests24h,
+    remainingRequests,
+    plannedRequests: params.plannedRequests,
+    plannedWithRetries,
+    withinLimit: plannedWithRetries <= remainingRequests,
+  };
+}
+
+/**
+ * Parses `--rpd-scope=all|key` (default `all`).
+ */
+export function parseRpdScopeFlag(raw: string | null): RpdScope {
+  if (raw === null) {
+    return "all";
+  }
+  const value = raw.trim();
+  if (value === "all" || value === "key") {
+    return value;
+  }
+  throw new Error(`Invalid --rpd-scope value '${raw}': expected all or key`);
 }
 
 export interface GeminiBudgetEvaluation {

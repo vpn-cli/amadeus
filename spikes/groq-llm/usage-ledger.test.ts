@@ -12,9 +12,113 @@ import {
   inferDefaultKeyAlias,
   parseAssumeUsedArgs,
   parseUsageLedger,
+  parseRpdScopeFlag,
   resolveEntryKeyAlias,
+  countChatRequestsLast24h,
+  evaluateRpdBudget,
+  GROQ_RPD_LIMIT,
   type UsageLedgerEntry,
 } from "./usage-ledger.js";
+
+describe("S5 requests-per-day (RPD) budget", () => {
+  const MODEL = "qwen/qwen3.8-27b";
+  const NOW = Date.parse("2026-12-17T18:00:00.000Z");
+  const at = (minutesAgo: number): string => new Date(NOW - minutesAgo * 60_000).toISOString();
+  const entry = (
+    minutesAgo: number,
+    keyAlias: string,
+    extra: Partial<UsageLedgerEntry> = {},
+  ): UsageLedgerEntry => ({
+    ts: at(minutesAgo),
+    keyAlias,
+    model: MODEL,
+    prompt_tokens: 500,
+    completion_tokens: 20,
+    total_tokens: 520,
+    ...extra,
+  });
+
+  const entries: UsageLedgerEntry[] = [
+    entry(10, "groq:2"),
+    entry(20, "groq:2"),
+    entry(30, "groq:3"),
+    entry(31, "groq:3", { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, http_status: 429 }),
+    entry(40, "groq:3", { estimated: true }),
+    entry(25 * 60, "groq:3"),
+    { ...entry(5, "groq:3"), model: "openai/gpt-oss-120b" },
+  ];
+
+  it("counts chat requests of all key aliases by default, including 429 retries, in the last 24 h", () => {
+    expect(countChatRequestsLast24h(entries, MODEL, "all", "groq:3", NOW)).toBe(5);
+    expect(countChatRequestsLast24h(entries, MODEL, "key", "groq:3", NOW)).toBe(3);
+    expect(countChatRequestsLast24h(entries, MODEL, "key", "groq:2", NOW)).toBe(2);
+  });
+
+  it("stops when planned + 10% is more than the remaining requests", () => {
+    expect(GROQ_RPD_LIMIT).toBe(100);
+    const ok = evaluateRpdBudget(entries, { model: MODEL, keyAlias: "groq:3", plannedRequests: 40, nowMs: NOW });
+    expect(ok).toMatchObject({
+      scope: "all",
+      usedRequests24h: 5,
+      remainingRequests: 95,
+      plannedWithRetries: 44,
+      withinLimit: true,
+    });
+
+    const stop = evaluateRpdBudget(entries, {
+      model: MODEL,
+      keyAlias: "groq:3",
+      plannedRequests: 90,
+      nowMs: NOW,
+    });
+    expect(stop).toMatchObject({ remainingRequests: 95, plannedWithRetries: 99, withinLimit: false });
+
+    const keyScope = evaluateRpdBudget(entries, {
+      model: MODEL,
+      keyAlias: "groq:3",
+      plannedRequests: 88,
+      scope: "key",
+      nowMs: NOW,
+    });
+    expect(keyScope).toMatchObject({
+      scope: "key",
+      usedRequests24h: 3,
+      remainingRequests: 97,
+      plannedWithRetries: 97,
+      withinLimit: true,
+    });
+
+    const exhausted = evaluateRpdBudget(
+      Array.from({ length: 100 }, (_, i) => entry(i, "groq:2")),
+      { model: MODEL, keyAlias: "groq:3", plannedRequests: 1, nowMs: NOW },
+    );
+    expect(exhausted).toMatchObject({ usedRequests24h: 100, remainingRequests: 0, withinLimit: false });
+  });
+
+  it("parses http_status entries and excludes them from the token median", () => {
+    const parsed = parseUsageLedger(
+      [
+        JSON.stringify(entry(1, "groq:3")),
+        JSON.stringify(entry(2, "groq:3", { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, http_status: 429 })),
+        JSON.stringify(entry(3, "groq:3", { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, http_status: 429 })),
+      ].join("\n"),
+    );
+    expect(parsed).toHaveLength(3);
+    expect(parsed[1]!.http_status).toBe(429);
+    expect(estimateMedianTokensForModel(parsed, MODEL)).toEqual({
+      tokens: 520,
+      source: "ledger_median",
+      samples: 1,
+    });
+  });
+
+  it("parses --rpd-scope", () => {
+    expect(parseRpdScopeFlag(null)).toBe("all");
+    expect(parseRpdScopeFlag("key")).toBe("key");
+    expect(parseRpdScopeFlag("all")).toBe("all");
+    expect(() => parseRpdScopeFlag("org")).toThrow(/expected all or key/);
+  });
+});
 
 describe("usage-ledger", () => {
   it("parses JSONL entries and skips blank or malformed lines", () => {

@@ -35,6 +35,7 @@ import {
   buildTask3eMessages,
   buildTask3eProbeRequest,
   formatTask3eCallClassTable,
+  formatTask3eRpdLine,
   isOrder1042ArrivalAnswered,
   isT2Answered,
   parseTask3eProbeSetFlag,
@@ -1539,6 +1540,40 @@ describe("task3e practice-call probes T2/T8/T9/T10, near-miss probes, and voice-
     expect(buildTask3eProbeRequest(b, probe("T10"), timeOptions).toolChoice).toBe("auto");
     expect(resolveTask3eToolChoice(b, "Where is my order?", [])).toBe("auto");
     expect(resolveTask3eToolChoice(b, "Where is my order?", ["1042"])).toBe("required");
+  });
+
+  it("S5: evaluateTask3eBudget stops on RPD (all aliases by default) and prints used, remaining and planned", () => {
+    const nowMs = Date.parse("2026-12-17T18:00:00.000Z");
+    const ledger: UsageLedgerEntry[] = Array.from({ length: 60 }, (_, i) => ({
+      ts: new Date(nowMs - (i + 1) * 60_000).toISOString(),
+      keyAlias: i < 40 ? "groq:2" : "groq:3",
+      model: TASK3E_MODEL,
+      prompt_tokens: 100,
+      completion_tokens: 10,
+      total_tokens: 110,
+    }));
+    const params = {
+      keyAlias: "groq:3",
+      model: TASK3E_MODEL,
+      nPerProbePerCell: 10,
+      cells: [TASK3E_V3_3TF_H1_CELL],
+      probes: TASK3E_PROBE_SETS.call,
+      nowMs,
+    } as const;
+
+    const all = evaluateTask3eBudget(ledger, params);
+    expect(all.plannedRequests).toBe(40);
+    expect(all.rpd).toMatchObject({ usedRequests24h: 60, remainingRequests: 40, plannedWithRetries: 44 });
+    expect(all.withinRpdLimit).toBe(false);
+    expect(all.ok).toBe(false);
+    expect(formatTask3eRpdLine(all.rpd)).toBe(
+      "  RPD (qwen/qwen3.8-27b, all key aliases): used=60/100 req in 24h | remaining=40 | planned=44 (40 + 10% retries) -> STOP",
+    );
+
+    const keyOnly = evaluateTask3eBudget(ledger, { ...params, rpdScope: "key" });
+    expect(keyOnly.rpd).toMatchObject({ usedRequests24h: 20, remainingRequests: 80, withinLimit: true });
+    expect(keyOnly.ok).toBe(true);
+    expect(formatTask3eRpdLine(keyOnly.rpd)).toContain("key groq:3): used=20/100");
   });
 
   it("S1: the v3_3tf-H1 cell uses voice-v3.3 with tools-v4, the time line, and the same G21 rule as v3tf-H1", () => {

@@ -95,6 +95,7 @@ import {
   executeTask3eRun,
   formatTask3eSummaryFromFile,
   parseTask3eCellsFlag,
+  formatTask3eRpdLine,
   parseTask3eProbeSetFlag,
   toCallProbeSampleFields,
   type Task3eAttemptResult,
@@ -102,6 +103,7 @@ import {
 import {
   GROQ_TPD_LIMIT,
   appendUsageLedgerEntry,
+  parseRpdScopeFlag,
   computeTurnSleepMs,
   estimateMedianTokensForModel,
   evaluateGeminiBudget,
@@ -793,6 +795,28 @@ function buildChatRequestBody(
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
+/**
+ * S5: records a chat request that got an HTTP error (for example a 429 retry) in the usage ledger
+ * as one request with 0 tokens, so the RPD check counts it.
+ */
+function recordHttpErrorRequest(
+  opts: Pick<ChatRequestOptions, "baseUrl" | "keyAlias" | "model">,
+  status: number,
+): void {
+  if (opts.baseUrl !== GROQ_BASE_URL && opts.baseUrl !== GEMINI_BASE_URL) {
+    return;
+  }
+  appendUsageLedgerEntry(USAGE_LEDGER_PATH, {
+    ts: new Date().toISOString(),
+    keyAlias: opts.keyAlias ?? (opts.baseUrl === GEMINI_BASE_URL ? "gemini:1" : "groq:1"),
+    model: opts.model,
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    total_tokens: 0,
+    http_status: status,
+  });
+}
+
 async function runStreamingChat(opts: ChatRequestOptions): Promise<ChatStreamOutcome> {
   const controller = new AbortController();
   const bodyObj = buildChatRequestBody(opts);
@@ -848,6 +872,7 @@ async function runStreamingChat(opts: ChatRequestOptions): Promise<ChatStreamOut
         break;
       }
       disarmTimeout();
+      recordHttpErrorRequest(opts, 429);
       const errText = await res.text();
       const allHeaders = extractAllHeaders(res.headers);
       if (isDailyRateLimitBody(errText)) {
@@ -874,6 +899,7 @@ async function runStreamingChat(opts: ChatRequestOptions): Promise<ChatStreamOut
       throw new Error("Fetch did not return a response");
     }
     if (!res.ok) {
+      recordHttpErrorRequest(opts, res.status);
       const errText = await res.text();
       throw new HttpStatusError(
         res.status,
@@ -4180,6 +4206,7 @@ async function runTask3eExperiment(): Promise<void> {
   const nTask3e = parseCliIntFlag(argv, "--n", TASK3E_DEFAULT_N);
   const groqAlias = parseGroqKeyAlias(argv);
   const assumedUsed = parseAssumeUsedArgs(argv);
+  const rpdScope = parseRpdScopeFlag(parseCliStringFlag(argv, "--rpd-scope"));
 
   const cfg = loadTask3dEnvConfig(process.env, {
     needGroq: true,
@@ -4199,6 +4226,7 @@ async function runTask3eExperiment(): Promise<void> {
     cells: selectedCells,
     probes: selectedProbes,
     assumedUsedByModel: assumedUsed,
+    rpdScope,
   });
 
   console.log("\n=== Task 3e Budget Check ===");
@@ -4237,9 +4265,17 @@ async function runTask3eExperiment(): Promise<void> {
   }
   console.log(
     `  Ledger 24h usage: used=${budgetEval.budget.usedLast24h.toLocaleString("en-US")} tok | ` +
-      `projected=${budgetEval.budget.projectedTotalTokens.toLocaleString("en-US")}/${budgetEval.ledgerLimits.limitTpd.toLocaleString("en-US")} tok -> ${budgetEval.ok ? "OK" : "STOP"}`,
+      `projected=${budgetEval.budget.projectedTotalTokens.toLocaleString("en-US")}/${budgetEval.ledgerLimits.limitTpd.toLocaleString("en-US")} tok -> ${budgetEval.withinTpdLimit ? "OK" : "STOP"}`,
   );
+  console.log(formatTask3eRpdLine(budgetEval.rpd));
 
+  if (!budgetEval.withinRpdLimit) {
+    throw new Error(
+      `Stopping before Task 3e: RPD used=${budgetEval.rpd.usedRequests24h}, ` +
+        `remaining=${budgetEval.rpd.remainingRequests}, planned=${budgetEval.rpd.plannedWithRetries} ` +
+        `(${budgetEval.rpd.plannedRequests} + 10% retries) for ${model} (--rpd-scope=${rpdScope})`,
+    );
+  }
   if (!budgetEval.withinTask3eCap) {
     throw new Error(
       `Stopping before Task 3e: estimated tokens ${budgetEval.budget.estimatedTokens} exceeds ${budgetEval.ledgerLimits.task3eEstimateCapTokens} cap`,

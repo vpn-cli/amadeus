@@ -53,7 +53,10 @@ import {
   GROQ_TPD_LIMIT,
   LEDGER_WINDOW_MS,
   evaluateGroqTokenBudgets,
+  evaluateRpdBudget,
   type ModelTokenBudget,
+  type RpdBudgetEvaluation,
+  type RpdScope,
   type UsageLedgerEntry,
 } from "./usage-ledger.js";
 
@@ -1475,11 +1478,15 @@ export interface Task3eBudgetEvaluation {
   };
   readonly withinTask3eCap: boolean;
   readonly withinTpdLimit: boolean;
+  /** S5: requests-per-day check (all key aliases by default). */
+  readonly rpd: RpdBudgetEvaluation;
+  readonly withinRpdLimit: boolean;
   readonly ok: boolean;
 }
 
 /**
- * Evaluates Task 3e request count and token estimate against both the 120,000 cap and Groq 200k TPD ledger limit.
+ * Evaluates Task 3e request count and token estimate against the 120,000 cap, the Groq 200k TPD
+ * ledger limit, and the Groq RPD limit (planned requests plus 10% for retries).
  */
 export function evaluateTask3eBudget(
   entries: readonly UsageLedgerEntry[],
@@ -1491,6 +1498,8 @@ export function evaluateTask3eBudget(
     readonly probes?: readonly Task3eProbeSpec[];
     readonly nowMs?: number;
     readonly assumedUsedByModel?: ReadonlyMap<string, number>;
+    readonly rpdScope?: RpdScope;
+    readonly rpdLimit?: number;
   },
 ): Task3eBudgetEvaluation {
   const selectedCells = params.cells ?? TASK3E_CELLS;
@@ -1506,6 +1515,14 @@ export function evaluateTask3eBudget(
   const budget = evaluation.models[0]!;
   const withinTask3eCap = budget.estimatedTokens <= TASK3E_MAX_ESTIMATED_TOKENS;
   const withinTpdLimit = budget.withinLimit;
+  const rpd = evaluateRpdBudget(entries, {
+    model: params.model,
+    keyAlias: params.keyAlias,
+    plannedRequests,
+    ...(params.rpdScope !== undefined ? { scope: params.rpdScope } : {}),
+    ...(params.rpdLimit !== undefined ? { rpdLimit: params.rpdLimit } : {}),
+    ...(params.nowMs !== undefined ? { nowMs: params.nowMs } : {}),
+  });
   return {
     plannedRequests,
     budget,
@@ -1517,8 +1534,22 @@ export function evaluateTask3eBudget(
     },
     withinTask3eCap,
     withinTpdLimit,
-    ok: withinTask3eCap && withinTpdLimit,
+    rpd,
+    withinRpdLimit: rpd.withinLimit,
+    ok: withinTask3eCap && withinTpdLimit && rpd.withinLimit,
   };
+}
+
+/**
+ * Formats the S5 RPD budget line: used, remaining and planned requests.
+ */
+export function formatTask3eRpdLine(rpd: RpdBudgetEvaluation): string {
+  const scopeLabel = rpd.scope === "all" ? "all key aliases" : `key ${rpd.keyAlias}`;
+  return (
+    `  RPD (${rpd.model}, ${scopeLabel}): used=${rpd.usedRequests24h}/${rpd.rpdLimit} req in 24h | ` +
+    `remaining=${rpd.remainingRequests} | planned=${rpd.plannedWithRetries} ` +
+    `(${rpd.plannedRequests} + 10% retries) -> ${rpd.withinLimit ? "OK" : "STOP"}`
+  );
 }
 
 export type HeaderSource =
