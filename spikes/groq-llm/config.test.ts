@@ -11,12 +11,15 @@ import {
   PROMPT_VERSION_V2,
   PROMPT_VERSION_V3,
   PROMPT_VERSION_V3_1,
+  PROMPT_VERSION_V3_2,
+  ORDERS_PARAGRAPH_V3_2,
   SYSTEM_PROMPT,
   SYSTEM_PROMPT_V1,
   SYSTEM_PROMPT_V2,
   SYSTEM_PROMPT_V3,
   SYSTEM_PROMPT_V3T,
   SYSTEM_PROMPT_V3_1T,
+  SYSTEM_PROMPT_V3_2T,
   TIME_TOOL_PROMPT_V2,
   TOOL_SCHEMA_VERSION_V1,
   TOOL_SCHEMA_VERSION_V2,
@@ -44,6 +47,10 @@ import {
   resolveProviderApiKey,
   type ModelsFileConfig,
 } from "./config.js";
+import {
+  BASE_SYSTEM_PROMPT_V3 as RUNTIME_BASE_SYSTEM_PROMPT_V3,
+  PROMPT_VERSION as RUNTIME_PROMPT_VERSION,
+} from "../../apps/server/src/pipeline/prompt.js";
 
 const NULL_MODELS: ModelsFileConfig = {
   groqFast: null,
@@ -179,6 +186,26 @@ describe("config", () => {
       'Personality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example "Good news!", "Sure thing.", or "Got it.", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.',
     );
     expect(builtWithIds.endsWith("Current local time: Thursday, 3 December 2026, 3:15 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042.")).toBe(true);
+  });
+
+  it("keeps the spike voice-v3.1 text equal to the runtime base prompt", () => {
+    expect(SYSTEM_PROMPT_V3_1T).toBe(RUNTIME_BASE_SYSTEM_PROMPT_V3);
+    expect(RUNTIME_PROMPT_VERSION).toBe(PROMPT_VERSION_V3_1);
+  });
+
+  it("defines voice-v3.2 as voice-v3.1 with only the Orders paragraph replaced (G23 draft)", () => {
+    expect(PROMPT_VERSION_V3_2).toBe("voice-v3.2");
+    const ordersV31 = SYSTEM_PROMPT_V3_1T.slice(SYSTEM_PROMPT_V3_1T.indexOf("Orders:"));
+    expect(SYSTEM_PROMPT_V3_2T).toBe(
+      SYSTEM_PROMPT_V3_1T.replace(ordersV31, ORDERS_PARAGRAPH_V3_2),
+    );
+    expect(ORDERS_PARAGRAPH_V3_2).toContain(
+      "If it is not clear which order the user means, ask which order they mean.",
+    );
+    expect(ORDERS_PARAGRAPH_V3_2).toContain(
+      "Never say that you need to check, will check, are checking, or checked an order unless you call get_order_status in the current turn.",
+    );
+    expect(ORDERS_PARAGRAPH_V3_2).toContain('for example "Let me check that."');
   });
 
   it("loads valid models.json schema from disk", () => {

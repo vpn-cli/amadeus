@@ -9,6 +9,7 @@ export const PROMPT_VERSION_V1 = "voice-v1" as const;
 export const PROMPT_VERSION_V2 = "voice-v2" as const;
 export const PROMPT_VERSION_V3 = "voice-v3" as const;
 export const PROMPT_VERSION_V3_1 = "voice-v3.1" as const;
+export const PROMPT_VERSION_V3_2 = "voice-v3.2" as const;
 export const PROMPT_VERSION = PROMPT_VERSION_V1;
 
 export const TOOL_SCHEMA_VERSION_V1 = "tools-v1" as const;
@@ -23,7 +24,8 @@ export type PromptVersion =
   | typeof PROMPT_VERSION_V1
   | typeof PROMPT_VERSION_V2
   | typeof PROMPT_VERSION_V3
-  | typeof PROMPT_VERSION_V3_1;
+  | typeof PROMPT_VERSION_V3_1
+  | typeof PROMPT_VERSION_V3_2;
 export type ToolSchemaVersion =
   | typeof TOOL_SCHEMA_VERSION_V1
   | typeof TOOL_SCHEMA_VERSION_V2
@@ -64,6 +66,22 @@ ${PERSONALITY_PARAGRAPH_V3_1}
 Time and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.
 
 Orders: When the user asks about an order, call get_order_status for that order every time, even if you already checked it earlier in the call. Never say that you checked an order unless you called get_order_status in the current turn.`;
+
+/**
+ * Candidate C (G23 draft): voice-v3.1 with only the `Orders:` paragraph replaced.
+ */
+export const ORDERS_PARAGRAPH_V3_2 =
+  'Orders: When the user asks about an order, call get_order_status for that order every time, even if you already checked it earlier in the call. If it is not clear which order the user means, ask which order they mean. Otherwise, call get_order_status now, in this reply. Never say that you need to check, will check, are checking, or checked an order unless you call get_order_status in the current turn. If you call a tool, any text before the call must be a short neutral line, for example "Let me check that.", and never a statement that you cannot answer.';
+
+export const SYSTEM_PROMPT_V3_2T = `${SYSTEM_PROMPT_V2}
+
+Speaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.
+
+${PERSONALITY_PARAGRAPH_V3_1}
+
+Time and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.
+
+${ORDERS_PARAGRAPH_V3_2}`;
 
 export function resolveValidTimeZone(requested: string): string {
   const candidate = requested.trim() || "UTC";
@@ -275,6 +293,12 @@ export const PROMPT_PROFILES: Readonly<Record<PromptVersion, PromptProfile>> = {
     promptVersion: PROMPT_VERSION_V3_1,
     toolSchemaVersion: TOOL_SCHEMA_VERSION_V4,
     systemPrompt: SYSTEM_PROMPT_V3_1T,
+    tools: VOICE_TOOLS_V4,
+  },
+  "voice-v3.2": {
+    promptVersion: PROMPT_VERSION_V3_2,
+    toolSchemaVersion: TOOL_SCHEMA_VERSION_V4,
+    systemPrompt: SYSTEM_PROMPT_V3_2T,
     tools: VOICE_TOOLS_V4,
   },
 };
