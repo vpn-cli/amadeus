@@ -24,22 +24,46 @@ uniform float uTime;
 uniform float uDisplacement;
 varying vec3 vNormal;
 varying vec3 vViewDir;
+varying vec3 vViewPos;
 varying float vField;
 
-// A smooth field from products of sines. It is cheap and has no texture lookups.
+// A smooth field from products of sines, with a slow domain warp so the
+// surface flows instead of only moving up and down. No texture lookups.
 float field(vec3 p, float t) {
-  float a = sin(p.x * 2.3 + t * 1.1) * sin(p.y * 2.9 - t * 0.9) * sin(p.z * 2.6 + t * 0.7);
-  float b = sin(p.x * 5.1 + p.y * 1.3 - t * 1.7) * sin(p.z * 4.7 + t * 1.3);
-  return a + 0.45 * b;
+  vec3 q = p + 0.25 * vec3(
+    sin(p.y * 2.1 + t * 0.7),
+    sin(p.z * 1.9 - t * 0.6),
+    sin(p.x * 2.3 + t * 0.5)
+  );
+  float a = sin(q.x * 2.3 + t * 1.1) * sin(q.y * 2.9 - t * 0.9) * sin(q.z * 2.6 + t * 0.7);
+  float b = sin(q.x * 5.1 + q.y * 1.3 - t * 1.7) * sin(q.z * 4.7 + t * 1.3);
+  float c = sin(q.y * 9.0 + q.z * 3.0 + t * 2.1) * sin(q.x * 8.0 - t * 1.9);
+  return a + 0.4 * b + 0.06 * c;
+}
+
+vec3 displace(vec3 p) {
+  vec3 d = normalize(p);
+  return d * (length(p) + field(d, uTime) * uDisplacement);
 }
 
 void main() {
-  vec3 dir = normalize(position);
-  float f = field(dir, uTime);
-  vField = f;
-  vec3 displaced = position + normal * f * uDisplacement;
-  vec4 mv = modelViewMatrix * vec4(displaced, 1.0);
-  vNormal = normalize(normalMatrix * normal);
+  // Normal of the displaced surface from two nearby points on the tangent plane.
+  vec3 up = abs(normal.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  vec3 t1 = normalize(cross(normal, up));
+  vec3 t2 = cross(normal, t1);
+  float e = 0.015;
+  vec3 p0 = displace(position);
+  vec3 p1 = displace(position + t1 * e);
+  vec3 p2 = displace(position + t2 * e);
+  vec3 n = normalize(cross(p1 - p0, p2 - p0));
+  if (dot(n, normal) < 0.0) {
+    n = -n;
+  }
+
+  vField = field(normalize(position), uTime);
+  vec4 mv = modelViewMatrix * vec4(p0, 1.0);
+  vNormal = normalize(normalMatrix * n);
+  vViewPos = mv.xyz;
   vViewDir = normalize(-mv.xyz);
   gl_Position = projectionMatrix * mv;
 }
@@ -49,16 +73,34 @@ const ORB_FRAGMENT = /* glsl */ `
 uniform vec3 uCore;
 uniform vec3 uRim;
 uniform float uGlow;
+uniform float uClock;
 varying vec3 vNormal;
 varying vec3 vViewDir;
+varying vec3 vViewPos;
 varying float vField;
 
 void main() {
-  float facing = max(dot(normalize(vNormal), normalize(vViewDir)), 0.0);
+  vec3 n = normalize(vNormal);
+  vec3 v = normalize(vViewDir);
+  float facing = max(dot(n, v), 0.0);
   float fresnel = pow(1.0 - facing, 2.4);
-  vec3 color = mix(uCore, uRim * 0.55, fresnel);
+
+  // One soft light that circles slowly (view space), so it moves over the waves.
+  vec3 light = normalize(vec3(sin(uClock * 0.23) * 0.9, 0.55 + 0.25 * sin(uClock * 0.17), 0.8));
+  float diffuse = max(dot(n, light), 0.0);
+  float spec = pow(max(dot(reflect(-light, n), v), 0.0), 18.0);
+
+  // Lighter tint of the accent for highlights (same hue family).
+  vec3 tint = mix(uRim, vec3(1.0), 0.45);
+
+  // Slow inner swirl so the body is not flat.
+  float swirl = 0.5 + 0.5 * sin(vField * 3.2 + uClock * 0.6 + vViewPos.y * 1.5);
+
+  vec3 color = uCore * (0.55 + 0.45 * diffuse);
+  color += uRim * 0.16 * swirl * facing * (0.6 + uGlow);
+  color = mix(color, uRim * 0.6, fresnel);
   color += uRim * fresnel * (0.35 + 0.9 * uGlow);
-  color += uRim * 0.08 * (0.5 + 0.5 * vField) * (0.5 + uGlow);
+  color += tint * spec * (0.12 + 0.25 * uGlow);
   gl_FragColor = vec4(max(color, vec3(0.0)), 1.0);
   #include <colorspace_fragment>
 }
@@ -135,6 +177,7 @@ export function createOrbScene(
     fragmentShader: ORB_FRAGMENT,
     uniforms: {
       uTime: { value: 0 },
+      uClock: { value: 0 },
       uDisplacement: { value: 0 },
       uGlow: { value: 0 },
       uCore: { value: core },
@@ -178,6 +221,7 @@ export function createOrbScene(
       noiseTime += dt * params.speed;
 
       orbMaterial.uniforms.uTime!.value = noiseTime;
+      orbMaterial.uniforms.uClock!.value = timeSec;
       orbMaterial.uniforms.uDisplacement!.value = params.displacement;
       orbMaterial.uniforms.uGlow!.value = params.glow;
       haloMaterial.uniforms.uGlow!.value = params.glow;

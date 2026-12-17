@@ -54,8 +54,8 @@ export function orbParamsForState(
   switch (state) {
     case "LISTENING":
       params = {
-        displacement: 0.06 + 0.2 * l,
-        speed: 0.35 + 0.6 * l,
+        displacement: 0.1 + 0.14 * l,
+        speed: 0.5 + 0.6 * l,
         glow: 0.5 + 0.4 * l,
         scale: 1 + 0.06 * l,
         spin: 0.05,
@@ -74,8 +74,8 @@ export function orbParamsForState(
       break;
     case "SPEAKING":
       params = {
-        displacement: 0.08 + 0.26 * l,
-        speed: 0.4 + 0.8 * l,
+        displacement: 0.1 + 0.18 * l,
+        speed: 0.55 + 0.8 * l,
         glow: 0.6 + 0.4 * l,
         scale: 1 + 0.08 * l,
         spin: 0.06,
@@ -85,13 +85,14 @@ export function orbParamsForState(
     case "IDLE":
     case "ENDED":
     default:
+      // Idle: calm but alive. A slow flow, a slow drift and a breathing pulse.
       params = {
-        displacement: 0.04,
-        speed: 0.15,
-        glow: 0.35,
+        displacement: 0.085,
+        speed: 0.3,
+        glow: 0.42,
         scale: 1,
-        spin: 0.03,
-        pulse: 0,
+        spin: 0.08,
+        pulse: 0.6,
       };
       break;
   }
@@ -135,4 +136,9 @@ export function approachParams(
 /** Pulse multiplier for the orb scale at time tSec. Period is about 4 s. */
 export function pulseScale(pulse: number, tSec: number): number {
   return 1 + 0.035 * clamp01(pulse) * Math.sin(tSec * 1.6);
+}
+
+/** Glow that breathes with the pulse (in phase with pulseScale). Result is in [0, 1]. */
+export function pulseGlow(glow: number, pulse: number, tSec: number): number {
+  return clamp01(glow * (1 + 0.18 * clamp01(pulse) * Math.sin(tSec * 1.6)));
 }

@@ -11,6 +11,7 @@ import {
   approachParams,
   levelSourceForState,
   orbParamsForState,
+  pulseGlow,
   pulseScale,
 } from "./orb-params.js";
 
@@ -70,13 +71,20 @@ describe("orb params", () => {
     expect(levelSourceForState(state)).toBe(source);
   });
 
-  it("IDLE and ENDED are slow and quiet and ignore the level", () => {
+  it("IDLE and ENDED are slower and quieter than a live call and ignore the level", () => {
+    const listening = orbParamsForState("LISTENING", 0);
+    const speaking = orbParamsForState("SPEAKING", 0);
     for (const state of ["IDLE", "ENDED"] as const) {
       const quiet = orbParamsForState(state, 0);
       const loud = orbParamsForState(state, 1);
       expect(loud).toEqual(quiet);
-      expect(quiet.speed).toBeLessThanOrEqual(0.15);
-      expect(quiet.pulse).toBe(0);
+      expect(quiet.speed).toBeLessThan(listening.speed);
+      expect(quiet.speed).toBeLessThan(speaking.speed);
+      expect(quiet.displacement).toBeLessThan(listening.displacement);
+      expect(quiet.glow).toBeLessThan(listening.glow);
+      // A slow breathing pulse keeps the idle orb alive, weaker than THINKING.
+      expect(quiet.pulse).toBeGreaterThan(0);
+      expect(quiet.pulse).toBeLessThan(orbParamsForState("THINKING", 0).pulse);
     }
   });
 
@@ -121,6 +129,15 @@ describe("orb params", () => {
     expect(mid.glow).toBeCloseTo(from.glow + (to.glow - from.glow) * (1 - Math.exp(-1)), 6);
     const end = approachParams(from, to, 1e6, 350);
     expect(end.displacement).toBeCloseTo(to.displacement, 6);
+  });
+
+  it("glow breathes with the pulse, stays in [0, 1] and is constant with no pulse", () => {
+    expect(pulseGlow(0.4, 0, 2.1)).toBe(0.4);
+    for (let t = 0; t < 10; t += 0.37) {
+      const g = pulseGlow(0.42, 0.6, t);
+      expect(Math.abs(g - 0.42)).toBeLessThanOrEqual(0.42 * 0.18 * 0.6 + 1e-9);
+      expect(pulseGlow(0.95, 1, t)).toBeLessThanOrEqual(1);
+    }
   });
 
   it("pulse is 1 with no pulse and stays within 3.5 %", () => {

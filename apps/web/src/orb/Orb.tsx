@@ -6,6 +6,7 @@ import {
   approachParams,
   levelSourceForState,
   orbParamsForState,
+  pulseGlow,
   pulseScale,
   type OrbParams,
 } from "./orb-params.js";
@@ -153,13 +154,14 @@ export function Orb({ state, readLevels, className }: OrbProps) {
       rotation += (params.spin * dtMs) / 1000;
       const tSec = nowMs / 1000;
       const scale = params.scale * pulseScale(params.pulse, tSec);
+      const glow = pulseGlow(params.glow, params.pulse, tSec);
 
       if (scene) {
-        scene.render({ ...params, scale }, tSec, rotation);
+        scene.render({ ...params, scale, glow }, tSec, rotation);
       } else if (cssOrbRef.current) {
         const el = cssOrbRef.current;
         el.style.setProperty("--orb-scale", scale.toFixed(4));
-        el.style.setProperty("--orb-glow", params.glow.toFixed(3));
+        el.style.setProperty("--orb-glow", glow.toFixed(3));
         el.style.setProperty("--orb-rotate", `${(rotation * 57.2958).toFixed(2)}deg`);
       }
       schedule();
