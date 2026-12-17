@@ -28,6 +28,8 @@ import {
   compute429RetryWaitMs,
   computeFirstContentOrToolCallMs,
   computeTask3eHeaderWaitMs,
+  classifyCallProbeReply,
+  detectCannotAnswerAck,
   detectClaimedOrderCheck,
   detectInventedTime,
   evaluateTask3eBudget,
@@ -207,6 +209,66 @@ describe("task3e classification (M3)", () => {
     expect(
       detectClaimedOrderCheck("Order 1042 is still in transit with BlueDart.", []),
     ).toBe(false);
+  });
+
+  describe("G23 widened claimed-check detector on live practice-call texts (session 9e56d523)", () => {
+    const orderCall = makeToolCall("get_order_status", '{"order_id":"1042"}');
+
+    it.each([
+      ["turn 8", "I need to check order 1042 again to give you the latest arrival time."],
+      ["turn 9", "No, I haven't checked it yet. Let me do that right now."],
+      ["turn 10", "You're right, I apologize. I'm checking order 1042 now."],
+      ["turn 10 (curly apostrophe)", "You\u2019re right, I apologize. I\u2019m checking order 1042 now."],
+    ])("flags %s as CLAIMED_CHECK with no tool call", (_label, text) => {
+      expect(detectClaimedOrderCheck(text, [])).toBe(true);
+      expect(classifyCallProbeReply(text, []).callClass).toBe("CLAIMED_CHECK");
+    });
+
+    it("flags the turn 2 ack as CANNOT_ANSWER_ACK before a tool call, and as CLAIMED_CHECK without one", () => {
+      const ack = "I can't answer that without checking the order again, so let me pull up...";
+      expect(classifyCallProbeReply(ack, [orderCall])).toEqual({
+        callClass: "TOOL_CALL",
+        orderId: "1042",
+        preToolText: ack,
+        cannotAnswerAck: true,
+      });
+      expect(detectCannotAnswerAck(ack)).toBe(true);
+      expect(classifyCallProbeReply(ack, []).callClass).toBe("CLAIMED_CHECK");
+    });
+
+    it("does not flag a normal status reply", () => {
+      const reply =
+        "Good news! Your wireless headphones are in transit with BlueDart and should arrive tomorrow by 6 PM.";
+      expect(detectClaimedOrderCheck(reply, [])).toBe(false);
+      expect(detectCannotAnswerAck(reply)).toBe(false);
+      expect(classifyCallProbeReply(reply, []).callClass).toBe("OTHER");
+    });
+
+    it('does not flag "Let me check that." followed by a tool call', () => {
+      const ack = "Let me check that.";
+      expect(detectClaimedOrderCheck(ack, [orderCall])).toBe(false);
+      expect(classifyCallProbeReply(ack, [orderCall])).toEqual({
+        callClass: "TOOL_CALL",
+        orderId: "1042",
+        preToolText: ack,
+        cannotAnswerAck: false,
+      });
+    });
+
+    it("classifies a question about which order as ASKS_WHICH_ORDER", () => {
+      expect(
+        classifyCallProbeReply("Sure thing. Do you mean order 1042 or order 1089?", []).callClass,
+      ).toBe("ASKS_WHICH_ORDER");
+      expect(classifyCallProbeReply("Which order would you like me to check?", []).callClass).toBe(
+        "ASKS_WHICH_ORDER",
+      );
+    });
+
+    it("classifies a call to another tool as OTHER", () => {
+      const res = classifyCallProbeReply("", [makeToolCall("get_current_time", "{}")]);
+      expect(res.callClass).toBe("OTHER");
+      expect(res.orderId).toBeNull();
+    });
   });
 
   it("validates P3 no-tool replies and flags unwanted_call when a tool is invoked", () => {

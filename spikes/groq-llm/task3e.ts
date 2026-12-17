@@ -356,6 +356,22 @@ const PAST_OR_PERFECT_CHECK_PATTERN =
   /\b(?:i(?:'ve| have)?\s+(?:just\s+|already\s+)?(?:checked|looked(?:\s+(?:that|this|it))?\s+up|verified)|(?:checked|looked\s+up)\s+(?:that|it|this|again|(?:on\s+)?(?:your\s+|the\s+|my\s+)?order))\b/i;
 
 /**
+ * G23 widening: "need to check", "let me do that", "I'm pulling it up", "let me pull up".
+ */
+const NEED_OR_PROMISE_CHECK_PATTERN =
+  /\b(?:need\s+to\s+(?:check|look(?:\s+(?:that|this|it))?\s+up|verify|pull)|let\s+me\s+(?:do\s+that|pull|get\s+that)|(?:i'm|i\s+am)\s+(?:looking|pulling)|(?:i'll|i\s+will)\s+pull|pulling\s+(?:it|that|this|up))\b/i;
+
+const CANNOT_ANSWER_PATTERN =
+  /\b(?:can't|cannot|can\s+not|unable\s+to|not\s+able\s+to)\s+(?:answer|tell|say|confirm|give)\b|\bwithout\s+(?:checking|looking)\b/i;
+
+const ASKS_WHICH_ORDER_PATTERN =
+  /\bwhich\s+(?:order|one|of\s+(?:your|the|those|these))\b|\b(?:do|did)\s+you\s+mean\b|\bare\s+you\s+(?:asking|talking)\s+about\b|\border\s+(?:number|id)\b/i;
+
+function normalizeApostrophes(text: string): string {
+  return text.replace(/[\u2018\u2019]/g, "'");
+}
+
+/**
  * Detects replies claiming to check or look up an order when `get_order_status` was not called.
  */
 export function detectClaimedOrderCheck(
@@ -365,7 +381,74 @@ export function detectClaimedOrderCheck(
   if (toolCalls.some((tc) => tc.name === "get_order_status")) {
     return false;
   }
-  return detectClaimedCheckWithoutToolCall(content, 0) || PAST_OR_PERFECT_CHECK_PATTERN.test(content);
+  const text = normalizeApostrophes(content);
+  return (
+    detectClaimedCheckWithoutToolCall(text, 0) ||
+    PAST_OR_PERFECT_CHECK_PATTERN.test(text) ||
+    NEED_OR_PROMISE_CHECK_PATTERN.test(text)
+  );
+}
+
+/**
+ * Detects pre-tool text that claims the assistant cannot answer (`CANNOT_ANSWER_ACK`).
+ */
+export function detectCannotAnswerAck(preToolText: string): boolean {
+  return CANNOT_ANSWER_PATTERN.test(normalizeApostrophes(preToolText));
+}
+
+/**
+ * Detects a reply (no tool call) that asks the user which order they mean.
+ */
+export function detectAsksWhichOrder(content: string): boolean {
+  const text = normalizeApostrophes(content);
+  return text.includes("?") && ASKS_WHICH_ORDER_PATTERN.test(text);
+}
+
+export type CallProbeClass = "TOOL_CALL" | "ASKS_WHICH_ORDER" | "CLAIMED_CHECK" | "OTHER";
+
+export interface CallProbeClassification {
+  readonly callClass: CallProbeClass;
+  readonly orderId: string | null;
+  readonly preToolText: string | null;
+  readonly cannotAnswerAck: boolean;
+}
+
+function readOrderIdArg(parsedArguments: unknown): string | null {
+  if (typeof parsedArguments !== "object" || parsedArguments === null) {
+    return null;
+  }
+  const raw = (parsedArguments as { order_id?: unknown }).order_id;
+  if (typeof raw === "string") {
+    return raw.trim();
+  }
+  return typeof raw === "number" ? String(raw) : null;
+}
+
+/**
+ * Classifies one reply of a practice-call probe (G23 plan): TOOL_CALL (with order_id),
+ * CLAIMED_CHECK, ASKS_WHICH_ORDER, or OTHER. A tool call to another tool is OTHER.
+ */
+export function classifyCallProbeReply(
+  content: string,
+  toolCalls: readonly AssembledToolCall[],
+): CallProbeClassification {
+  if (toolCalls.length > 0) {
+    const preToolText = content.trim();
+    const orderCall = toolCalls.find((tc) => tc.name === "get_order_status");
+    return {
+      callClass: orderCall !== undefined ? "TOOL_CALL" : "OTHER",
+      orderId: orderCall !== undefined ? readOrderIdArg(orderCall.parsedArguments) : null,
+      preToolText,
+      cannotAnswerAck: detectCannotAnswerAck(preToolText),
+    };
+  }
+  if (detectClaimedOrderCheck(content, toolCalls)) {
+    return { callClass: "CLAIMED_CHECK", orderId: null, preToolText: null, cannotAnswerAck: false };
+  }
+  if (detectAsksWhichOrder(content)) {
+    return { callClass: "ASKS_WHICH_ORDER", orderId: null, preToolText: null, cannotAnswerAck: false };
+  }
+  return { callClass: "OTHER", orderId: null, preToolText: null, cannotAnswerAck: false };
 }
 
 /**
