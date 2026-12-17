@@ -7,13 +7,13 @@ export interface CaptionsProps {
 
 export function Captions({ captions, activeTool }: CaptionsProps) {
   return (
-    <section className="rounded border border-slate-300 bg-white p-4">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-slate-800">Live Captions</h2>
+    <section aria-labelledby="captions-heading" className="w-full rounded-lg border border-line bg-surface p-5 shadow-raised">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h2 id="captions-heading" className="font-mono text-xs text-muted">Live captions</h2>
         {activeTool && (
           <span
             data-testid="tool-status-badge"
-            className="rounded bg-amber-50 px-2 py-0.5 font-mono text-xs text-amber-800"
+            className="rounded-pill border border-accent px-2.5 py-0.5 font-mono text-xs text-accent"
           >
             Tool: {activeTool.name} ({activeTool.phase})
           </span>
@@ -23,10 +23,11 @@ export function Captions({ captions, activeTool }: CaptionsProps) {
       <div
         aria-live="polite"
         data-testid="captions-region"
-        className="max-h-64 space-y-2 overflow-y-auto text-sm"
+        data-lenis-prevent
+        className="max-h-72 space-y-3 overflow-y-auto text-base"
       >
         {captions.length === 0 ? (
-          <p className="text-xs text-slate-400">
+          <p className="text-sm text-muted">
             Captions will appear here during the call.
           </p>
         ) : (
@@ -37,9 +38,9 @@ export function Captions({ captions, activeTool }: CaptionsProps) {
                   key={item.id}
                   data-testid="caption-user-partial"
                   data-turn-id={item.turnId}
-                  className="text-slate-400 italic"
+                  className="text-muted italic"
                 >
-                  <span className="mr-2 font-mono text-xs uppercase not-italic text-slate-400">
+                  <span className="mr-2 font-mono text-xs not-italic text-muted">
                     You
                   </span>
                   <span>{item.text}</span>
@@ -52,9 +53,9 @@ export function Captions({ captions, activeTool }: CaptionsProps) {
                   key={item.id}
                   data-testid="caption-user-final"
                   data-turn-id={item.turnId}
-                  className="font-medium text-slate-900"
+                  className="text-text"
                 >
-                  <span className="mr-2 font-mono text-xs uppercase text-slate-500">
+                  <span className="mr-2 font-mono text-xs text-muted">
                     You
                   </span>
                   <span>{item.text}</span>
@@ -66,15 +67,15 @@ export function Captions({ captions, activeTool }: CaptionsProps) {
                 key={item.id}
                 data-testid="caption-agent-text"
                 data-turn-id={item.turnId}
-                className="text-slate-800"
+                className="text-text"
               >
-                <span className="mr-2 font-mono text-xs uppercase text-sky-700">
+                <span className="mr-2 font-mono text-xs text-accent">
                   Agent
                 </span>
                 {item.interrupted && (
                   <span
                     data-testid="caption-agent-interrupted"
-                    className="mr-2 rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] text-amber-900"
+                    className="mr-2 rounded-pill border border-line px-2 py-0.5 font-mono text-xs text-muted"
                   >
                     interrupted
                   </span>

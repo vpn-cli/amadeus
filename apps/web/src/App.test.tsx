@@ -12,7 +12,7 @@ describe("App and TelemetryPanel", () => {
   });
 
   it("renders agent mode by default with captions aria-live=polite and mode toggle", () => {
-    render(<App />);
+    render(<App initialView="call" />);
 
     expect(screen.queryByTestId("echo-safety-note")).toBeNull();
     expect(screen.getByTestId("mute-toggle-btn").textContent).toBe("Mute Output");
@@ -27,6 +27,17 @@ describe("App and TelemetryPanel", () => {
     expect(screen.getByTestId("mute-toggle-btn").textContent).toBe(
       "Unmute Echo Output",
     );
+  });
+
+  it("opens the call screen in echo mode, with telemetry in closed developer details", () => {
+    render(<App echoMode={true} />);
+
+    expect(screen.getByTestId("call-screen")).toBeTruthy();
+    expect(screen.queryByTestId("landing-hero")).toBeNull();
+    const details = screen.getByTestId("developer-details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.contains(screen.getByTestId("frames-sent"))).toBe(true);
+    expect(screen.getAllByTestId("start-call-btn")).toHaveLength(1);
   });
 
   it("renders echo safety notice and toggles mute label in echoMode", () => {
