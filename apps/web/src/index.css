@@ -43,3 +43,30 @@ html.lenis body {
 .lenis.lenis-smooth [data-lenis-prevent] {
   overscroll-behavior: contain;
 }
+
+/*
+ * CSS orb: the fallback when WebGL2 is not available.
+ * Orb.tsx sets --orb-scale, --orb-glow, --orb-rotate and --orb-wobble on each frame.
+ */
+.css-orb {
+  --orb-scale: 1;
+  --orb-glow: 0.35;
+  --orb-rotate: 0deg;
+  --orb-wobble: 1.6%;
+  width: 62%;
+  aspect-ratio: 1;
+  border-radius:
+    calc(50% - var(--orb-wobble)) calc(50% + var(--orb-wobble)) calc(50% - var(--orb-wobble)) calc(50% + var(--orb-wobble)) /
+    calc(50% + var(--orb-wobble)) calc(50% - var(--orb-wobble)) calc(50% + var(--orb-wobble)) calc(50% - var(--orb-wobble));
+  background: radial-gradient(
+    circle at 34% 30%,
+    color-mix(in oklab, var(--color-accent) 50%, var(--color-raised)) 0%,
+    var(--color-raised) 45%,
+    var(--color-bg) 100%
+  );
+  box-shadow:
+    0 0 calc(var(--spacing) * (10 + 20 * var(--orb-glow))) color-mix(in oklab, var(--color-accent) calc(var(--orb-glow) * 45%), transparent),
+    inset 0 0 calc(var(--spacing) * 10) color-mix(in oklab, var(--color-accent) 22%, transparent);
+  transform: scale(var(--orb-scale)) rotate(var(--orb-rotate));
+  will-change: transform;
+}
