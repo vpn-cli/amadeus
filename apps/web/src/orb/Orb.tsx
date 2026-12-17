@@ -27,19 +27,52 @@ export interface OrbProps {
 
 type Renderer = "pending" | "webgl" | "css";
 
-/** True if this browser can create a WebGL2 context. */
-export function supportsWebGL2(): boolean {
+/** URL override for the renderer: `?orb=webgl` or `?orb=css`. Default: automatic. */
+export type OrbRendererPreference = "auto" | "webgl" | "css";
+
+export function readRendererPreference(
+  search = typeof window !== "undefined" ? window.location.search : "",
+): OrbRendererPreference {
+  try {
+    const value = new URLSearchParams(search).get("orb");
+    return value === "webgl" || value === "css" ? value : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+/** True for a CPU (software) WebGL renderer. A 60 fps orb there competes with the audio threads. */
+export function isSoftwareRenderer(rendererName: string): boolean {
+  return /swiftshader|llvmpipe|softpipe|software|basic render/i.test(rendererName);
+}
+
+/**
+ * True if this browser can create a hardware WebGL2 context.
+ * With allowSoftware, a software renderer is accepted too.
+ */
+export function supportsWebGL2(allowSoftware = false): boolean {
   if (typeof window === "undefined" || typeof WebGL2RenderingContext === "undefined") {
     return false;
   }
   try {
     const probe = document.createElement("canvas");
-    const gl = probe.getContext("webgl2");
+    const gl = probe.getContext(
+      "webgl2",
+      allowSoftware ? undefined : { failIfMajorPerformanceCaveat: true },
+    );
     if (!gl) {
       return false;
     }
+    let ok = true;
+    if (!allowSoftware) {
+      const info = gl.getExtension("WEBGL_debug_renderer_info");
+      const name = info
+        ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))
+        : String(gl.getParameter(gl.RENDERER));
+      ok = !isSoftwareRenderer(name);
+    }
     gl.getExtension("WEBGL_lose_context")?.loseContext();
-    return true;
+    return ok;
   } catch {
     return false;
   }
@@ -70,7 +103,12 @@ export function Orb({ state, readLevels, className }: OrbProps) {
   reducedMotionRef.current = reducedMotion;
 
   useEffect(() => {
-    setRenderer(supportsWebGL2() ? "webgl" : "css");
+    const preference = readRendererPreference();
+    if (preference === "css") {
+      setRenderer("css");
+      return;
+    }
+    setRenderer(supportsWebGL2(preference === "webgl") ? "webgl" : "css");
   }, []);
 
   useEffect(() => {
@@ -123,7 +161,6 @@ export function Orb({ state, readLevels, className }: OrbProps) {
         el.style.setProperty("--orb-scale", scale.toFixed(4));
         el.style.setProperty("--orb-glow", params.glow.toFixed(3));
         el.style.setProperty("--orb-rotate", `${(rotation * 57.2958).toFixed(2)}deg`);
-        el.style.setProperty("--orb-wobble", `${(params.displacement * 40).toFixed(2)}%`);
       }
       schedule();
     };
@@ -186,10 +223,14 @@ export function Orb({ state, readLevels, className }: OrbProps) {
           if (disposed) {
             return;
           }
-          scene = createOrbScene(created, {
-            core: readTokenColour("--color-raised", "--color-surface"),
-            rim: readTokenColour("--color-accent", "--color-text"),
-          });
+          scene = createOrbScene(
+            created,
+            {
+              core: readTokenColour("--color-raised", "--color-surface"),
+              rim: readTokenColour("--color-accent", "--color-text"),
+            },
+            readRendererPreference() === "webgl",
+          );
           resize();
           if (typeof ResizeObserver === "function") {
             resizeObserver = new ResizeObserver(resize);
@@ -232,8 +273,9 @@ export function Orb({ state, readLevels, className }: OrbProps) {
       className={`relative ${className ?? ""}`}
     >
       {renderer !== "webgl" && (
-        <div className="absolute inset-0 grid place-items-center">
-          <div ref={cssOrbRef} className="css-orb" data-state={state} />
+        <div ref={cssOrbRef} className="css-orb-wrap absolute inset-0 grid place-items-center">
+          <div className="css-orb-glow" />
+          <div className="css-orb" />
         </div>
       )}
     </div>

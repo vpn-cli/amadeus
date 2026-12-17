@@ -104,12 +104,14 @@ export interface OrbScene {
 export function createOrbScene(
   canvas: HTMLCanvasElement,
   colors: OrbColors,
+  allowSoftware = false,
 ): OrbScene {
   const renderer = new WebGLRenderer({
     canvas,
     antialias: true,
     alpha: true,
     powerPreference: "low-power",
+    failIfMajorPerformanceCaveat: !allowSoftware,
   });
   renderer.setClearColor(0x000000, 0);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
