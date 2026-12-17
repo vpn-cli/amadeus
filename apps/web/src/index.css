@@ -84,3 +84,20 @@ html.lenis body {
   opacity: var(--orb-glow);
   transform: scale(calc(var(--orb-scale) * 1.45));
 }
+
+/* Pipeline story: the indicator marks the active stage (set by useLandingMotion). */
+.step-indicator li {
+  transition:
+    color var(--duration-base) var(--ease-out-soft),
+    background-color var(--duration-base) var(--ease-out-soft),
+    border-color var(--duration-base) var(--ease-out-soft);
+}
+
+.step-indicator[data-active="0"] li:nth-child(1),
+.step-indicator[data-active="1"] li:nth-child(2),
+.step-indicator[data-active="2"] li:nth-child(3),
+.step-indicator[data-active="3"] li:nth-child(4) {
+  color: var(--color-accent-ink);
+  background-color: var(--color-accent);
+  border-color: var(--color-accent);
+}

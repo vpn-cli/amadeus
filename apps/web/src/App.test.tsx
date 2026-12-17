@@ -29,6 +29,19 @@ describe("App and TelemetryPanel", () => {
     );
   });
 
+  it("opens the landing page in agent mode, with one start button and the mute toggle", () => {
+    render(<App />);
+
+    expect(screen.getByTestId("landing-hero")).toBeTruthy();
+    expect(screen.getAllByTestId("start-call-btn")).toHaveLength(1);
+    expect(screen.getByTestId("start-call-btn").textContent).toBe("Start a call");
+    expect(screen.getByTestId("mute-toggle-btn").textContent).toBe("Mute Output");
+    expect(screen.getByTestId("landing-pipeline")).toBeTruthy();
+    expect(screen.getByTestId("landing-tech")).toBeTruthy();
+    expect(screen.getByTestId("start-call-cta")).toBeTruthy();
+    expect(screen.queryByTestId("call-screen")).toBeNull();
+  });
+
   it("opens the call screen in echo mode, with telemetry in closed developer details", () => {
     render(<App echoMode={true} />);
 

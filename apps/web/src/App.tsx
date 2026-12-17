@@ -8,6 +8,8 @@ import { StatusPill } from "./components/StatusPill.js";
 import { TelemetryPanel } from "./components/TelemetryPanel.js";
 import { TranscriptView } from "./components/TranscriptView.js";
 import { buttonPrimary, buttonSecondary } from "./components/ui.js";
+import { LandingSections } from "./landing/LandingSections.js";
+import { useLandingMotion } from "./landing/useLandingMotion.js";
 import { Orb } from "./orb/Orb.js";
 
 export type AppView = "landing" | "call";
@@ -28,6 +30,7 @@ export function App({ mode, echoMode, initialView }: AppProps) {
     () => initialView ?? (call.echoMode ? "call" : "landing"),
   );
   const rootRef = useRef<HTMLDivElement | null>(null);
+  useLandingMotion(rootRef, view === "landing");
 
   const isBusy =
     call.connectionStatus === "requesting_mic" ||
@@ -173,6 +176,9 @@ export function App({ mode, echoMode, initialView }: AppProps) {
           )}
         </section>
 
+        {view === "landing" && (
+          <LandingSections onStartCall={startCallFromLanding} startDisabled={isBusy} />
+        )}
       </main>
     </div>
   );
