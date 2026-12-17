@@ -95,6 +95,8 @@ import {
   executeTask3eRun,
   formatTask3eSummaryFromFile,
   parseTask3eCellsFlag,
+  parseTask3eProbeSetFlag,
+  toCallProbeSampleFields,
   type Task3eAttemptResult,
 } from "./task3e.js";
 import {
@@ -4156,12 +4158,15 @@ async function runTask3eExperiment(): Promise<void> {
   const argv = process.argv.slice(2);
   const summaryFlag = parseCliStringFlag(argv, "--summary");
   const selectedCells = parseTask3eCellsFlag(parseCliStringFlag(argv, "--cells"));
+  const probesFlag = parseCliStringFlag(argv, "--probes");
+  const selectedProbes = parseTask3eProbeSetFlag(probesFlag);
 
   if (summaryFlag !== null) {
     const resolvedPath = resolveSummaryFilePath(summaryFlag);
     const lines = formatTask3eSummaryFromFile(
       resolvedPath,
       parseCliStringFlag(argv, "--cells") !== null ? selectedCells : undefined,
+      probesFlag !== null ? selectedProbes : undefined,
     );
     console.log(`\n=== Task 3e Summary (from ${resolvedPath}) ===`);
     for (const line of lines) {
@@ -4192,6 +4197,7 @@ async function runTask3eExperiment(): Promise<void> {
     model,
     nPerProbePerCell: nTask3e,
     cells: selectedCells,
+    probes: selectedProbes,
     assumedUsedByModel: assumedUsed,
   });
 
@@ -4203,7 +4209,7 @@ async function runTask3eExperiment(): Promise<void> {
     `  Cells: ${selectedCells.map((c) => c.cliId).join(", ")}`,
   );
   console.log(
-    `  Planned requests: ${budgetEval.plannedRequests} (${selectedCells.length} cells x ${TASK3E_PROBES.length} probes x N=${nTask3e})`,
+    `  Planned requests: ${budgetEval.plannedRequests} (${selectedCells.length} cells x ${selectedProbes.length} probes [${selectedProbes.map((p) => p.id).join(", ")}] x N=${nTask3e})`,
   );
   const estSource =
     budgetEval.budget.estimatedTokensSource === "ledger_median"
@@ -4264,7 +4270,7 @@ async function runTask3eExperiment(): Promise<void> {
       console.error(`\n[Task3e] SIGINT received; partial results saved in ${outPath}`);
       if (existsSync(outPath)) {
         try {
-          const lines = formatTask3eSummaryFromFile(outPath, selectedCells);
+          const lines = formatTask3eSummaryFromFile(outPath, selectedCells, selectedProbes);
           console.log(`\n=== Task 3e Partial Summary (${outPath}) ===`);
           for (const line of lines) {
             console.log(`  ${line}`);
@@ -4286,6 +4292,7 @@ async function runTask3eExperiment(): Promise<void> {
     runResult = await executeTask3eRun({
       model,
       cells: selectedCells,
+      probes: selectedProbes,
       nPerProbePerCell: nTask3e,
       outPath,
       fallbackTokensPerRequest: budgetEval.budget.medianTokensPerRequest,
@@ -4360,6 +4367,7 @@ async function runTask3eExperiment(): Promise<void> {
               streamError: res.parsed.streamError,
               groqRegion: res.groqRegion,
               cfRayLocation: res.cfRayLocation,
+              ...toCallProbeSampleFields(classified.callProbe),
             },
           };
         } catch (err) {

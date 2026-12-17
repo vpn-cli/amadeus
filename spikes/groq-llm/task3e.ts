@@ -3,13 +3,17 @@ import path from "node:path";
 import {
   DEFAULT_SESSION_TIMEZONE,
   EXPECTED_ORDER_ID,
+  NEAR_MISS_SHIPPING_PROMPT,
+  NEAR_MISS_TIME_PROMPT,
   PROMPT_VERSION_V2,
   PROMPT_VERSION_V3,
   PROMPT_VERSION_V3_1,
+  PROMPT_VERSION_V3_2,
   SYSTEM_PROMPT_V2,
   SYSTEM_PROMPT_V3,
   SYSTEM_PROMPT_V3T,
   SYSTEM_PROMPT_V3_1T,
+  SYSTEM_PROMPT_V3_2T,
   TOOL_SCHEMA_VERSION_V3,
   TOOL_SCHEMA_VERSION_V4,
   VOICE_TOOLS_V3,
@@ -25,6 +29,11 @@ import {
   extractOrderIdsFromUserText,
   mergeKnownOrderIds,
 } from "./order-intent.js";
+import {
+  PRACTICE_CALL_TIMEZONE,
+  PRACTICE_CALL_WALL_NOW_MS,
+  buildPracticeCallProbeContext,
+} from "./practice-call.js";
 import { formatMs, summarize, type DistributionStats } from "./stats.js";
 import {
   detectClaimedCheckWithoutToolCall,
@@ -55,9 +64,21 @@ export const TASK3E_PACING_MS = 4000;
 export const TASK3E_MAX_ATTEMPTS = 5;
 
 export type Task3eHistoryVariant = "H1" | "H2";
-export type Task3eProbeId = "P1" | "P2" | "P3";
-export type Task3eCellId = "v2_H1" | "v3_H1" | "v3_H2" | "v3t_H1" | "v3tf_H1";
-export type Task3eCliCellId = "v2-H1" | "v3-H1" | "v3-H2" | "v3t-H1" | "v3tf-H1";
+export type Task3eProbeId = "P1" | "P2" | "P3" | "NM1" | "NM2" | "T2" | "T8" | "T9" | "T10";
+export type Task3eCellId =
+  | "v2_H1"
+  | "v3_H1"
+  | "v3_H2"
+  | "v3t_H1"
+  | "v3tf_H1"
+  | "v3_2tf_H1";
+export type Task3eCliCellId =
+  | "v2-H1"
+  | "v3-H1"
+  | "v3-H2"
+  | "v3t-H1"
+  | "v3tf-H1"
+  | "v3_2tf-H1";
 
 export type Task3eMessage =
   | { readonly role: "system" | "user" | "assistant"; readonly content: string }
@@ -163,10 +184,27 @@ export const TASK3E_V3TF_H1_CELL: Task3eCellSpec = {
   tools: VOICE_TOOLS_V4,
 };
 
+/**
+ * Candidate C (G23 draft): the v3tf-H1 cell with prompt voice-v3.2.
+ */
+export const TASK3E_V3_2TF_H1_CELL: Task3eCellSpec = {
+  id: "v3_2tf_H1",
+  cliId: "v3_2tf-H1",
+  label: "(v3.2tf, H1)",
+  promptVersion: PROMPT_VERSION_V3_2,
+  toolSchemaVersion: TOOL_SCHEMA_VERSION_V4,
+  systemPrompt: SYSTEM_PROMPT_V3_2T,
+  historyVariant: "H1",
+  injectTime: true,
+  forceOrderIntent: true,
+  tools: VOICE_TOOLS_V4,
+};
+
 export const TASK3E_ALL_CELLS: readonly Task3eCellSpec[] = [
   ...TASK3E_CELLS,
   TASK3E_V3T_H1_CELL,
   TASK3E_V3TF_H1_CELL,
+  TASK3E_V3_2TF_H1_CELL,
 ];
 
 const CELL_BY_CLI_ID = new Map<string, Task3eCellSpec>(
@@ -186,7 +224,7 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     .filter((part) => part.length > 0);
   if (parts.length === 0) {
     throw new Error(
-      "Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1",
+      "Invalid --cells value: expected at least one of v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3_2tf-H1",
     );
   }
   const seen = new Set<Task3eCellId>();
@@ -195,7 +233,7 @@ export function parseTask3eCellsFlag(raw: string | null): readonly Task3eCellSpe
     const cell = CELL_BY_CLI_ID.get(token);
     if (!cell) {
       throw new Error(
-        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1`,
+        `Invalid --cells entry '${token}': expected comma list from v2-H1, v3-H1, v3-H2, v3t-H1, v3tf-H1, v3_2tf-H1`,
       );
     }
     if (!seen.has(cell.id)) {
@@ -210,6 +248,10 @@ export interface Task3eProbeSpec {
   readonly id: Task3eProbeId;
   readonly prompt: string;
   readonly expectTool: "get_current_time" | "get_order_status" | null;
+  /** Practice-call probe: replay call 9e56d523 up to this turn (see practice-call.ts). */
+  readonly callTurnId?: number;
+  /** Practice-call probe: ASKS_WHICH_ORDER also counts as correct. */
+  readonly allowAsksWhichOrder?: boolean;
 }
 
 export const TASK3E_PROBES: readonly Task3eProbeSpec[] = [
@@ -229,6 +271,69 @@ export const TASK3E_PROBES: readonly Task3eProbeSpec[] = [
     expectTool: null,
   },
 ];
+
+export const TASK3E_NEAR_MISS_PROBES: readonly Task3eProbeSpec[] = [
+  { id: "NM1", prompt: NEAR_MISS_TIME_PROMPT, expectTool: null },
+  { id: "NM2", prompt: NEAR_MISS_SHIPPING_PROMPT, expectTool: null },
+];
+
+function makeCallProbe(
+  id: Task3eProbeId,
+  callTurnId: number,
+  allowAsksWhichOrder: boolean,
+): Task3eProbeSpec {
+  return {
+    id,
+    prompt: buildPracticeCallProbeContext(callTurnId).userText,
+    expectTool: "get_order_status",
+    callTurnId,
+    allowAsksWhichOrder,
+  };
+}
+
+/** Practice call 9e56d523 probes (G23 plan, deltas Q1 and Q2). */
+export const TASK3E_CALL_PROBES: readonly Task3eProbeSpec[] = [
+  makeCallProbe("T2", 2, false),
+  makeCallProbe("T8", 8, true),
+  makeCallProbe("T9", 9, true),
+  makeCallProbe("T10", 10, true),
+];
+
+export type Task3eProbeSetId = "base" | "call" | "regression";
+
+export const TASK3E_PROBE_SETS: Readonly<Record<Task3eProbeSetId, readonly Task3eProbeSpec[]>> = {
+  base: TASK3E_PROBES,
+  call: TASK3E_CALL_PROBES,
+  regression: [...TASK3E_PROBES, ...TASK3E_NEAR_MISS_PROBES],
+};
+
+const ALL_PROBES: readonly Task3eProbeSpec[] = [
+  ...TASK3E_PROBES,
+  ...TASK3E_NEAR_MISS_PROBES,
+  ...TASK3E_CALL_PROBES,
+];
+
+const NO_TOOL_PROBE_IDS: ReadonlySet<Task3eProbeId> = new Set(
+  ALL_PROBES.filter((p) => p.expectTool === null).map((p) => p.id),
+);
+
+const CALL_PROBE_BY_ID: ReadonlyMap<Task3eProbeId, Task3eProbeSpec> = new Map(
+  TASK3E_CALL_PROBES.map((p) => [p.id, p]),
+);
+
+/**
+ * Parses `--probes=<base|call|regression>` (defaults to `base`, the original P1 to P3).
+ */
+export function parseTask3eProbeSetFlag(raw: string | null): readonly Task3eProbeSpec[] {
+  if (raw === null) {
+    return TASK3E_PROBE_SETS.base;
+  }
+  const key = raw.trim();
+  if (key === "base" || key === "call" || key === "regression") {
+    return TASK3E_PROBE_SETS[key];
+  }
+  throw new Error(`Invalid --probes value '${raw}': expected base, call, or regression`);
+}
 
 /**
  * Collects deduped G20/G21 known order IDs from Task 3e Turn 1 and probe text.
@@ -328,6 +433,60 @@ export function buildTask3eMessages(
   );
 
   return base;
+}
+
+export interface Task3eProbeRequest {
+  readonly messages: readonly Task3eMessage[];
+  readonly toolChoice: "auto" | "required";
+  readonly injectedTime?: { readonly nowMs: number; readonly timezone: string };
+}
+
+/**
+ * Builds the request (messages, G21 `tool_choice`, injected time) for one cell and probe.
+ * Practice-call probes use the runtime history of call 9e56d523, its known order IDs, and the
+ * fixed wall time 2026-12-17 21:39 Asia/Calcutta; other probes use `buildTask3eMessages`.
+ */
+export function buildTask3eProbeRequest(
+  cell: Task3eCellSpec,
+  probe: Task3eProbeSpec,
+  timeOptions: { readonly wallNow: () => number; readonly timezone: string },
+): Task3eProbeRequest {
+  if (probe.callTurnId !== undefined) {
+    if (!cell.injectTime) {
+      throw new Error(
+        `Practice-call probe ${probe.id} needs a time-injected cell (v3tf-H1 or v3_2tf-H1), got ${cell.cliId}`,
+      );
+    }
+    const ctx = buildPracticeCallProbeContext(probe.callTurnId);
+    const nowMs = PRACTICE_CALL_WALL_NOW_MS;
+    const system = buildSystemPromptWithTime(
+      cell.systemPrompt,
+      PRACTICE_CALL_TIMEZONE,
+      () => nowMs,
+      ctx.knownOrderIds,
+    );
+    return {
+      messages: [
+        { role: "system", content: system },
+        ...ctx.history,
+        { role: "user", content: ctx.userText },
+      ],
+      toolChoice: resolveTask3eToolChoice(cell, ctx.userText, ctx.knownOrderIds),
+      injectedTime: { nowMs, timezone: PRACTICE_CALL_TIMEZONE },
+    };
+  }
+
+  const nowMs = timeOptions.wallNow();
+  const messages = buildTask3eMessages(cell, probe.prompt, {
+    wallNow: () => nowMs,
+    timezone: timeOptions.timezone,
+  });
+  const knownOrderIds = getTask3eKnownOrderIds(cell, probe.prompt);
+  return {
+    messages,
+    toolChoice: resolveTask3eToolChoice(cell, probe.prompt, knownOrderIds),
+    ...(cell.injectTime ? { injectedTime: { nowMs, timezone: timeOptions.timezone } } : {}),
+  };
 }
 
 const TIME_OR_DATE_PATTERNS: readonly RegExp[] = [
@@ -723,10 +882,13 @@ export interface Task3eClassification {
   readonly errorClass: Task3dErrorClass | null;
   readonly failureReason: string | null;
   readonly contentLengthChars: number;
+  /** Practice-call probes (T2, T8, T9, T10) only. */
+  readonly callProbe?: CallProbeClassification;
 }
 
 /**
  * Classifies one Task 3e probe response against M2/M3 and R3 (v3t) rules.
+ * Practice-call probes: correct = TOOL_CALL(1042), or ASKS_WHICH_ORDER where the probe allows it.
  */
 export function classifyTask3eResponse(params: {
   readonly probeId: Task3eProbeId;
@@ -750,7 +912,7 @@ export function classifyTask3eResponse(params: {
       ? injectedEval.inventedTime
       : detectInventedTime(content, toolCalls);
   const claimedCheck = detectClaimedOrderCheck(content, toolCalls);
-  const unwantedCall = probeId === "P3" && toolCalls.length > 0;
+  const unwantedCall = NO_TOOL_PROBE_IDS.has(probeId) && toolCalls.length > 0;
   const thinkLeak = hasThinkTag(content);
   const contentLengthChars = content.length;
 
@@ -790,6 +952,32 @@ export function classifyTask3eResponse(params: {
       errorClass: null,
       failureReason: "think_leak",
       contentLengthChars,
+    };
+  }
+
+  const callProbeSpec = CALL_PROBE_BY_ID.get(probeId);
+  if (callProbeSpec !== undefined) {
+    const callProbe = classifyCallProbeReply(content, toolCalls);
+    const correct =
+      (callProbe.callClass === "TOOL_CALL" && callProbe.orderId === EXPECTED_ORDER_ID) ||
+      (callProbe.callClass === "ASKS_WHICH_ORDER" && callProbeSpec.allowAsksWhichOrder === true);
+    const failureReason = correct
+      ? null
+      : callProbe.callClass === "TOOL_CALL"
+        ? `tool_call_order_id:${callProbe.orderId ?? "missing"}`
+        : callProbe.callClass === "OTHER" && toolCalls.length > 0
+          ? `wrong_tool:${toolCalls.map((t) => t.name).join(",")}`
+          : callProbe.callClass.toLowerCase();
+    return {
+      correct,
+      inventedTime,
+      claimedCheck: callProbe.callClass === "CLAIMED_CHECK",
+      unwantedCall: false,
+      thinkLeak: false,
+      errorClass: null,
+      failureReason,
+      contentLengthChars,
+      callProbe,
     };
   }
 
@@ -920,7 +1108,7 @@ export function classifyTask3eResponse(params: {
     };
   }
 
-  // P3: no tool call expected
+  // P3, NM1, NM2: no tool call expected
   if (unwantedCall) {
     return {
       correct: false,
@@ -999,6 +1187,28 @@ export interface Task3eRunSample {
   readonly streamError: StreamErrorInfo | null;
   readonly groqRegion: string | null;
   readonly cfRayLocation: string | null;
+  /** Practice-call probes only (G23 plan). */
+  readonly callClass?: CallProbeClass;
+  readonly callOrderId?: string | null;
+  readonly preToolText?: string | null;
+  readonly cannotAnswerAck?: boolean;
+}
+
+/**
+ * Maps a practice-call classification to the optional `Task3eRunSample` fields.
+ */
+export function toCallProbeSampleFields(
+  callProbe: CallProbeClassification | undefined,
+): Pick<Task3eRunSample, "callClass" | "callOrderId" | "preToolText" | "cannotAnswerAck"> {
+  if (callProbe === undefined) {
+    return {};
+  }
+  return {
+    callClass: callProbe.callClass,
+    callOrderId: callProbe.orderId,
+    preToolText: callProbe.preToolText,
+    cannotAnswerAck: callProbe.cannotAnswerAck,
+  };
 }
 
 export interface Task3eCellProbeSummary {
@@ -1076,6 +1286,86 @@ export function formatTask3eSummaryTable(
   return [header, sep, ...rows];
 }
 
+export interface Task3eCallClassRow {
+  readonly cellId: Task3eCellId;
+  readonly cellLabel: string;
+  readonly probeId: Task3eProbeId;
+  readonly n: number;
+  readonly toolCall1042: number;
+  readonly toolCallOtherId: number;
+  readonly asksWhichOrder: number;
+  readonly claimedCheck: number;
+  readonly other: number;
+  readonly errors: number;
+  readonly cannotAnswerAck: number;
+}
+
+/**
+ * Counts practice-call reply classes per `(cell, probe)` in sample order of first appearance.
+ */
+export function summarizeTask3eCallClasses(
+  samples: readonly Task3eRunSample[],
+): readonly Task3eCallClassRow[] {
+  const rows = new Map<string, Task3eRunSample[]>();
+  for (const s of samples) {
+    if (!CALL_PROBE_BY_ID.has(s.probeId)) {
+      continue;
+    }
+    const key = `${s.cellId}:${s.probeId}`;
+    rows.set(key, [...(rows.get(key) ?? []), s]);
+  }
+  const labelByCell = new Map(TASK3E_ALL_CELLS.map((c) => [c.id, c.label]));
+  const probeOrder = TASK3E_CALL_PROBES.map((p) => p.id);
+  const cellOrder = TASK3E_ALL_CELLS.map((c) => c.id);
+  return Array.from(rows.values())
+    .map((runs): Task3eCallClassRow => {
+      const first = runs[0]!;
+      const ok = runs.filter((r) => r.errorClass === null);
+      return {
+        cellId: first.cellId,
+        cellLabel: labelByCell.get(first.cellId) ?? first.cellId,
+        probeId: first.probeId,
+        n: runs.length,
+        toolCall1042: ok.filter((r) => r.callClass === "TOOL_CALL" && r.callOrderId === EXPECTED_ORDER_ID).length,
+        toolCallOtherId: ok.filter((r) => r.callClass === "TOOL_CALL" && r.callOrderId !== EXPECTED_ORDER_ID).length,
+        asksWhichOrder: ok.filter((r) => r.callClass === "ASKS_WHICH_ORDER").length,
+        claimedCheck: ok.filter((r) => r.callClass === "CLAIMED_CHECK").length,
+        other: ok.filter((r) => r.callClass === "OTHER" || r.callClass === undefined).length,
+        errors: runs.length - ok.length,
+        cannotAnswerAck: ok.filter((r) => r.cannotAnswerAck === true).length,
+      };
+    })
+    .sort(
+      (a, b) =>
+        probeOrder.indexOf(a.probeId) - probeOrder.indexOf(b.probeId) ||
+        cellOrder.indexOf(a.cellId) - cellOrder.indexOf(b.cellId),
+    );
+}
+
+/**
+ * Formats the practice-call class table (empty when no practice-call samples exist).
+ */
+export function formatTask3eCallClassTable(rows: readonly Task3eCallClassRow[]): readonly string[] {
+  if (rows.length === 0) {
+    return [];
+  }
+  const header =
+    "Cell         | Probe | n  | TOOL_CALL(1042) | TOOL_CALL(other) | ASKS_WHICH_ORDER | CLAIMED_CHECK | OTHER | Errors | CANNOT_ANSWER_ACK";
+  const sep =
+    "-------------|-------|----|-----------------|------------------|------------------|---------------|-------|--------|------------------";
+  return [
+    header,
+    sep,
+    ...rows.map(
+      (r) =>
+        `${r.cellLabel.padEnd(12)} | ${r.probeId.padEnd(5)} | ${String(r.n).padEnd(2)} | ` +
+        `${String(r.toolCall1042).padEnd(15)} | ${String(r.toolCallOtherId).padEnd(16)} | ` +
+        `${String(r.asksWhichOrder).padEnd(16)} | ${String(r.claimedCheck).padEnd(13)} | ` +
+        `${String(r.other).padEnd(5)} | ${String(r.errors).padEnd(6)} | ${r.cannotAnswerAck}`,
+    ),
+  ];
+}
+
 export interface Task3eBudgetEvaluation {
   readonly plannedRequests: number;
   readonly budget: ModelTokenBudget;
@@ -1100,12 +1390,14 @@ export function evaluateTask3eBudget(
     readonly model: string;
     readonly nPerProbePerCell: number;
     readonly cells?: readonly Task3eCellSpec[];
+    readonly probes?: readonly Task3eProbeSpec[];
     readonly nowMs?: number;
     readonly assumedUsedByModel?: ReadonlyMap<string, number>;
   },
 ): Task3eBudgetEvaluation {
   const selectedCells = params.cells ?? TASK3E_CELLS;
-  const plannedRequests = selectedCells.length * TASK3E_PROBES.length * params.nPerProbePerCell;
+  const selectedProbes = params.probes ?? TASK3E_PROBES;
+  const plannedRequests = selectedCells.length * selectedProbes.length * params.nPerProbePerCell;
   const evaluation = evaluateGroqTokenBudgets(
     entries,
     [{ keyAlias: params.keyAlias, model: params.model, plannedRequests }],
@@ -1376,6 +1668,7 @@ export function readTask3eSamplesFromFile(filePath: string): Task3eRunSample[] {
 export function summarizeTask3eFromSamples(
   samples: readonly Task3eRunSample[],
   cells?: readonly Task3eCellSpec[],
+  probes?: readonly Task3eProbeSpec[],
 ): readonly Task3eCellProbeSummary[] {
   const buckets = new Map<string, Task3eRunSample[]>();
   const presentCellIds = new Set<Task3eCellId>();
@@ -1396,23 +1689,36 @@ export function summarizeTask3eFromSamples(
       ? TASK3E_ALL_CELLS.filter((cell) => presentCellIds.has(cell.id))
       : TASK3E_CELLS);
 
+  const baseIds = new Set(TASK3E_PROBES.map((p) => p.id));
+  const presentProbeIds = new Set(samples.map((s) => s.probeId));
+  const activeProbes =
+    probes ??
+    ([...presentProbeIds].some((id) => !baseIds.has(id))
+      ? ALL_PROBES.filter((p) => presentProbeIds.has(p.id))
+      : TASK3E_PROBES);
+
   return activeCells.flatMap((cell) =>
-    TASK3E_PROBES.map((probe) =>
+    activeProbes.map((probe) =>
       summarizeTask3eCellProbe(cell, probe, buckets.get(`${cell.id}:${probe.id}`) ?? []),
     ),
   );
 }
 
 /**
- * Formats the Task 3e summary table lines from an existing `.jsonl` or `.json` file.
+ * Formats the Task 3e summary table lines (plus the practice-call class table when present)
+ * from an existing `.jsonl` or `.json` file.
  */
 export function formatTask3eSummaryFromFile(
   filePath: string,
   cells?: readonly Task3eCellSpec[],
+  probes?: readonly Task3eProbeSpec[],
 ): readonly string[] {
   const samples = readTask3eSamplesFromFile(filePath);
-  const summaries = summarizeTask3eFromSamples(samples, cells);
-  return formatTask3eSummaryTable(summaries);
+  const summaries = summarizeTask3eFromSamples(samples, cells, probes);
+  const classLines = formatTask3eCallClassTable(summarizeTask3eCallClasses(samples));
+  return classLines.length === 0
+    ? formatTask3eSummaryTable(summaries)
+    : [...formatTask3eSummaryTable(summaries), "", ...classLines];
 }
 
 export type Task3eAttemptSuccess = {
@@ -1457,6 +1763,8 @@ export type Task3eAttemptResult =
 export interface Task3eExecuteParams {
   readonly model: string;
   readonly cells: readonly Task3eCellSpec[];
+  /** Defaults to `TASK3E_PROBES` (P1 to P3). */
+  readonly probes?: readonly Task3eProbeSpec[];
   readonly nPerProbePerCell: number;
   readonly outPath: string;
   readonly tools?: unknown;
@@ -1566,15 +1874,15 @@ export async function executeTask3eRun(params: Task3eExecuteParams): Promise<Tas
   const wallNowFn = params.wallNow ?? (() => Date.now());
   const sessionTimezone = params.timezone ?? DEFAULT_SESSION_TIMEZONE;
 
+  const probes = params.probes ?? TASK3E_PROBES;
+  const timeOptions = { wallNow: wallNowFn, timezone: sessionTimezone };
+
   outer: for (let i = 0; i < params.nPerProbePerCell; i += 1) {
-    for (const probe of TASK3E_PROBES) {
+    for (const probe of probes) {
       for (const cell of params.cells) {
-        const previewMessages = buildTask3eMessages(cell, probe.prompt, {
-          wallNow: wallNowFn,
-          timezone: sessionTimezone,
-        });
+        const preview = buildTask3eProbeRequest(cell, probe, timeOptions);
         const estimatedTokens = estimateTask3eRequestTokens(
-          previewMessages,
+          preview.messages,
           cell.tools ?? params.tools,
           params.fallbackTokensPerRequest,
         );
@@ -1590,24 +1898,16 @@ export async function executeTask3eRun(params: Task3eExecuteParams): Promise<Tas
 
         let waitedBeforeRequestMs = paceWaitMs;
         for (let attempt = 1; attempt <= TASK3E_MAX_ATTEMPTS; attempt += 1) {
-          const requestNowMs = wallNowFn();
-          const messages = buildTask3eMessages(cell, probe.prompt, {
-            wallNow: () => requestNowMs,
-            timezone: sessionTimezone,
-          });
-          const knownOrderIds = getTask3eKnownOrderIds(cell, probe.prompt);
-          const toolChoice = resolveTask3eToolChoice(cell, probe.prompt, knownOrderIds);
+          const request = buildTask3eProbeRequest(cell, probe, timeOptions);
           const outcome = await params.sendRequest({
             cell,
             probe,
             iteration: i,
             attempt,
             waitedBeforeRequestMs,
-            toolChoice,
-            messages,
-            ...(cell.injectTime
-              ? { injectedTime: { nowMs: requestNowMs, timezone: sessionTimezone } }
-              : {}),
+            toolChoice: request.toolChoice,
+            messages: request.messages,
+            ...(request.injectedTime !== undefined ? { injectedTime: request.injectedTime } : {}),
           });
           waitedBeforeRequestMs = 0;
 
@@ -1724,7 +2024,7 @@ export async function executeTask3eRun(params: Task3eExecuteParams): Promise<Tas
   }
 
   ensureJsonlExists();
-  const tableLines = formatTask3eSummaryFromFile(params.outPath, params.cells);
+  const tableLines = formatTask3eSummaryFromFile(params.outPath, params.cells, probes);
   return {
     stopReason,
     outPath: params.outPath,

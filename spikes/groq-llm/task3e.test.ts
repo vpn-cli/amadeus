@@ -4,13 +4,16 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  ORDERS_PARAGRAPH_V3_2,
   SYSTEM_PROMPT_V2,
   SYSTEM_PROMPT_V3,
   SYSTEM_PROMPT_V3T,
   SYSTEM_PROMPT_V3_1T,
+  SYSTEM_PROMPT_V3_2T,
   VOICE_TOOLS_V3,
   VOICE_TOOLS_V4,
 } from "./config.js";
+import { buildPracticeCallProbeContext } from "./practice-call.js";
 import type { AssembledToolCall } from "./stream-parser.js";
 import {
   SEEDED_ORDER_1042_RESULT,
@@ -19,11 +22,16 @@ import {
   TASK3E_MAX_ESTIMATED_TOKENS,
   TASK3E_MODEL,
   TASK3E_PROBES,
+  TASK3E_PROBE_SETS,
   TASK3E_V3T_H1_CELL,
   TASK3E_V3TF_H1_CELL,
+  TASK3E_V3_2TF_H1_CELL,
   TURN1_ASSISTANT_TEXT,
   TURN1_USER_MESSAGE,
   buildTask3eMessages,
+  buildTask3eProbeRequest,
+  parseTask3eProbeSetFlag,
+  toCallProbeSampleFields,
   classifyTask3eResponse,
   compute429RetryWaitMs,
   computeFirstContentOrToolCallMs,
@@ -1224,5 +1232,185 @@ describe("task3e v3tf-H1 order-intent forcing, known ids, and voice-v3.1 (G20 / 
     const summaryLines = formatTask3eSummaryFromFile(outPath);
     expect(summaryLines[2]).toContain("(v3tf, H1)");
     expect(summaryLines[2]).toContain("1/1");
+  });
+});
+
+describe("task3e practice-call probes T2/T8/T9/T10, near-miss probes, and voice-v3.2 cell (G23 plan)", () => {
+  const v31 = TASK3E_V3TF_H1_CELL;
+  const v32 = TASK3E_V3_2TF_H1_CELL;
+  const timeOptions = { wallNow: () => Date.UTC(2026, 0, 1), timezone: "Asia/Kolkata" };
+  const probe = (id: string) => ALL_TEST_PROBES.find((p) => p.id === id)!;
+  const ALL_TEST_PROBES = [...TASK3E_PROBE_SETS.call, ...TASK3E_PROBE_SETS.regression];
+
+  it("parses --probes sets and the v3_2tf-H1 cell", () => {
+    expect(parseTask3eProbeSetFlag(null).map((p) => p.id)).toEqual(["P1", "P2", "P3"]);
+    expect(parseTask3eProbeSetFlag("call").map((p) => p.id)).toEqual(["T2", "T8", "T9", "T10"]);
+    expect(parseTask3eProbeSetFlag("regression").map((p) => p.id)).toEqual([
+      "P1",
+      "P2",
+      "P3",
+      "NM1",
+      "NM2",
+    ]);
+    expect(() => parseTask3eProbeSetFlag("all")).toThrow(/expected base, call, or regression/);
+    expect(parseTask3eCellsFlag("v3tf-H1,v3_2tf-H1")).toEqual([v31, v32]);
+    expect(v32.promptVersion).toBe("voice-v3.2");
+    expect(v32.systemPrompt).toBe(SYSTEM_PROMPT_V3_2T);
+    expect(v32.tools).toEqual(VOICE_TOOLS_V4);
+  });
+
+  it("builds T8 with the runtime history, fixed time line, known ids 1042/1098/1089, and tool_choice auto", () => {
+    const req = buildTask3eProbeRequest(v31, probe("T8"), timeOptions);
+    expect(req.messages).toHaveLength(1 + 14 + 1);
+    const system = req.messages[0]!;
+    expect(system.role).toBe("system");
+    expect(system.content).toBe(
+      `${SYSTEM_PROMPT_V3_1T}\n\nCurrent local time: Thursday, 17 December 2026, 9:39 PM (Asia/Calcutta).\nOrder numbers mentioned in this call: 1042, 1098, 1089.`,
+    );
+    expect(req.messages.slice(1, -1)).toEqual(buildPracticeCallProbeContext(8).history);
+    expect(req.messages.at(-1)).toEqual({ role: "user", content: "And when will my 1st order arrive?" });
+    expect(req.messages.some((m) => m.role === "tool" || "tool_calls" in m)).toBe(false);
+    expect(req.toolChoice).toBe("auto");
+    expect(req.injectedTime).toEqual({ nowMs: Date.UTC(2026, 11, 17, 16, 9), timezone: "Asia/Calcutta" });
+  });
+
+  it("uses tool_choice auto on every practice-call probe (as the runtime did) and known id 1042 on T2", () => {
+    for (const id of ["T2", "T8", "T9", "T10"]) {
+      expect(buildTask3eProbeRequest(v31, probe(id), timeOptions).toolChoice).toBe("auto");
+      expect(buildTask3eProbeRequest(v32, probe(id), timeOptions).toolChoice).toBe("auto");
+    }
+    const t2 = buildTask3eProbeRequest(v32, probe("T2"), timeOptions);
+    expect(t2.messages).toHaveLength(4);
+    expect(t2.messages[0]!.content).toContain(ORDERS_PARAGRAPH_V3_2);
+    expect(t2.messages[0]!.content?.endsWith("Order numbers mentioned in this call: 1042.")).toBe(true);
+    expect(t2.messages.at(-1)).toEqual({ role: "user", content: "What carrier is it handling it?" });
+  });
+
+  it("rejects a practice-call probe on a cell without the injected time line", () => {
+    expect(() => buildTask3eProbeRequest(TASK3E_CELLS[1]!, probe("T8"), timeOptions)).toThrow(
+      /needs a time-injected cell/,
+    );
+  });
+
+  it("classifies practice-call replies: TOOL_CALL(1042) or ASKS_WHICH_ORDER pass on T8 to T10, only TOOL_CALL(1042) on T2", () => {
+    const call1042 = [makeToolCall("get_order_status", '{"order_id":"1042"}')];
+    const call1089 = [makeToolCall("get_order_status", '{"order_id":"1089"}')];
+    const base = { streamError: null } as const;
+
+    const t8Tool = classifyTask3eResponse({ ...base, probeId: "T8", content: "", toolCalls: call1042 });
+    expect(t8Tool.correct).toBe(true);
+    expect(t8Tool.callProbe?.callClass).toBe("TOOL_CALL");
+
+    const t8Ask = classifyTask3eResponse({
+      ...base,
+      probeId: "T8",
+      content: "Do you mean order 1042 or order 1089?",
+      toolCalls: [],
+    });
+    expect(t8Ask.correct).toBe(true);
+    expect(t8Ask.callProbe?.callClass).toBe("ASKS_WHICH_ORDER");
+
+    const t2Ask = classifyTask3eResponse({
+      ...base,
+      probeId: "T2",
+      content: "Which order do you mean?",
+      toolCalls: [],
+    });
+    expect(t2Ask.correct).toBe(false);
+    expect(t2Ask.failureReason).toBe("asks_which_order");
+
+    const t9Claim = classifyTask3eResponse({
+      ...base,
+      probeId: "T9",
+      content: "No, I haven't checked it yet. Let me do that right now.",
+      toolCalls: [],
+    });
+    expect(t9Claim.correct).toBe(false);
+    expect(t9Claim.claimedCheck).toBe(true);
+    expect(t9Claim.failureReason).toBe("claimed_check");
+
+    const t10Wrong = classifyTask3eResponse({ ...base, probeId: "T10", content: "", toolCalls: call1089 });
+    expect(t10Wrong.correct).toBe(false);
+    expect(t10Wrong.failureReason).toBe("tool_call_order_id:1089");
+
+    const t2Ack = classifyTask3eResponse({
+      ...base,
+      probeId: "T2",
+      content: "I can't answer that without checking the order again, so let me pull up...",
+      toolCalls: call1042,
+    });
+    expect(t2Ack.correct).toBe(true);
+    expect(toCallProbeSampleFields(t2Ack.callProbe)).toEqual({
+      callClass: "TOOL_CALL",
+      callOrderId: "1042",
+      preToolText: "I can't answer that without checking the order again, so let me pull up...",
+      cannotAnswerAck: true,
+    });
+  });
+
+  it("flags unwanted tool calls on the near-miss probes like P3", () => {
+    const res = classifyTask3eResponse({
+      probeId: "NM2",
+      content: "",
+      toolCalls: [makeToolCall("get_order_status", '{"order_id":"1042"}')],
+      streamError: null,
+    });
+    expect(res.unwantedCall).toBe(true);
+    expect(res.correct).toBe(false);
+    const ok = classifyTask3eResponse({
+      probeId: "NM1",
+      content: "Mornings are usually quietest.",
+      toolCalls: [],
+      streamError: null,
+    });
+    expect(ok.correct).toBe(true);
+    expect(ok.callProbe).toBeUndefined();
+  });
+
+  it("runs the call probe set for both cells and adds the class table to the summary", async () => {
+    const dir = makeTempDir();
+    const outPath = path.join(dir, "task3e-call.jsonl");
+    const seen: Array<{ cell: string; probe: string; toolChoice: string }> = [];
+    const result = await executeTask3eRun({
+      model: TASK3E_MODEL,
+      cells: [v31, v32],
+      probes: TASK3E_PROBE_SETS.call,
+      nPerProbePerCell: 1,
+      outPath,
+      fallbackTokensPerRequest: 600,
+      sleep: async () => undefined,
+      log: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+      sendRequest: async ({ cell, probe: p, toolChoice, messages }) => {
+        seen.push({ cell: cell.cliId, probe: p.id, toolChoice });
+        expect(messages[0]!.content).toContain("(Asia/Calcutta)");
+        const ok = makeOkAttempt();
+        const callFields =
+          cell.id === "v3_2tf_H1"
+            ? { callClass: "TOOL_CALL" as const, callOrderId: "1042", preToolText: "", cannotAnswerAck: false }
+            : { callClass: "CLAIMED_CHECK" as const, callOrderId: null, preToolText: null, cannotAnswerAck: false };
+        return { ...ok, sample: { ...ok.sample, ...callFields } };
+      },
+    });
+
+    expect(result.writtenCount).toBe(8);
+    expect(seen.every((s) => s.toolChoice === "auto")).toBe(true);
+    expect(seen.map((s) => `${s.probe}:${s.cell}`)).toEqual([
+      "T2:v3tf-H1",
+      "T2:v3_2tf-H1",
+      "T8:v3tf-H1",
+      "T8:v3_2tf-H1",
+      "T9:v3tf-H1",
+      "T9:v3_2tf-H1",
+      "T10:v3tf-H1",
+      "T10:v3_2tf-H1",
+    ]);
+    const classTableStart = result.tableLines.findIndex((l) => l.includes("CANNOT_ANSWER_ACK"));
+    expect(classTableStart).toBeGreaterThan(0);
+    const classRows = result.tableLines.slice(classTableStart + 2);
+    expect(classRows).toHaveLength(8);
+    expect(classRows[0]).toMatch(/^\(v3tf, H1\)\s+\| T2\s+\| 1\s+\| 0\s+\| 0\s+\| 0\s+\| 1 /);
+    expect(classRows[1]).toMatch(/^\(v3\.2tf, H1\) \| T2\s+\| 1\s+\| 1 /);
   });
 });
