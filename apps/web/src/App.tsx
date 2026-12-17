@@ -80,7 +80,7 @@ export function App({ mode, echoMode, initialView }: AppProps) {
             readLevels={call.readLevels}
             className={
               view === "landing"
-                ? "aspect-square w-[min(80vw,62vh,560px)]"
+                ? "aspect-square w-[min(72vw,44vh,460px)]"
                 : "aspect-square w-[min(72vw,44vh,420px)]"
             }
           />

@@ -58,8 +58,9 @@ void main() {
   float fresnel = pow(1.0 - facing, 2.4);
   vec3 color = mix(uCore, uRim * 0.55, fresnel);
   color += uRim * fresnel * (0.35 + 0.9 * uGlow);
-  color += uRim * 0.06 * vField * (0.5 + uGlow);
-  gl_FragColor = vec4(color, 1.0);
+  color += uRim * 0.08 * (0.5 + 0.5 * vField) * (0.5 + uGlow);
+  gl_FragColor = vec4(max(color, vec3(0.0)), 1.0);
+  #include <colorspace_fragment>
 }
 `;
 
@@ -82,9 +83,14 @@ varying vec3 vNormal;
 varying vec3 vViewDir;
 
 void main() {
+  // Back faces: facing is about -0.65 at the orb edge and 0 at the halo silhouette.
+  // The glow is strongest at the orb and falls to 0 at the silhouette, so no ring shows.
   float facing = dot(normalize(vNormal), normalize(vViewDir));
-  float intensity = pow(clamp(0.62 + facing, 0.0, 1.0), 3.0);
-  gl_FragColor = vec4(uRim * intensity * (0.25 + 0.55 * uGlow), 1.0);
+  float intensity = pow(clamp(-facing / 0.65, 0.0, 1.0), 2.5);
+  // Alpha follows the glow, so that the dim edge of the halo shows the page behind it.
+  float alpha = clamp(intensity * (0.25 + 0.55 * uGlow), 0.0, 1.0);
+  gl_FragColor = vec4(uRim, alpha);
+  #include <colorspace_fragment>
 }
 `;
 

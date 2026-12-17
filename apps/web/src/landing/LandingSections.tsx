@@ -154,7 +154,7 @@ export function LandingSections({ onStartCall, startDisabled }: LandingSectionsP
         >
           Say hello.
         </h2>
-        <p data-reveal className="mt-6 max-w-md text-lg text-muted">
+        <p data-reveal className="mt-6 max-w-md text-lg text-balance text-muted">
           The call uses your microphone. Interrupt it at any time.
         </p>
         <button
