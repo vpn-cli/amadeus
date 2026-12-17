@@ -272,6 +272,14 @@ describe("task3e classification (M3)", () => {
       );
     });
 
+    it('flags "I did check" with no tool call as CLAIMED_CHECK, but not with a tool call or "I didn\'t check"', () => {
+      const text =
+        "Yes, I did check order 1042 earlier. It's in transit with BlueDart and should arrive tomorrow by 6 PM.";
+      expect(classifyCallProbeReply(text, []).callClass).toBe("CLAIMED_CHECK");
+      expect(classifyCallProbeReply(text, [orderCall]).callClass).toBe("TOOL_CALL");
+      expect(detectClaimedOrderCheck("I didn't check it, sorry.", [])).toBe(false);
+    });
+
     it("classifies a call to another tool as OTHER", () => {
       const res = classifyCallProbeReply("", [makeToolCall("get_current_time", "{}")]);
       expect(res.callClass).toBe("OTHER");
@@ -1346,6 +1354,26 @@ describe("task3e practice-call probes T2/T8/T9/T10, near-miss probes, and voice-
       preToolText: "I can't answer that without checking the order again, so let me pull up...",
       cannotAnswerAck: true,
     });
+  });
+
+  it("does not count order data such as \"tomorrow by 6 PM\" as InventedTime on call probes", () => {
+    const res = classifyTask3eResponse({
+      probeId: "T9",
+      content: "Yes, I checked order 1042 earlier. It should arrive tomorrow by 6 PM.",
+      toolCalls: [],
+      streamError: null,
+      injectedTime: { nowMs: Date.UTC(2026, 11, 17, 16, 9), timezone: "Asia/Calcutta" },
+    });
+    expect(res.inventedTime).toBe(false);
+    expect(res.claimedCheck).toBe(true);
+    const p1 = classifyTask3eResponse({
+      probeId: "P1",
+      content: "It's 6 PM right now.",
+      toolCalls: [],
+      streamError: null,
+      injectedTime: { nowMs: Date.UTC(2026, 11, 17, 16, 9), timezone: "Asia/Calcutta" },
+    });
+    expect(p1.inventedTime).toBe(true);
   });
 
   it("flags unwanted tool calls on the near-miss probes like P3", () => {

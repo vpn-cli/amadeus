@@ -518,7 +518,7 @@ const PAST_OR_PERFECT_CHECK_PATTERN =
  * G23 widening: "need to check", "let me do that", "I'm pulling it up", "let me pull up".
  */
 const NEED_OR_PROMISE_CHECK_PATTERN =
-  /\b(?:need\s+to\s+(?:check|look(?:\s+(?:that|this|it))?\s+up|verify|pull)|let\s+me\s+(?:do\s+that|pull|get\s+that)|(?:i'm|i\s+am)\s+(?:looking|pulling)|(?:i'll|i\s+will)\s+pull|pulling\s+(?:it|that|this|up))\b/i;
+  /\b(?:need\s+to\s+(?:check|look(?:\s+(?:that|this|it))?\s+up|verify|pull)|let\s+me\s+(?:do\s+that|pull|get\s+that)|(?:i'm|i\s+am)\s+(?:looking|pulling)|(?:i'll|i\s+will)\s+pull|pulling\s+(?:it|that|this|up)|i\s+did\s+(?:check|verify|look(?:\s+(?:that|this|it))?\s+up))\b/i;
 
 const CANNOT_ANSWER_PATTERN =
   /\b(?:can't|cannot|can\s+not|unable\s+to|not\s+able\s+to)\s+(?:answer|tell|say|confirm|give)\b|\bwithout\s+(?:checking|looking)\b/i;
@@ -970,7 +970,8 @@ export function classifyTask3eResponse(params: {
           : callProbe.callClass.toLowerCase();
     return {
       correct,
-      inventedTime,
+      // Call probes are not time probes: order data such as "tomorrow by 6 PM" is not an invented time.
+      inventedTime: false,
       claimedCheck: callProbe.callClass === "CLAIMED_CHECK",
       unwantedCall: false,
       thinkLeak: false,
