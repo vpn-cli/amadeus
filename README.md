@@ -161,6 +161,19 @@ Measured in headless Chrome with fake-mic playback (`apps/web/e2e/bargein.e2e.ts
 | Run 4 | `n = 10` | `113.3 ms` | `123.8 ms` | `123.8 ms` | [docs/bargein-report.md](docs/bargein-report.md#complete-e2e-runs) |
 | Combined | `n = 40` | `104.3 ms` | `123.8 ms` | `134.2 ms` | Range `92.4–134.2 ms`, `0` misfires ([pooled results](docs/bargein-report.md#pooled-results)) |
 
+### Claimed-check defect and fix (G23, G24, G25)
+
+In practice call `9e56d523` (2026-12-17), the agent said that it needed to check an order, or that it had checked it, but it did not call `get_order_status`. The spike replayed the call history against `qwen/qwen3.8-27b` (`n = 10` for each probe):
+
+- `voice-v3.1` (old prompt): probe T8 gave `CLAIMED_CHECK` in `8/10` replies.
+- Prompt `voice-v3.3` (G23, candidate D), with a text-only history: T8 gave `10/10` correct answers. T2 gave `10/10` correct answers, with `0` bad acks. T11 ("Can you check it again to be sure?") was correct in `2/10` replies.
+- `voice-v3.3` with tool calls and tool results in the history (G25, candidate E): T8 gave `10/10` correct answers. T11 tried `get_order_status(1042)` in `10/10` replies: `6` calls were OK and `4` were `tool_use_failed`. There were `0` check promises and `0` stale answers.
+- G24 drops a bad pre-tool ack (for example "I can't answer that without checking...") and plays the clip ack. In `6` spike result files, the rule marks `8` of `53` pre-tool texts. All `8` are bad, and it marks no good text.
+
+Run B (regression with the full fix): pending.
+
+The full table is in [spikes/groq-llm/README.md](spikes/groq-llm/README.md#claimed-check-defect-2026-12-17). The rulings are in [`DESIGN.md` §3.2 (G24), §7.4 (G25) and §9.3 (G23)](docs/DESIGN.md).
+
 ## Swapping a provider
 
 - **Interfaces:** `apps/server/src/adapters/types.ts` defines `VadSegmenterAdapter`, `SttAdapter`, `LlmAdapter`, `TtsAdapter`, `ToolExecutor`, and `ClipSource`.
@@ -304,6 +317,9 @@ The spec names no language. One language from browser to server lets both sides 
 - **Chrome target only:** Client capture and `@ricky0123/vad-web` target Chrome and were tested on Chromium; other browsers are untested.
 - **No authentication:** `POST /sessions`, `GET /sessions/:id`, and `WS /ws/voice` have no auth checks.
 - **Single server process with SQLite:** Active WebSocket session claims live in `SessionStore` in memory and persist to a local `node:sqlite` database.
+- **Groq free-tier daily limit:** On the free tier, `qwen/qwen3.8-27b` allows `100` requests per day for each organization (HTTP `429` body, 2026-12-17).
+- **Broken qwen tool-call syntax:** Some `qwen/qwen3.8-27b` tool calls come back as `tool_use_failed`, because the tool-call syntax is broken (for example `<function(` in place of `<function=`). The server then fails over to `openai/gpt-oss-120b`, so the turn is slower.
+- **Recovery after a claimed check is not measured:** Recovery after an earlier claimed check (spike probes T9 and T10) is not measured with G25 (tool calls and tool results in the LLM history).
 
 ## Project structure
 
