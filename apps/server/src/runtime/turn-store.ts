@@ -97,9 +97,58 @@ const DEFAULT_HISTORY_TOKEN_CAP = 1500;
 const CHARS_PER_TOKEN = 4;
 const MESSAGE_TOKEN_OVERHEAD = 4;
 
-function estimateMessageTokens(msg: LlmMessage): number {
-  const len = msg.content ? msg.content.length : 0;
+/**
+ * Estimated prompt tokens of one history message. A `tool_calls` message also counts the
+ * length of each tool name and arguments JSON (same formula as reverted commit 464305e).
+ */
+export function estimateMessageTokens(msg: LlmMessage): number {
+  let len = msg.content ? msg.content.length : 0;
+  if (msg.tool_calls) {
+    for (const tc of msg.tool_calls) {
+      len += tc.name.length + tc.argumentsJson.length;
+    }
+  }
   return Math.ceil(len / CHARS_PER_TOKEN) + MESSAGE_TOKEN_OVERHEAD;
+}
+
+/**
+ * G25: the tool exchange of one turn: one assistant message with `tool_calls` and one `tool`
+ * message for each call. Only stored calls are used, and each stored call has a result (ok, tool
+ * error, or tool_timeout). The real call IDs from the LLM are kept. A repeated call ID keeps its
+ * first stored row. Returns `[]` when the turn has no stored tool call.
+ */
+function buildToolExchange(
+  turnToolCalls: readonly StoredToolCall[],
+): LlmMessage[] {
+  const seen = new Set<string>();
+  const calls: StoredToolCall[] = [];
+  for (const tc of turnToolCalls) {
+    if (!seen.has(tc.callId)) {
+      seen.add(tc.callId);
+      calls.push(tc);
+    }
+  }
+  if (calls.length === 0) {
+    return [];
+  }
+  return [
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: calls.map((tc) => ({
+        id: tc.callId,
+        name: tc.name,
+        argumentsJson: tc.argsJson,
+      })),
+    },
+    ...calls.map(
+      (tc): LlmMessage => ({
+        role: "tool",
+        tool_call_id: tc.callId,
+        content: tc.resultJson,
+      }),
+    ),
+  ];
 }
 
 interface HistoryPair {
@@ -297,23 +346,28 @@ export class InMemoryTurnStore implements TurnStore {
     this.sessionEnd = { reason, at };
   }
 
+  /**
+   * LLM history (DESIGN §7.2, G25): for each completed turn, the user message, then the tool
+   * exchange (when the turn has stored tool calls), then the assistant `heardCaptionText` message
+   * (when it is not empty). The token cap drops whole turns, oldest first, so a `tool` message
+   * never stays without its `tool_calls` message.
+   */
   getLlmHistory(maxTokens = DEFAULT_HISTORY_TOKEN_CAP): readonly LlmMessage[] {
-    // Include completed turn pairs (oldest dropped first) within token budget.
     const completed = this.#historyPairs.filter(
       (p) => p.assistantText !== null && !this.#excludedTurnIds.has(p.turnId),
     );
 
     const blocks: Array<{ readonly msgs: LlmMessage[]; readonly tokens: number }> =
       completed.map((pair) => {
-        const userMsg: LlmMessage = { role: "user", content: pair.userText };
-        const assistantMsg: LlmMessage = {
-          role: "assistant",
-          content: pair.assistantText!,
-        };
-        const msgs =
-          pair.assistantText!.trim() !== ""
-            ? [userMsg, assistantMsg]
-            : [userMsg];
+        const msgs: LlmMessage[] = [
+          { role: "user", content: pair.userText },
+          ...buildToolExchange(
+            this.toolCalls.filter((tc) => tc.turnId === pair.turnId),
+          ),
+        ];
+        if (pair.assistantText!.trim() !== "") {
+          msgs.push({ role: "assistant", content: pair.assistantText! });
+        }
         const tokens = msgs.reduce(
           (sum, m) => sum + estimateMessageTokens(m),
           0,
