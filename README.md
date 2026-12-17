@@ -127,7 +127,7 @@ VOICE_ADAPTERS=real VOICE_MODE=agent pnpm dev
 
 ### Latency bench (pooled, n = 60 turns across 3 runs)
 
-All `3` runs (`20` turns each, `60` turns total) passed with `60/60` `ok` outcomes in headless Chrome (`aura-2-apollo-en` user clips: `48` plain turns and `12` tool turns). Run times: `2026-12-07 20:15 IST` (`2026-12-07T14-45-51-384Z`), `2026-12-09 15:06 IST` (`2026-12-09T09-36-41-082Z`), and `2026-12-09 15:16 IST` (`2026-12-09T09-46-22-658Z`).
+All `3` runs (`20` turns each, `60` turns total) passed with `60/60` `ok` outcomes in headless Chrome (`aura-2-apollo-en` user clips: `48` plain turns and `12` tool turns). Run times: `2026-12-07 20:15 IST` (`2026-12-07T14-45-51-384Z`), `2026-12-09 15:06 IST` (`2026-12-09T09-36-41-082Z`), and `2026-12-09 15:16 IST` (`2026-12-09T09-46-22-658Z`). The latency bench ran with prompt voice-v3.1, before G23 to G25.
 
 | Stage (`n = 60`) | Spec budget | Median | p90 |
 | --- | --- | --- | --- |
