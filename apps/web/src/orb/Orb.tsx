@@ -157,7 +157,10 @@ export function Orb({ state, readLevels, className }: OrbProps) {
       const glow = pulseGlow(params.glow, params.pulse, tSec);
 
       if (scene) {
-        scene.render({ ...params, scale, glow }, tSec, rotation);
+        // The jelly scene runs its own spring on the scale, so it gets the unsmoothed
+        // target: a voice onset then makes the bean wobble. The mouth follows the level.
+        const springTarget = target.scale * pulseScale(params.pulse, tSec);
+        scene.render({ ...params, scale: springTarget, glow, mouth: target.mouth }, tSec, rotation);
       } else if (cssOrbRef.current) {
         const el = cssOrbRef.current;
         el.style.setProperty("--orb-scale", scale.toFixed(4));
@@ -230,6 +233,7 @@ export function Orb({ state, readLevels, className }: OrbProps) {
             {
               core: readTokenColour("--color-raised", "--color-surface"),
               rim: readTokenColour("--color-accent", "--color-text"),
+              blush: readTokenColour("--color-blush", "--color-accent"),
             },
             readRendererPreference() === "webgl",
           );

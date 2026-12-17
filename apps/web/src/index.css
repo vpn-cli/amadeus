@@ -59,9 +59,52 @@ html.lenis body {
 .css-orb-glow {
   grid-area: 1 / 1;
   width: 62%;
-  aspect-ratio: 1;
-  border-radius: var(--radius-pill);
+  aspect-ratio: 1.22;
+  border-radius: 52% 52% 46% 46% / 58% 58% 44% 44%;
   will-change: transform, opacity;
+}
+
+/* The fallback jelly bean has two eyes that blink. */
+.css-orb {
+  position: relative;
+}
+
+.css-orb::before,
+.css-orb::after {
+  content: "";
+  position: absolute;
+  top: 34%;
+  width: 9%;
+  height: 17%;
+  border-radius: var(--radius-pill);
+  background: color-mix(in oklab, var(--color-raised) 60%, var(--color-bg));
+  animation: css-orb-blink 4.7s infinite;
+}
+
+.css-orb::before {
+  left: 33%;
+}
+
+.css-orb::after {
+  right: 33%;
+}
+
+@keyframes css-orb-blink {
+  0%,
+  96%,
+  100% {
+    transform: scaleY(1);
+  }
+  98% {
+    transform: scaleY(0.1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .css-orb::before,
+  .css-orb::after {
+    animation: none;
+  }
 }
 
 .css-orb {
