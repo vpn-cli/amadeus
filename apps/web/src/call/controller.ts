@@ -15,6 +15,7 @@ import {
   decodeServerAudioFrame,
 } from "../audio/audio-codec.js";
 import type { CaptureWorkletOutboundMessage } from "../audio/capture.worklet.js";
+import { createLevelTap, type LevelTap } from "../audio/level-tap.js";
 import captureWorkletUrl from "../audio/capture.worklet.js?worker&url";
 import {
   PLAYBACK_SAMPLE_RATE,
@@ -387,6 +388,8 @@ interface MutableRuntime {
   captureSilentGain: GainNode | null;
   playbackNode: AudioWorkletNode | null;
   playbackGain: GainNode | null;
+  micTap: LevelTap | null;
+  agentTap: LevelTap | null;
   vadDetector: ClientVadDetector | null;
   driftIntervalId: ReturnType<typeof setInterval> | null;
   closeTimeoutId: ReturnType<typeof setTimeout> | null;
@@ -442,6 +445,8 @@ function createInitialRuntime(): MutableRuntime {
     captureSilentGain: null,
     playbackNode: null,
     playbackGain: null,
+    micTap: null,
+    agentTap: null,
     vadDetector: null,
     driftIntervalId: null,
     closeTimeoutId: null,
@@ -539,6 +544,15 @@ export class VoiceCallController {
 
   readonly getSnapshot = (): VoiceCallSnapshot => {
     return this.#snapshot;
+  };
+
+  /** Current RMS of the mic and agent level taps, for the orb. 0 when no call runs. */
+  readonly readLevels = (): { mic: number; agent: number } => {
+    const rt = this.#runtime;
+    return {
+      mic: rt.micTap?.readRms() ?? 0,
+      agent: rt.agentTap?.readRms() ?? 0,
+    };
   };
 
   mount(): void {
@@ -860,6 +874,8 @@ export class VoiceCallController {
 
       playbackNode.connect(playbackGain);
       playbackGain.connect(playbackCtx.destination);
+      // Level tap for the orb: a parallel branch with no output connection.
+      rt.agentTap = createLevelTap(playbackCtx, playbackNode);
 
       if (callMode === "agent") {
         const vadDetector = await this.#createVadDetector({
@@ -958,6 +974,8 @@ export class VoiceCallController {
       source.connect(captureNode);
       captureNode.connect(captureSilentGain);
       captureSilentGain.connect(captureCtx.destination);
+      // Level tap for the orb: a parallel branch with no output connection.
+      rt.micTap = createLevelTap(captureCtx, source);
 
       rt.driftIntervalId = setInterval(() => {
         const current = this.#runtime;
@@ -1576,6 +1594,11 @@ export class VoiceCallController {
 
   async #cleanupMediaAndAudio(): Promise<void> {
     const rt = this.#runtime;
+
+    rt.micTap?.disconnect();
+    rt.micTap = null;
+    rt.agentTap?.disconnect();
+    rt.agentTap = null;
 
     if (rt.driftIntervalId !== null) {
       clearInterval(rt.driftIntervalId);
