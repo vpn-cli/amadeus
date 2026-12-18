@@ -137,6 +137,17 @@ async function main(): Promise<void> {
       const renderer = await landing.getByTestId("orb").getAttribute("data-renderer");
       await shot(landing, "landing-top.png");
 
+      // Pointer interaction: the eyes follow the pointer, and a click pokes the orb.
+      await landing.mouse.move(120, 120);
+      await settle(landing, 600);
+      await shot(landing, "landing-look.png");
+      const orbBox = await landing.getByTestId("orb").boundingBox();
+      if (orbBox) {
+        await landing.mouse.click(orbBox.x + orbBox.width / 2, orbBox.y + orbBox.height / 2);
+        await settle(landing, 180);
+        await shot(landing, "landing-poke.png");
+      }
+
       await landing.getByTestId("pipeline-step-llm").scrollIntoViewIfNeeded();
       await settle(landing, 1800);
       await shot(landing, "landing-middle.png");
