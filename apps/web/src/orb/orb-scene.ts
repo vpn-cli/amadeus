@@ -119,9 +119,10 @@ uniform vec3 uInk;
 uniform vec3 uRim;
 uniform vec3 uBlush;
 uniform vec3 uIris;
-// The back of the glass for the ray trace: a sphere close to the bean, in view space.
+// The back of the glass for the ray trace: an ellipsoid a little larger than the
+// bean (so every ray starts inside it), in view space.
 uniform vec3 uCenter;
-uniform float uRadius;
+uniform vec3 uRadii;
 uniform float uGlow;
 uniform float uClock;
 uniform float uRings;
@@ -183,23 +184,27 @@ vec3 studio(vec3 d) {
 
 // Traces one ray through the glass, as in a ray tracer: it bends in at the front
 // surface, crosses the body, and bends out at the back. Where the light cannot
-// leave (total internal reflection), it reflects inside. The result is the
-// magnified, upside-down view of a glass ball.
-vec3 throughGlass(vec3 P, vec3 I, vec3 n, float ior) {
+// leave (total internal reflection), it reflects inside. The back surface encloses
+// the whole bean, so every pixel gets the same trace and the body reads as one
+// liquid. pathLength returns the distance that the ray travels inside.
+vec3 throughGlass(vec3 P, vec3 I, vec3 n, float ior, out float pathLength) {
   vec3 t1 = refract(I, n, 1.0 / ior);
-  vec3 oc = P - uCenter;
-  float b = dot(oc, t1);
-  float c = dot(oc, oc) - uRadius * uRadius;
-  float h = b * b - c;
-  float s = -b + sqrt(max(h, 0.0));
-  vec3 nq = normalize(P + t1 * max(s, 0.0) - uCenter);
-  // Blend near the critical angle and near a miss, so no hard seam shows.
+  // Ray against the ellipsoid: scale space so that it is a unit sphere.
+  vec3 o = (P - uCenter) / uRadii;
+  vec3 dd = t1 / uRadii;
+  float a = dot(dd, dd);
+  float b = dot(o, dd);
+  float c = dot(o, o) - 1.0;
+  float s = (-b + sqrt(max(b * b - a * c, 0.0))) / a;
+  s = max(s, 0.0);
+  pathLength = s;
+  vec3 q = P + t1 * s - uCenter;
+  vec3 nq = normalize(q / (uRadii * uRadii));
+  // Blend near the critical angle, so no hard seam shows.
   vec3 N = -nq;
   float cosi = dot(N, t1);
   float k = 1.0 - ior * ior * (1.0 - cosi * cosi);
-  vec3 out2 = normalize(mix(reflect(t1, N), refract(t1, N, ior), smoothstep(-0.08, 0.08, k)) + 1e-5);
-  float hit = smoothstep(0.0, 0.04, h) * step(0.0, s);
-  return normalize(mix(t1, out2, hit));
+  return normalize(mix(reflect(t1, N), refract(t1, N, ior), smoothstep(-0.35, 0.35, k)) + 1e-5);
 }
 
 // Distance from p to the segment a-b.
@@ -222,14 +227,19 @@ void main() {
   // differently, most at the edges, so the edges show colour fringes.
   vec3 I = -v;
   float split = 0.02 + 0.07 * (1.0 - facing);
+  float pathR;
+  float pathG;
+  float pathB;
   vec3 refr = vec3(
-    studio(throughGlass(vViewPos, I, n, 1.6 - split)).r,
-    studio(throughGlass(vViewPos, I, n, 1.6)).g,
-    studio(throughGlass(vViewPos, I, n, 1.6 + split)).b
+    studio(throughGlass(vViewPos, I, n, 1.6 - split, pathR)).r,
+    studio(throughGlass(vViewPos, I, n, 1.6, pathG)).g,
+    studio(throughGlass(vViewPos, I, n, 1.6 + split, pathB)).b
   );
-  // The jelly has the accent colour: it tints the light and glows a little inside.
-  vec3 color = refr * mix(vec3(1.0), uRim, 0.4);
-  color = mix(color, uRim * 0.95, 0.18 * smoothstep(0.2, 0.9, facing));
+  // The liquid has the accent colour. It absorbs more light where the path through
+  // it is long (the middle) and less at the thin edges, so the colour deepens
+  // smoothly from the rim to the centre, as in one body of tinted liquid.
+  vec3 absorb = exp(-(vec3(1.0) - uRim) * pathG * 0.75);
+  vec3 color = refr * mix(vec3(1.0), uRim, 0.25) * absorb * 1.35;
 
   // Reflection of the studio, with thin-film colour (iridescence) that changes with
   // the view angle and drifts slowly over the surface.
@@ -435,6 +445,7 @@ export function createOrbScene(
   const ink = new Color(colors.ink);
   const iris = new Color(colors.iris);
   const centerView = new Vector3();
+  const radiiView = new Vector3(1, 1, 1);
 
   const gaze = new Vector2();
   const eyes = new Vector3();
@@ -467,7 +478,7 @@ export function createOrbScene(
       uBlush: { value: blush },
       uIris: { value: iris },
       uCenter: { value: centerView },
-      uRadius: { value: 1 },
+      uRadii: { value: radiiView },
       uMorph: { value: 1 },
     },
   });
@@ -590,9 +601,25 @@ export function createOrbScene(
       orb.rotation.x = -0.06 + pose.nod; // nod > 0 dips the face down
       orb.rotation.z = pose.tilt;
       // The back sphere for the ray trace follows the bean (its centre is a little low).
-      centerView.set(orb.position.x, orb.position.y - 0.05 * springPos, orb.position.z);
+      // A drag moves the middle of the bean toward the pull and makes it longer.
+      centerView.set(
+        orb.position.x + 0.55 * pose.pullX,
+        orb.position.y - 0.05 * springPos + 0.55 * pose.pullY,
+        orb.position.z,
+      );
       centerView.applyMatrix4(camera.matrixWorldInverse);
-      orbMaterial.uniforms.uRadius!.value = 0.95 * springPos;
+      {
+        // The bean's axes after squash, and 15 % more, so the bean is inside.
+        const sy = 1 + squash;
+        const sxz = 1 / Math.sqrt(sy);
+        const grow = 1.15 * springPos;
+        const reach = 0.7;
+        radiiView.set(
+          BEAN.x * sxz * grow + reach * Math.abs(pose.pullX),
+          BEAN.y * sy * grow + reach * Math.abs(pose.pullY),
+          BEAN.z * sxz * grow,
+        );
+      }
 
       halo.scale.set(springPos * BEAN.x, springPos * BEAN.y, springPos * BEAN.z);
       halo.position.y = orb.position.y - 0.03;
