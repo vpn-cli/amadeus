@@ -2,6 +2,7 @@ import type { SessionState } from "@amadeus/protocol";
 import { useEffect, useRef, useState } from "react";
 import { usePrefersReducedMotion } from "../hooks/usePrefersReducedMotion.js";
 import { rmsToLevel, smoothLevel } from "./levels.js";
+import { OrbCharacter } from "./orb-character.js";
 import {
   approachParams,
   levelSourceForState,
@@ -127,6 +128,7 @@ export function Orb({ state, readLevels, className }: OrbProps) {
     let rotation = 0;
     let onScreen = true;
     let params: OrbParams = orbParamsForState(stateRef.current, 0, reducedMotionRef.current);
+    const character = new OrbCharacter();
 
     const resize = (): void => {
       if (scene && canvas) {
@@ -138,20 +140,19 @@ export function Orb({ state, readLevels, className }: OrbProps) {
 
     // Pointer interaction (WebGL only): the eyes follow the pointer, a hover makes
     // the bean grow a little, and a click or a tap pokes it.
+    const nowSec = (): number => performance.now() / 1000;
     const onPointerMove = (event: PointerEvent): void => {
-      if (!scene) {
-        return;
-      }
       const rect = container.getBoundingClientRect();
       const reach = Math.max(rect.width, 1) * 1.5;
-      scene.look(
+      character.setPointer(
         (event.clientX - (rect.left + rect.width / 2)) / reach,
         -(event.clientY - (rect.top + rect.height / 2)) / reach,
+        nowSec(),
       );
     };
-    const onPointerEnter = (): void => scene?.hover(true);
-    const onPointerLeave = (): void => scene?.hover(false);
-    const onPointerDown = (): void => scene?.poke(reducedMotionRef.current ? 0.3 : 1);
+    const onPointerEnter = (): void => character.setHover(true);
+    const onPointerLeave = (): void => character.setHover(false);
+    const onPointerDown = (): void => character.poke(reducedMotionRef.current ? 0.3 : 1, nowSec());
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     container.addEventListener("pointerenter", onPointerEnter);
     container.addEventListener("pointerleave", onPointerLeave);
@@ -180,9 +181,14 @@ export function Orb({ state, readLevels, className }: OrbProps) {
 
       if (scene) {
         // The jelly scene runs its own spring on the scale, so it gets the unsmoothed
-        // target: a voice onset then makes the bean wobble. The mouth follows the level.
+        // target: a voice onset then makes the bean wobble.
         const springTarget = target.scale * pulseScale(params.pulse, tSec);
-        scene.render({ ...params, scale: springTarget, glow, mouth: target.mouth }, tSec, rotation);
+        const pose = character.update(
+          { state: currentState, level, motion: params.bounce },
+          tSec,
+          dtMs / 1000,
+        );
+        scene.render({ ...params, scale: springTarget, glow }, pose, tSec);
       } else if (cssOrbRef.current) {
         const el = cssOrbRef.current;
         el.style.setProperty("--orb-scale", scale.toFixed(4));

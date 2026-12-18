@@ -7,18 +7,21 @@ import {
   PerspectiveCamera,
   PlaneGeometry,
   Vector2,
+  Vector3,
+  Vector4,
   Scene,
   ShaderMaterial,
   WebGLRenderer,
 } from "three";
+import type { Pose } from "./orb-character.js";
 import type { OrbParams } from "./orb-params.js";
 
 /**
  * The WebGL2 orb: a jelly bean with a face. One deformed sphere (bean shape,
  * jelly ripples, squash and stretch) with glossy jelly shading, one back-face
  * halo shell for a soft glow, and a soft light on the ground under it.
- * It hops, wobbles on a spring, follows the pointer with its eyes and reacts
- * to a poke. No post-processing, no textures.
+ * The scene only draws: the face and the body language come from a Pose
+ * (orb-character.ts). The size follows a jelly spring. No post-processing, no textures.
  * This module imports three.js. Load it only with a dynamic import.
  */
 
@@ -33,14 +36,7 @@ const SPRING_DAMPING = 5;
 /** Squash from the spring speed and from the hop speed, and its limit. */
 const SQUASH_PER_VELOCITY = 0.09;
 const STRETCH_PER_HOP_SPEED = 0.045;
-const SQUASH_LIMIT = 0.17;
-/** Idle hops: height in scene units for bounce = 1, and the flight time in seconds. */
-const HOP_HEIGHT = 0.2;
-const HOP_SECONDS = 0.46;
-/** A poke: spring kick, hop height, and the time constant of the joy that follows. */
-const POKE_KICK = 2.6;
-const POKE_HOP = 0.26;
-const JOY_TAU_SECONDS = 0.9;
+const SQUASH_LIMIT = 0.18;
 
 const ORB_VERTEX = /* glsl */ `
 uniform float uTime;
@@ -93,10 +89,14 @@ uniform vec3 uRim;
 uniform vec3 uBlush;
 uniform float uGlow;
 uniform float uClock;
-uniform float uMouth;
-uniform float uGaze;
-uniform float uJoy;
-uniform vec2 uLook;
+uniform float uRings;
+uniform vec2 uGaze;
+// x: eye height (open x blink), y: happy squint, z: blush.
+uniform vec3 uEyes;
+// x: left brow lift, y: right brow lift, z: brow tilt.
+uniform vec3 uBrows;
+// x: smile, y: open, z: width, w: side shift.
+uniform vec4 uMouth;
 varying vec3 vNormal;
 varying vec3 vViewDir;
 varying vec3 vDir;
@@ -107,6 +107,20 @@ float ellipseMask(vec2 p, vec2 c, vec2 r) {
   float e = dot(q, q);
   float aa = max(fwidth(e), 1e-4);
   return 1.0 - smoothstep(1.0 - aa, 1.0 + aa, e);
+}
+
+// Mask of a signed distance (inside when d < 0), antialiased.
+float fill(float d) {
+  float aa = max(fwidth(d), 1e-4);
+  return 1.0 - smoothstep(-aa, aa, d);
+}
+
+// Distance from p to the segment a-b.
+float segment(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a;
+  vec2 ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  return length(pa - ba * h);
 }
 
 void main() {
@@ -132,47 +146,67 @@ void main() {
   vec2 f = vDir.xy;
   float front = smoothstep(0.25, 0.5, vDir.z);
 
-  // Eyes: dark ovals that blink every few seconds and look up when thinking.
-  float phase = mod(uClock, 4.7);
-  float open = max(smoothstep(0.0, 0.07, abs(phase - 0.09)), 0.08);
-  vec2 look = vec2(0.03, 0.06) * uGaze + vec2(0.06, 0.045) * uLook;
-  vec2 eyeR = vec2(0.088, 0.125 * open);
+  // Eyes: dark ovals. Wide when listening, closed in a blink, upward arcs when happy.
+  float eyeH = max(uEyes.x, 0.06);
+  vec2 look = vec2(0.06, 0.05) * uGaze;
+  vec2 eyeR = vec2(0.088 * (0.88 + 0.12 * min(uEyes.x, 1.4)), 0.125 * eyeH);
   vec2 eyeL = vec2(-0.21, 0.1) + look;
   vec2 eyeRt = vec2(0.21, 0.1) + look;
   float ovalEyes = max(ellipseMask(f, eyeL, eyeR), ellipseMask(f, eyeRt, eyeR));
-  // Happy eyes after a poke: two small upward arcs.
-  float joy = smoothstep(0.2, 0.55, uJoy);
+  float joy = smoothstep(0.2, 0.6, uEyes.y);
   float arcL = abs(length(f - eyeL + vec2(0.0, 0.05)) - 0.075);
   float arcR = abs(length(f - eyeRt + vec2(0.0, 0.05)) - 0.075);
   float happy = (1.0 - smoothstep(0.016, 0.025, min(arcL, arcR)))
               * step(-0.01, f.y - eyeL.y);
   float eyes = mix(ovalEyes, happy, joy);
-  vec2 shine = vec2(-0.03, 0.045 * open);
-  vec2 shineR = vec2(0.03, 0.03 * open);
+  vec2 shine = vec2(-0.03, 0.045 * min(eyeH, 1.2));
+  vec2 shineR = vec2(0.03, 0.03 * min(eyeH, 1.0));
   float shines = max(ellipseMask(f, eyeL + shine, shineR), ellipseMask(f, eyeRt + shine, shineR));
 
-  // Mouth: a small smile that opens into an oval while the agent speaks.
-  vec2 m = vec2(0.0, -0.03);
-  float arc = abs(length(f - m) - 0.08);
-  float smile = (1.0 - smoothstep(0.011, 0.018, arc)) * (1.0 - smoothstep(-0.07, -0.05, f.y - m.y))
-              * (1.0 - smoothstep(0.06, 0.07, abs(f.x)));
-  float openMouth = ellipseMask(f, vec2(0.0, -0.12 - 0.02 * max(uMouth, 0.45 * uJoy)),
-                                vec2(0.045 + 0.02 * max(uMouth, 0.45 * uJoy),
-                                     0.012 + 0.065 * max(uMouth, 0.45 * uJoy)));
-  float mouthOpen = max(uMouth, 0.45 * uJoy);
-  float mouth = mix(smile, openMouth, smoothstep(0.04, 0.2, mouthOpen));
+  // Brows: they show only when the face is expressive (lifted or angled).
+  float browTilt = uBrows.z * 0.03;
+  float byL = 0.1 + 0.2 + 0.055 * uBrows.x + 0.4 * look.y;
+  float byR = 0.1 + 0.2 + 0.055 * uBrows.y + 0.4 * look.y;
+  float bL = segment(f, vec2(-0.27, byL - browTilt) + vec2(look.x, 0.0),
+                        vec2(-0.15, byL + browTilt) + vec2(look.x, 0.0));
+  float bR = segment(f, vec2(0.15, byR + browTilt) + vec2(look.x, 0.0),
+                        vec2(0.27, byR - browTilt) + vec2(look.x, 0.0));
+  float browShow = smoothstep(0.12, 0.45, max(max(abs(uBrows.x), abs(uBrows.y)), abs(uBrows.z)));
+  float brows = max(fill(bL - 0.013), fill(bR - 0.013)) * browShow;
+
+  // Mouth: one shape from a thin smile (or frown) to a wide open mouth.
+  vec2 mp = f - vec2(0.07 * uMouth.w, -0.04);
+  float w = 0.08 * uMouth.z;
+  float xn = clamp(mp.x / max(w, 1e-3), -1.0, 1.0);
+  float bulge = 1.0 - xn * xn;
+  float openH = 0.13 * uMouth.y;
+  float centre = 0.045 * uMouth.x * xn * xn - 0.5 * openH * bulge;
+  float halfH = 0.011 + 0.5 * openH * bulge;
+  vec2 q = vec2(abs(mp.x) - w, abs(mp.y - centre) - halfH);
+  float mouthD = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.004;
+  float mouth = fill(mouthD);
+  // A small tongue at the bottom of an open mouth.
+  float tongue = ellipseMask(mp, vec2(0.0, centre - halfH * 0.55), vec2(w * 0.5, halfH * 0.5))
+               * smoothstep(0.15, 0.4, uMouth.y) * mouth;
 
   // Cheeks: soft blush under the eyes.
   float cheeks = 0.0;
   for (int i = 0; i < 2; i++) {
     vec2 c = vec2(i == 0 ? -0.36 : 0.36, -0.04);
-    vec2 q = (f - c) / vec2(0.1, 0.06);
-    cheeks += exp(-dot(q, q) * 1.6);
+    vec2 cq = (f - c) / vec2(0.1, 0.06);
+    cheeks += exp(-dot(cq, cq) * 1.6);
   }
-  color = mix(color, uBlush, clamp(cheeks, 0.0, 1.0) * (0.6 + 0.3 * uJoy) * front);
+  color = mix(color, uBlush, clamp(cheeks, 0.0, 1.0) * uEyes.z * 0.9 * front);
 
-  color = mix(color, uInk, max(eyes, mouth) * front);
+  color = mix(color, uInk, max(max(eyes, mouth), brows) * front);
+  color = mix(color, uBlush * 0.85, tongue * front);
   color = mix(color, vec3(1.0), shines * ovalEyes * (1.0 - joy) * front);
+
+  // Listening: rings of light move in from the edge to the face.
+  float edge = 1.0 - facing;
+  float ring = 0.5 + 0.5 * sin(edge * 20.0 + uClock * 6.0);
+  ring = smoothstep(0.5, 1.0, ring) * smoothstep(0.05, 0.45, edge) * (1.0 - smoothstep(0.75, 1.0, edge));
+  color = mix(color, tint, ring * uRings * 0.35);
 
   // A bright rim, as in light that bends through the edge of the jelly.
   float fres = pow(1.0 - facing, 2.6);
@@ -260,13 +294,8 @@ export interface OrbColors {
 
 export interface OrbScene {
   readonly resize: (width: number, height: number) => void;
-  readonly render: (params: OrbParams, timeSec: number, rotation: number) => void;
-  /** Where the pointer is, relative to the orb, each axis in [-1, 1] (y up). */
-  readonly look: (x: number, y: number) => void;
-  /** True while the pointer is over the orb: the bean grows a little. */
-  readonly hover: (over: boolean) => void;
-  /** A poke (click or tap): a jump, a wobble and happy eyes. strength in [0, 1]. */
-  readonly poke: (strength: number) => void;
+  /** Draws one frame: params from the state, pose from the character. */
+  readonly render: (params: OrbParams, pose: Pose, timeSec: number) => void;
   readonly dispose: () => void;
 }
 
@@ -294,6 +323,11 @@ export function createOrbScene(
   const blush = new Color(colors.blush);
   const ink = new Color(colors.ink);
 
+  const gaze = new Vector2();
+  const eyes = new Vector3();
+  const brows = new Vector3();
+  const mouth = new Vector4();
+
   const orbGeometry = new IcosahedronGeometry(1, 40);
   const orbMaterial = new ShaderMaterial({
     vertexShader: ORB_VERTEX,
@@ -304,10 +338,11 @@ export function createOrbScene(
       uSquash: { value: 0 },
       uGlow: { value: 0 },
       uClock: { value: 0 },
-      uMouth: { value: 0 },
-      uGaze: { value: 0 },
-      uJoy: { value: 0 },
-      uLook: { value: new Vector2(0, 0) },
+      uRings: { value: 0 },
+      uGaze: { value: gaze },
+      uEyes: { value: eyes },
+      uBrows: { value: brows },
+      uMouth: { value: mouth },
       uCore: { value: core },
       uInk: { value: ink },
       uRim: { value: rim },
@@ -355,28 +390,6 @@ export function createOrbScene(
   let lastTimeSec: number | null = null;
   let springPos = 1;
   let springVel = 0;
-  let hoverTarget = 0;
-  let hoverAmount = 0;
-  let lookTargetX = 0;
-  let lookTargetY = 0;
-  let lookX = 0;
-  let lookY = 0;
-  let joy = 0;
-  let pokeRipple = 0;
-  let pendingPoke = 0;
-  // Hop state. A hop is a parabola; its landing kicks the spring.
-  let hopStart = 0;
-  let hopHeight = 0;
-  let hopping = false;
-  let nextHopAt = 1.2;
-  let secondHop = false;
-  let hopCount = 0;
-
-  const startHop = (t: number, height: number): void => {
-    hopStart = t;
-    hopHeight = height;
-    hopping = true;
-  };
 
   return {
     resize(width, height) {
@@ -386,51 +399,16 @@ export function createOrbScene(
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
     },
-    render(params, timeSec, rotation) {
+    render(params, pose, timeSec) {
       // Integrate the noise time so that a speed change does not jump the ripples.
       const dt = lastTimeSec === null ? 0 : Math.min(0.05, Math.max(0, timeSec - lastTimeSec));
       lastTimeSec = timeSec;
       noiseTime += dt * params.speed;
 
-      const follow = (tau: number): number => (dt > 0 ? 1 - Math.exp(-dt / tau) : 0);
-
-      // A poke: a kick, a hop, a burst of ripples and happy eyes.
-      if (pendingPoke > 0) {
-        springVel += POKE_KICK * pendingPoke;
-        joy = Math.max(joy, pendingPoke);
-        pokeRipple = Math.max(pokeRipple, pendingPoke);
-        startHop(timeSec, POKE_HOP * Math.max(pendingPoke, params.bounce > 0 ? 1 : 0.3));
-        pendingPoke = 0;
-      }
-      joy *= 1 - follow(JOY_TAU_SECONDS);
-      pokeRipple *= 1 - follow(0.5);
-
-      // Idle hops: two hops (a high one, then a small one) every few seconds.
-      const autoHeight = HOP_HEIGHT * Math.max(0, params.bounce - 0.4) / 0.6;
-      if (!hopping && autoHeight > 0.005 && timeSec >= nextHopAt) {
-        startHop(timeSec, secondHop ? autoHeight * 0.45 : autoHeight);
-      }
-      let hopY = 0;
-      let hopSpeed = 0;
-      if (hopping) {
-        const u = (timeSec - hopStart) / HOP_SECONDS;
-        if (u >= 1) {
-          // Landing: the jelly squashes and wobbles.
-          hopping = false;
-          springVel -= 1.5 * (hopHeight / HOP_HEIGHT);
-          hopCount += 1;
-          secondHop = !secondHop;
-          nextHopAt = secondHop ? timeSec + 0.1 : timeSec + 2.4 + 1.2 * (0.5 + 0.5 * Math.sin(hopCount * 2.39));
-        } else {
-          hopY = hopHeight * 4 * u * (1 - u);
-          hopSpeed = (hopHeight * 4 * (1 - 2 * u)) / HOP_SECONDS;
-        }
-      }
-
       // A damped spring follows the target size. Its overshoot is the jelly wobble,
-      // and its speed squashes and stretches the bean.
-      hoverAmount += (hoverTarget - hoverAmount) * follow(0.18);
-      const target = params.scale * (1 + 0.06 * hoverAmount);
+      // and its speed squashes and stretches the bean. Landings and pokes kick it.
+      springVel += pose.kick;
+      const target = params.scale * (1 + pose.puff);
       const accel = SPRING_STIFFNESS * (target - springPos) - SPRING_DAMPING * springVel;
       springVel += accel * dt;
       springPos += springVel * dt;
@@ -438,54 +416,40 @@ export function createOrbScene(
         -SQUASH_LIMIT,
         Math.min(
           SQUASH_LIMIT,
-          springVel * SQUASH_PER_VELOCITY + STRETCH_PER_HOP_SPEED * Math.abs(hopSpeed),
+          springVel * SQUASH_PER_VELOCITY +
+            STRETCH_PER_HOP_SPEED * Math.abs(pose.hopSpeed) +
+            pose.stretch,
         ),
       );
 
-      // The eyes and the head follow the pointer.
-      lookX += (lookTargetX - lookX) * follow(0.12);
-      lookY += (lookTargetY - lookY) * follow(0.12);
-
       orbMaterial.uniforms.uTime!.value = noiseTime;
-      orbMaterial.uniforms.uDisplacement!.value = params.displacement + 0.3 * pokeRipple;
+      orbMaterial.uniforms.uDisplacement!.value = params.displacement + pose.ripple;
       orbMaterial.uniforms.uSquash!.value = squash;
       orbMaterial.uniforms.uGlow!.value = params.glow;
       orbMaterial.uniforms.uClock!.value = timeSec;
-      orbMaterial.uniforms.uMouth!.value = params.mouth;
-      orbMaterial.uniforms.uGaze!.value = params.gaze;
-      orbMaterial.uniforms.uJoy!.value = joy;
-      (orbMaterial.uniforms.uLook!.value as Vector2).set(lookX, lookY);
+      orbMaterial.uniforms.uRings!.value = pose.rings;
+      gaze.set(pose.gazeX, pose.gazeY);
+      eyes.set(pose.eyeOpen * pose.blink, pose.squint, pose.blush);
+      brows.set(pose.browL, pose.browR, pose.browTilt);
+      mouth.set(pose.smile, pose.mouthOpen, pose.mouthWidth, pose.mouthX);
       haloMaterial.uniforms.uGlow!.value = params.glow;
 
-      // The bean faces the viewer. It sways a little, hops, turns to the pointer
-      // and tilts its head when it thinks.
+      // The bean faces the viewer; the pose turns, nods and tilts the head.
       orb.scale.setScalar(springPos);
-      orb.position.y = hopY - 0.04;
-      orb.rotation.y =
-        0.18 * Math.sin(rotation * 3) + 0.08 * params.bounce * Math.sin(timeSec * 0.9) + 0.32 * lookX;
-      orb.rotation.x = -0.06 + 0.05 * params.bounce * Math.sin(timeSec * 1.3) - 0.2 * lookY;
-      orb.rotation.z =
-        0.06 * params.bounce * Math.sin(timeSec * 1.1) + 0.12 * params.gaze - 0.06 * lookX;
+      orb.position.y = pose.hopY - 0.04;
+      orb.rotation.y = pose.turn;
+      orb.rotation.x = -0.06 - pose.nod;
+      orb.rotation.z = pose.tilt;
 
       halo.scale.set(springPos * BEAN.x, springPos * BEAN.y, springPos * BEAN.z);
       halo.position.y = orb.position.y - 0.03;
 
       // The ground light is wider and dimmer while the bean is in the air.
-      const air = Math.min(1, hopY / 0.25);
+      const air = Math.min(1, pose.hopY / 0.25);
       ground.scale.set(springPos * (1 - 0.25 * air) * (1 - squash), 1, 1);
       groundMaterial.uniforms.uStrength!.value = (0.28 + 0.3 * params.glow) * (1 - 0.6 * air);
 
       renderer.render(scene, camera);
-    },
-    look(x, y) {
-      lookTargetX = Math.max(-1, Math.min(1, x));
-      lookTargetY = Math.max(-1, Math.min(1, y));
-    },
-    hover(over) {
-      hoverTarget = over ? 1 : 0;
-    },
-    poke(strength) {
-      pendingPoke = Math.max(pendingPoke, Math.max(0, Math.min(1, strength)));
     },
     dispose() {
       groundGeometry.dispose();

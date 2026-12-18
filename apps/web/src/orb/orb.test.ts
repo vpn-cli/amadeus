@@ -122,21 +122,10 @@ describe("orb params", () => {
     }
   });
 
-  it("the mouth follows the agent voice only in SPEAKING", () => {
-    expect(orbParamsForState("SPEAKING", 0.7).mouth).toBeCloseTo(0.7, 6);
-    expect(orbParamsForState("SPEAKING", 0).mouth).toBe(0);
-    for (const state of ["IDLE", "LISTENING", "THINKING", "ENDED"] as const) {
-      expect(orbParamsForState(state, 1).mouth).toBe(0);
-    }
-    // Reduced motion keeps the mouth: it shows who talks.
-    expect(orbParamsForState("SPEAKING", 0.5, true).mouth).toBeCloseTo(0.5, 6);
-  });
-
-  it("only THINKING looks up, and idle bounces the most", () => {
-    expect(orbParamsForState("THINKING", 0).gaze).toBe(1);
-    for (const state of ["IDLE", "LISTENING", "SPEAKING", "ENDED"] as const) {
-      expect(orbParamsForState(state, 1).gaze).toBe(0);
+  it("idle moves the body the most", () => {
+    for (const state of ["LISTENING", "THINKING", "SPEAKING", "ENDED"] as const) {
       expect(orbParamsForState(state, 1).bounce).toBeLessThanOrEqual(orbParamsForState("IDLE", 0).bounce);
+      expect(orbParamsForState(state, 1).bounce).toBeGreaterThan(0);
     }
   });
 

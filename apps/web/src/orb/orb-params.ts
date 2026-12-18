@@ -21,11 +21,7 @@ export interface OrbParams {
   readonly spin: number;
   /** Strength of the slow breathing pulse in [0, 1]. */
   readonly pulse: number;
-  /** How far the mouth opens, in [0, 1]. It follows the agent voice in SPEAKING. */
-  readonly mouth: number;
-  /** Eyes look up and the head tilts (THINKING), in [0, 1]. */
-  readonly gaze: number;
-  /** Strength of the idle hop and sway, in [0, 1]. 0 for reduced motion. */
+  /** Strength of the body movement (hops, sway), in [0, 1]. 0 for reduced motion. */
   readonly bounce: number;
 }
 
@@ -66,9 +62,7 @@ export function orbParamsForState(
         scale: 1 + 0.16 * l,
         spin: 0.05,
         pulse: 0,
-        mouth: 0,
-        gaze: 0,
-        bounce: 0.5,
+        bounce: 0.6,
       };
       break;
     case "THINKING":
@@ -79,9 +73,7 @@ export function orbParamsForState(
         scale: 1,
         spin: 0.35,
         pulse: 1,
-        mouth: 0,
-        gaze: 1,
-        bounce: 0.3,
+        bounce: 0.5,
       };
       break;
     case "SPEAKING":
@@ -92,9 +84,7 @@ export function orbParamsForState(
         scale: 1 + 0.2 * l,
         spin: 0.06,
         pulse: 0,
-        mouth: l,
-        gaze: 0,
-        bounce: 0.7,
+        bounce: 0.8,
       };
       break;
     case "IDLE":
@@ -108,8 +98,6 @@ export function orbParamsForState(
         scale: 1,
         spin: 0.08,
         pulse: 0.6,
-        mouth: 0,
-        gaze: 0,
         bounce: 1,
       };
       break;
@@ -126,8 +114,6 @@ export function limitForReducedMotion(params: OrbParams): OrbParams {
     scale: Math.min(params.scale, 1 + REDUCED_MOTION_LIMITS.scaleDelta),
     spin: Math.min(params.spin, REDUCED_MOTION_LIMITS.spin),
     pulse: 0,
-    mouth: params.mouth,
-    gaze: params.gaze,
     bounce: 0,
   };
 }
@@ -151,8 +137,6 @@ export function approachParams(
     scale: mix(current.scale, target.scale),
     spin: mix(current.spin, target.spin),
     pulse: mix(current.pulse, target.pulse),
-    mouth: mix(current.mouth, target.mouth),
-    gaze: mix(current.gaze, target.gaze),
     bounce: mix(current.bounce, target.bounce),
   };
 }
