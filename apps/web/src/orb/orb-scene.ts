@@ -47,6 +47,9 @@ uniform float uSquash;
 uniform vec2 uPull;
 // Poke: xyz = direction of the hit on the unit sphere, w = age in seconds.
 uniform vec4 uDent;
+// Wall-clock seconds, and the strength of the slow organic shape change.
+uniform float uClock;
+uniform float uMorph;
 varying vec3 vNormal;
 varying vec3 vViewDir;
 varying vec3 vDir;
@@ -58,6 +61,12 @@ vec3 bean(vec3 d) {
   p.y += 0.1 * p.x * p.x - 0.05;
   // A slightly flatter bottom, so the bean sits.
   p.y *= 1.0 - 0.1 * (1.0 - smoothstep(-0.8, 0.1, p.y));
+  // A slow organic change of the outline: low waves that drift over the body.
+  float c = uClock;
+  float morph = sin(d.x * 2.3 + c * 0.7) * sin(d.y * 2.9 - c * 0.55) * sin(d.z * 2.1 + c * 0.43)
+              + 0.45 * sin(d.x * 4.1 + d.y * 1.3 - c * 0.9)
+              + 0.3 * sin(d.y * 3.7 - d.z * 2.2 + c * 0.6);
+  p *= 1.0 + uMorph * 0.055 * morph;
   // Jelly ripples that move over the surface. The audio level makes them larger.
   float r = sin(d.x * 3.1 + uTime * 2.4) * sin(d.y * 2.7 - uTime * 1.9)
           + 0.6 * sin(d.z * 3.3 + d.x * 1.7 + uTime * 3.1);
@@ -107,6 +116,7 @@ uniform vec3 uCore;
 uniform vec3 uInk;
 uniform vec3 uRim;
 uniform vec3 uBlush;
+uniform vec3 uIris;
 uniform float uGlow;
 uniform float uClock;
 uniform float uRings;
@@ -136,6 +146,31 @@ float fill(float d) {
   return 1.0 - smoothstep(-aa, aa, d);
 }
 
+// A soft studio of coloured light around the orb, for the glass to refract and
+// reflect: a dark accent-ink room, coloured light pools (accent, iris, blush) and
+// two bright soft panels. It turns slowly, so the reflections move.
+vec3 studio(vec3 d) {
+  float a = uClock * 0.12;
+  d.xz = mat2(cos(a), -sin(a), sin(a), cos(a)) * d.xz;
+  vec3 col = mix(uCore * 0.45, uCore * 1.2, smoothstep(-0.7, 0.8, d.y));
+  // Lights behind the orb: seen through the glass. Tight lobes with dark gaps
+  // between them, so the inside has depth.
+  col += uRim * 1.5 * pow(max(dot(d, normalize(vec3(-0.4, -0.5, -0.77))), 0.0), 6.0);
+  col += uIris * 1.3 * pow(max(dot(d, normalize(vec3(0.6, 0.4, -0.7))), 0.0), 7.0);
+  col += uBlush * 0.9 * pow(max(dot(d, normalize(vec3(-0.55, 0.6, -0.58))), 0.0), 9.0);
+  col += uRim * 0.35 * pow(max(-d.z, 0.0), 2.0);
+  // Lights in front and at the sides: seen in the reflections.
+  col += uRim * 0.9 * pow(max(dot(d, normalize(vec3(-0.7, -0.2, 0.6))), 0.0), 4.0);
+  col += uIris * 1.0 * pow(max(dot(d, normalize(vec3(0.8, 0.3, 0.4))), 0.0), 5.0);
+  col += uBlush * 0.8 * pow(max(dot(d, normalize(vec3(0.2, -0.8, 0.5))), 0.0), 5.0);
+  float panelA = (1.0 - smoothstep(0.0, 0.09, abs(d.y - 0.55 + 0.12 * d.x)))
+               * (1.0 - smoothstep(0.35, 0.9, abs(d.x + 0.25)));
+  float panelB = (1.0 - smoothstep(0.0, 0.07, abs(d.x - 0.7)))
+               * (1.0 - smoothstep(0.25, 0.8, abs(d.y - 0.1)));
+  col += vec3(1.0) * (1.1 * panelA + 0.55 * panelB);
+  return col;
+}
+
 // Distance from p to the segment a-b.
 float segment(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a;
@@ -150,18 +185,33 @@ void main() {
   float facing = clamp(dot(n, v), 0.0, 1.0);
   vec3 L = normalize(vec3(-0.45, 0.8, 0.55));
 
-  // Gummy body: a light middle that glows from inside, and deep accent-ink edges
-  // that sink into the dark page.
-  vec3 deep = mix(uRim, uCore, 0.62);
   vec3 tint = mix(uRim, vec3(1.0), 0.4);
-  vec3 color = mix(deep, uRim, smoothstep(0.0, 0.8, facing));
-  color = mix(color * 0.82, color * 1.06, smoothstep(-0.9, 0.7, n.y));
-  color += tint * pow(facing, 4.0) * 0.16;
-  // Light that comes through the jelly from behind and pools low inside.
-  float through = pow(clamp(0.5 - 0.5 * dot(n, L), 0.0, 1.0), 2.0);
-  color += tint * through * 0.3 * facing;
-  // Soft wrapped light from the top left.
-  color *= 0.76 + 0.36 * clamp(dot(n, L) * 0.5 + 0.5, 0.0, 1.0);
+
+  // Liquid glass. Through the body we see the studio, bent by refraction. Each
+  // colour bends a little differently, most at the edges, so the edges show
+  // colour fringes.
+  vec3 I = -v;
+  float split = 0.012 + 0.05 * (1.0 - facing);
+  float eta = 1.0 / 1.6;
+  vec3 refr = vec3(
+    studio(refract(I, n, eta - split)).r,
+    studio(refract(I, n, eta)).g,
+    studio(refract(I, n, eta + split)).b
+  );
+  // The jelly has the accent colour: it tints the light and glows a little inside.
+  vec3 color = refr * mix(vec3(1.0), uRim, 0.4);
+  color = mix(color, uRim * 0.95, 0.18 * smoothstep(0.2, 0.9, facing));
+
+  // Reflection of the studio, with thin-film colour (iridescence) that changes with
+  // the view angle and drifts slowly over the surface.
+  vec3 film = 0.5 + 0.5 * cos(6.2831 * (facing * 1.5 + 0.18 * sin(uClock * 0.4 + vDir.y * 3.0)
+                                        + vec3(0.0, 0.33, 0.67)));
+  vec3 iri = (uRim * film.x + uIris * film.y + uBlush * film.z) / (film.x + film.y + film.z + 1e-3);
+  float F = 0.06 + 0.94 * pow(1.0 - facing, 3.0);
+  vec3 refl = studio(reflect(I, n)) * mix(vec3(1.0), iri * 1.6, 0.75);
+  color = mix(color, refl, F);
+  // Iridescent light along the edge.
+  color += iri * pow(1.0 - facing, 2.2) * 0.55;
 
   // The face is drawn in the bean's own space, so it turns with the bean.
   vec2 f = vDir.xy;
@@ -229,10 +279,11 @@ void main() {
   ring = smoothstep(0.5, 1.0, ring) * smoothstep(0.05, 0.45, edge) * (1.0 - smoothstep(0.75, 1.0, edge));
   color = mix(color, tint, ring * uRings * 0.35);
 
-  // A bright rim, as in light that bends through the edge of the jelly.
+  // A thin, bright white edge, as on a drop of liquid glass.
   float fres = pow(1.0 - facing, 2.6);
-  color = mix(color, tint, fres * (0.3 + 0.35 * uGlow));
-  color *= 0.86 + 0.28 * uGlow;
+  color = mix(color, tint, fres * (0.08 + 0.15 * uGlow));
+  color = mix(color, vec3(1.0), (1.0 - smoothstep(0.03, 0.13, facing)) * 0.8);
+  color *= 0.9 + 0.2 * uGlow;
 
   // Gloss on top of all: one sharp highlight, a broad sheen, and a soft window
   // reflection at the top left.
@@ -244,7 +295,11 @@ void main() {
   vec2 sq = s / vec2(0.2, 0.075);
   color += vec3(1.0) * 0.28 * exp(-dot(sq, sq) * 2.0) * facing;
 
-  gl_FragColor = vec4(max(color, vec3(0.0)), 1.0);
+  // Soft roll-off of the brightest light, so colours do not wash out to white.
+  color = max(color, vec3(0.0));
+  color = color / (1.0 + 0.22 * max(max(color.r, color.g), color.b));
+  color *= 1.18;
+  gl_FragColor = vec4(color, 1.0);
   #include <colorspace_fragment>
 }
 `;
@@ -273,7 +328,7 @@ void main() {
   float facing = dot(normalize(vNormal), normalize(vViewDir));
   float intensity = pow(clamp(-facing / 0.65, 0.0, 1.0), 2.5);
   // Alpha follows the glow, so that the dim edge of the halo shows the page behind it.
-  float alpha = clamp(intensity * (0.2 + 0.45 * uGlow), 0.0, 1.0);
+  float alpha = clamp(intensity * (0.1 + 0.28 * uGlow), 0.0, 1.0);
   gl_FragColor = vec4(uRim, alpha);
   #include <colorspace_fragment>
 }
@@ -311,6 +366,8 @@ export interface OrbColors {
   readonly rim: string;
   /** CSS colour of the cheeks. */
   readonly blush: string;
+  /** CSS colour of the iridescence and of one studio light. */
+  readonly iris: string;
 }
 
 export interface OrbScene {
@@ -343,6 +400,7 @@ export function createOrbScene(
   const rim = new Color(colors.rim);
   const blush = new Color(colors.blush);
   const ink = new Color(colors.ink);
+  const iris = new Color(colors.iris);
 
   const gaze = new Vector2();
   const eyes = new Vector3();
@@ -373,6 +431,8 @@ export function createOrbScene(
       uInk: { value: ink },
       uRim: { value: rim },
       uBlush: { value: blush },
+      uIris: { value: iris },
+      uMorph: { value: 1 },
     },
   });
   const orb = new Mesh(orbGeometry, orbMaterial);
@@ -469,6 +529,7 @@ export function createOrbScene(
       orbMaterial.uniforms.uSquash!.value = squash;
       orbMaterial.uniforms.uGlow!.value = params.glow;
       orbMaterial.uniforms.uClock!.value = timeSec;
+      orbMaterial.uniforms.uMorph!.value = 0.35 + 0.65 * Math.min(1, params.bounce);
       orbMaterial.uniforms.uRings!.value = pose.rings;
       orbMaterial.uniforms.uRingDir!.value = pose.ringDir;
       pull.set(pose.pullX, pose.pullY);

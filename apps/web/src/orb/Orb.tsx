@@ -342,6 +342,7 @@ export function Orb({ state, readLevels, className }: OrbProps) {
               ink: readTokenColour("--color-bg", "--color-raised"),
               rim: readTokenColour("--color-accent", "--color-text"),
               blush: readTokenColour("--color-blush", "--color-accent"),
+              iris: readTokenColour("--color-iris", "--color-accent"),
             },
             readRendererPreference() === "webgl",
           );

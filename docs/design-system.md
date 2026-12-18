@@ -44,6 +44,7 @@ The page uses one near-black background, two surface steps, light text and one a
 | `--color-accent-ink` | `#062420` | Text on the accent colour. |
 | `--color-error` | `#ff8f84` | Error text and error borders. |
 | `--color-blush` | `#f2a6b8` | Cheeks of the orb face only. Not for text. |
+| `--color-iris` | `#9aa6ff` | Orb iridescence and studio light only. Not for text. |
 
 WCAG contrast (computed with the WCAG 2.x relative luminance formula). All text pairs pass AA (4.5:1 for normal text):
 
