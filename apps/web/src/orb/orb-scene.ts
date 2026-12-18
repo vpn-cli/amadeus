@@ -4,6 +4,7 @@ import {
   Color,
   IcosahedronGeometry,
   Mesh,
+  MeshBasicMaterial,
   PerspectiveCamera,
   PlaneGeometry,
   Vector2,
@@ -42,6 +43,10 @@ const ORB_VERTEX = /* glsl */ `
 uniform float uTime;
 uniform float uDisplacement;
 uniform float uSquash;
+// Drag stretch, in scene units (x right, y up).
+uniform vec2 uPull;
+// Poke: xyz = direction of the hit on the unit sphere, w = age in seconds.
+uniform vec4 uDent;
 varying vec3 vNormal;
 varying vec3 vViewDir;
 varying vec3 vDir;
@@ -57,6 +62,21 @@ vec3 bean(vec3 d) {
   float r = sin(d.x * 3.1 + uTime * 2.4) * sin(d.y * 2.7 - uTime * 1.9)
           + 0.6 * sin(d.z * 3.3 + d.x * 1.7 + uTime * 3.1);
   p *= 1.0 + 0.2 * uDisplacement * r;
+  // A poke: a dent at the hit point, and a ripple that runs out from it.
+  if (uDent.w < 3.0) {
+    float ang = acos(clamp(dot(d, uDent.xyz), -1.0, 1.0));
+    float age = uDent.w;
+    float wave = sin(ang * 11.0 - age * 22.0) * exp(-ang * 1.6) * exp(-age * 2.2);
+    float dent = exp(-ang * ang * 9.0) * exp(-age * 7.0);
+    p *= 1.0 + 0.05 * wave - 0.16 * dent;
+  }
+  // A drag: the side that faces the pull stretches out to it; the rest follows a little.
+  float pullLen = length(uPull);
+  if (pullLen > 1e-4) {
+    vec3 pd = normalize(vec3(uPull / pullLen, 0.35));
+    float w = pow(max(dot(d, pd), 0.0), 2.0);
+    p += vec3(uPull, 0.0) * (1.1 * w + 0.22);
+  }
   // Squash and stretch with about the same volume.
   float sy = 1.0 + uSquash;
   float sxz = inversesqrt(sy);
@@ -90,6 +110,7 @@ uniform vec3 uBlush;
 uniform float uGlow;
 uniform float uClock;
 uniform float uRings;
+uniform float uRingDir;
 uniform vec2 uGaze;
 // x: eye height (open x blink), y: happy squint, z: blush.
 uniform vec3 uEyes;
@@ -202,9 +223,9 @@ void main() {
   color = mix(color, uBlush * 0.85, tongue * front);
   color = mix(color, vec3(1.0), shines * ovalEyes * (1.0 - joy) * front);
 
-  // Listening: rings of light move in from the edge to the face.
+  // Sound rings: in from the edge while listening (uRingDir 1), out while speaking (-1).
   float edge = 1.0 - facing;
-  float ring = 0.5 + 0.5 * sin(edge * 20.0 + uClock * 6.0);
+  float ring = 0.5 + 0.5 * sin(edge * 20.0 + uRingDir * uClock * 6.0);
   ring = smoothstep(0.5, 1.0, ring) * smoothstep(0.05, 0.45, edge) * (1.0 - smoothstep(0.75, 1.0, edge));
   color = mix(color, tint, ring * uRings * 0.35);
 
@@ -327,6 +348,8 @@ export function createOrbScene(
   const eyes = new Vector3();
   const brows = new Vector3();
   const mouth = new Vector4();
+  const pull = new Vector2();
+  const dent = new Vector4(0, 0, 1, 99);
 
   const orbGeometry = new IcosahedronGeometry(1, 40);
   const orbMaterial = new ShaderMaterial({
@@ -339,6 +362,9 @@ export function createOrbScene(
       uGlow: { value: 0 },
       uClock: { value: 0 },
       uRings: { value: 0 },
+      uRingDir: { value: 1 },
+      uPull: { value: pull },
+      uDent: { value: dent },
       uGaze: { value: gaze },
       uEyes: { value: eyes },
       uBrows: { value: brows },
@@ -386,6 +412,22 @@ export function createOrbScene(
   const halo = new Mesh(haloGeometry, haloMaterial);
   scene.add(halo);
 
+  // Thinking: three dots over the head that bounce one after the other.
+  const dotGeometry = new IcosahedronGeometry(0.065, 3);
+  const dotMaterial = new MeshBasicMaterial({
+    color: rim.clone().lerp(new Color(1, 1, 1), 0.45),
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const dots = [0, 1, 2].map((i) => {
+    const dot = new Mesh(dotGeometry, dotMaterial);
+    dot.renderOrder = 3;
+    dot.userData.index = i;
+    scene.add(dot);
+    return dot;
+  });
+
   let noiseTime = 0;
   let lastTimeSec: number | null = null;
   let springPos = 1;
@@ -428,6 +470,16 @@ export function createOrbScene(
       orbMaterial.uniforms.uGlow!.value = params.glow;
       orbMaterial.uniforms.uClock!.value = timeSec;
       orbMaterial.uniforms.uRings!.value = pose.rings;
+      orbMaterial.uniforms.uRingDir!.value = pose.ringDir;
+      pull.set(pose.pullX, pose.pullY);
+      {
+        // The hit point on the face disc, as a direction in the bean's own space.
+        const z = Math.sqrt(
+          Math.max(0.09, 1 - pose.dentX * pose.dentX - pose.dentY * pose.dentY),
+        );
+        const len = Math.hypot(pose.dentX, pose.dentY, z);
+        dent.set(pose.dentX / len, pose.dentY / len, z / len, pose.dentAge);
+      }
       gaze.set(pose.gazeX, pose.gazeY);
       eyes.set(pose.eyeOpen * pose.blink, pose.squint, pose.blush);
       brows.set(pose.browL, pose.browR, pose.browTilt);
@@ -438,11 +490,24 @@ export function createOrbScene(
       orb.scale.setScalar(springPos);
       orb.position.y = pose.hopY - 0.04;
       orb.rotation.y = pose.turn;
-      orb.rotation.x = -0.06 - pose.nod;
+      orb.rotation.x = -0.06 + pose.nod; // nod > 0 dips the face down
       orb.rotation.z = pose.tilt;
-
       halo.scale.set(springPos * BEAN.x, springPos * BEAN.y, springPos * BEAN.z);
       halo.position.y = orb.position.y - 0.03;
+
+      // Thinking dots: over the head at the top right; each bounces in turn.
+      dotMaterial.opacity = pose.dots;
+      for (const dot of dots) {
+        const i = dot.userData.index as number;
+        const bounce = Math.max(0, Math.sin(timeSec * 6.5 - i * 0.9));
+        dot.position.set(
+          0.72 + i * 0.2,
+          orb.position.y + 1.02 + 0.09 * bounce * pose.dots,
+          0.4,
+        );
+        dot.scale.setScalar(Math.max(0.001, pose.dots * (0.85 + 0.3 * bounce)));
+        dot.visible = pose.dots > 0.01;
+      }
 
       // The ground light is wider and dimmer while the bean is in the air.
       const air = Math.min(1, pose.hopY / 0.25);
@@ -452,6 +517,8 @@ export function createOrbScene(
       renderer.render(scene, camera);
     },
     dispose() {
+      dotGeometry.dispose();
+      dotMaterial.dispose();
       groundGeometry.dispose();
       groundMaterial.dispose();
       orbGeometry.dispose();

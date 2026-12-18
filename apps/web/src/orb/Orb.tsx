@@ -152,11 +152,90 @@ export function Orb({ state, readLevels, className }: OrbProps) {
     };
     const onPointerEnter = (): void => character.setHover(true);
     const onPointerLeave = (): void => character.setHover(false);
-    const onPointerDown = (): void => character.poke(reducedMotionRef.current ? 0.3 : 1, nowSec());
+
+    // Press and drag stretches the jelly; a short press without a move is a poke.
+    // Positions are in orb radii from the centre (the bean fills about 85 % of the box).
+    const toOrb = (event: PointerEvent): { x: number; y: number } => {
+      const rect = container.getBoundingClientRect();
+      const radius = Math.max(rect.width, 1) * 0.5 * 0.85;
+      return {
+        x: (event.clientX - (rect.left + rect.width / 2)) / radius,
+        y: -(event.clientY - (rect.top + rect.height / 2)) / radius,
+      };
+    };
+    let press: { id: number; x: number; y: number; moved: boolean } | null =
+      null;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.pointerType === "mouse" && event.button !== 0) {
+        return;
+      }
+      press = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        moved: false,
+      };
+      try {
+        container.setPointerCapture(event.pointerId);
+      } catch {
+        // No capture (for example in tests): the drag still works inside the orb.
+      }
+      const p = toOrb(event);
+      character.grab(p.x, p.y, nowSec());
+      container.style.cursor = "grabbing";
+    };
+    const onDragMove = (event: PointerEvent): void => {
+      if (!press || event.pointerId !== press.id) {
+        return;
+      }
+      if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 6) {
+        press.moved = true;
+      }
+      const p = toOrb(event);
+      character.drag(p.x, p.y, nowSec());
+    };
+    const onPointerUp = (event: PointerEvent): void => {
+      if (!press || event.pointerId !== press.id) {
+        return;
+      }
+      const wasTap = !press.moved && event.type === "pointerup";
+      press = null;
+      container.style.cursor = "";
+      const now = nowSec();
+      character.release(now);
+      if (wasTap) {
+        const p = toOrb(event);
+        character.poke(reducedMotionRef.current ? 0.3 : 1, now, p.x, p.y);
+      }
+    };
+
+    // A hover on a control that starts a call excites the orb.
+    const onPointerOver = (event: PointerEvent): void => {
+      const target = event.target as Element | null;
+      character.setExcited(!!target?.closest?.("[data-orb-excite]"), nowSec());
+    };
+
+    // A scroll wobbles the jelly.
+    let lastScrollY = window.scrollY;
+    const onScroll = (): void => {
+      const y = window.scrollY;
+      character.scroll(
+        y - lastScrollY,
+        nowSec(),
+        reducedMotionRef.current ? 0 : 1,
+      );
+      lastScrollY = y;
+    };
+
     window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("scroll", onScroll, { passive: true });
+    document.addEventListener("pointerover", onPointerOver, { passive: true });
     container.addEventListener("pointerenter", onPointerEnter);
     container.addEventListener("pointerleave", onPointerLeave);
     container.addEventListener("pointerdown", onPointerDown);
+    container.addEventListener("pointermove", onDragMove);
+    container.addEventListener("pointerup", onPointerUp);
+    container.addEventListener("pointercancel", onPointerUp);
 
     const frame = (nowMs: number): void => {
       frameId = null;
@@ -171,7 +250,6 @@ export function Orb({ state, readLevels, className }: OrbProps) {
       const levels = readLevelsRef.current?.();
       const raw = source === "mic" ? (levels?.mic ?? 0) : source === "agent" ? (levels?.agent ?? 0) : 0;
       level = smoothLevel(level, rmsToLevel(raw), dtMs);
-
       const target = orbParamsForState(currentState, level, reducedMotionRef.current);
       params = approachParams(params, target, dtMs);
       rotation += (params.spin * dtMs) / 1000;
@@ -288,9 +366,14 @@ export function Orb({ state, readLevels, className }: OrbProps) {
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("scroll", onScroll);
+      document.removeEventListener("pointerover", onPointerOver);
       container.removeEventListener("pointerenter", onPointerEnter);
       container.removeEventListener("pointerleave", onPointerLeave);
       container.removeEventListener("pointerdown", onPointerDown);
+      container.removeEventListener("pointermove", onDragMove);
+      container.removeEventListener("pointerup", onPointerUp);
+      container.removeEventListener("pointercancel", onPointerUp);
       intersection?.disconnect();
       resizeObserver?.disconnect();
       scene?.dispose();
@@ -310,7 +393,7 @@ export function Orb({ state, readLevels, className }: OrbProps) {
       data-renderer={renderer}
       data-reduced-motion={reducedMotion ? "true" : "false"}
       aria-hidden="true"
-      className={`relative ${renderer === "webgl" ? "cursor-pointer touch-manipulation" : ""} ${className ?? ""}`}
+      className={`relative ${renderer === "webgl" ? "cursor-grab touch-pan-y select-none" : ""} ${className ?? ""}`}
     >
       <div className="orb-stage pointer-events-none absolute" />
       {renderer !== "webgl" && (

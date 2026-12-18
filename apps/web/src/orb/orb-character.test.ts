@@ -1,6 +1,12 @@
 import type { SessionState } from "@amadeus/protocol";
 import { describe, expect, it } from "vitest";
-import { faceForState, OrbCharacter, type Pose } from "./orb-character.js";
+import {
+  faceForState,
+  OrbCharacter,
+  SLEEP_AFTER_SECONDS,
+  VISEMES,
+  type Pose,
+} from "./orb-character.js";
 
 /** A small seeded generator (mulberry32), so each run is the same. */
 function seeded(seed: number): () => number {
@@ -100,7 +106,8 @@ describe("OrbCharacter", () => {
   it("SPEAKING opens the mouth with the agent level", () => {
     const loud = run(new OrbCharacter(seeded(3)), "SPEAKING", 1, { level: 0.8 });
     const silent = run(new OrbCharacter(seeded(3)), "SPEAKING", 1, { level: 0 });
-    expect(last(loud).mouthOpen).toBeGreaterThan(0.6);
+    // The narrowest mouth shape ("e") opens 0.45 of the full open; 1.15 x 0.8 x 0.45 = 0.41.
+    expect(last(loud).mouthOpen).toBeGreaterThan(0.38);
     expect(last(silent).mouthOpen).toBeLessThan(0.05);
   });
 
@@ -131,14 +138,18 @@ describe("OrbCharacter", () => {
 
   it("idle hops come at random times, and never with reduced motion", () => {
     const hopFrames = (seed: number, motion: number): number[] =>
-      run(new OrbCharacter(seeded(seed)), "IDLE", 30, { motion })
+      run(new OrbCharacter(seeded(seed)), "IDLE", 15, { motion })
         .poses.map((p, i) => (p.hopY > 0 ? i : -1))
         .filter((i) => i >= 0);
-    const a = hopFrames(7, 1);
-    const b = hopFrames(8, 1);
-    expect(a.length).toBeGreaterThan(0);
-    expect(a).not.toEqual(b);
-    expect(hopFrames(7, 0)).toEqual([]);
+    // An action is a hop with p = 0.34, so one seed can have none; most seeds have some.
+    const seeds = [7, 8, 9, 10, 11, 12];
+    const runs = seeds.map((seed) => hopFrames(seed, 1));
+    expect(runs.filter((frames) => frames.length > 0).length).toBeGreaterThanOrEqual(4);
+    const firstHops = new Set(runs.filter((f) => f.length > 0).map((f) => f[0]));
+    expect(firstHops.size).toBeGreaterThan(1);
+    for (const seed of seeds) {
+      expect(hopFrames(seed, 0)).toEqual([]);
+    }
   });
 
   it("a poke gives a hop, a kick and a happy face", () => {
@@ -175,5 +186,102 @@ describe("OrbCharacter", () => {
         expect(Math.abs(p.stretch)).toBeLessThan(0.4);
       }
     }
+  });
+
+  it("a drag stretches the jelly toward the pointer, and it snaps back past the centre", () => {
+    const character = new OrbCharacter(seeded(12));
+    const start = run(character, "IDLE", 0.5, { motion: 1 });
+    character.grab(0.2, 0, start.end);
+    character.drag(1.2, 0.3, start.end);
+    const held = run(character, "IDLE", 0.6, { from: start.end });
+    expect(last(held).pullX).toBeGreaterThan(0.3);
+    expect(last(held).pullY).toBeGreaterThan(0.05);
+    // Surprised while held: wide eyes and an open mouth.
+    expect(last(held).eyeOpen).toBeGreaterThan(1.1);
+    expect(last(held).mouthOpen).toBeGreaterThan(0.3);
+    character.release(held.end);
+    const after = run(character, "IDLE", 1.5, { from: held.end });
+    expect(after.poses[0]!.kick).toBeGreaterThan(0);
+    // The spring overshoots: the jelly passes the centre to the other side.
+    expect(Math.min(...after.poses.map((p) => p.pullX))).toBeLessThan(-0.02);
+    expect(Math.abs(last(after).pullX)).toBeLessThan(0.05);
+  });
+
+  it("a drag never stretches past the limit", () => {
+    const character = new OrbCharacter(seeded(13));
+    character.grab(0, 0, 0);
+    character.drag(50, -50, 0);
+    const r = run(character, "IDLE", 2);
+    for (const p of r.poses) {
+      expect(Math.hypot(p.pullX, p.pullY)).toBeLessThan(0.6);
+    }
+  });
+
+  it("a poke dents the jelly where it hits", () => {
+    const character = new OrbCharacter(seeded(14));
+    character.poke(1, 0, 0.5, -0.3);
+    const r = run(character, "IDLE", 0.5);
+    expect(r.poses[0]!.dentX).toBeCloseTo(0.5, 6);
+    expect(r.poses[0]!.dentY).toBeCloseTo(-0.3, 6);
+    expect(r.poses[0]!.dentAge).toBeLessThan(0.05);
+    expect(last(r).dentAge).toBeGreaterThan(0.4);
+  });
+
+  it("SPEAKING uses more than one mouth shape", () => {
+    const character = new OrbCharacter(seeded(15));
+    const r = run(character, "SPEAKING", 6, { level: (t) => (t % 0.35 < 0.18 ? 0.9 : 0.05) });
+    const widths = new Set(
+      r.poses.filter((p) => p.mouthOpen > 0.4).map((p) => Math.round(p.mouthWidth * 4)),
+    );
+    expect(widths.size).toBeGreaterThan(1);
+    expect(VISEMES.length).toBeGreaterThan(2);
+  });
+
+  it("falls asleep with no interaction, and a pointer move wakes it", () => {
+    const character = new OrbCharacter(seeded(16));
+    const asleep = run(character, "IDLE", SLEEP_AFTER_SECONDS + 3);
+    expect(character.isSleeping).toBe(true);
+    expect(last(asleep).eyeOpen).toBeLessThan(0.3);
+    character.setPointer(0.5, 0.5, asleep.end);
+    const awake = run(character, "IDLE", 0.4, { from: asleep.end });
+    expect(character.isSleeping).toBe(false);
+    expect(Math.max(...awake.poses.map((p) => p.eyeOpen))).toBeGreaterThan(1.1);
+  });
+
+  it("does not fall asleep in a call", () => {
+    const character = new OrbCharacter(seeded(17));
+    run(character, "LISTENING", SLEEP_AFTER_SECONDS + 3);
+    expect(character.isSleeping).toBe(false);
+  });
+
+  it("a hover on a start button makes it excited and bouncy", () => {
+    const calm = run(new OrbCharacter(seeded(18)), "IDLE", 3, { motion: 1 });
+    const character = new OrbCharacter(seeded(18));
+    character.setExcited(true, 0);
+    const excited = run(character, "IDLE", 3, { motion: 1 });
+    const airborne = (r: Run): number => r.poses.filter((p) => p.hopY > 0).length;
+    expect(airborne(excited)).toBeGreaterThan(airborne(calm));
+    expect(mean(excited, (p) => p.smile)).toBeGreaterThan(0.8);
+  });
+
+  it("THINKING shows the dots; the rings go in while listening and out while speaking", () => {
+    const thinking = run(new OrbCharacter(seeded(19)), "THINKING", 1);
+    expect(last(thinking).dots).toBeGreaterThan(0.9);
+    expect(last(run(new OrbCharacter(seeded(19)), "IDLE", 1)).dots).toBeLessThan(0.01);
+    expect(last(run(new OrbCharacter(seeded(19)), "LISTENING", 1)).ringDir).toBe(1);
+    const speaking = run(new OrbCharacter(seeded(19)), "SPEAKING", 1, { level: 0.5 });
+    expect(last(speaking).ringDir).toBe(-1);
+    expect(last(speaking).rings).toBeGreaterThan(0.2);
+  });
+
+  it("a fast pointer pass close to the orb makes it flinch", () => {
+    const character = new OrbCharacter(seeded(20));
+    const before = run(character, "IDLE", 0.5, { motion: 1 });
+    const t0 = before.end;
+    character.setPointer(-0.6, 0, t0);
+    character.setPointer(0.6, 0, t0 + 0.05);
+    const after = run(character, "IDLE", 0.3, { from: t0 + 0.05, motion: 1 });
+    expect(Math.min(...after.poses.map((p) => p.blink))).toBeLessThan(0.5);
+    expect(Math.min(...after.poses.map((p) => p.stretch))).toBeLessThan(-0.02);
   });
 });

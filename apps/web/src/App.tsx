@@ -94,6 +94,7 @@ export function App({ mode, echoMode, initialView }: AppProps) {
               <button
                 type="button"
                 data-testid="start-call-btn"
+                data-orb-excite
                 disabled={isBusy}
                 onClick={startCallFromLanding}
                 className={`${buttonPrimary} mt-10`}

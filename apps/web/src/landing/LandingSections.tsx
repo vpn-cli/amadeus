@@ -160,6 +160,7 @@ export function LandingSections({ onStartCall, startDisabled }: LandingSectionsP
         <button
           type="button"
           data-testid="start-call-cta"
+          data-orb-excite
           disabled={startDisabled}
           onClick={onStartCall}
           className={`${buttonPrimary} mt-10`}

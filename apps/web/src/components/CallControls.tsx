@@ -40,6 +40,7 @@ export function CallControls({
         <button
           type="button"
           data-testid="start-call-btn"
+          data-orb-excite
           onClick={onStartCall}
           className={buttonPrimary}
         >
