@@ -52,6 +52,7 @@ uniform float uClock;
 uniform float uMorph;
 varying vec3 vNormal;
 varying vec3 vViewDir;
+varying vec3 vViewPos;
 varying vec3 vDir;
 
 // The bean surface for a direction d on the unit sphere.
@@ -106,6 +107,7 @@ void main() {
   vec4 mv = modelViewMatrix * vec4(p0, 1.0);
   vNormal = normalize(normalMatrix * n);
   vViewDir = normalize(-mv.xyz);
+  vViewPos = mv.xyz;
   vDir = d;
   gl_Position = projectionMatrix * mv;
 }
@@ -117,6 +119,9 @@ uniform vec3 uInk;
 uniform vec3 uRim;
 uniform vec3 uBlush;
 uniform vec3 uIris;
+// The back of the glass for the ray trace: a sphere close to the bean, in view space.
+uniform vec3 uCenter;
+uniform float uRadius;
 uniform float uGlow;
 uniform float uClock;
 uniform float uRings;
@@ -130,6 +135,7 @@ uniform vec3 uBrows;
 uniform vec4 uMouth;
 varying vec3 vNormal;
 varying vec3 vViewDir;
+varying vec3 vViewPos;
 varying vec3 vDir;
 
 // Soft mask of an ellipse (1 inside, 0 outside), antialiased with fwidth.
@@ -163,12 +169,37 @@ vec3 studio(vec3 d) {
   col += uRim * 0.9 * pow(max(dot(d, normalize(vec3(-0.7, -0.2, 0.6))), 0.0), 4.0);
   col += uIris * 1.0 * pow(max(dot(d, normalize(vec3(0.8, 0.3, 0.4))), 0.0), 5.0);
   col += uBlush * 0.8 * pow(max(dot(d, normalize(vec3(0.2, -0.8, 0.5))), 0.0), 5.0);
-  float panelA = (1.0 - smoothstep(0.0, 0.09, abs(d.y - 0.55 + 0.12 * d.x)))
+  float panelA = (1.0 - smoothstep(0.0, 0.035, abs(d.y - 0.55 + 0.12 * d.x)))
                * (1.0 - smoothstep(0.35, 0.9, abs(d.x + 0.25)));
-  float panelB = (1.0 - smoothstep(0.0, 0.07, abs(d.x - 0.7)))
+  float panelB = (1.0 - smoothstep(0.0, 0.03, abs(d.x - 0.7)))
                * (1.0 - smoothstep(0.25, 0.8, abs(d.y - 0.1)));
-  col += vec3(1.0) * (1.1 * panelA + 0.55 * panelB);
+  col += vec3(1.0) * (1.6 * panelA + 0.8 * panelB);
+  // A ring light at the top left, for a crisp round reflection.
+  float ringL = (1.0 - smoothstep(0.0, 0.022, abs(length(d.xy - vec2(-0.45, 0.55)) - 0.16)))
+              * step(0.2, d.z);
+  col += vec3(1.0) * 0.7 * ringL;
   return col;
+}
+
+// Traces one ray through the glass, as in a ray tracer: it bends in at the front
+// surface, crosses the body, and bends out at the back. Where the light cannot
+// leave (total internal reflection), it reflects inside. The result is the
+// magnified, upside-down view of a glass ball.
+vec3 throughGlass(vec3 P, vec3 I, vec3 n, float ior) {
+  vec3 t1 = refract(I, n, 1.0 / ior);
+  vec3 oc = P - uCenter;
+  float b = dot(oc, t1);
+  float c = dot(oc, oc) - uRadius * uRadius;
+  float h = b * b - c;
+  float s = -b + sqrt(max(h, 0.0));
+  vec3 nq = normalize(P + t1 * max(s, 0.0) - uCenter);
+  // Blend near the critical angle and near a miss, so no hard seam shows.
+  vec3 N = -nq;
+  float cosi = dot(N, t1);
+  float k = 1.0 - ior * ior * (1.0 - cosi * cosi);
+  vec3 out2 = normalize(mix(reflect(t1, N), refract(t1, N, ior), smoothstep(-0.08, 0.08, k)) + 1e-5);
+  float hit = smoothstep(0.0, 0.04, h) * step(0.0, s);
+  return normalize(mix(t1, out2, hit));
 }
 
 // Distance from p to the segment a-b.
@@ -187,16 +218,14 @@ void main() {
 
   vec3 tint = mix(uRim, vec3(1.0), 0.4);
 
-  // Liquid glass. Through the body we see the studio, bent by refraction. Each
-  // colour bends a little differently, most at the edges, so the edges show
-  // colour fringes.
+  // Liquid glass, ray traced through two surfaces. Each colour bends a little
+  // differently, most at the edges, so the edges show colour fringes.
   vec3 I = -v;
-  float split = 0.012 + 0.05 * (1.0 - facing);
-  float eta = 1.0 / 1.6;
+  float split = 0.02 + 0.07 * (1.0 - facing);
   vec3 refr = vec3(
-    studio(refract(I, n, eta - split)).r,
-    studio(refract(I, n, eta)).g,
-    studio(refract(I, n, eta + split)).b
+    studio(throughGlass(vViewPos, I, n, 1.6 - split)).r,
+    studio(throughGlass(vViewPos, I, n, 1.6)).g,
+    studio(throughGlass(vViewPos, I, n, 1.6 + split)).b
   );
   // The jelly has the accent colour: it tints the light and glows a little inside.
   vec3 color = refr * mix(vec3(1.0), uRim, 0.4);
@@ -352,7 +381,10 @@ void main() {
   // A soft ellipse of light on the ground: light that comes through the jelly.
   vec2 q = (vUv - 0.5) * 2.0;
   float a = exp(-dot(q, q) * 3.2) * (1.0 - smoothstep(0.55, 1.0, length(q))) * uStrength;
-  gl_FragColor = vec4(uRim, clamp(a, 0.0, 1.0));
+  // A caustic: the glass focuses light into a small bright spot in the middle.
+  float core = exp(-dot(q * vec2(1.0, 1.6), q * vec2(1.0, 1.6)) * 22.0) * uStrength * 1.3;
+  vec3 rgb = (uRim * a + mix(uRim, vec3(1.0), 0.65) * core) / (a + core + 1e-4);
+  gl_FragColor = vec4(rgb, clamp(a + core, 0.0, 1.0));
   #include <colorspace_fragment>
 }
 `;
@@ -395,12 +427,14 @@ export function createOrbScene(
   const scene = new Scene();
   const camera = new PerspectiveCamera(30, 1, 0.1, 20);
   camera.position.set(0, 0, 7.4);
+  camera.updateMatrixWorld();
 
   const core = new Color(colors.core);
   const rim = new Color(colors.rim);
   const blush = new Color(colors.blush);
   const ink = new Color(colors.ink);
   const iris = new Color(colors.iris);
+  const centerView = new Vector3();
 
   const gaze = new Vector2();
   const eyes = new Vector3();
@@ -432,6 +466,8 @@ export function createOrbScene(
       uRim: { value: rim },
       uBlush: { value: blush },
       uIris: { value: iris },
+      uCenter: { value: centerView },
+      uRadius: { value: 1 },
       uMorph: { value: 1 },
     },
   });
@@ -553,6 +589,11 @@ export function createOrbScene(
       orb.rotation.y = pose.turn;
       orb.rotation.x = -0.06 + pose.nod; // nod > 0 dips the face down
       orb.rotation.z = pose.tilt;
+      // The back sphere for the ray trace follows the bean (its centre is a little low).
+      centerView.set(orb.position.x, orb.position.y - 0.05 * springPos, orb.position.z);
+      centerView.applyMatrix4(camera.matrixWorldInverse);
+      orbMaterial.uniforms.uRadius!.value = 0.95 * springPos;
+
       halo.scale.set(springPos * BEAN.x, springPos * BEAN.y, springPos * BEAN.z);
       halo.position.y = orb.position.y - 0.03;
 
