@@ -146,7 +146,25 @@ async function main(): Promise<void> {
         await landing.mouse.click(orbBox.x + orbBox.width / 2, orbBox.y + orbBox.height / 2);
         await settle(landing, 180);
         await shot(landing, "landing-poke.png");
+
+        // Press and drag: the jelly stretches toward the pointer.
+        await settle(landing, 1500);
+        const cx = orbBox.x + orbBox.width * 0.62;
+        const cy = orbBox.y + orbBox.height / 2;
+        await landing.mouse.move(cx, cy);
+        await landing.mouse.down();
+        await landing.mouse.move(cx + 170, cy - 60, { steps: 8 });
+        await settle(landing, 500);
+        await shot(landing, "landing-drag.png");
+        await landing.mouse.up();
+        await settle(landing, 120);
+        await shot(landing, "landing-drag-release.png");
       }
+
+      // A hover on the start button excites the orb.
+      await landing.getByTestId("start-call-btn").hover();
+      await settle(landing, 700);
+      await shot(landing, "landing-excited.png");
 
       await landing.getByTestId("pipeline-step-llm").scrollIntoViewIfNeeded();
       await settle(landing, 1800);
