@@ -130,10 +130,32 @@ export function Orb({ state, readLevels, className }: OrbProps) {
 
     const resize = (): void => {
       if (scene && canvas) {
-        const rect = container.getBoundingClientRect();
+        // The canvas is larger than the container, so the glow has room.
+        const rect = canvas.getBoundingClientRect();
         scene.resize(rect.width, rect.height);
       }
     };
+
+    // Pointer interaction (WebGL only): the eyes follow the pointer, a hover makes
+    // the bean grow a little, and a click or a tap pokes it.
+    const onPointerMove = (event: PointerEvent): void => {
+      if (!scene) {
+        return;
+      }
+      const rect = container.getBoundingClientRect();
+      const reach = Math.max(rect.width, 1) * 1.5;
+      scene.look(
+        (event.clientX - (rect.left + rect.width / 2)) / reach,
+        -(event.clientY - (rect.top + rect.height / 2)) / reach,
+      );
+    };
+    const onPointerEnter = (): void => scene?.hover(true);
+    const onPointerLeave = (): void => scene?.hover(false);
+    const onPointerDown = (): void => scene?.poke(reducedMotionRef.current ? 0.3 : 1);
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    container.addEventListener("pointerenter", onPointerEnter);
+    container.addEventListener("pointerleave", onPointerLeave);
+    container.addEventListener("pointerdown", onPointerDown);
 
     const frame = (nowMs: number): void => {
       frameId = null;
@@ -218,7 +240,8 @@ export function Orb({ state, readLevels, className }: OrbProps) {
     if (renderer === "webgl") {
       // The canvas is created here, so that a remount never reuses a lost context.
       canvas = document.createElement("canvas");
-      canvas.className = "block h-full w-full";
+      canvas.className =
+        "pointer-events-none absolute -top-[28%] -left-[28%] block h-[156%] w-[156%]";
       canvas.setAttribute("aria-hidden", "true");
       canvas.addEventListener("webglcontextlost", onContextLost);
       container.appendChild(canvas);
@@ -231,7 +254,8 @@ export function Orb({ state, readLevels, className }: OrbProps) {
           scene = createOrbScene(
             created,
             {
-              core: readTokenColour("--color-raised", "--color-surface"),
+              core: readTokenColour("--color-accent-ink", "--color-raised"),
+              ink: readTokenColour("--color-bg", "--color-raised"),
               rim: readTokenColour("--color-accent", "--color-text"),
               blush: readTokenColour("--color-blush", "--color-accent"),
             },
@@ -257,6 +281,10 @@ export function Orb({ state, readLevels, className }: OrbProps) {
       disposed = true;
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pointermove", onPointerMove);
+      container.removeEventListener("pointerenter", onPointerEnter);
+      container.removeEventListener("pointerleave", onPointerLeave);
+      container.removeEventListener("pointerdown", onPointerDown);
       intersection?.disconnect();
       resizeObserver?.disconnect();
       scene?.dispose();
@@ -276,8 +304,9 @@ export function Orb({ state, readLevels, className }: OrbProps) {
       data-renderer={renderer}
       data-reduced-motion={reducedMotion ? "true" : "false"}
       aria-hidden="true"
-      className={`relative ${className ?? ""}`}
+      className={`relative ${renderer === "webgl" ? "cursor-pointer touch-manipulation" : ""} ${className ?? ""}`}
     >
+      <div className="orb-stage pointer-events-none absolute" />
       {renderer !== "webgl" && (
         <div ref={cssOrbRef} className="css-orb-wrap absolute inset-0 grid place-items-center">
           <div className="css-orb-glow" />

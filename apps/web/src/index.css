@@ -49,6 +49,17 @@ html.lenis body {
  * Orb.tsx sets --orb-scale, --orb-glow and --orb-rotate on the wrapper on each frame.
  * Only transform and opacity change, so the frames need no repaint.
  */
+/* A soft pool of accent light behind the orb, so the orb sits in the page. */
+.orb-stage {
+  inset: -30%;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in oklab, var(--color-accent) 12%, transparent) 0%,
+    color-mix(in oklab, var(--color-accent) 4%, transparent) 45%,
+    transparent 75%
+  );
+}
+
 .css-orb-wrap {
   --orb-scale: 1;
   --orb-glow: 0.35;

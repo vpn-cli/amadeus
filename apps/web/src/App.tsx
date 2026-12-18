@@ -80,13 +80,13 @@ export function App({ mode, echoMode, initialView }: AppProps) {
             readLevels={call.readLevels}
             className={
               view === "landing"
-                ? "aspect-square w-[min(72vw,44vh,460px)]"
-                : "aspect-square w-[min(72vw,44vh,420px)]"
+                ? "aspect-square w-[min(82vw,48vh,540px)]"
+                : "aspect-square w-[min(82vw,46vh,500px)]"
             }
           />
 
           {view === "landing" ? (
-            <div data-hero-copy className="mt-2 flex flex-col items-center text-center">
+            <div data-hero-copy className="relative z-10 mt-2 flex flex-col items-center text-center">
               <h1 className="text-display font-semibold tracking-tighter text-text">Amadeus</h1>
               <p className="mt-6 max-w-xl text-lg text-balance text-muted md:text-xl">
                 A real-time voice agent. Talk to it, and interrupt it when you like.
@@ -103,7 +103,7 @@ export function App({ mode, echoMode, initialView }: AppProps) {
               <p className="mt-4 text-sm text-muted">Uses your microphone. Headphones help.</p>
             </div>
           ) : (
-            <div className="flex w-full flex-col items-center gap-8">
+            <div className="relative z-10 flex w-full flex-col items-center gap-8">
               <StatusPill
                 connectionStatus={call.connectionStatus}
                 serverState={call.serverState}
