@@ -7,10 +7,14 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "eval": "tsx src/bin.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.15"
   }
 }
