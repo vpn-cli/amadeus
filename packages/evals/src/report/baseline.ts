@@ -370,7 +370,7 @@ function isBetter(a: MatchScore, b: MatchScore): boolean {
  *
  * Gives the index of the matched run turn for each baseline turn, or `undefined` if there is none.
  */
-function matchTurns(base: readonly BaselineTurn[], run: readonly TurnSummary[]): (number | undefined)[] {
+export function matchTurns(base: readonly BaselineTurn[], run: readonly TurnSummary[]): (number | undefined)[] {
   const baseCheckKeys = base.map((turn) => occurrenceKeys(turn.checks, (check) => checkKey(check.check)));
   const runCheckKeys = run.map((turn) => new Set(occurrenceKeys(turn.checks, (check) => checkKey(check.check))));
   const width = run.length + 1;
