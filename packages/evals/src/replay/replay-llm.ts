@@ -17,7 +17,8 @@ export interface LlmStreamMeta {
   readonly toolChoice?: LlmToolChoice;
 }
 
-type StreamWithMeta = (
+/** The signature of `LlmAdapter.stream` with the 4th argument of the session runtime. */
+export type LlmStreamWithMeta = (
   messages: readonly LlmMessage[],
   tools: readonly ToolDefinition[],
   signal: AbortSignal,
@@ -67,7 +68,7 @@ export class LlmRecorder {
 
   /** Gives an adapter with the name and the model of `inner`. It calls `inner` and keeps each stream. */
   wrap(inner: LlmAdapter): LlmAdapter {
-    const stream: StreamWithMeta = (messages, tools, signal, meta) => {
+    const stream: LlmStreamWithMeta = (messages, tools, signal, meta) => {
       const slot: RecorderSlot = {
         request: buildLlmRequest(inner.model, messages, tools, meta?.toolChoice),
         entry: null,
@@ -77,7 +78,7 @@ export class LlmRecorder {
 
       let source: AsyncIterable<LlmStreamEvent>;
       try {
-        source = (inner.stream as StreamWithMeta).call(inner, messages, tools, signal, meta);
+        source = (inner.stream as LlmStreamWithMeta).call(inner, messages, tools, signal, meta);
       } catch (err) {
         slot.problem = `the LLM gave an error (${errorText(err)})`;
         throw err;
@@ -227,7 +228,7 @@ export class LlmReplayer {
 
   /** Gives an adapter that replays the responses of the model `identity.model`. */
   adapter(identity: { readonly name: string; readonly model: string }): LlmAdapter {
-    const stream: StreamWithMeta = (messages, tools, signal, meta) =>
+    const stream: LlmStreamWithMeta = (messages, tools, signal, meta) =>
       this.#respond(buildLlmRequest(identity.model, messages, tools, meta?.toolChoice), signal);
     return { name: identity.name, model: identity.model, stream };
   }

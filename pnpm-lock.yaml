@@ -135,6 +135,9 @@ importers:
       '@amadeus/audio':
         specifier: workspace:*
         version: link:../audio
+      '@amadeus/protocol':
+        specifier: workspace:*
+        version: link:../protocol
       '@amadeus/server':
         specifier: workspace:*
         version: link:../../apps/server
