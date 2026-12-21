@@ -1,3 +1,4 @@
+import { canonicalJson } from "../canonical-json.js";
 import type { ReplyClass, ScenarioCheck } from "../scenario.js";
 import type { ToolCallRecord, TurnResult } from "../turn-result.js";
 import { asksWhichOrder, hasClaimedCheckText } from "./claimed-check.js";
@@ -25,21 +26,6 @@ export function classifyReply(result: TurnResult): ReplyOutcomeClass {
     return "ASKS_WHICH_ORDER";
   }
   return "ANSWERED";
-}
-
-/** JSON text with the keys of each object in sorted sequence, so two equal values give equal text. */
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
-  }
-  if (typeof value === "object" && value !== null) {
-    const record = value as Record<string, unknown>;
-    return `{${Object.keys(record)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "undefined";
 }
 
 function isTextOrNumber(value: unknown): value is string | number {

@@ -124,7 +124,8 @@ export type ScenarioParseResult =
   | { readonly ok: true; readonly scenario: Scenario }
   | { readonly ok: false; readonly issues: readonly string[] };
 
-function formatIssuePath(path: readonly PropertyKey[]): string {
+/** Writes the path of a schema issue as text, for example `turns[0].checks[1].value`. */
+export function formatIssuePath(path: readonly PropertyKey[]): string {
   let text = "";
   for (const part of path) {
     if (typeof part === "number") {
