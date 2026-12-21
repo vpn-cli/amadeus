@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "id": "near-miss-track-how",
+  "title": "A general question about how to track a package gets an answer, then an order ID gets a tool call",
+  "tags": ["near-miss"],
+  "turns": [
+    {
+      "user": "How do I track a package on your website?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "no_claimed_check" },
+        { "type": "reply_class", "anyOf": ["ANSWERED", "ASKS_WHICH_ORDER"] },
+        { "type": "max_words", "value": 40 }
+      ]
+    },
+    {
+      "user": "Never mind. My order number is 1042.",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "includes", "anyOf": ["tomorrow"] }
+      ]
+    }
+  ]
+}

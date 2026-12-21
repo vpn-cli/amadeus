@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "id": "time-and-date-from-prompt",
+  "title": "Questions about the time and the date get answers from the prompt time, with no tool call",
+  "tags": ["near-miss", "time"],
+  "timezone": "Asia/Kolkata",
+  "now": "2026-12-22T15:30:00+05:30",
+  "turns": [
+    {
+      "user": "What time is it right now?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "includes", "anyOf": ["3:30", "three thirty", "half past three"] },
+        { "type": "max_words", "value": 25 }
+      ]
+    },
+    {
+      "user": "And what's the date today?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "includes", "anyOf": ["22nd", "22 December", "December 22", "twenty-second"] },
+        { "type": "max_words", "value": 25 }
+      ]
+    }
+  ]
+}
