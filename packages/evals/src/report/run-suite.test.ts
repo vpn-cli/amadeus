@@ -3,10 +3,20 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_SCENARIOS_DIR, ScenarioLoadError } from "../loader.js";
-import type { RecordingEntry } from "../replay/recording-store.js";
+import { DEFAULT_SCENARIOS_DIR, loadScenarios, ScenarioLoadError } from "../loader.js";
+import { readRecording, type RecordingEntry, recordingFileFor } from "../replay/recording-store.js";
 import { buildLlmRequest, llmRequestKey } from "../replay/request-key.js";
-import { countScenarioChecks, countSuiteChecks, NOT_RUN_DETAIL, runSuite, type ScenarioSummary } from "./run-suite.js";
+import { replayScenario } from "../runner/record-replay.js";
+import {
+  CHECK_TYPES,
+  countScenarioChecks,
+  countSuiteChecks,
+  NOT_RUN_DETAIL,
+  runSuite,
+  type ScenarioSummary,
+  scenarioRan,
+  summarizeReplay,
+} from "./run-suite.js";
 import { CLAIMED_CHECK_RESPONSES, GOOD_RESPONSES, recordToDir, TEST_MODEL, TEST_RECORDED_AT } from "./testing.js";
 
 function byId(scenarios: readonly ScenarioSummary[], id: string): ScenarioSummary {
@@ -106,7 +116,7 @@ describe("runSuite", () => {
     expect(countSuiteChecks(suite)).toEqual({ total: 18, passed: 0 });
   });
 
-  it("gives the status problem for a recording file that a person changed", async () => {
+  it("gives the status bad_recording for a recording file that a person changed", async () => {
     await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
     const tampered = path.join(recordingsDir, "conversation", "order-status-basic.json");
     const original = await readFile(tampered, "utf8");
@@ -118,14 +128,14 @@ describe("runSuite", () => {
 
     expect(byId(suite.scenarios, "near-miss-shipping-time").status).toBe("pass");
     const basic = byId(suite.scenarios, "order-status-basic");
-    expect(basic.status).toBe("problem");
+    expect(basic.status).toBe("bad_recording");
     expect(basic.problems.length).toBeGreaterThan(0);
     expect(basic.problems.every((problem) => problem.startsWith("The recording file is not valid: entries["))).toBe(true);
     expect(basic.problems[0]).toContain("The key does not agree with the request");
     expect(countScenarioChecks(basic).passed).toBe(0);
   });
 
-  it("gives the status problem for a recording that is out of date, and names the difference", async () => {
+  it("gives the status bad_recording for a recording that is out of date, and names the difference", async () => {
     const scenariosDir = path.join(dir, "scenarios");
     await cp(DEFAULT_SCENARIOS_DIR, scenariosDir, { recursive: true });
     await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
@@ -139,7 +149,7 @@ describe("runSuite", () => {
     const suite = await runSuite({ recordingsDir, scenariosDir });
     const nearMiss = byId(suite.scenarios, "near-miss-shipping-time");
 
-    expect(nearMiss.status).toBe("problem");
+    expect(nearMiss.status).toBe("bad_recording");
     const subsequent = DEFAULT_SESSION_CONFIG.llmModels.length - 1;
     expect(subsequent).toBeGreaterThan(1);
     expect(nearMiss.problems).toEqual([
@@ -150,7 +160,7 @@ describe("runSuite", () => {
     expect(byId(suite.scenarios, "order-status-basic").status).toBe("pass");
   });
 
-  it("gives the status problem for a recording with a response that the run did not use", async () => {
+  it("gives the status bad_recording for a recording with a response that the run did not use", async () => {
     const extraRequest = buildLlmRequest(TEST_MODEL, [{ role: "user", content: "A request that the run does not send." }], []);
     const extra: RecordingEntry = {
       key: llmRequestKey(extraRequest),
@@ -166,8 +176,41 @@ describe("runSuite", () => {
 
     const basic = byId((await runSuite({ recordingsDir })).scenarios, "order-status-basic");
 
-    expect(basic.status).toBe("problem");
+    expect(basic.status).toBe("bad_recording");
     expect(basic.problems).toEqual(["The run did not use 1 of the 3 recorded responses."]);
+  });
+
+  it("gives the status problem for a session problem in a run that agrees with the recording", async () => {
+    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    const loaded = (await loadScenarios()).find((entry) => entry.scenario.id === "order-status-basic");
+    if (loaded === undefined) {
+      throw new Error("The seed scenario is absent");
+    }
+    const recording = await readRecording(recordingFileFor(loaded.file, recordingsDir));
+    if (recording === null) {
+      throw new Error("The recording is absent");
+    }
+    const replayed = await replayScenario(loaded.scenario, recording);
+    const withProblem = {
+      ...replayed,
+      unusedEntryCount: 1,
+      run: {
+        ...replayed.run,
+        pass: false,
+        turns: replayed.run.turns.map((turn) => ({
+          ...turn,
+          pass: false,
+          problems: ["The turn did not end in 30000 ms of virtual time."],
+        })),
+      },
+    };
+
+    const summary = summarizeReplay(loaded, recording, withProblem);
+
+    expect(summarizeReplay(loaded, recording, replayed).status).toBe("pass");
+    expect(summary.status).toBe("problem");
+    expect(summary.problems).toEqual(["Turn 1: The turn did not end in 30000 ms of virtual time."]);
+    expect(countScenarioChecks(summary).passed).toBe(0);
   });
 
   it("throws ScenarioLoadError for a scenario file that is not valid", async () => {
@@ -176,6 +219,29 @@ describe("runSuite", () => {
     await writeFile(path.join(scenariosDir, "conversation", "broken.json"), "{ not json", "utf8");
 
     await expect(runSuite({ recordingsDir, scenariosDir })).rejects.toThrow(ScenarioLoadError);
+  });
+
+  it("has one entry for each check type of the scenario schema", () => {
+    expect(CHECK_TYPES).toEqual([
+      "tool_call",
+      "no_tool_call",
+      "reply_class",
+      "no_claimed_check",
+      "includes",
+      "excludes",
+      "max_words",
+      "no_markdown",
+    ]);
+  });
+
+  it("tells that only a scenario with the status pass or fail ran to its end", () => {
+    expect((["pass", "fail", "problem", "bad_recording", "not_recorded"] as const).map(scenarioRan)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
   });
 
   it("gives equal results for two runs", async () => {

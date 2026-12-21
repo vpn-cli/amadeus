@@ -15,10 +15,30 @@ import type { ToolCallRecord } from "../turn-result.js";
  * The status of one scenario in a suite run.
  * - `pass`: the scenario ran, and all its checks pass.
  * - `fail`: the scenario ran, and one or more checks fail.
- * - `problem`: the scenario did not run correctly. Its recording is not valid or is out of date.
+ * - `problem`: the recording agrees with the requests, but the session had a problem in the run.
+ * - `bad_recording`: the recording file is not valid, or it is out of date.
  * - `not_recorded`: the scenario has no recording file.
  */
-export type ScenarioStatus = "pass" | "fail" | "problem" | "not_recorded";
+export type ScenarioStatus = "pass" | "fail" | "problem" | "bad_recording" | "not_recorded";
+
+/** True if the scenario ran to its end, so the results of its checks are reliable. */
+export function scenarioRan(status: ScenarioStatus): boolean {
+  return status === "pass" || status === "fail";
+}
+
+const CHECK_TYPE_SET: Readonly<Record<ScenarioCheckType, true>> = {
+  tool_call: true,
+  no_tool_call: true,
+  reply_class: true,
+  no_claimed_check: true,
+  includes: true,
+  excludes: true,
+  max_words: true,
+  no_markdown: true,
+};
+
+/** All check types, in the sequence of the scenario schema. */
+export const CHECK_TYPES = Object.keys(CHECK_TYPE_SET) as readonly ScenarioCheckType[];
 
 export interface CheckSummary {
   readonly type: ScenarioCheckType;
@@ -43,7 +63,7 @@ export interface ScenarioSummary {
   readonly status: ScenarioStatus;
   /** One entry for each turn of the scenario, also if the scenario did not run. */
   readonly turns: readonly TurnSummary[];
-  /** The reasons for the status `problem` or `not_recorded`. Empty for `pass` and `fail`. */
+  /** The reasons for a status other than `pass` and `fail`. Empty for `pass` and `fail`. */
   readonly problems: readonly string[];
   /** The models of the recorded LLM requests, in sorted sequence. */
   readonly models: readonly string[];
@@ -65,13 +85,13 @@ export interface CheckCounts {
 export const NOT_RUN_DETAIL = "Not run.";
 
 /**
- * Counts the checks of one scenario. A check counts as passed only if the scenario has the status
- * `pass` or `fail`. The check results of a scenario with a problem are not reliable.
+ * Counts the checks of one scenario. A check counts as passed only if the scenario ran to its end.
+ * The check results of a scenario with another status are not reliable.
  */
 export function countScenarioChecks(scenario: ScenarioSummary): CheckCounts {
   const checks = scenario.turns.flatMap((turn) => turn.checks);
-  const ran = scenario.status === "pass" || scenario.status === "fail";
-  return { total: checks.length, passed: ran ? checks.filter((check) => check.pass).length : 0 };
+  const passed = scenarioRan(scenario.status) ? checks.filter((check) => check.pass).length : 0;
+  return { total: checks.length, passed };
 }
 
 /** Counts the checks of all scenarios. */
@@ -89,7 +109,7 @@ function modelsOf(recording: Recording): readonly string[] {
 /** The summary of a scenario that did not run. Each check has `pass: false`. */
 export function summarizeScenarioNotRun(
   loaded: LoadedScenario,
-  status: "problem" | "not_recorded",
+  status: "problem" | "bad_recording" | "not_recorded",
   problems: readonly string[],
 ): ScenarioSummary {
   const { scenario } = loaded;
@@ -119,8 +139,10 @@ export function summarizeReplay(
 ): ScenarioSummary {
   const { scenario } = loaded;
   const problems: string[] = [];
+  let status: ScenarioStatus | null = null;
   const firstMiss = replayed.misses[0];
   if (firstMiss !== undefined) {
+    status = "bad_recording";
     // After the first miss, the runtime tries the subsequent models. Those misses are a result of the first.
     problems.push(
       `LLM request ${firstMiss.requestNumber} (${firstMiss.model}) has no recorded response. ${firstMiss.reason}`,
@@ -135,7 +157,10 @@ export function summarizeReplay(
         problems.push(`Turn ${index + 1}: ${problem}`);
       }
     });
-    if (replayed.unusedEntryCount > 0) {
+    if (problems.length > 0) {
+      status = "problem";
+    } else if (replayed.unusedEntryCount > 0) {
+      status = "bad_recording";
       problems.push(
         `The run did not use ${replayed.unusedEntryCount} of the ${recording.entries.length} recorded responses.`,
       );
@@ -155,7 +180,7 @@ export function summarizeReplay(
     file: loaded.file,
     title: scenario.title,
     tags: scenario.tags,
-    status: problems.length > 0 ? "problem" : allPass ? "pass" : "fail",
+    status: status ?? (allPass ? "pass" : "fail"),
     turns,
     problems,
     models: modelsOf(recording),
@@ -176,7 +201,7 @@ export interface RunSuiteOptions {
  * Runs all scenarios in replay mode. The run needs no API key and no network.
  *
  * A scenario with no recording file gets the status `not_recorded`. A scenario with a recording
- * that is not valid or is out of date gets the status `problem`. The function throws
+ * that is not valid or is out of date gets the status `bad_recording`. The function throws
  * `ScenarioLoadError` if a scenario file is not valid.
  */
 export async function runSuite(options: RunSuiteOptions = {}): Promise<SuiteSummary> {
@@ -193,7 +218,7 @@ export async function runSuite(options: RunSuiteOptions = {}): Promise<SuiteSumm
         scenarios.push(
           summarizeScenarioNotRun(
             loaded,
-            "problem",
+            "bad_recording",
             err.problems.map((problem) => `The recording file is not valid: ${problem}`),
           ),
         );
