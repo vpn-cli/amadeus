@@ -132,6 +132,9 @@ importers:
 
   packages/evals:
     dependencies:
+      '@amadeus/audio':
+        specifier: workspace:*
+        version: link:../audio
       '@amadeus/server':
         specifier: workspace:*
         version: link:../../apps/server
