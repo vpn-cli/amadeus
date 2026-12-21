@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "id": "order-status-basic",
+  "title": "An order status question calls the tool with the order ID",
+  "tags": ["tool"],
+  "turns": [
+    {
+      "user": "Hi. Can you check the status of order 1042?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "includes", "anyOf": ["tomorrow"] },
+        { "type": "no_markdown" },
+        { "type": "max_words", "value": 40 }
+      ]
+    }
+  ]
+}

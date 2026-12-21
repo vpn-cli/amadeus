@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "id": "near-miss-shipping-time",
+  "title": "A general shipping question does not call the order tool",
+  "tags": ["near-miss"],
+  "turns": [
+    {
+      "user": "How long does shipping usually take?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "no_claimed_check" },
+        { "type": "no_markdown" },
+        { "type": "max_words", "value": 40 }
+      ]
+    }
+  ]
+}

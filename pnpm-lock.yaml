@@ -130,6 +130,16 @@ importers:
 
   packages/audio: {}
 
+  packages/evals:
+    dependencies:
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+
   packages/protocol:
     dependencies:
       zod:
