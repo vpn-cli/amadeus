@@ -34,11 +34,11 @@ The page uses one near-black background, two surface steps, light text and one a
 
 | Token | Value | Use |
 |---|---|---|
-| `--color-bg` | `#0b0c0e` | Page background. |
+| `--color-bg` | `#0b0c0e` | Page background. Also the pupils and the lid lines of the orb eyes. |
 | `--color-surface` | `#15171a` | Panels and cards. |
 | `--color-raised` | `#1d2024` | Controls and table headers on a surface. |
 | `--color-line` | `#2a2e34` | Borders and dividers (not for text). |
-| `--color-text` | `#ecedef` | Body text and headings. |
+| `--color-text` | `#ecedef` | Body text and headings. Also the whites of the orb eyes. |
 | `--color-muted` | `#9ca3ad` | Labels and secondary text. |
 | `--color-accent` | `#8ed6c4` | The primary action, the live state and focus rings. |
 | `--color-accent-ink` | `#062420` | Text on the accent colour. |

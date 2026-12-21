@@ -1,10 +1,12 @@
 import type { SessionState } from "@amadeus/protocol";
 import { describe, expect, it } from "vitest";
 import {
+  EYE_BEATS,
   faceForState,
   OrbCharacter,
+  PUPIL_MAX,
+  PUPIL_MIN,
   SLEEP_AFTER_SECONDS,
-  VISEMES,
   type Pose,
 } from "./orb-character.js";
 
@@ -49,42 +51,45 @@ function run(
 const last = (r: Run): Pose => r.poses[r.poses.length - 1]!;
 const mean = (r: Run, pick: (p: Pose) => number): number =>
   r.poses.reduce((sum, p) => sum + pick(p), 0) / r.poses.length;
+const range = (values: number[]): number => Math.max(...values) - Math.min(...values);
 
 describe("faceForState", () => {
-  it("LISTENING has wider eyes and higher brows than IDLE", () => {
+  it("LISTENING has wider eyes and larger pupils than IDLE, and the pupils grow with the voice", () => {
     const idle = faceForState("IDLE", 0, 1);
     const listening = faceForState("LISTENING", 0, 1);
     expect(listening.eyeOpen).toBeGreaterThan(idle.eyeOpen + 0.15);
-    expect(listening.browL).toBeGreaterThan(idle.browL + 0.5);
-    expect(listening.browR).toBeGreaterThan(idle.browR + 0.5);
+    expect(listening.pupilSize).toBeGreaterThan(idle.pupilSize + 0.05);
+    expect(faceForState("LISTENING", 1, 1).pupilSize).toBeGreaterThan(listening.pupilSize + 0.05);
   });
 
-  it("THINKING is asymmetric: one brow up and the mouth to the side", () => {
+  it("THINKING is asymmetric: one eye a little lower than the other, small pupils", () => {
     const left = faceForState("THINKING", 0, -1);
     const right = faceForState("THINKING", 0, 1);
-    expect(left.browL).toBeGreaterThan(left.browR);
-    expect(right.browR).toBeGreaterThan(right.browL);
-    expect(Math.sign(right.mouthX)).toBe(1);
-    expect(Math.sign(left.mouthX)).toBe(-1);
+    expect(left.lidL).toBeGreaterThan(left.lidR + 0.1);
+    expect(right.lidR).toBeGreaterThan(right.lidL + 0.1);
+    expect(left.pupilSize).toBeLessThan(faceForState("IDLE", 0, 1).pupilSize - 0.05);
   });
 
-  it("the mouth follows the agent voice only in SPEAKING", () => {
-    expect(faceForState("SPEAKING", 0.6, 1).mouthOpen).toBeGreaterThan(0.6);
-    expect(faceForState("SPEAKING", 0, 1).mouthOpen).toBe(0);
+  it("the eyes smile with the agent voice only in SPEAKING", () => {
+    expect(faceForState("SPEAKING", 0.6, 1).squint).toBeGreaterThan(
+      faceForState("SPEAKING", 0, 1).squint + 0.12,
+    );
     for (const state of ["IDLE", "THINKING", "ENDED"] as const) {
-      expect(faceForState(state, 1, 1).mouthOpen).toBe(0);
+      expect(faceForState(state, 1, 1).squint).toBe(faceForState(state, 0, 1).squint);
     }
   });
 });
 
 describe("OrbCharacter", () => {
-  it("LISTENING looks different from IDLE: wide eyes, brows up, rings on", () => {
+  it("LISTENING looks different from IDLE: wide eyes, large pupils, rings on", () => {
     const idle = run(new OrbCharacter(seeded(1)), "IDLE", 3);
     const listening = run(new OrbCharacter(seeded(1)), "LISTENING", 3);
     const settledIdle = { poses: idle.poses.slice(120) } as Run;
     const settledListening = { poses: listening.poses.slice(120) } as Run;
     expect(mean(settledListening, (p) => p.eyeOpen)).toBeGreaterThan(mean(settledIdle, (p) => p.eyeOpen) + 0.1);
-    expect(mean(settledListening, (p) => p.browL)).toBeGreaterThan(0.5);
+    expect(mean(settledListening, (p) => p.pupilSize)).toBeGreaterThan(
+      mean(settledIdle, (p) => p.pupilSize) + 0.05,
+    );
     expect(mean(settledListening, (p) => p.rings)).toBeGreaterThan(0.2);
     expect(mean(settledIdle, (p) => p.rings)).toBe(0);
   });
@@ -95,25 +100,25 @@ describe("OrbCharacter", () => {
     const talking = run(new OrbCharacter(seeded(2)), "LISTENING", 4, {
       level: (t) => (t % 0.4 < 0.15 ? 0.8 : 0.1),
     });
-    const range = (r: Run): number => {
-      const nods = r.poses.slice(60).map((p) => p.nod);
-      return Math.max(...nods) - Math.min(...nods);
-    };
-    expect(range(talking)).toBeGreaterThan(range(quiet) + 0.05);
+    const nodRange = (r: Run): number => range(r.poses.slice(60).map((p) => p.nod));
+    expect(nodRange(talking)).toBeGreaterThan(nodRange(quiet) + 0.05);
     expect(mean(talking, (p) => p.rings)).toBeGreaterThan(mean(quiet, (p) => p.rings));
   });
 
-  it("SPEAKING opens the mouth with the agent level", () => {
+  it("SPEAKING smiles with the eyes on the agent level", () => {
     const loud = run(new OrbCharacter(seeded(3)), "SPEAKING", 1, { level: 0.8 });
     const silent = run(new OrbCharacter(seeded(3)), "SPEAKING", 1, { level: 0 });
-    // The narrowest mouth shape ("e") opens 0.45 of the full open; 1.15 x 0.8 x 0.45 = 0.41.
-    expect(last(loud).mouthOpen).toBeGreaterThan(0.38);
-    expect(last(silent).mouthOpen).toBeLessThan(0.05);
+    // The base squint is 0.12 + 0.28 x level: 0.34 at 0.8 and 0.12 in silence.
+    expect(last(loud).squint).toBeGreaterThan(last(silent).squint + 0.15);
+    expect(last(silent).squint).toBeLessThan(0.2);
   });
 
-  it("THINKING looks up", () => {
+  it("THINKING looks up with small pupils and one eye lower", () => {
     const thinking = run(new OrbCharacter(seeded(4)), "THINKING", 3);
-    expect(mean({ poses: thinking.poses.slice(30) } as Run, (p) => p.gazeY)).toBeGreaterThan(0.3);
+    const settled = { poses: thinking.poses.slice(30) } as Run;
+    expect(mean(settled, (p) => p.gazeY)).toBeGreaterThan(0.3);
+    expect(mean(settled, (p) => p.pupilSize)).toBeLessThan(0.44);
+    expect(mean(settled, (p) => Math.abs(p.lidL - p.lidR))).toBeGreaterThan(0.08);
   });
 
   it("blinks at random times, not on a fixed period", () => {
@@ -152,40 +157,64 @@ describe("OrbCharacter", () => {
     }
   });
 
-  it("a poke gives a hop, a kick and a happy face", () => {
+  it("a poke gives a hop with wide eyes, a kick, and happy eyes after the landing", () => {
     const character = new OrbCharacter(seeded(9));
     const before = run(character, "IDLE", 1, { motion: 0 });
     character.poke(1, before.end);
-    const after = run(character, "IDLE", 0.6, { motion: 0, from: before.end });
+    const after = run(character, "IDLE", 1.2, { motion: 0, from: before.end });
     expect(after.poses[0]!.kick).toBeGreaterThan(0);
-    expect(Math.max(...after.poses.map((p) => p.hopY))).toBeGreaterThan(0.05);
-    expect(Math.max(...after.poses.map((p) => p.squint))).toBeGreaterThan(0.5);
+    const airborne = after.poses.filter((p) => p.hopY > 0.05);
+    expect(airborne.length).toBeGreaterThan(0);
+    // In the air the eyes stay open, so the loose pupils show.
+    expect(Math.max(...airborne.map((p) => p.squint))).toBeLessThan(0.1);
+    expect(Math.min(...airborne.map((p) => p.eyeOpen))).toBeGreaterThan(1.02);
+    // After the landing: happy eyes.
+    const lastAir = after.poses.lastIndexOf(airborne[airborne.length - 1]!);
+    expect(Math.max(...after.poses.slice(lastAir).map((p) => p.squint))).toBeGreaterThan(0.5);
   });
 
-  it("the eyes follow the pointer", () => {
+  it("the eyes and the pupils follow the pointer", () => {
     const character = new OrbCharacter(seeded(10));
     character.setPointer(-1, 0.8, 0);
     const r = run(character, "IDLE", 0.5, { motion: 0 });
     expect(last(r).gazeX).toBeLessThan(-0.8);
     expect(last(r).gazeY).toBeGreaterThan(0.6);
+    expect(last(r).pupilLX).toBeLessThan(-0.5);
+    expect(last(r).pupilRX).toBeLessThan(-0.5);
+    expect(last(r).pupilLY).toBeGreaterThan(0.35);
+    expect(last(r).pupilRY).toBeGreaterThan(0.35);
   });
 
   it("the pose stays finite and in range over a long run with all states", () => {
     const character = new OrbCharacter(seeded(11));
+    const inUnit = (v: number): boolean => v >= 0 && v <= 1;
+    // One expect for the whole run: about 2400 frames x 50 checks as expect calls
+    // took seconds. A failure lists each bad frame and check.
+    const problems: string[] = [];
     let from = 0;
     for (const state of ["IDLE", "LISTENING", "THINKING", "SPEAKING", "ENDED"] as const) {
       const r = run(character, state, 8, { from, level: (t) => 0.5 + 0.5 * Math.sin(t * 9) });
       from = r.end;
-      for (const p of r.poses) {
-        for (const value of Object.values(p)) {
-          expect(Number.isFinite(value)).toBe(true);
+      r.poses.forEach((p, i) => {
+        const checks: Record<string, boolean> = {
+          finite: Object.values(p).every((value) => Number.isFinite(value)),
+          blink: inUnit(p.blink),
+          squint: inUnit(p.squint),
+          lids: inUnit(p.lidL) && inUnit(p.lidR),
+          pupilSize: p.pupilSize >= PUPIL_MIN && p.pupilSize <= PUPIL_MAX,
+          pupilL: Math.hypot(p.pupilLX, p.pupilLY) <= 1 + 1e-9,
+          pupilR: Math.hypot(p.pupilRX, p.pupilRY) <= 1 + 1e-9,
+          tilt: Math.abs(p.tilt) < 0.8,
+          stretch: Math.abs(p.stretch) < 0.4,
+        };
+        for (const [name, ok] of Object.entries(checks)) {
+          if (!ok) {
+            problems.push(`${state} frame ${i}: ${name}`);
+          }
         }
-        expect(p.blink).toBeGreaterThanOrEqual(0);
-        expect(p.blink).toBeLessThanOrEqual(1);
-        expect(Math.abs(p.tilt)).toBeLessThan(0.8);
-        expect(Math.abs(p.stretch)).toBeLessThan(0.4);
-      }
+      });
     }
+    expect(problems).toEqual([]);
   });
 
   it("a drag stretches the jelly toward the pointer, and it snaps back past the centre", () => {
@@ -196,9 +225,9 @@ describe("OrbCharacter", () => {
     const held = run(character, "IDLE", 0.6, { from: start.end });
     expect(last(held).pullX).toBeGreaterThan(0.3);
     expect(last(held).pullY).toBeGreaterThan(0.05);
-    // Surprised while held: wide eyes and an open mouth.
+    // Surprised while held: wide eyes and small pupils.
     expect(last(held).eyeOpen).toBeGreaterThan(1.1);
-    expect(last(held).mouthOpen).toBeGreaterThan(0.3);
+    expect(last(held).pupilSize).toBeLessThan(0.42);
     character.release(held.end);
     const after = run(character, "IDLE", 1.5, { from: held.end });
     expect(after.poses[0]!.kick).toBeGreaterThan(0);
@@ -227,25 +256,79 @@ describe("OrbCharacter", () => {
     expect(last(r).dentAge).toBeGreaterThan(0.4);
   });
 
-  it("SPEAKING uses more than one mouth shape", () => {
-    const character = new OrbCharacter(seeded(15));
-    const r = run(character, "SPEAKING", 6, { level: (t) => (t % 0.35 < 0.18 ? 0.9 : 0.05) });
-    const widths = new Set(
-      r.poses.filter((p) => p.mouthOpen > 0.4).map((p) => Math.round(p.mouthWidth * 4)),
+  it("SPEAKING gives more than one kind of eye beat on the syllables", () => {
+    const syllables = (t: number): number => (t % 0.35 < 0.18 ? 0.9 : 0.05);
+    const talking = run(new OrbCharacter(seeded(15)), "SPEAKING", 6, { level: syllables });
+    // The same loudness with no syllables: one onset at the start, then no beats.
+    const steady = run(new OrbCharacter(seeded(15)), "SPEAKING", 6, { level: 0.9 });
+    const after = (r: Run): Pose[] => r.poses.slice(60);
+    // Smile beats crinkle the eyes more than the voice alone.
+    expect(Math.max(...after(talking).map((p) => p.squint))).toBeGreaterThan(
+      Math.max(...after(steady).map((p) => p.squint)) + 0.08,
     );
-    expect(widths.size).toBeGreaterThan(1);
-    expect(VISEMES.length).toBeGreaterThan(2);
+    // Wide beats open the eyes past their normal size.
+    expect(Math.max(...after(talking).map((p) => p.eyeOpen))).toBeGreaterThan(1.05);
+    expect(Math.max(...after(steady).map((p) => p.eyeOpen))).toBeLessThan(1.02);
+    // Glances move the gaze to the side.
+    expect(range(after(talking).map((p) => p.gazeX))).toBeGreaterThan(0.4);
+    expect(EYE_BEATS.length).toBeGreaterThan(2);
   });
 
-  it("falls asleep with no interaction, and a pointer move wakes it", () => {
+  // A constant rng picks the same beat every time: index floor(r x count).
+  const syllables = (t: number): number => (t % 0.35 < 0.18 ? 0.9 : 0.05);
+  const speak = (rng: () => number, level: (t: number) => number, pointer = false): Pose[] => {
+    const character = new OrbCharacter(rng);
+    const poses: Pose[] = [];
+    for (let i = 0; i < 360; i += 1) {
+      const t = i * DT;
+      if (pointer) {
+        character.setPointer(0, 0, t);
+      }
+      poses.push(character.update({ state: "SPEAKING", level: level(t), motion: 0.8 }, t, DT));
+    }
+    return poses.slice(60);
+  };
+
+  it("a glance beat moves the gaze to the side, but not while the pointer holds the gaze", () => {
+    const glance = (): number => 0.6;
+    expect(EYE_BEATS[Math.floor(0.6 * EYE_BEATS.length)]).toBe("glance");
+    expect(Math.max(...speak(glance, syllables).map((p) => p.gazeX))).toBeGreaterThan(0.4);
+    expect(Math.max(...speak(glance, () => 0.9).map((p) => Math.abs(p.gazeX)))).toBeLessThan(0.1);
+    // With the pointer on the centre, another beat comes in place of the glance.
+    const followed = speak(glance, syllables, true);
+    expect(Math.max(...followed.map((p) => Math.abs(p.gazeX)))).toBeLessThan(0.1);
+    expect(Math.max(...followed.map((p) => p.eyeOpen))).toBeGreaterThan(1.1);
+  });
+
+  it("a bounce beat throws the pupils up", () => {
+    const bounce = (): number => 0.8;
+    expect(EYE_BEATS[Math.floor(0.8 * EYE_BEATS.length)]).toBe("bounce");
+    const pupilY = (poses: Pose[]): number[] => poses.map((p) => (p.pupilLY + p.pupilRY) / 2);
+    expect(Math.max(...pupilY(speak(bounce, syllables)))).toBeGreaterThan(
+      Math.max(...pupilY(speak(bounce, () => 0.9))) + 0.08,
+    );
+  });
+
+  it("a widen beat opens the eyes and stops the smile", () => {
+    const widen = (): number => 0.3;
+    expect(EYE_BEATS[Math.floor(0.3 * EYE_BEATS.length)]).toBe("widen");
+    const talking = speak(widen, syllables);
+    const steady = speak(widen, () => 0.9);
+    expect(Math.max(...talking.map((p) => p.eyeOpen))).toBeGreaterThan(1.15);
+    expect(Math.max(...steady.map((p) => p.eyeOpen))).toBeLessThan(1.05);
+    expect(Math.max(...talking.map((p) => p.squint))).toBeLessThan(Math.max(...steady.map((p) => p.squint)));
+  });
+
+  it("falls asleep with no interaction, and a pointer move wakes it with popped eyes", () => {
     const character = new OrbCharacter(seeded(16));
     const asleep = run(character, "IDLE", SLEEP_AFTER_SECONDS + 3);
     expect(character.isSleeping).toBe(true);
-    expect(last(asleep).eyeOpen).toBeLessThan(0.3);
+    expect(last(asleep).eyeOpen).toBeLessThan(0.05);
     character.setPointer(0.5, 0.5, asleep.end);
     const awake = run(character, "IDLE", 0.4, { from: asleep.end });
     expect(character.isSleeping).toBe(false);
     expect(Math.max(...awake.poses.map((p) => p.eyeOpen))).toBeGreaterThan(1.1);
+    expect(Math.min(...awake.poses.map((p) => p.pupilSize))).toBeLessThan(0.42);
   });
 
   it("does not fall asleep in a call", () => {
@@ -254,14 +337,17 @@ describe("OrbCharacter", () => {
     expect(character.isSleeping).toBe(false);
   });
 
-  it("a hover on a start button makes it excited and bouncy", () => {
+  it("a hover on a start button gives bouncy hops and big, shiny eyes", () => {
     const calm = run(new OrbCharacter(seeded(18)), "IDLE", 3, { motion: 1 });
     const character = new OrbCharacter(seeded(18));
     character.setExcited(true, 0);
     const excited = run(character, "IDLE", 3, { motion: 1 });
     const airborne = (r: Run): number => r.poses.filter((p) => p.hopY > 0).length;
     expect(airborne(excited)).toBeGreaterThan(airborne(calm));
-    expect(mean(excited, (p) => p.smile)).toBeGreaterThan(0.8);
+    expect(mean(excited, (p) => p.pupilSize)).toBeGreaterThan(mean(calm, (p) => p.pupilSize) + 0.08);
+    expect(mean(excited, (p) => p.sparkle)).toBeGreaterThan(0.8);
+    // Happy, a little crinkled eyes.
+    expect(mean(excited, (p) => p.squint)).toBeGreaterThan(0.2);
   });
 
   it("THINKING shows the dots; the rings go in while listening and out while speaking", () => {
@@ -283,5 +369,67 @@ describe("OrbCharacter", () => {
     const after = run(character, "IDLE", 0.3, { from: t0 + 0.05, motion: 1 });
     expect(Math.min(...after.poses.map((p) => p.blink))).toBeLessThan(0.5);
     expect(Math.min(...after.poses.map((p) => p.stretch))).toBeLessThan(-0.02);
+  });
+
+  it("the googly pupils lag behind a hop, out of step, and stay still with reduced motion", () => {
+    const hopPupils = (motion: number): Run => {
+      const character = new OrbCharacter(seeded(21));
+      // The pointer holds the gaze on the centre, so only the body moves the pupils.
+      character.setPointer(0, 0, 0);
+      const before = run(character, "IDLE", 0.5, { motion });
+      character.poke(1, before.end);
+      return run(character, "IDLE", 0.8, { motion, from: before.end });
+    };
+    const lively = hopPupils(1);
+    const hopY = lively.poses.map((p) => p.hopY);
+    expect(Math.max(...hopY)).toBeGreaterThan(0.1);
+    expect(range(lively.poses.map((p) => p.pupilLY))).toBeGreaterThan(0.25);
+    expect(range(lively.poses.map((p) => p.pupilRY))).toBeGreaterThan(0.25);
+    // From the top of the hop to the landing the pupils float up; on the landing they drop.
+    const apex = hopY.indexOf(Math.max(...hopY));
+    const landing = hopY.findIndex((y, i) => i > apex && y <= 0);
+    expect(landing).toBeGreaterThan(apex);
+    const y = lively.poses.map((p) => (p.pupilLY + p.pupilRY) / 2);
+    const air = y.slice(apex, landing);
+    expect(air.reduce((sum, v) => sum + v, 0) / air.length).toBeGreaterThan(0.1);
+    expect(y[landing]! - Math.min(...y.slice(landing, landing + 8))).toBeGreaterThan(0.4);
+    // The two pupils are loose: they do not move together.
+    expect(Math.max(...lively.poses.map((p) => Math.abs(p.pupilLY - p.pupilRY)))).toBeGreaterThan(0.03);
+    const calm = hopPupils(0);
+    expect(Math.max(...calm.poses.map((p) => p.hopY))).toBeGreaterThan(0.1);
+    expect(range(calm.poses.map((p) => p.pupilLY))).toBeLessThan(0.02);
+  });
+
+  it("the pupils sink a little when the orb is still, as on a real googly eye", () => {
+    const restY = (motion: number): number => {
+      const character = new OrbCharacter(seeded(22));
+      const poses: Pose[] = [];
+      for (let i = 0; i < 180; i += 1) {
+        const t = i * DT;
+        character.setPointer(0, 0, t);
+        poses.push(character.update({ state: "IDLE", level: 0, motion }, t, DT));
+      }
+      const tail = poses.slice(120);
+      expect(tail.every((p) => p.hopY === 0)).toBe(true);
+      return tail.reduce((sum, p) => sum + p.pupilLY + p.pupilRY, 0) / (2 * tail.length);
+    };
+    expect(restY(1)).toBeLessThan(-0.05);
+    expect(Math.abs(restY(0))).toBeLessThan(0.01);
+  });
+
+  it("a hard shake rolls the pupils to the rim, but never out of the eye", () => {
+    const character = new OrbCharacter(seeded(22));
+    character.grab(0, 0, 0);
+    const poses: Pose[] = [];
+    for (let i = 0; i < 120; i += 1) {
+      const t = i * DT;
+      // A drag that jumps from side to side every 0.1 s.
+      const side = Math.floor(t / 0.1) % 2 === 0 ? 1 : -1;
+      character.drag(1.5 * side, 0.8 * side, t);
+      poses.push(character.update({ state: "IDLE", level: 0, motion: 1 }, t, DT));
+    }
+    const reach = poses.map((p) => Math.max(Math.hypot(p.pupilLX, p.pupilLY), Math.hypot(p.pupilRX, p.pupilRY)));
+    expect(Math.max(...reach)).toBeGreaterThan(0.95);
+    expect(Math.max(...reach)).toBeLessThanOrEqual(1 + 1e-9);
   });
 });

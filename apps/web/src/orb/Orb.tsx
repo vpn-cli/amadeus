@@ -138,7 +138,7 @@ export function Orb({ state, readLevels, className }: OrbProps) {
       }
     };
 
-    // Pointer interaction (WebGL only): the eyes follow the pointer, a hover makes
+    // Pointer interaction (WebGL only): the googly eyes follow the pointer, a hover makes
     // the bean grow a little, and a click or a tap pokes it.
     const nowSec = (): number => performance.now() / 1000;
     const onPointerMove = (event: PointerEvent): void => {
@@ -340,6 +340,7 @@ export function Orb({ state, readLevels, className }: OrbProps) {
             {
               core: readTokenColour("--color-accent-ink", "--color-raised"),
               ink: readTokenColour("--color-bg", "--color-raised"),
+              sclera: readTokenColour("--color-text", "--color-muted"),
               rim: readTokenColour("--color-accent", "--color-text"),
               blush: readTokenColour("--color-blush", "--color-accent"),
               iris: readTokenColour("--color-iris", "--color-accent"),

@@ -15,13 +15,14 @@ import {
   WebGLRenderer,
 } from "three";
 import type { Pose } from "./orb-character.js";
+import { eyeLids } from "./orb-eyes.js";
 import type { OrbParams } from "./orb-params.js";
 
 /**
- * The WebGL2 orb: a jelly bean with a face. One deformed sphere (bean shape,
- * jelly ripples, squash and stretch) with glossy jelly shading, one back-face
- * halo shell for a soft glow, and a soft light on the ground under it.
- * The scene only draws: the face and the body language come from a Pose
+ * The WebGL2 orb: a jelly bean with two googly eyes. One deformed sphere (bean
+ * shape, jelly ripples, squash and stretch) with ray-traced liquid glass, one
+ * back-face halo shell for a soft glow, and a soft light on the ground under it.
+ * The scene only draws: the eyes and the body language come from a Pose
  * (orb-character.ts). The size follows a jelly spring. No post-processing, no textures.
  * This module imports three.js. Load it only with a dynamic import.
  */
@@ -38,6 +39,10 @@ const SPRING_DAMPING = 5;
 const SQUASH_PER_VELOCITY = 0.09;
 const STRETCH_PER_HOP_SPEED = 0.045;
 const SQUASH_LIMIT = 0.18;
+/** Googly eyes: radius and centre of the right eye, in bean units (the left eye is the mirror). */
+const EYE_R = 0.18;
+const EYE_X = 0.26;
+const EYE_Y = 0.06;
 
 const ORB_VERTEX = /* glsl */ `
 uniform float uTime;
@@ -127,13 +132,17 @@ uniform float uGlow;
 uniform float uClock;
 uniform float uRings;
 uniform float uRingDir;
-uniform vec2 uGaze;
-// x: eye height (open x blink), y: happy squint, z: blush.
-uniform vec3 uEyes;
-// x: left brow lift, y: right brow lift, z: brow tilt.
-uniform vec3 uBrows;
-// x: smile, y: open, z: width, w: side shift.
-uniform vec4 uMouth;
+uniform vec3 uSclera;
+// x: happy squint, y: eye size, z: blush, w: pupil radius (in eye radii).
+uniform vec4 uEyes;
+// Lid openness (1 = open, 0 = closed): x, y: upper lid of the left and of the right
+// eye; z, w: lower lid of the left and of the right eye.
+uniform vec4 uLids;
+// The loose pupils (xy left, zw right), as a fraction of their free travel:
+// length 1 = the pupil touches the rim of the eye.
+uniform vec4 uPupils;
+// x: lid angle (more than 0 lifts the inner ends), y: sparkle.
+uniform vec2 uEyeFx;
 varying vec3 vNormal;
 varying vec3 vViewDir;
 varying vec3 vViewPos;
@@ -155,8 +164,10 @@ float fill(float d) {
 
 // A soft studio of coloured light around the orb, for the glass to refract and
 // reflect: a dark accent-ink room, coloured light pools (accent, iris, blush) and
-// two bright soft panels. It turns slowly, so the reflections move.
-vec3 studio(vec3 d) {
+// two bright soft panels. It turns slowly, so the reflections move. ringLight
+// turns on the ring light: 1 for reflections, 0 for the light through the glass
+// (seen through the glass, the ring is upside down at the bottom, like a mouth).
+vec3 studio(vec3 d, float ringLight) {
   float a = uClock * 0.12;
   d.xz = mat2(cos(a), -sin(a), sin(a), cos(a)) * d.xz;
   vec3 col = mix(uCore * 0.45, uCore * 1.2, smoothstep(-0.7, 0.8, d.y));
@@ -178,7 +189,7 @@ vec3 studio(vec3 d) {
   // A ring light at the top left, for a crisp round reflection.
   float ringL = (1.0 - smoothstep(0.0, 0.022, abs(length(d.xy - vec2(-0.45, 0.55)) - 0.16)))
               * step(0.2, d.z);
-  col += vec3(1.0) * 0.7 * ringL;
+  col += vec3(1.0) * 0.7 * ringL * ringLight;
   return col;
 }
 
@@ -207,12 +218,75 @@ vec3 throughGlass(vec3 P, vec3 I, vec3 n, float ior, out float pathLength) {
   return normalize(mix(reflect(t1, N), refract(t1, N, ior), smoothstep(-0.35, 0.35, k)) + 1e-5);
 }
 
-// Distance from p to the segment a-b.
-float segment(vec2 p, vec2 a, vec2 b) {
-  vec2 pa = p - a;
-  vec2 ba = b - a;
-  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
-  return length(pa - ba * h);
+// The lids close along this curve (eye radii): a soft "u" for a blink or for sleep,
+// and a tall smile arc for happy eyes (as in ^ ^), centred on the eye line so that
+// it does not read as a brow. s is the happy squint.
+float closeCurve(float x, float s) {
+  return mix(-0.2, -0.3, s) + mix(-0.22, 0.9, s) * (1.0 - x * x);
+}
+
+float closeCurveSlope(float x, float s) {
+  return -2.0 * mix(-0.22, 0.9, s) * x;
+}
+
+// One googly eye: a white dome, a loose black pupil under a still shine, and lids
+// that cut the eye from above and below. p: face point in bean units; c: eye centre;
+// side: -1 left, 1 right; upper, lower: lid openness; pupil: a fraction of its travel.
+// Returns x: white of the eye, y: pupil, z: outline and lid line, w: shine.
+// shade returns the light on the white.
+vec4 googlyEye(vec2 p, vec2 c, float side, float upper, float lower, vec2 pupil, out float shade) {
+  float s = uEyes.x;
+  vec2 q = (p - c) / (${EYE_R} * uEyes.y);
+  float x = q.x;
+  float closeY = closeCurve(x, s);
+  float closeSlope = closeCurveSlope(x, s);
+  // Upper lid: from the closing curve to above the eye. Its angle shows when it is low.
+  float inner = -side * x;
+  float topOpen = 1.12 + 0.22 * (1.0 - x * x) + 0.9 * uEyeFx.x * inner;
+  float topOpenSlope = -0.44 * x - 0.9 * uEyeFx.x * side;
+  float top = mix(closeY, topOpen, upper);
+  float topSlope = mix(closeSlope, topOpenSlope, upper);
+  // Lower lid: from the closing curve to under the eye. It bulges up in a smile.
+  float bulge = 1.2 * s;
+  float bottomOpen = -1.12 + bulge * (1.0 - x * x);
+  float bottomOpenSlope = -2.0 * bulge * x;
+  float bottom = mix(closeY, bottomOpen, lower);
+  float bottomSlope = mix(closeSlope, bottomOpenSlope, lower);
+  // Distance to the open part of the eye: the eye disc, cut by the two lids. Outside,
+  // the length of the positive parts rounds the corners, so the outline has no
+  // sharp spikes at the tips of a crescent.
+  float dDisc = length(q) - 1.0;
+  float dTop = (q.y - top) * inversesqrt(1.0 + topSlope * topSlope);
+  float dBottom = (bottom - q.y) * inversesqrt(1.0 + bottomSlope * bottomSlope);
+  vec3 cuts = vec3(dDisc, dTop, dBottom);
+  float sd = length(max(cuts, 0.0)) + min(max(dDisc, max(dTop, dBottom)), 0.0);
+  float aa = max(fwidth(sd), 1e-4);
+  // Where the lids almost meet, no white shows: a closed eye is only its line.
+  float white = (1.0 - smoothstep(-aa, aa, sd)) * smoothstep(0.05, 0.2, top - bottom);
+  // A thin outline around the open eye, and a bolder line when the eye closes.
+  float lineHalf = mix(0.1, 0.07, smoothstep(0.0, 0.5, upper));
+  float line = 1.0 - smoothstep(lineHalf - aa, lineHalf + aa, abs(sd));
+  // The pupil: a loose black disc that stays inside the eye.
+  float pr = uEyes.w;
+  vec2 pc = pupil * max(1.0 - pr - 0.04, 0.0);
+  float pd = length(q - pc) - pr;
+  float paa = max(fwidth(pd), 1e-4);
+  float pupilMask = (1.0 - smoothstep(-paa, paa, pd)) * white;
+  // Shine on the clear dome: it stays still while the pupil moves under it.
+  float sp = uEyeFx.y;
+  vec2 g = mat2(0.77, -0.64, 0.64, 0.77) * (q - vec2(-0.36, 0.42));
+  float shineA = ellipseMask(g, vec2(0.0), vec2(0.22, 0.12) * (1.0 + 0.3 * sp));
+  float shineB = ellipseMask(q, vec2(0.42, -0.42), vec2(0.075) * (1.0 + 0.6 * sp));
+  // The shine never paints over the outline or a lid line.
+  float shine = max(shineA * (0.8 + 0.2 * sp), shineB * (0.45 + 0.4 * sp)) * white * (1.0 - line);
+  // Light on the white: a dome (darker at the rim), a shadow under the upper lid,
+  // and a soft shadow of the pupil.
+  float dome = 1.0 - 0.2 * smoothstep(0.45, 1.0, length(q));
+  float lidShadow = 1.0 - 0.3 * (1.0 - smoothstep(0.0, 0.3, -dTop));
+  vec2 ps = q - pc - vec2(0.05, -0.12);
+  float pupilShadow = 1.0 - 0.2 * exp(-dot(ps, ps) / (pr * pr * 1.6));
+  shade = dome * lidShadow * pupilShadow;
+  return vec4(white, pupilMask, line, shine);
 }
 
 void main() {
@@ -231,9 +305,9 @@ void main() {
   float pathG;
   float pathB;
   vec3 refr = vec3(
-    studio(throughGlass(vViewPos, I, n, 1.6 - split, pathR)).r,
-    studio(throughGlass(vViewPos, I, n, 1.6, pathG)).g,
-    studio(throughGlass(vViewPos, I, n, 1.6 + split, pathB)).b
+    studio(throughGlass(vViewPos, I, n, 1.6 - split, pathR), 0.0).r,
+    studio(throughGlass(vViewPos, I, n, 1.6, pathG), 0.0).g,
+    studio(throughGlass(vViewPos, I, n, 1.6 + split, pathB), 0.0).b
   );
   // The liquid has the accent colour. It absorbs more light where the path through
   // it is long (the middle) and less at the thin edges, so the colour deepens
@@ -247,70 +321,36 @@ void main() {
                                         + vec3(0.0, 0.33, 0.67)));
   vec3 iri = (uRim * film.x + uIris * film.y + uBlush * film.z) / (film.x + film.y + film.z + 1e-3);
   float F = 0.06 + 0.94 * pow(1.0 - facing, 3.0);
-  vec3 refl = studio(reflect(I, n)) * mix(vec3(1.0), iri * 1.6, 0.75);
+  vec3 refl = studio(reflect(I, n), 1.0) * mix(vec3(1.0), iri * 1.6, 0.75);
   color = mix(color, refl, F);
   // Iridescent light along the edge.
   color += iri * pow(1.0 - facing, 2.2) * 0.55;
 
-  // The face is drawn in the bean's own space, so it turns with the bean.
-  vec2 f = vDir.xy;
+  // The face is drawn in the bean's own space, so it turns with the bean. fs is in
+  // bean units, so round eyes stay round on the wide bean.
+  vec2 fs = vDir.xy * vec2(${BEAN.x}, ${BEAN.y});
   float front = smoothstep(0.25, 0.5, vDir.z);
 
-  // Eyes: dark ovals. Wide when listening, closed in a blink, upward arcs when happy.
-  float eyeH = max(uEyes.x, 0.06);
-  vec2 look = vec2(0.06, 0.05) * uGaze;
-  vec2 eyeR = vec2(0.088 * (0.88 + 0.12 * min(uEyes.x, 1.4)), 0.125 * eyeH);
-  vec2 eyeL = vec2(-0.21, 0.1) + look;
-  vec2 eyeRt = vec2(0.21, 0.1) + look;
-  float ovalEyes = max(ellipseMask(f, eyeL, eyeR), ellipseMask(f, eyeRt, eyeR));
-  float joy = smoothstep(0.2, 0.6, uEyes.y);
-  float arcL = abs(length(f - eyeL + vec2(0.0, 0.05)) - 0.075);
-  float arcR = abs(length(f - eyeRt + vec2(0.0, 0.05)) - 0.075);
-  float happy = (1.0 - smoothstep(0.016, 0.025, min(arcL, arcR)))
-              * step(-0.01, f.y - eyeL.y);
-  float eyes = mix(ovalEyes, happy, joy);
-  vec2 shine = vec2(-0.03, 0.045 * min(eyeH, 1.2));
-  vec2 shineR = vec2(0.03, 0.03 * min(eyeH, 1.0));
-  float shines = max(ellipseMask(f, eyeL + shine, shineR), ellipseMask(f, eyeRt + shine, shineR));
+  // Two googly eyes. They carry every expression.
+  float shadeL;
+  float shadeR;
+  vec4 eyeL = googlyEye(fs, vec2(-${EYE_X}, ${EYE_Y}), -1.0, uLids.x, uLids.z, uPupils.xy, shadeL);
+  vec4 eyeR = googlyEye(fs, vec2(${EYE_X}, ${EYE_Y}), 1.0, uLids.y, uLids.w, uPupils.zw, shadeR);
 
-  // Brows: they show only when the face is expressive (lifted or angled).
-  float browTilt = uBrows.z * 0.03;
-  float byL = 0.1 + 0.2 + 0.055 * uBrows.x + 0.4 * look.y;
-  float byR = 0.1 + 0.2 + 0.055 * uBrows.y + 0.4 * look.y;
-  float bL = segment(f, vec2(-0.27, byL - browTilt) + vec2(look.x, 0.0),
-                        vec2(-0.15, byL + browTilt) + vec2(look.x, 0.0));
-  float bR = segment(f, vec2(0.15, byR + browTilt) + vec2(look.x, 0.0),
-                        vec2(0.27, byR - browTilt) + vec2(look.x, 0.0));
-  float browShow = smoothstep(0.12, 0.45, max(max(abs(uBrows.x), abs(uBrows.y)), abs(uBrows.z)));
-  float brows = max(fill(bL - 0.013), fill(bR - 0.013)) * browShow;
-
-  // Mouth: one shape from a thin smile (or frown) to a wide open mouth.
-  vec2 mp = f - vec2(0.07 * uMouth.w, -0.04);
-  float w = 0.08 * uMouth.z;
-  float xn = clamp(mp.x / max(w, 1e-3), -1.0, 1.0);
-  float bulge = 1.0 - xn * xn;
-  float openH = 0.13 * uMouth.y;
-  float centre = 0.045 * uMouth.x * xn * xn - 0.5 * openH * bulge;
-  float halfH = 0.011 + 0.5 * openH * bulge;
-  vec2 q = vec2(abs(mp.x) - w, abs(mp.y - centre) - halfH);
-  float mouthD = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.004;
-  float mouth = fill(mouthD);
-  // A small tongue at the bottom of an open mouth.
-  float tongue = ellipseMask(mp, vec2(0.0, centre - halfH * 0.55), vec2(w * 0.5, halfH * 0.5))
-               * smoothstep(0.15, 0.4, uMouth.y) * mouth;
-
-  // Cheeks: soft blush under the eyes.
+  // Cheeks: soft blush under and outside the eyes.
   float cheeks = 0.0;
   for (int i = 0; i < 2; i++) {
-    vec2 c = vec2(i == 0 ? -0.36 : 0.36, -0.04);
-    vec2 cq = (f - c) / vec2(0.1, 0.06);
+    vec2 c = vec2(i == 0 ? -0.47 : 0.47, -0.16);
+    vec2 cq = (fs - c) / vec2(0.1, 0.055);
     cheeks += exp(-dot(cq, cq) * 1.6);
   }
   color = mix(color, uBlush, clamp(cheeks, 0.0, 1.0) * uEyes.z * 0.9 * front);
 
-  color = mix(color, uInk, max(max(eyes, mouth), brows) * front);
-  color = mix(color, uBlush * 0.85, tongue * front);
-  color = mix(color, vec3(1.0), shines * ovalEyes * (1.0 - joy) * front);
+  float white = max(eyeL.x, eyeR.x) * front;
+  color = mix(color, uSclera * (eyeL.x > eyeR.x ? shadeL : shadeR), white);
+  color = mix(color, uInk, max(eyeL.y, eyeR.y) * front);
+  color = mix(color, uInk, max(eyeL.z, eyeR.z) * front * 0.9);
+  color = mix(color, vec3(1.0), max(eyeL.w, eyeR.w) * front);
 
   // Sound rings: in from the edge while listening (uRingDir 1), out while speaking (-1).
   float edge = 1.0 - facing;
@@ -402,8 +442,10 @@ void main() {
 export interface OrbColors {
   /** CSS colour of the deep body tone (edges and bottom). */
   readonly core: string;
-  /** CSS colour of the eyes and the mouth. */
+  /** CSS colour of the pupils and the lid lines. */
   readonly ink: string;
+  /** CSS colour of the whites of the googly eyes. */
+  readonly sclera: string;
   /** CSS colour of the jelly body and the glow. */
   readonly rim: string;
   /** CSS colour of the cheeks. */
@@ -444,13 +486,14 @@ export function createOrbScene(
   const blush = new Color(colors.blush);
   const ink = new Color(colors.ink);
   const iris = new Color(colors.iris);
+  const sclera = new Color(colors.sclera);
   const centerView = new Vector3();
   const radiiView = new Vector3(1, 1, 1);
 
-  const gaze = new Vector2();
-  const eyes = new Vector3();
-  const brows = new Vector3();
-  const mouth = new Vector4();
+  const eyes = new Vector4();
+  const lids = new Vector4();
+  const pupils = new Vector4();
+  const eyeFx = new Vector2();
   const pull = new Vector2();
   const dent = new Vector4(0, 0, 1, 99);
 
@@ -468,10 +511,11 @@ export function createOrbScene(
       uRingDir: { value: 1 },
       uPull: { value: pull },
       uDent: { value: dent },
-      uGaze: { value: gaze },
       uEyes: { value: eyes },
-      uBrows: { value: brows },
-      uMouth: { value: mouth },
+      uLids: { value: lids },
+      uPupils: { value: pupils },
+      uEyeFx: { value: eyeFx },
+      uSclera: { value: sclera },
       uCore: { value: core },
       uInk: { value: ink },
       uRim: { value: rim },
@@ -588,10 +632,14 @@ export function createOrbScene(
         const len = Math.hypot(pose.dentX, pose.dentY, z);
         dent.set(pose.dentX / len, pose.dentY / len, z / len, pose.dentAge);
       }
-      gaze.set(pose.gazeX, pose.gazeY);
-      eyes.set(pose.eyeOpen * pose.blink, pose.squint, pose.blush);
-      brows.set(pose.browL, pose.browR, pose.browTilt);
-      mouth.set(pose.smile, pose.mouthOpen, pose.mouthWidth, pose.mouthX);
+      {
+        // Googly eyes: lid openness and eye size from the pose (orb-eyes.ts).
+        const l = eyeLids(pose);
+        lids.set(l.upperL, l.upperR, l.lowerL, l.lowerR);
+        eyes.set(l.squint, l.size, pose.blush, pose.pupilSize);
+        pupils.set(pose.pupilLX, pose.pupilLY, pose.pupilRX, pose.pupilRY);
+        eyeFx.set(pose.lidTilt, Math.min(1, Math.max(0, pose.sparkle)));
+      }
       haloMaterial.uniforms.uGlow!.value = params.glow;
 
       // The bean faces the viewer; the pose turns, nods and tilts the head.

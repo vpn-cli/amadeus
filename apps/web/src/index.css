@@ -75,7 +75,7 @@ html.lenis body {
   will-change: transform, opacity;
 }
 
-/* The fallback jelly bean has two eyes that blink. */
+/* The fallback jelly bean has two googly eyes (a white eye, a dark pupil) that blink. */
 .css-orb {
   position: relative;
 }
@@ -84,20 +84,25 @@ html.lenis body {
 .css-orb::after {
   content: "";
   position: absolute;
-  top: 34%;
-  width: 9%;
-  height: 17%;
+  top: 30%;
+  width: 17%;
+  aspect-ratio: 1;
   border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--color-raised) 60%, var(--color-bg));
+  background: radial-gradient(
+    circle at 50% 62%,
+    var(--color-bg) 38%,
+    var(--color-text) 40%
+  );
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-bg) 70%, transparent);
   animation: css-orb-blink 4.7s infinite;
 }
 
 .css-orb::before {
-  left: 33%;
+  left: 29%;
 }
 
 .css-orb::after {
-  right: 33%;
+  right: 29%;
 }
 
 @keyframes css-orb-blink {
