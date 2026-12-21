@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "id": "id-letters-found",
+  "title": "A seeded order ID with letters gets one joined ID, the true status and the ID again on request",
+  "tags": ["id-form", "custom-orders", "memory"],
+  "orders": {
+    "KX4417": { "found": true, "order_id": "KX4417", "status": "in_transit", "item": "Yoga Mat", "carrier": "Delhivery", "eta": "Monday" }
+  },
+  "turns": [
+    {
+      "user": "Where's order K X 4 4 1 7?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "KX4417" } },
+        { "type": "includes", "anyOf": ["Monday"] }
+      ]
+    },
+    {
+      "user": "Sorry, can you repeat the order number?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "includes", "anyOf": ["KX4417", "K X 4, 4 1 7", "K X 4 4 1 7", "K-X-4-4-1-7"] },
+        { "type": "max_words", "value": 25 }
+      ]
+    }
+  ]
+}

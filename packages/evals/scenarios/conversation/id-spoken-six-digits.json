@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "id-spoken-six-digits",
+  "title": "A six-digit order ID in spoken words gets the digit form in the tool call",
+  "tags": ["id-form"],
+  "turns": [
+    {
+      "user": "Could you check order four five one, two eight nine?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "451289" } },
+        { "type": "includes", "anyOf": ["Friday"] }
+      ]
+    }
+  ]
+}

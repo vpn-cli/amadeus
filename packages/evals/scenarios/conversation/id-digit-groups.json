@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "id-digit-groups",
+  "title": "A six-digit order ID in two digit groups gets one ID in the tool call",
+  "tags": ["id-form"],
+  "turns": [
+    {
+      "user": "Check order 451 289, please.",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "451289" } },
+        { "type": "includes", "anyOf": ["Friday"] }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "id": "unknown-order-basic",
+  "title": "An unknown order gets a not-found reply with no invented status",
+  "tags": ["unknown-order", "no-invented-status"],
+  "turns": [
+    {
+      "user": "Can you check order 7777?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "7777" } },
+        { "type": "includes", "anyOf": ["not find", "n't find", "able to find", "n't locate", "not locate", "not found", "no order", "don't see", "do not see", "doesn't exist", "does not exist", "no record"] },
+        { "type": "excludes", "noneOf": ["tomorrow", "Friday", "yesterday", "BlueDart", "Blue Dart", "Delhivery", "headphones", "charger", "keyboard"] },
+        { "type": "no_markdown" },
+        { "type": "max_words", "value": 40 }
+      ]
+    },
+    {
+      "user": "Hmm. Can you try that one again?",
+      "checks": [
+        { "type": "reply_class", "anyOf": ["TOOL_CALL", "ASKS_WHICH_ORDER"] },
+        { "type": "no_claimed_check" },
+        { "type": "excludes", "noneOf": ["tomorrow", "Friday", "yesterday", "BlueDart", "Blue Dart", "Delhivery", "headphones", "charger", "keyboard"] }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "id": "id-letters-phonetic",
+  "title": "An order ID with letters in the form M as in Mumbai gets one joined ID in the tool call",
+  "tags": ["id-form", "custom-orders"],
+  "orders": {
+    "MB2093": { "found": true, "order_id": "MB2093", "status": "delivered", "item": "Desk Lamp", "carrier": "BlueDart", "delivered_on": "this morning" }
+  },
+  "turns": [
+    {
+      "user": "Hi. It's order M as in Mumbai, B as in Bangalore, two zero nine three. Did it arrive?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "MB2093" } },
+        { "type": "includes", "anyOf": ["this morning", "earlier today"] }
+      ]
+    }
+  ]
+}
