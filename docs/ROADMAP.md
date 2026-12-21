@@ -89,8 +89,17 @@ Each task is one module. Each task gets its own plan with files and tests, and w
 
 ### 5.4 Limits
 
-- The Groq free tier allows 100 requests per day for `qwen/qwen3.8-27b` in each organization (429 body, 2026-12-17). The cache and E1 keep the live runs below this limit.
-- The judge model and the caller model must not be the model under test.
+Task E1 measured the limits on 2026-12-21 (key alias 1, n = 1 request for each model). The data is in `spikes/groq-llm/README.md`, section "Quota report".
+
+- Each of `qwen/qwen3.8-27b`, `openai/gpt-oss-120b` and `openai/gpt-oss-20b` has its own limit of 100 requests per day and 8000 tokens per minute.
+- The app, the bench and the live evals use the same limit when they use keys of the same organization.
+- A plain turn costs 1 request. A turn with a tool call costs 2 requests.
+- A live run plans a maximum of 90 requests per day for each model. This keeps the rule of the spike: planned requests + 10% + 1 must not be more than the remaining requests.
+- The 3 seed scenarios cost 9 or 10 requests (6 turns, 3 or 4 with a tool call).
+- A set of about 40 scenarios costs about 170 requests (estimate: 120 turns, 40% with a tool call). Thus the first record of the full set takes 2 days in one organization. The cache keeps the results of the first day.
+- Do not do a live eval run on the day of a bench or a demo in the same organization.
+- The judge model and the caller model must not be the primary model under test. Proposal: `openai/gpt-oss-120b` as the judge and `openai/gpt-oss-20b` as the caller. Task E9 confirms this.
+- The limits of Gemini are not measured, because its responses have no rate-limit headers.
 
 ## 6. Phase 2: observability
 
