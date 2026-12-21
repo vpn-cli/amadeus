@@ -191,9 +191,9 @@ describe("config", () => {
     expect(builtWithIds.endsWith("Current local time: Thursday, 3 December 2026, 3:15 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042.")).toBe(true);
   });
 
-  it("keeps the spike voice-v3.1 text equal to the runtime base prompt", () => {
-    expect(SYSTEM_PROMPT_V3_1T).toBe(RUNTIME_BASE_SYSTEM_PROMPT_V3);
-    expect(RUNTIME_PROMPT_VERSION).toBe(PROMPT_VERSION_V3_1);
+  it("keeps the spike voice-v3.3 text equal to the runtime base prompt (G23)", () => {
+    expect(SYSTEM_PROMPT_V3_3T).toBe(RUNTIME_BASE_SYSTEM_PROMPT_V3);
+    expect(RUNTIME_PROMPT_VERSION).toBe(PROMPT_VERSION_V3_3);
   });
 
   it("defines voice-v3.2 as voice-v3.1 with only the Orders paragraph replaced (G23 draft)", () => {

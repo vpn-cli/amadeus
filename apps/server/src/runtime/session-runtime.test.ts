@@ -2269,7 +2269,7 @@ describe("SessionRuntime", () => {
     expect(scheduler.liveCount).toBe(0);
   });
 
-  it("sends turn-2 history with one assistant message and no tool_calls or tool messages per DESIGN 7.2 (K2)", async () => {
+  it("sends turn-2 history with the turn-1 tool exchange before its heardCaptionText message per DESIGN 7.4 (G25)", async () => {
     const clock = new VirtualClock(1000);
     const scheduler = new VirtualTimerScheduler(clock);
     const { logger } = createTestLogger();
@@ -2316,7 +2316,7 @@ describe("SessionRuntime", () => {
     };
 
     const runtime = new SessionRuntime({
-      sessionId: "sess-k2-design72",
+      sessionId: "sess-g25-history",
       config,
       clock,
       scheduler,
@@ -2382,10 +2382,16 @@ describe("SessionRuntime", () => {
       ),
     ).toBe(true);
 
+    const turn1ToolMsg = turn1FollowUp.messages.find((m) => m.role === "tool");
+    expect(turn1ToolMsg?.tool_call_id).toBe("tc-1");
+    const turn1ToolResultJson = turn1ToolMsg!.content;
+    expect(turn1ToolResultJson).not.toBeNull();
+
     const turn2Call = llm.recordedCalls[2]!;
     expect(turn2Call.tools.map((t) => t.name)).toEqual([
       "get_order_status",
     ]);
+    // G25: [system, user, assistant(tool_calls), tool, assistant(heardCaptionText), user].
     expect(turn2Call.messages).toEqual([
       {
         role: "system",
@@ -2397,13 +2403,29 @@ describe("SessionRuntime", () => {
         ),
       },
       { role: "user", content: "What's the status of order 1042?" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "tc-1",
+            name: "get_order_status",
+            argumentsJson: '{"order_id":"1042"}',
+          },
+        ],
+      },
+      { role: "tool", tool_call_id: "tc-1", content: turn1ToolResultJson },
       { role: "assistant", content: "Order 1042 is in transit." },
       { role: "user", content: "What time is it right now?" },
     ]);
-    expect(turn2Call.messages.some((m) => m.role === "tool")).toBe(false);
-    expect(
-      turn2Call.messages.some((m) => m.tool_calls !== undefined),
-    ).toBe(false);
+    expect(turn2Call.messages.map((m) => m.role)).toEqual([
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "user",
+    ]);
 
     runtime.close();
     expect(scheduler.liveCount).toBe(0);
