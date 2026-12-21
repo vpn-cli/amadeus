@@ -21,7 +21,6 @@ async function main(): Promise<void> {
   const shutdown = createShutdownHandler({
     drainer,
     maxDrainMs,
-    scheduler,
     log: app.log,
     closeApp: async () => {
       await app.close();

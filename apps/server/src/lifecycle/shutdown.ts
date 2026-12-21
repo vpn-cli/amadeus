@@ -45,9 +45,29 @@ export interface ShutdownHandlerOptions {
   readonly closeApp: () => Promise<void>;
   readonly exit: (code: number) => void;
   readonly log: ShutdownLog;
-  readonly scheduler: Pick<TimerScheduler, "schedule">;
+  /**
+   * Schedules the close limit. The default uses Node timers that keep the
+   * event loop alive until the limit fires. Do not pass NodeTimerScheduler:
+   * it unrefs its timers. Tests pass a VirtualTimerScheduler.
+   */
+  readonly scheduler?: Pick<TimerScheduler, "schedule">;
   readonly closeTimeoutMs?: number;
 }
+
+/**
+ * The default scheduler of the close limit: Node timers that are not unref'd.
+ * While closeApp() runs, the limit timer keeps the event loop alive. With an
+ * unref'd timer, a closeApp() that waits on a promise and holds no open
+ * handle lets Node exit with code 0 before the limit fires.
+ */
+const REF_TIMER_SCHEDULER: Pick<TimerScheduler, "schedule"> = {
+  schedule(delayMs: number, callback: () => void): () => void {
+    const handle = setTimeout(callback, Math.max(0, delayMs));
+    return () => {
+      clearTimeout(handle);
+    };
+  },
+};
 
 type ShutdownPhase = "running" | "draining" | "closing";
 
@@ -64,6 +84,7 @@ export function createShutdownHandler(
   options: ShutdownHandlerOptions,
 ): (signal: string) => Promise<void> {
   const closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
+  const scheduler = options.scheduler ?? REF_TIMER_SCHEDULER;
   const { drainer, log } = options;
   let phase: ShutdownPhase = "running";
   let forced = false;
@@ -80,7 +101,7 @@ export function createShutdownHandler(
   const closeWithLimit = (): Promise<number> =>
     new Promise<number>((resolve) => {
       let settled = false;
-      const cancelTimer = options.scheduler.schedule(closeTimeoutMs, () => {
+      const cancelTimer = scheduler.schedule(closeTimeoutMs, () => {
         if (settled) {
           return;
         }

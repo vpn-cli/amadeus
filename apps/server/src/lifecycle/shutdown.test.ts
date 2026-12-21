@@ -379,4 +379,37 @@ describe("createShutdownHandler", () => {
     await expect(shutdown("SIGTERM")).resolves.toBeUndefined();
     expect(exit).toHaveBeenCalledWith(1);
   });
+
+  it("with no scheduler option, the close limit timer keeps the event loop alive while closeApp runs", async () => {
+    // Counts the timers that keep the event loop alive. An unref'd timer does not count.
+    const refTimers = (): number =>
+      process
+        .getActiveResourcesInfo()
+        .filter((type) => type === "Timeout").length;
+    let duringClose = Number.NaN;
+    let afterClose = Number.NaN;
+    const drainer = new FakeDrainer([]);
+    const exit = vi.fn(() => {
+      afterClose = refTimers();
+    });
+    const shutdown = createShutdownHandler({
+      drainer,
+      maxDrainMs: 0,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      closeApp: async () => {
+        duringClose = refTimers();
+      },
+      exit,
+    });
+
+    const done = shutdown("SIGTERM");
+    drainer.finish();
+    await done;
+
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(exit).toHaveBeenCalledWith(0);
+    // closeApp() and exit() run in one chain of microtasks, so no other timer
+    // starts or stops between the two counts. The difference is the close limit.
+    expect(duringClose - afterClose).toBe(1);
+  });
 });
