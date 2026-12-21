@@ -277,6 +277,13 @@ const SRC_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const OTEL_IMPORT =
   /(?:^|\n)\s*(?:import|export)\b[^;]*?["']@opentelemetry\/[^"']*["']|\bimport\s*\(\s*["']@opentelemetry\/|\brequire\s*\(\s*["']@opentelemetry\//;
 
+/**
+ * Matches a static import or re-export that loads otel-tracing.js at run time. A type-only
+ * import is erased (verbatimModuleSyntax), and a dynamic import() is allowed.
+ */
+const OTEL_TRACING_STATIC_LOAD =
+  /(?:^|\n)\s*(?:import(?!\s+type\b)|export(?!\s+type\b))\b[^;(]*?["'][./]*(?:metrics\/)?otel-tracing\.js["']/;
+
 function sourceFiles(dir: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -298,7 +305,9 @@ describe("OpenTelemetry import guard (export off means no OpenTelemetry module)"
     "metrics/tracing-turn-store.ts",
     "metrics/turn-spans.ts",
     "metrics/turn-timer.ts",
+    "metrics/trace-config.ts",
   ];
+  const OTEL_FILES = ["metrics/call-tracer.ts", "metrics/otel-tracing.ts"];
 
   it.each(OFF_PATH_FILES)("%s exists and has no @opentelemetry/ import", (file) => {
     const path = join(SRC_DIR, file);
@@ -311,7 +320,26 @@ describe("OpenTelemetry import guard (export off means no OpenTelemetry module)"
       .filter((path) => OTEL_IMPORT.test(readFileSync(path, "utf8")))
       .map((path) => relative(SRC_DIR, path).split("\\").join("/"));
     for (const file of importers) {
-      expect(["metrics/call-tracer.ts", "metrics/otel-tracing.ts"]).toContain(file);
+      expect(OTEL_FILES).toContain(file);
+    }
+  });
+
+  it("the OpenTelemetry files exist and have no URL literal", () => {
+    for (const file of OTEL_FILES) {
+      const path = join(SRC_DIR, file);
+      expect(existsSync(path)).toBe(true);
+      expect(readFileSync(path, "utf8")).not.toMatch(/https?:\/\//);
+    }
+  });
+
+  it("only otel-tracing.ts imports call-tracer.js, and otel-tracing.js is loaded only with a dynamic import", () => {
+    for (const path of sourceFiles(SRC_DIR)) {
+      const file = relative(SRC_DIR, path).split("\\").join("/");
+      const text = readFileSync(path, "utf8");
+      if (/["'][./]*(?:metrics\/)?call-tracer\.js["']/.test(text)) {
+        expect(file).toBe("metrics/otel-tracing.ts");
+      }
+      expect(text, file).not.toMatch(OTEL_TRACING_STATIC_LOAD);
     }
   });
 
@@ -322,5 +350,17 @@ describe("OpenTelemetry import guard (export off means no OpenTelemetry module)"
     expect('const m = await import("@opentelemetry/sdk-trace");').toMatch(OTEL_IMPORT);
     expect('const m = await import("./metrics/otel-tracing.js");').not.toMatch(OTEL_IMPORT);
     expect("// no OpenTelemetry import here").not.toMatch(OTEL_IMPORT);
+
+    expect('import { createOtelTracing } from "./metrics/otel-tracing.js";').toMatch(
+      OTEL_TRACING_STATIC_LOAD,
+    );
+    expect('import "./otel-tracing.js";').toMatch(OTEL_TRACING_STATIC_LOAD);
+    expect('export { x } from "./otel-tracing.js";').toMatch(OTEL_TRACING_STATIC_LOAD);
+    expect('import type { OtelTracing } from "./metrics/otel-tracing.js";').not.toMatch(
+      OTEL_TRACING_STATIC_LOAD,
+    );
+    expect('  const m = await import("./metrics/otel-tracing.js");').not.toMatch(
+      OTEL_TRACING_STATIC_LOAD,
+    );
   });
 });
