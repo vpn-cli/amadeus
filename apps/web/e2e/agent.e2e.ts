@@ -19,9 +19,26 @@ const WEB_ROOT = path.resolve(__dirname, "..");
 const REPO_ROOT = path.resolve(WEB_ROOT, "../..");
 const SERVER_ROOT = path.join(REPO_ROOT, "apps/server");
 const FIXTURE_WAV = path.join(REPO_ROOT, "fixtures/audio/speech-normal.wav");
+const FIXTURE_LABELS = path.join(
+  REPO_ROOT,
+  "fixtures/audio/speech-normal.labels.txt",
+);
 
 const FAKE_MIC_TARGET_RATE = 48000;
 const EXPECTED_TURNS = 4;
+
+// The fake mic file holds each labeled utterance one time, with digital
+// silence around it. The silence before the first utterance lets
+// session_ready arrive before any speech. The gaps let each reply finish
+// long before the next utterance, so the client VAD never barges in. The
+// recording's room noise between utterances is not in the file, so it
+// cannot open an extra VAD segment. Chromium plays the file one time
+// (%noloop), so no turn can start after the last utterance.
+const CLIP_PAD_MS = 100;
+const LEADING_SILENCE_MS = 3000;
+const GAP_SILENCE_MS = 3000;
+const TRAILING_SILENCE_MS = 3000;
+const TURNS_TIMEOUT_MS = 45000;
 
 interface E2eProbe {
   visitedStates: string[];
@@ -75,19 +92,80 @@ async function waitForHttpOk(url: string, timeoutMs: number): Promise<void> {
   throw new Error(`Timed out waiting for ${url}: ${String(lastErr)}`);
 }
 
+interface UtteranceLabel {
+  readonly startSec: number;
+  readonly endSec: number;
+}
+
+function parseLabels(text: string): UtteranceLabel[] {
+  const labels: UtteranceLabel[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.length === 0 || line.startsWith("#")) {
+      continue;
+    }
+    const [start, end] = line.split("\t");
+    const startSec = Number(start);
+    const endSec = Number(end);
+    assert(
+      Number.isFinite(startSec) && Number.isFinite(endSec) && endSec > startSec,
+      `Bad label line in ${FIXTURE_LABELS}: "${line}"`,
+    );
+    labels.push({ startSec, endSec });
+  }
+  return labels;
+}
+
 async function prepareFakeMicWav(tempDir: string): Promise<string> {
   const raw = new Uint8Array(await readFile(FIXTURE_WAV));
   const parsed = parseWav(raw);
+  const source = parsed.samples;
   assert(
-    parsed.channels === 1 && parsed.samples instanceof Int16Array,
+    parsed.channels === 1 && source instanceof Int16Array,
     `Expected mono PCM16 WAV in ${FIXTURE_WAV}`,
   );
+  const labels = parseLabels(await readFile(FIXTURE_LABELS, "utf8"));
+  assert(
+    labels.length === EXPECTED_TURNS,
+    `Expected ${EXPECTED_TURNS} labels in ${FIXTURE_LABELS}, got ${labels.length}`,
+  );
+
+  const rate = parsed.sampleRate;
+  const msToSamples = (ms: number): number => Math.round((ms * rate) / 1000);
+  const padSamples = msToSamples(CLIP_PAD_MS);
+  const clips: Int16Array[] = [];
+  for (const label of labels) {
+    const start = Math.max(0, Math.round(label.startSec * rate) - padSamples);
+    const end = Math.min(
+      source.length,
+      Math.round(label.endSec * rate) + padSamples,
+    );
+    clips.push(source.subarray(start, end));
+  }
+
+  const gapSamples = msToSamples(GAP_SILENCE_MS);
+  let totalSamples =
+    msToSamples(LEADING_SILENCE_MS) +
+    gapSamples * (clips.length - 1) +
+    msToSamples(TRAILING_SILENCE_MS);
+  for (const clip of clips) {
+    totalSamples += clip.length;
+  }
+  const composite = new Int16Array(totalSamples);
+  let offset = msToSamples(LEADING_SILENCE_MS);
+  for (const [index, clip] of clips.entries()) {
+    if (index > 0) {
+      offset += gapSamples;
+    }
+    composite.set(clip, offset);
+    offset += clip.length;
+  }
 
   let outSamples: Int16Array;
-  if (parsed.sampleRate === FAKE_MIC_TARGET_RATE) {
-    outSamples = parsed.samples;
+  if (rate === FAKE_MIC_TARGET_RATE) {
+    outSamples = composite;
   } else {
-    const floatIn = int16ToFloat32(parsed.samples);
+    const floatIn = int16ToFloat32(composite);
     const resampler = createResampler({
       inputRate: parsed.sampleRate,
       outputRate: FAKE_MIC_TARGET_RATE,
@@ -97,7 +175,7 @@ async function prepareFakeMicWav(tempDir: string): Promise<string> {
   }
 
   const outWav = encodePcm16Wav(outSamples, FAKE_MIC_TARGET_RATE, 1);
-  const outPath = path.join(tempDir, "speech-normal-48k.wav");
+  const outPath = path.join(tempDir, "speech-normal-utterances-48k.wav");
   await writeFile(outPath, outWav);
   return outPath;
 }
@@ -189,7 +267,7 @@ async function main(): Promise<void> {
       args: [
         "--use-fake-ui-for-media-stream",
         "--use-fake-device-for-media-stream",
-        `--use-file-for-fake-audio-capture=${fakeMicWavPath}`,
+        `--use-file-for-fake-audio-capture=${fakeMicWavPath}%noloop`,
       ],
     });
 
@@ -301,7 +379,7 @@ async function main(): Promise<void> {
             );
           },
           EXPECTED_TURNS,
-          { timeout: 30000, polling: 100 },
+          { timeout: TURNS_TIMEOUT_MS, polling: 100 },
         );
       } catch (err) {
         const diag = await page.evaluate(() => ({
