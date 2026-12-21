@@ -196,3 +196,17 @@ Result for key alias `1` (n = 1 request for each model). Time of the run: `2026-
 - The reset value `14m24s` is `864 s`, which is 1 day divided by 100. This agrees with a refill of 1 request each `864 s`.
 - `--list-models` showed 11 active Groq models on 2026-12-21. Only 3 are general chat models: `qwen/qwen3.8-27b`, `openai/gpt-oss-120b` and `openai/gpt-oss-20b`.
 - Gemini returns no rate-limit headers. Its limits are not measured.
+
+### Organization test of the 3 keys (2026-12-21)
+
+The test sent 1 request with each key alias, one immediately after the other (n = 1 request for each key). If two keys are in the same organization, the second key shows a smaller remaining count.
+
+| Key alias | Time of the run | Model | HTTP | RPD limit | RPD remaining | RPD reset | TPM limit | TPM remaining | TPM reset | Note |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `1` | `2026-12-21T18:44:00.335Z` | `qwen/qwen3.8-27b` | `200` | `100` | `98` | `28m48s` | `8000` | `7976` | `180ms` |  |
+| `2` | `2026-12-21T18:44:02.526Z` | `qwen/qwen3.8-27b` | `200` | `100` | `99` | `14m24s` | `8000` | `7976` | `180ms` |  |
+| `3` | `2026-12-21T18:44:04.392Z` | `qwen/qwen3.8-27b` | `200` | `100` | `98` | `28m48s` | `8000` | `7976` | `180ms` |  |
+
+- Key alias `1` showed `98`: this request and the request of the quota report above. Key alias `2` then showed `99`. Thus key alias `2` does not use the limit of key alias `1`.
+- Key alias `3` then showed `98`, with a reset value of 2 requests (`28m48s`). The usage ledger of the spike has no other request with key alias `2` or `3` after 2026-12-17. This is a strong sign that key aliases `2` and `3` use the same limit.
+- Result: key alias `1` does not share its limit with key aliases `2` and `3`. Key aliases `2` and `3` are probably together in a second organization. One more request with key alias `2` can confirm this (expected remaining count: `97`).

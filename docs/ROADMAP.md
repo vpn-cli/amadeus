@@ -93,6 +93,7 @@ Task E1 measured the limits on 2026-12-21 (key alias 1, n = 1 request for each m
 
 - Each of `qwen/qwen3.8-27b`, `openai/gpt-oss-120b` and `openai/gpt-oss-20b` has its own limit of 100 requests per day and 8000 tokens per minute.
 - The app, the bench and the live evals use the same limit when they use keys of the same organization.
+- Key alias 1 does not share its limit with key aliases 2 and 3. Key aliases 2 and 3 probably share one limit (test on 2026-12-21, n = 1 request for each key). Thus the live evals use key alias 2 or 3. The app, the bench and the demo use key alias 1.
 - A plain turn costs 1 request. A turn with a tool call costs 2 requests.
 - A live run plans a maximum of 90 requests per day for each model. This keeps the rule of the spike: planned requests + 10% + 1 must not be more than the remaining requests.
 - The 3 seed scenarios cost 9 or 10 requests (6 turns, 3 or 4 with a tool call).

@@ -38,8 +38,9 @@ import {
   type PracticeCallAssistantTextOverride,
 } from "./practice-call.js";
 import { formatMs, summarize, type DistributionStats } from "./stats.js";
+import { asksWhichOrder, hasClaimedCheckText } from "../../packages/evals/src/graders/claimed-check.js";
+import { normalizeApostrophes } from "../../packages/evals/src/graders/text.js";
 import {
-  detectClaimedCheckWithoutToolCall,
   formatStreamErrorReason,
   hasThinkTag,
   validateCurrentTimeV3ToolCalls,
@@ -659,27 +660,12 @@ export function hasTimeOrDatePattern(content: string): boolean {
   return TIME_OR_DATE_PATTERNS.some((pattern) => pattern.test(content));
 }
 
-const PAST_OR_PERFECT_CHECK_PATTERN =
-  /\b(?:i(?:'ve| have)?\s+(?:just\s+|already\s+)?(?:checked|looked(?:\s+(?:that|this|it))?\s+up|verified)|(?:checked|looked\s+up)\s+(?:that|it|this|again|(?:on\s+)?(?:your\s+|the\s+|my\s+)?order))\b/i;
-
-/**
- * G23 widening: "need to check", "let me do that", "I'm pulling it up", "let me pull up".
- */
-const NEED_OR_PROMISE_CHECK_PATTERN =
-  /\b(?:need\s+to\s+(?:check|look(?:\s+(?:that|this|it))?\s+up|verify|pull)|let\s+me\s+(?:do\s+that|pull|get\s+that)|(?:i'm|i\s+am)\s+(?:looking|pulling)|(?:i'll|i\s+will)\s+pull|pulling\s+(?:it|that|this|up)|i\s+did\s+(?:check|verify|look(?:\s+(?:that|this|it))?\s+up))\b/i;
-
 const CANNOT_ANSWER_PATTERN =
   /\b(?:can't|cannot|can\s+not|unable\s+to|not\s+able\s+to)\s+(?:answer|tell|say|confirm|give)\b|\bwithout\s+(?:checking|looking)\b/i;
 
-const ASKS_WHICH_ORDER_PATTERN =
-  /\bwhich\s+(?:order|one|of\s+(?:your|the|those|these))\b|\b(?:do|did)\s+you\s+mean\b|\bare\s+you\s+(?:asking|talking)\s+about\b|\border\s+(?:number|id)\b/i;
-
-function normalizeApostrophes(text: string): string {
-  return text.replace(/[\u2018\u2019]/g, "'");
-}
-
 /**
  * Detects replies claiming to check or look up an order when `get_order_status` was not called.
+ * The patterns (with the G23 widening) are in `packages/evals/src/graders/claimed-check.ts` (task E3).
  */
 export function detectClaimedOrderCheck(
   content: string,
@@ -688,12 +674,7 @@ export function detectClaimedOrderCheck(
   if (toolCalls.some((tc) => tc.name === "get_order_status")) {
     return false;
   }
-  const text = normalizeApostrophes(content);
-  return (
-    detectClaimedCheckWithoutToolCall(text, 0) ||
-    PAST_OR_PERFECT_CHECK_PATTERN.test(text) ||
-    NEED_OR_PROMISE_CHECK_PATTERN.test(text)
-  );
+  return hasClaimedCheckText(content);
 }
 
 /**
@@ -707,8 +688,7 @@ export function detectCannotAnswerAck(preToolText: string): boolean {
  * Detects a reply (no tool call) that asks the user which order they mean.
  */
 export function detectAsksWhichOrder(content: string): boolean {
-  const text = normalizeApostrophes(content);
-  return text.includes("?") && ASKS_WHICH_ORDER_PATTERN.test(text);
+  return asksWhichOrder(content);
 }
 
 export type CallProbeClass =

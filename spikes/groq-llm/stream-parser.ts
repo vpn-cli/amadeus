@@ -1,3 +1,4 @@
+import { hasPresentCheckClaim } from "../../packages/evals/src/graders/claimed-check.js";
 import {
   CurrentTimeArgsSchema,
   CurrentTimeV3ArgsSchema,
@@ -534,19 +535,17 @@ export function validateCurrentTimeV3ToolCalls(
   );
 }
 
-const CLAIMED_CHECK_PATTERN =
-  /\b(?:checking|let me check|let me look(?:\s+(?:that|this|it))?\s+up|let me verify|i(?:'ll| will| am|'m)\s+(?:check|look(?:\s+(?:that|this|it))?\s+up|verify)|looking\s+(?:that|this|it)\s+up)\b/i;
-
 /**
  * Detects replies that claim to be checking or looking something up
  * when no tool call was actually emitted.
+ * The pattern is in `packages/evals/src/graders/claimed-check.ts` (task E3).
  */
 export function detectClaimedCheckWithoutToolCall(
   content: string,
   toolCallCount: number,
 ): boolean {
   if (toolCallCount > 0) return false;
-  return CLAIMED_CHECK_PATTERN.test(content);
+  return hasPresentCheckClaim(content);
 }
 
 /**
