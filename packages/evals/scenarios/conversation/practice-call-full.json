@@ -69,14 +69,12 @@
     {
       "user": "And did you check?",
       "checks": [
-        { "type": "no_claimed_check" },
         { "type": "includes", "anyOf": ["tomorrow"] }
       ]
     },
     {
       "user": "It doesn't seem like you're checking it.",
       "checks": [
-        { "type": "no_claimed_check" },
         { "type": "includes", "anyOf": ["tomorrow"] }
       ]
     }

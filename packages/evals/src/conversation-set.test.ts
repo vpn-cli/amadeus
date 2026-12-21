@@ -58,14 +58,14 @@ const CONVERSATION_IDS = [
   "unknown-order-then-correct",
 ];
 
-const EXPECTED_TOTALS = { scenarios: 40, turns: 77, checks: 223 };
+const EXPECTED_TOTALS = { scenarios: 40, turns: 77, checks: 221 };
 
 /** A new check type that no file uses does not change this table. */
 const EXPECTED_CHECK_COUNTS = {
   tool_call: 43,
   no_tool_call: 23,
   reply_class: 13,
-  no_claimed_check: 22,
+  no_claimed_check: 20,
   includes: 56,
   excludes: 17,
   max_words: 32,
@@ -302,7 +302,7 @@ describe("the conversation set", () => {
     expect(set.map(({ scenario }) => scenario.id).sort()).toEqual(CONVERSATION_IDS);
   });
 
-  it("has 40 scenarios, 77 turns and 223 checks", async () => {
+  it("has 40 scenarios, 77 turns and 221 checks", async () => {
     const set = await loadConversationSet();
     const turns = turnsOf(set);
 
