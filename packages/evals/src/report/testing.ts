@@ -3,6 +3,9 @@ import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
 import { loadScenarios } from "../loader.js";
 import { type Recording, recordingFileFor, writeRecording } from "../replay/recording-store.js";
 import { recordScenario } from "../runner/record-replay.js";
+import type { ScenarioCheckType } from "../scenario.js";
+import type { ToolCallRecord } from "../turn-result.js";
+import type { ScenarioStatus, ScenarioSummary, SuiteSummary } from "./run-suite.js";
 
 /**
  * Helpers for the tests of the suite run, the report and the command line. They make recording
@@ -87,4 +90,48 @@ export async function recordToDir(options: RecordToDirOptions): Promise<void> {
     const recording = options.change === undefined ? recorded.recording : options.change(recorded.recording);
     await writeRecording(recordingFileFor(loaded.file, options.recordingsDir), recording);
   }
+}
+
+export type CheckSpec = readonly [type: ScenarioCheckType, pass: boolean];
+
+export interface SummaryExtras {
+  readonly tags?: readonly string[];
+  readonly replies?: readonly string[];
+  readonly toolCalls?: readonly (readonly ToolCallRecord[])[];
+  readonly models?: readonly string[];
+  readonly recordedAt?: string | null;
+}
+
+/**
+ * Makes the summary of one scenario by hand, with no run. The default status is `pass` if all
+ * checks pass, and `fail` if not.
+ */
+export function scenarioSummary(
+  id: string,
+  turns: readonly (readonly CheckSpec[])[],
+  status?: ScenarioStatus,
+  problems: readonly string[] = [],
+  extras: SummaryExtras = {},
+): ScenarioSummary {
+  const allPass = turns.every((turn) => turn.every(([, pass]) => pass));
+  return {
+    id,
+    file: `conversation/${id}.json`,
+    title: `Title of ${id}`,
+    tags: extras.tags ?? ["test"],
+    status: status ?? (allPass ? "pass" : "fail"),
+    turns: turns.map((turn, index) => ({
+      user: `User text ${index + 1}`,
+      reply: extras.replies?.[index] ?? `Reply ${index + 1}`,
+      toolCalls: extras.toolCalls?.[index] ?? [],
+      checks: turn.map(([type, pass]) => ({ type, pass, detail: pass ? `Detail of ${type}.` : `Reason of ${type}.` })),
+    })),
+    problems,
+    models: extras.models ?? ["model-a"],
+    recordedAt: extras.recordedAt === undefined ? TEST_RECORDED_AT : extras.recordedAt,
+  };
+}
+
+export function suiteOf(...scenarios: ScenarioSummary[]): SuiteSummary {
+  return { scenarios };
 }

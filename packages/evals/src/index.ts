@@ -14,3 +14,4 @@ export * from "./runner/run-scenario.js";
 export * from "./runner/record-replay.js";
 export * from "./report/run-suite.js";
 export * from "./report/baseline.js";
+export * from "./report/format-report.js";

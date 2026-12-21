@@ -2,7 +2,6 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ScenarioCheckType } from "../scenario.js";
 import {
   type Baseline,
   BASELINE_VERSION,
@@ -17,39 +16,18 @@ import {
   statusText,
   writeBaseline,
 } from "./baseline.js";
-import { runSuite, type ScenarioStatus, type ScenarioSummary, type SuiteSummary } from "./run-suite.js";
-import { CLAIMED_CHECK_RESPONSES, GOOD_RESPONSES, recordToDir } from "./testing.js";
+import { runSuite } from "./run-suite.js";
+import {
+  type CheckSpec,
+  CLAIMED_CHECK_RESPONSES,
+  GOOD_RESPONSES,
+  recordToDir,
+  scenarioSummary,
+  suiteOf,
+} from "./testing.js";
 
-type CheckSpec = readonly [type: ScenarioCheckType, pass: boolean];
-
-function scenario(
-  id: string,
-  turns: readonly (readonly CheckSpec[])[],
-  status?: ScenarioStatus,
-  problems: readonly string[] = [],
-): ScenarioSummary {
-  const allPass = turns.every((turn) => turn.every(([, pass]) => pass));
-  return {
-    id,
-    file: `conversation/${id}.json`,
-    title: `Title of ${id}`,
-    tags: ["test"],
-    status: status ?? (allPass ? "pass" : "fail"),
-    turns: turns.map((turn, index) => ({
-      user: `User text ${index + 1}`,
-      reply: `Reply ${index + 1}`,
-      toolCalls: [],
-      checks: turn.map(([type, pass]) => ({ type, pass, detail: pass ? `Detail of ${type}.` : `Reason of ${type}.` })),
-    })),
-    problems,
-    models: ["model-a"],
-    recordedAt: "2026-12-22T10:00:00.000Z",
-  };
-}
-
-function suite(...scenarios: ScenarioSummary[]): SuiteSummary {
-  return { scenarios };
-}
+const scenario = scenarioSummary;
+const suite = suiteOf;
 
 const ALPHA = scenario("alpha", [
   [
