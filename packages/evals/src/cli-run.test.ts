@@ -1,6 +1,8 @@
-import { cp, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CLI_EXIT_GATE_FAILED,
@@ -303,4 +305,63 @@ describe("runCli run", () => {
     expect(result.stderr).toMatch(/^Scenario problems \(1\):\n- broken\.json: not valid JSON/);
     expect(result.stdout).toBe("");
   });
+});
+
+const PACKAGE_DIR = fileURLToPath(new URL("..", import.meta.url));
+const REPO_DIR = path.resolve(PACKAGE_DIR, "..", "..");
+const LAUNCHER = path.join(PACKAGE_DIR, "scripts", "run-cli.mjs");
+
+describe("the root eval script", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), "amadeus-evals-launcher-"));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  function launch(args: readonly string[], cwd: string, initCwd: string | undefined): ReturnType<typeof spawnSync> {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.INIT_CWD;
+    if (initCwd !== undefined) {
+      env.INIT_CWD = initCwd;
+    }
+    return spawnSync(process.execPath, [LAUNCHER, ...args], { cwd, env, encoding: "utf8" });
+  }
+
+  it("runs the launcher of this package with one pnpm level, so pnpm keeps INIT_CWD", async () => {
+    const root = JSON.parse(await readFile(path.join(REPO_DIR, "package.json"), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+
+    expect(root.scripts.eval).toBe("node packages/evals/scripts/run-cli.mjs");
+  });
+
+  it("gives the exit code of the command line, and resolves a relative path from INIT_CWD", async () => {
+    const callerDir = path.join(dir, "caller");
+    await mkdir(callerDir);
+
+    const result = launch(["run", "--recordings=no-recordings", "--baseline=baseline.json", "--report=out/report.md"], REPO_DIR, callerDir);
+
+    expect(result.status).toBe(CLI_EXIT_RECORDING_PROBLEM);
+    expect(result.stdout).toContain("not recorded   order-status-basic");
+    expect(await exists(path.join(callerDir, "out", "report.md"))).toBe(true);
+    expect(await exists(path.join(REPO_DIR, "out", "report.md"))).toBe(false);
+  }, 60_000);
+
+  it("resolves a relative path from its working folder when INIT_CWD is not set", async () => {
+    const result = launch(["run", "--recordings=no-recordings", "--baseline=baseline.json", "--report=report.md"], dir, undefined);
+
+    expect(result.status).toBe(CLI_EXIT_RECORDING_PROBLEM);
+    expect(await exists(path.join(dir, "report.md"))).toBe(true);
+  }, 60_000);
+
+  it("gives exit code 2 for a command line that is not correct", () => {
+    const result = launch(["compare"], dir, dir);
+
+    expect(result.status).toBe(CLI_EXIT_USAGE);
+    expect(result.stderr).toContain('Unknown command "compare".');
+  }, 60_000);
 });
