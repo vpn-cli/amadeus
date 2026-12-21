@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CLI_EXIT_GATE_FAILED,
   CLI_EXIT_INVALID_SCENARIOS,
@@ -261,22 +261,81 @@ describe("runCli run", () => {
 
     const result = await run(["run", ...options(), "--update-baseline", "--report=report.md"], dir);
     const report = await readFile(path.join(dir, "report.md"), "utf8");
+    const suite = await runSuite({ recordingsDir });
 
     expect(result.code).toBe(CLI_EXIT_OK);
+    expect(report).toBe(formatReport(suite, checkGate(suite, buildBaseline(suite))));
     expect(report).toContain("| Gate | pass |");
     expect(report).toContain("| Checks that pass | 15 of 18 (83.3%) |");
     expect(report).toContain("| Checks that passed in the baseline | 15 of 18 (83.3%) |");
     expect(report).toContain("The run is equal to the baseline.");
   });
 
-  it("gives an equal report file for two runs with equal recordings", async () => {
+  it("gives equal report files on different days for equal recordings, also after --update-baseline", async () => {
+    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2031-03-04T05:06:07.000Z"));
+      await run(["run", ...options(), "--update-baseline", "--report=update-1.md"], dir);
+      await run(["run", ...options(), "--report=first.md"], dir);
+      vi.setSystemTime(new Date("2033-08-09T10:11:12.000Z"));
+      await run(["run", ...options(), "--update-baseline", "--report=update-2.md"], dir);
+      await run(["run", ...options(), "--report=second.md"], dir);
+    } finally {
+      vi.useRealTimers();
+    }
+    const read = (name: string): Promise<string> => readFile(path.join(dir, name), "utf8");
+
+    expect(await read("second.md")).toBe(await read("first.md"));
+    expect(await read("update-2.md")).toBe(await read("update-1.md"));
+    expect(await read("update-1.md")).toBe(await read("first.md"));
+    expect(await read("first.md")).not.toMatch(/2031|2033/);
+  });
+
+  it("replaces a valid baseline with --update-baseline, also for a worse result", async () => {
     await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
     await run(["run", ...options(), "--update-baseline"], dir);
+    await rm(recordingsDir, { recursive: true, force: true });
+    await recordToDir({
+      recordingsDir,
+      responses: { ...GOOD_RESPONSES, "claimed-check-first-order": CLAIMED_CHECK_RESPONSES },
+    });
 
-    await run(["run", ...options(), "--report=first.md"], dir);
-    await run(["run", ...options(), "--report=second.md"], dir);
+    const update = await run(["run", ...options(), "--update-baseline"], dir);
+    const plain = await run(["run", ...options()], dir);
 
-    expect(await readFile(path.join(dir, "second.md"), "utf8")).toBe(await readFile(path.join(dir, "first.md"), "utf8"));
+    expect(update.code).toBe(CLI_EXIT_OK);
+    expect(update.stdout).toContain("Gate: fail.");
+    expect(update.stdout.endsWith(`Wrote the baseline: ${baselineFile}`)).toBe(true);
+    expect(await readFile(baselineFile, "utf8")).toBe(serializeBaseline(buildBaseline(await runSuite({ recordingsDir }))));
+    expect((await readBaseline(baselineFile))?.checks).toEqual({ total: 18, passed: 15 });
+    expect(plain.code).toBe(CLI_EXIT_OK);
+  });
+
+  it("does not change the baseline without --update-baseline when the gate passes with better checks and a new scenario", async () => {
+    const scenariosDir = path.join(dir, "scenarios");
+    await cp(DEFAULT_SCENARIOS_DIR, scenariosDir, { recursive: true });
+    const nearMiss = path.join(scenariosDir, "conversation", "near-miss-shipping-time.json");
+    const nearMissText = await readFile(nearMiss, "utf8");
+    await rm(nearMiss);
+    await recordToDir({
+      recordingsDir,
+      scenariosDir,
+      responses: { ...GOOD_RESPONSES, "claimed-check-first-order": CLAIMED_CHECK_RESPONSES },
+    });
+    await run(["run", "--dir=scenarios", ...options(), "--update-baseline"], dir);
+    const baselineText = await readFile(baselineFile, "utf8");
+    await writeFile(nearMiss, nearMissText, "utf8");
+    await rm(recordingsDir, { recursive: true, force: true });
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
+
+    const result = await run(["run", "--dir=scenarios", ...options()], dir);
+
+    expect(result.code).toBe(CLI_EXIT_OK);
+    expect(result.stdout).toContain("Baseline: 11 of 14 (78.6%) passed.\nGate: pass.");
+    expect(result.stdout).toContain("Checks that became better (3):");
+    expect(result.stdout).toContain("Scenarios that are not in the baseline (1):\n- near-miss-shipping-time");
+    expect(await readFile(baselineFile, "utf8")).toBe(baselineText);
   });
 
   it("returns 3 for a baseline file that is not valid, and replaces it with --update-baseline", async () => {
@@ -284,8 +343,11 @@ describe("runCli run", () => {
     await writeFile(baselineFile, "{ not json", "utf8");
 
     const result = await run(["run", ...options()], dir);
+    const afterPlainRun = await readFile(baselineFile, "utf8");
     const update = await run(["run", ...options(), "--update-baseline"], dir);
 
+    expect(afterPlainRun).toBe("{ not json");
+    expect(await readFile(baselineFile, "utf8")).toBe(serializeBaseline(buildBaseline(await runSuite({ recordingsDir }))));
     expect(result.code).toBe(CLI_EXIT_GATE_FAILED);
     expect(result.stderr).toMatch(/^Baseline problems in .*baseline\.json \(1\):\n- not valid JSON/);
     expect(result.stderr).toContain("The gate cannot use this baseline file.");
