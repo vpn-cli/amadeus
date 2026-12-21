@@ -530,10 +530,14 @@ export function checkGate(suite: SuiteSummary, baseline: Baseline | null): GateR
   };
 }
 
-/** The text that tells a person how to add the new scenarios, turns and checks to the baseline. */
+/**
+ * The text that tells a person how to add the new scenarios, turns and checks to the baseline. It
+ * names no path, so it is correct for each path option of the command.
+ */
 export const UPDATE_BASELINE_HINT =
   "The baseline does not hold all scenarios, turns and checks of this run. " +
-  "If the results are correct, run pnpm eval run --update-baseline to add them.";
+  "If the results are correct, run the same command again with the --update-baseline option. " +
+  "That command writes the result of the run as the new baseline.";
 
 /**
  * The hint to update the baseline, or `null`. There is a hint only if the baseline does not hold

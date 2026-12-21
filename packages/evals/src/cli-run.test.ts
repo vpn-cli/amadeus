@@ -17,7 +17,14 @@ import {
 } from "./cli.js";
 import { DEFAULT_SCENARIOS_DIR } from "./loader.js";
 import { DEFAULT_RECORDINGS_DIR } from "./replay/recording-store.js";
-import { buildBaseline, checkGate, DEFAULT_BASELINE_FILE, readBaseline, serializeBaseline } from "./report/baseline.js";
+import {
+  buildBaseline,
+  checkGate,
+  DEFAULT_BASELINE_FILE,
+  readBaseline,
+  serializeBaseline,
+  UPDATE_BASELINE_HINT,
+} from "./report/baseline.js";
 import { DEFAULT_REPORT_FILE, formatReport } from "./report/format-report.js";
 import { runSuite } from "./report/run-suite.js";
 import { CLAIMED_CHECK_RESPONSES, GOOD_RESPONSES, recordToDir } from "./report/testing.js";
@@ -335,7 +342,31 @@ describe("runCli run", () => {
     expect(result.stdout).toContain("Baseline: 11 of 14 (78.6%) passed.\nGate: pass.");
     expect(result.stdout).toContain("Checks that became better (3):");
     expect(result.stdout).toContain("Scenarios that are not in the baseline (1):\n- near-miss-shipping-time");
+    expect(result.stdout.endsWith(`- near-miss-shipping-time\n\n${UPDATE_BASELINE_HINT}`)).toBe(true);
     expect(await readFile(baselineFile, "utf8")).toBe(baselineText);
+  });
+
+  it("gives no update hint in an update run, which adds the new scenario to the baseline", async () => {
+    const scenariosDir = path.join(dir, "scenarios");
+    await cp(DEFAULT_SCENARIOS_DIR, scenariosDir, { recursive: true });
+    const nearMiss = path.join(scenariosDir, "conversation", "near-miss-shipping-time.json");
+    const nearMissText = await readFile(nearMiss, "utf8");
+    await rm(nearMiss);
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
+    await run(["run", "--dir=scenarios", ...options(), "--update-baseline"], dir);
+    await writeFile(nearMiss, nearMissText, "utf8");
+    await rm(recordingsDir, { recursive: true, force: true });
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
+
+    const update = await run(["run", "--dir=scenarios", ...options(), "--update-baseline"], dir);
+    const plain = await run(["run", "--dir=scenarios", ...options()], dir);
+
+    expect(update.code).toBe(CLI_EXIT_OK);
+    expect(update.stdout).toContain("Scenarios that are not in the baseline (1):\n- near-miss-shipping-time");
+    expect(update.stdout).not.toContain("--update-baseline");
+    expect(update.stdout.endsWith(`- near-miss-shipping-time\nWrote the baseline: ${baselineFile}`)).toBe(true);
+    expect(plain.code).toBe(CLI_EXIT_OK);
+    expect(plain.stdout.endsWith("Baseline: 18 of 18 (100.0%) passed.\nGate: pass.")).toBe(true);
   });
 
   it("gives no update hint, in the text or the report, for a new scenario with no recording, because the update would fail", async () => {

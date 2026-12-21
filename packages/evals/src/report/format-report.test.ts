@@ -294,17 +294,16 @@ describe("formatReport", () => {
         "- alpha, turn 1, check 2 (includes): the check is not in the baseline.",
         '- alpha, turn 2 ("User text 2"): the turn is not in the baseline.',
         "",
-        "The baseline does not hold all scenarios, turns and checks of this run. If the results are correct, run pnpm eval run --update-baseline to add them.",
+        "The baseline does not hold all scenarios, turns and checks of this run. If the results are correct, run the same command again with the --update-baseline option. That command writes the result of the run as the new baseline.",
         "",
       ].join("\n"),
     );
+    // The terminal text has no hint: the command line adds it, because the hint depends on the command.
     expect(text.endsWith(
       [
         "Turns and checks that are not in the baseline (2):",
         "- alpha, turn 1, check 2 (includes): the check is not in the baseline.",
         '- alpha, turn 2 ("User text 2"): the turn is not in the baseline.',
-        "",
-        "The baseline does not hold all scenarios, turns and checks of this run. If the results are correct, run pnpm eval run --update-baseline to add them.",
       ].join("\n"),
     )).toBe(true);
   });

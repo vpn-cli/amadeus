@@ -791,8 +791,8 @@ describe("updateBaselineHint", () => {
     expect(updateBaselineHint(before, checkGate(before, null))).toBeNull();
   });
 
-  it("names the update option", () => {
-    expect(UPDATE_BASELINE_HINT).toContain("pnpm eval run --update-baseline");
+  it("tells the person to run the same command again with the update option, so the path options stay the same", () => {
+    expect(UPDATE_BASELINE_HINT).toContain("run the same command again with the --update-baseline option.");
   });
 });
 

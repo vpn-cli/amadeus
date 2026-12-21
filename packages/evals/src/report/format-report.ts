@@ -79,7 +79,8 @@ function gateSections(gate: GateResult): readonly { readonly title: string; read
 
 /**
  * The text of a suite run for the terminal: one line for each scenario, each failed check with its
- * reason, the totals, and the result of the gate.
+ * reason, the totals, and the result of the gate. The text has no hint to update the baseline,
+ * because that hint depends on the command: the command line adds it.
  */
 export function formatRunText(suite: SuiteSummary, gate: GateResult): string {
   const statusWidth = Math.max(...STATUSES.map((status) => statusText(status).length));
@@ -125,11 +126,6 @@ export function formatRunText(suite: SuiteSummary, gate: GateResult): string {
     for (const line of section.lines) {
       lines.push(`- ${line}`);
     }
-  }
-  const hint = updateBaselineHint(suite, gate);
-  if (hint !== null) {
-    lines.push("");
-    lines.push(hint);
   }
   return lines.join("\n");
 }

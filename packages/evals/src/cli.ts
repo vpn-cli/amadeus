@@ -9,6 +9,7 @@ import {
   checkGate,
   DEFAULT_BASELINE_FILE,
   readBaseline,
+  updateBaselineHint,
   writeBaseline,
 } from "./report/baseline.js";
 import { DEFAULT_REPORT_FILE, formatReport, formatRunText, writeReport } from "./report/format-report.js";
@@ -218,9 +219,6 @@ async function runRunCommand(args: ParsedArgs, io: CliIo): Promise<number> {
 
   const gate = checkGate(suite, baseline);
   io.stdout(formatRunText(suite, gate));
-  if (baselineProblem !== null && !args.updateBaseline) {
-    io.stderr(`${baselineProblem}\nThe gate cannot use this baseline file. Correct it, or write a new one with --update-baseline.`);
-  }
 
   if (args.updateBaseline) {
     let next: Baseline;
@@ -242,6 +240,14 @@ async function runRunCommand(args: ParsedArgs, io: CliIo): Promise<number> {
     return CLI_EXIT_OK;
   }
 
+  // Only a run without --update-baseline gives the hint: an update run already does what it says.
+  const hint = updateBaselineHint(suite, gate);
+  if (hint !== null) {
+    io.stdout(`\n${hint}`);
+  }
+  if (baselineProblem !== null) {
+    io.stderr(`${baselineProblem}\nThe gate cannot use this baseline file. Correct it, or write a new one with --update-baseline.`);
+  }
   if (paths.reportFile !== null) {
     await writeReport(paths.reportFile, formatReport(suite, gate));
     io.stdout(`Wrote the report: ${paths.reportFile}`);
