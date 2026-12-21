@@ -472,6 +472,13 @@ describe("the root eval script", () => {
     expect(await exists(path.join(dir, "report.md"))).toBe(true);
   }, 60_000);
 
+  it("gives exit code 0 for a command that passes", () => {
+    const result = launch(["list"], dir, dir);
+
+    expect(result.status).toBe(CLI_EXIT_OK);
+    expect(result.stdout).toContain("Scenarios: 3. Turns: 6. Checks: 18.");
+  }, 60_000);
+
   it("gives exit code 2 for a command line that is not correct", () => {
     const result = launch(["compare"], dir, dir);
 
