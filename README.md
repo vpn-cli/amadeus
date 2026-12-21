@@ -46,7 +46,7 @@ The browser captures microphone audio in `apps/web/src/audio/capture.worklet.ts`
 
 ### Prerequisites
 
-- Node.js `>=22.9` (`.nvmrc` pins `v24.15.0`)
+- Node.js `>=22.9` (`.nvmrc` pins `v24.24.0`)
 - pnpm `12.23.0` (from `.github/workflows/ci.yml`)
 - Chrome
 
