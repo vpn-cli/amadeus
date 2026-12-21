@@ -330,9 +330,10 @@ function indexByKey(keys: readonly string[]): Map<string, number> {
 }
 
 /**
- * The value of a match of turns. An equal check is a check of a baseline turn that has an equal
- * check in its matched run turn. An other check is a check of a matched turn that has no equal
- * check in the other turn of its pair.
+ * The value of a match of turns. For each check definition, the equal checks of a pair are the
+ * lower of its two counts in the two turns: two equal checks in one turn are two checks. The other
+ * checks of a pair are (the checks of the baseline turn) + (the checks of the run turn) - 2 x (the
+ * equal checks). The score adds these numbers for all pairs.
  */
 interface MatchScore {
   readonly pairs: number;
@@ -358,8 +359,11 @@ function isBetter(a: MatchScore, b: MatchScore): boolean {
  * text, and the matched pairs keep the sequence of the scenario, as the common lines of a diff do.
  *
  * A best match has the most pairs. Of the matches with the most pairs, a best match has the most
- * equal checks, and then the fewest other checks. So a baseline turn matches its exact copy before
- * a turn that has the same checks and more checks.
+ * equal checks, and then the fewest other checks. The score is a sum for all pairs, so one pair can
+ * change the best choice for another pair. An exact copy of a turn has an equal user text and equal
+ * checks. If a run keeps each baseline turn and only adds turns that are not exact copies of a
+ * baseline turn, each baseline turn matches itself: only that match has a pair for each baseline
+ * turn, all checks of the baseline as equal checks, and no other checks.
  *
  * If two matches are still equal, the walk reads the turns from the start, and takes the first rule
  * that applies at each step:
@@ -509,10 +513,11 @@ function compareScenario(base: BaselineScenario, scenario: ScenarioSummary, list
  * - a run with no baseline fails the gate.
  *
  * A turn matches a baseline turn with an equal user text, and the matched turns keep the sequence
- * of the scenario. So if two turns change places, one of them is a new turn, and its baseline turn
- * is not in the run: the conversation in front of it is different. A check matches a baseline
- * check of the matched turn with an equal definition. A check that changed is not in the baseline,
- * and the check of the baseline with the old definition is not in the run.
+ * of the scenario. So if two turns with different user texts change places, the run has a new turn
+ * and the baseline has a turn that is not in the run: the conversation in front of a moved turn is
+ * different. A check matches a baseline check of the matched turn with an equal definition. A check
+ * that changed is not in the baseline, and the check of the baseline with the old definition is not
+ * in the run.
  */
 export function checkGate(suite: SuiteSummary, baseline: Baseline | null): GateResult {
   const recordingProblems: string[] = [];
