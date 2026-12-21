@@ -19,7 +19,20 @@ interface TurnTimingEntry {
   totalMs: number | null;
   detectToStopMs: number | null;
   llmProvider: string | null;
+  /** End mark of tool_ms: first content or tool call of the follow-up LLM request. */
+  tFollowUpFirst: number | null;
+  /** End mark of first_sentence_ms: first sentence sent to TTS. */
+  tFirstSentence: number | null;
+  /** End mark of ack_audio_ms: first ack frame written to WS. */
+  tFirstAckSent: number | null;
+  /** End mark of tts_first_audio_ms and total_ms: first reply frame written to WS. */
+  tFirstReplySent: number | null;
 }
+
+/**
+ * Read-only copy of the monotonic marks and stage values of one turn (P2 traces).
+ */
+export type TurnMarks = Readonly<TurnTimingEntry>;
 
 const MAX_RECV_TIMESTAMPS = 1024;
 const WS_RTT_WINDOW_SIZE = 5;
@@ -44,6 +57,10 @@ function createEmptyEntry(): TurnTimingEntry {
     totalMs: null,
     detectToStopMs: null,
     llmProvider: null,
+    tFollowUpFirst: null,
+    tFirstSentence: null,
+    tFirstAckSent: null,
+    tFirstReplySent: null,
   };
 }
 
@@ -145,6 +162,7 @@ export class TurnTimer {
     if (isFollowUp) {
       if (entry.tToolComplete !== null && entry.toolMs === null) {
         entry.toolMs = Math.max(0, at - entry.tToolComplete);
+        entry.tFollowUpFirst = at;
       }
     } else if (entry.tLlmFirstContentOrTool === null) {
       entry.tLlmFirstContentOrTool = at;
@@ -170,6 +188,7 @@ export class TurnTimer {
     if (isFollowUp) {
       if (entry.tToolComplete !== null && entry.toolMs === null) {
         entry.toolMs = Math.max(0, at - entry.tToolComplete);
+        entry.tFollowUpFirst = at;
       }
     } else if (entry.tLlmFirstContentOrTool === null) {
       entry.tLlmFirstContentOrTool = at;
@@ -191,6 +210,7 @@ export class TurnTimer {
     const entry = this.getOrCreate(turnId);
     if (entry.firstSentenceMs === null && entry.tLlmFirstContent !== null) {
       entry.firstSentenceMs = Math.max(0, at - entry.tLlmFirstContent);
+      entry.tFirstSentence = at;
     }
   }
 
@@ -208,6 +228,7 @@ export class TurnTimer {
     const entry = this.getOrCreate(turnId);
     if (entry.ackAudioMs === null && entry.t0Server !== null) {
       entry.ackAudioMs = Math.max(0, at - entry.t0Server);
+      entry.tFirstAckSent = at;
     }
   }
 
@@ -220,6 +241,7 @@ export class TurnTimer {
     if (entry.totalMs !== null) {
       return;
     }
+    entry.tFirstReplySent = at;
     if (entry.tFirstFlushSent !== null) {
       entry.ttsFirstAudioMs = Math.max(0, at - entry.tFirstFlushSent);
     }
@@ -259,6 +281,14 @@ export class TurnTimer {
       outcome,
       interrupted,
     };
+  }
+
+  /**
+   * Returns a copy of the marks of one turn, or undefined if the turn has no entry.
+   */
+  getMarks(turnId: number): TurnMarks | undefined {
+    const entry = this.#turns.get(turnId);
+    return entry ? { ...entry } : undefined;
   }
 
   deleteTurn(turnId: number): void {
