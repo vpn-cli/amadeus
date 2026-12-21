@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ScenarioCheck } from "../scenario.js";
-import { type BaselineTurn, checkKey, matchTurns } from "./baseline.js";
+import { type BaselineTurn, matchTurns } from "./baseline.js";
 import type { TurnSummary } from "./run-suite.js";
 
 /**
@@ -16,7 +16,7 @@ interface Turn {
 /** For each baseline turn, the index of its run turn, or `undefined`. */
 type Match = readonly (number | undefined)[];
 
-/** Pairs, equal checks and other checks, as the doc comment of `matchTurns` defines them. */
+/** Pairs, equal checks and other checks, as the doc comment of `MatchScore` defines them. */
 type Score = readonly [pairs: number, equalChecks: number, otherChecks: number];
 
 const CASES = 4000;
@@ -28,8 +28,28 @@ const OTHER_USER = "Where is my order?";
 const CHECKS: readonly ScenarioCheck[] = [
   { type: "no_markdown" },
   { type: "includes", anyOf: ["tomorrow"] },
+  // A second definition of one check type: the match must compare full definitions, not types.
+  { type: "includes", anyOf: ["6 PM"] },
   { type: "max_words", value: 40 },
+  // Two equal definitions with their keys in a different sequence: the match must compare canonical definitions.
+  { type: "tool_call", name: "get_order_status", args: { order_id: "1042", channel: "voice" } },
+  { type: "tool_call", name: "get_order_status", args: { channel: "voice", order_id: "1042" } },
 ];
+
+/**
+ * The key of a check definition. This test makes it, and does not use the code under test: JSON
+ * with the keys of each object in sorted sequence.
+ */
+function definitionKey(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(definitionKey).join(",")}]`;
+  }
+  if (typeof value === "object" && value !== null) {
+    const entries = Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${definitionKey(item)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
 
 type Random = (limit: number) => number;
 
@@ -98,14 +118,14 @@ function allMatches(base: readonly Turn[], run: readonly Turn[]): Match[] {
 function countEqualChecks(a: Turn, b: Turn): number {
   const counts = new Map<string, number>();
   for (const check of a.checks) {
-    counts.set(checkKey(check), (counts.get(checkKey(check)) ?? 0) + 1);
+    counts.set(definitionKey(check), (counts.get(definitionKey(check)) ?? 0) + 1);
   }
   let equal = 0;
   for (const check of b.checks) {
-    const count = counts.get(checkKey(check)) ?? 0;
+    const count = counts.get(definitionKey(check)) ?? 0;
     if (count > 0) {
       equal += 1;
-      counts.set(checkKey(check), count - 1);
+      counts.set(definitionKey(check), count - 1);
     }
   }
   return equal;
@@ -155,7 +175,7 @@ function isValidMatch(base: readonly Turn[], run: readonly Turn[], match: Match)
 }
 
 function describeCase(base: readonly Turn[], run: readonly Turn[]): string {
-  const turnText = (turn: Turn): string => `${turn.user} [${turn.checks.map((check) => check.type).join(", ")}]`;
+  const turnText = (turn: Turn): string => `${turn.user} [${turn.checks.map((check) => JSON.stringify(check)).join(", ")}]`;
   return `baseline: ${base.map(turnText).join(" | ")}; run: ${run.map(turnText).join(" | ")}`;
 }
 
@@ -183,7 +203,7 @@ describe("matchTurns", () => {
     }
 
     expect(problems).toEqual([]);
-    // The cases must also test the tie rule: many cases have two or more best matches.
+    // The cases must also reach the tie path of the walk: many cases have two or more best matches.
     expect(casesWithTies).toBeGreaterThan(CASES / 10);
   });
 

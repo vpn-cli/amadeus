@@ -652,6 +652,35 @@ describe("checkGate", () => {
     expect(gate.newTurnsAndChecks).toEqual(['alpha, turn 1 ("Yes."): the turn is not in the baseline.']);
   });
 
+  it.each<[string, ScenarioCheck, ScenarioCheck, ScenarioCheck]>([
+    [
+      "has another definition of the same check type",
+      { type: "includes", anyOf: ["tomorrow"] },
+      { type: "includes", anyOf: ["6 PM"] },
+      { type: "includes", anyOf: ["tomorrow"] },
+    ],
+    [
+      "has other arguments, and the baseline check has its keys in another sequence",
+      { type: "tool_call", name: "get_order_status", args: { order_id: "1042", channel: "voice" } },
+      { type: "tool_call", name: "get_order_status", args: { order_id: "9999" } },
+      { type: "tool_call", name: "get_order_status", args: { channel: "voice", order_id: "1042" } },
+    ],
+  ])(
+    "passes for a new turn in front of a turn with an equal user text, if the check of the new turn %s",
+    (_, baseCheck, newCheck, runCheck) => {
+      const before = suite(scenario("alpha", [[[baseCheck, true]]], undefined, [], { users: ["Yes."] }));
+      const after = suite(
+        scenario("alpha", [[[newCheck, true]], [[runCheck, true]]], undefined, [], { users: ["Yes.", "Yes."] }),
+      );
+
+      const gate = checkGate(after, buildBaseline(before));
+
+      expect(gate.pass).toBe(true);
+      expect(gate.failures).toEqual([]);
+      expect(gate.newTurnsAndChecks).toEqual(['alpha, turn 1 ("Yes."): the turn is not in the baseline.']);
+    },
+  );
+
   it("reports one of two turns that changed places as a baseline turn that is not in the run, and as a new turn", () => {
     const before = suite(
       scenario("alpha", [[["tool_call", true]], [["includes", true]]], undefined, [], { users: ["Hi.", "Where is it?"] }),
