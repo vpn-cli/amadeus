@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ScenarioCheck } from "../scenario.js";
 import { buildBaseline, checkGate } from "./baseline.js";
 import {
   codeSpan,
@@ -88,8 +89,8 @@ describe("formatPassRate and formatCounts", () => {
 
 describe("escapeMarkdown and codeSpan", () => {
   it("escapes the characters that have a function in Markdown", () => {
-    expect(escapeMarkdown("a *b* _c_ `d` [e](f) <g> |h| #i ~j~ k\\l")).toBe(
-      "a \\*b\\* \\_c\\_ \\`d\\` \\[e\\](f) \\<g\\> \\|h\\| \\#i \\~j\\~ k\\\\l",
+    expect(escapeMarkdown("a *b* _c_ `d` [e](f) <g> |h| #i ~j~ k\\l &amp; m&n")).toBe(
+      "a \\*b\\* \\_c\\_ \\`d\\` \\[e\\](f) \\<g\\> \\|h\\| \\#i \\~j\\~ k\\\\l \\&amp; m\\&n",
     );
   });
 
@@ -334,6 +335,21 @@ describe("formatReport", () => {
     expect(report).toContain("- `alpha` (problem): Turn 1: a problem.");
     expect(report).toContain("| Checks that passed in the baseline | no baseline |");
     expect(report).toContain("## Failed checks\n\nNo check failed.");
+  });
+
+  it("escapes each ampersand in the gate lines, so a character reference in a user text or a check stays as it is", () => {
+    const entityCheck: ScenarioCheck = { type: "excludes", noneOf: ["&lt;b&gt;"] };
+    const before = suiteOf(scenarioSummary("alpha", [[[entityCheck, true]]], undefined, [], { users: ["Hi."] }));
+    const after = suiteOf(
+      scenarioSummary("alpha", [[], [["no_markdown", true]]], undefined, [], { users: ["Hi.", "Copy &amp; paste"] }),
+    );
+
+    const report = formatReport(after, checkGate(after, buildBaseline(before)));
+
+    expect(report).toContain(
+      '- alpha, turn 1, check { "type": "excludes", "noneOf": \\["\\&lt;b\\&gt;"\\] }: the check is in the baseline, but not in the run.',
+    );
+    expect(report).toContain('- alpha, turn 2 ("Copy \\&amp; paste"): the turn is not in the baseline.');
   });
 
   it("escapes a pipe in a table cell", () => {

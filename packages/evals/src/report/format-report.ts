@@ -133,9 +133,13 @@ export function formatRunText(suite: SuiteSummary, gate: GateResult): string {
   return lines.join("\n");
 }
 
-/** Escapes the characters that have a function in Markdown, and puts the text on one line. */
+/**
+ * Escapes the characters that have a function in Markdown, and puts the text on one line. The
+ * ampersand is in the list because a renderer changes a character reference such as `&amp;` into
+ * its character.
+ */
 export function escapeMarkdown(text: string): string {
-  return text.replace(/\s*\r?\n\s*/g, " ").replace(/[\\`*_[\]<>|#~]/g, "\\$&");
+  return text.replace(/\s*\r?\n\s*/g, " ").replace(/[\\`*_[\]<>|#~&]/g, "\\$&");
 }
 
 /** A Markdown code span that is correct for all text, also text with backticks and line breaks. */
