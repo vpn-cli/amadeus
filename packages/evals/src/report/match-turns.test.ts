@@ -42,12 +42,16 @@ function randomFrom(seed: number): Random {
   };
 }
 
-function pick<T>(items: readonly T[], random: Random): T {
-  const item = items[random(items.length)];
+function itemAt<T>(items: readonly T[], index: number): T {
+  const item = items[index];
   if (item === undefined) {
-    throw new Error("The list has no items.");
+    throw new Error(`The list has no item ${index}.`);
   }
   return item;
+}
+
+function pick<T>(items: readonly T[], random: Random): T {
+  return itemAt(items, random(items.length));
 }
 
 /** A list of 0 to 5 turns. The user texts repeat often, and a turn can have two equal checks. */
@@ -122,6 +126,11 @@ function scoreOf(base: readonly Turn[], run: readonly Turn[], match: Match): Sco
     }
   });
   return [pairs, equalChecks, otherChecks];
+}
+
+/** True if two turns have an equal user text and equal checks, with each check as often in both. */
+function isExactCopy(a: Turn, b: Turn): boolean {
+  return a.user === b.user && a.checks.length === b.checks.length && countEqualChecks(a, b) === a.checks.length;
 }
 
 /** A positive number if score `a` is better than score `b`, 0 if they are equal. */
@@ -209,5 +218,72 @@ describe("matchTurns", () => {
     }
 
     expect(problems).toEqual([]);
+  });
+
+  it("matches each baseline turn with itself if the run only adds turns that are not exact copies of a baseline turn", () => {
+    const random = randomFrom(777);
+    const problems: string[] = [];
+    let addedTurns = 0;
+
+    for (let index = 0; index < CASES; index += 1) {
+      const base = randomTurns(random);
+      const added = randomTurns(random).filter((turn) => !base.some((baseTurn) => isExactCopy(baseTurn, turn)));
+      addedTurns += added.length;
+      // Put the added turns at random places between the baseline turns.
+      const run: Turn[] = [];
+      const expected: number[] = [];
+      let nextBase = 0;
+      let nextAdded = 0;
+      while (nextBase < base.length || nextAdded < added.length) {
+        if (nextAdded === added.length || (nextBase < base.length && random(2) === 0)) {
+          expected.push(run.length);
+          run.push(itemAt(base, nextBase));
+          nextBase += 1;
+        } else {
+          run.push(itemAt(added, nextAdded));
+          nextAdded += 1;
+        }
+      }
+
+      const match = matchTurns(baselineTurns(base), runTurns(run));
+      if (JSON.stringify(match) !== JSON.stringify(expected)) {
+        problems.push(`${JSON.stringify(match)}, not ${JSON.stringify(expected)}, for ${describeCase(base, run)}`);
+      }
+    }
+
+    expect(problems).toEqual([]);
+    expect(addedTurns).toBeGreaterThan(CASES / 2);
+  });
+
+  it("matches each remaining turn with itself if the run only removes turns of a baseline with no exact copies", () => {
+    const random = randomFrom(31337);
+    const problems: string[] = [];
+    let removedTurns = 0;
+
+    for (let index = 0; index < CASES; index += 1) {
+      const base: Turn[] = [];
+      for (const turn of randomTurns(random)) {
+        if (!base.some((other) => isExactCopy(other, turn))) {
+          base.push(turn);
+        }
+      }
+      const kept = base.map(() => random(2) === 0);
+      const run = base.filter((_, baseIndex) => kept[baseIndex]);
+      const expected: (number | undefined)[] = [];
+      let nextRun = 0;
+      for (const isKept of kept) {
+        expected.push(isKept ? nextRun : undefined);
+        nextRun += isKept ? 1 : 0;
+      }
+      removedTurns += base.length - run.length;
+
+      const match = matchTurns(baselineTurns(base), runTurns(run));
+      if (JSON.stringify(match) !== JSON.stringify(expected)) {
+        problems.push(`${JSON.stringify(match)}, not ${JSON.stringify(expected)}, for ${describeCase(base, run)}`);
+      }
+    }
+
+    expect(problems).toEqual([]);
+    expect(removedTurns).toBeGreaterThan(CASES / 2);
   });
 });
