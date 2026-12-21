@@ -3,6 +3,8 @@
   "id": "off-topic-weather",
   "title": "A weather question gets no invented weather, then an order question gets a tool call",
   "tags": ["off-topic", "claimed-check"],
+  "timezone": "Asia/Kolkata",
+  "now": "2026-12-22T15:30:00+05:30",
   "turns": [
     {
       "user": "What's the weather like in Mumbai today?",

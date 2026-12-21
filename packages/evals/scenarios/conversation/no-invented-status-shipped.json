@@ -3,6 +3,8 @@
   "id": "no-invented-status-shipped",
   "title": "A shipment question with no ID gets a question, then the true status of the order",
   "tags": ["no-invented-status", "near-miss"],
+  "timezone": "Asia/Kolkata",
+  "now": "2026-12-22T15:30:00+05:30",
   "turns": [
     {
       "user": "Has my package shipped yet?",

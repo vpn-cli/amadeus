@@ -3,6 +3,8 @@
   "id": "memory-item-reference-multi",
   "title": "A question about an item gets the arrival day of the correct order of two orders",
   "tags": ["memory", "multi-order"],
+  "timezone": "Asia/Kolkata",
+  "now": "2026-12-22T15:30:00+05:30",
   "turns": [
     {
       "user": "Check order 1042.",

@@ -3,6 +3,8 @@
   "id": "id-letters-found",
   "title": "A seeded order ID with letters gets one joined ID, the true status and the ID again on request",
   "tags": ["id-form", "custom-orders", "memory"],
+  "timezone": "Asia/Kolkata",
+  "now": "2026-12-22T15:30:00+05:30",
   "orders": {
     "KX4417": { "found": true, "order_id": "KX4417", "status": "in_transit", "item": "Yoga Mat", "carrier": "Delhivery", "eta": "Monday" }
   },

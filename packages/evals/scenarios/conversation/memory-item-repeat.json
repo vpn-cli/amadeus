@@ -3,6 +3,8 @@
   "id": "memory-item-repeat",
   "title": "A request to repeat the item gets the answer from the earlier tool result, with no new tool call",
   "tags": ["memory"],
+  "timezone": "Asia/Kolkata",
+  "now": "2026-12-22T15:30:00+05:30",
   "turns": [
     {
       "user": "Hi, can you check order 451289?",

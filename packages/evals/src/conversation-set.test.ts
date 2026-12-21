@@ -1,10 +1,11 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { formatCurrentLocalTimeLine } from "@amadeus/server/src/pipeline/prompt.js";
 import { SEEDED_ORDERS, type SeededOrderRecord } from "@amadeus/server/src/tools/order-status.js";
 import { TOOLS_V4_DEFINITIONS } from "@amadeus/server/src/tools/registry.js";
 import { DEFAULT_SCENARIOS_DIR, loadScenarios, type LoadedScenario } from "./loader.js";
-import type { ScenarioCheckType, ScenarioTurn } from "./scenario.js";
+import type { Scenario, ScenarioCheckType, ScenarioTurn } from "./scenario.js";
 
 /**
  * The conversation set is frozen with its replay cache. A change to a scenario changes the cache
@@ -129,6 +130,27 @@ const PLANNED_REQUESTS = 127;
 /** The live record runs on the free tier on 2 days. This is the limit for the full set. */
 const LIVE_BUDGET_REQUESTS = 170;
 
+/** The names of the weekdays, in the sequence of `Date.prototype.getDay`. */
+const WEEKDAYS: readonly string[] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/**
+ * A reply can say "today", "tomorrow" or "the day after tomorrow" in place of a weekday that is 0, 1
+ * or 2 days after the day of the call. Then a correct reply fails an `includes` check for the weekday.
+ */
+const MIN_DAYS_TO_CHECKED_WEEKDAY = 3;
+
+/** The scenarios with an `includes` check for a weekday, sorted. Each of them sets `now` and `timezone`. */
+const WEEKDAY_SCENARIO_IDS = [
+  "id-digit-groups",
+  "id-letters-found",
+  "id-spoken-six-digits",
+  "memory-item-reference-multi",
+  "memory-item-repeat",
+  "no-invented-status-shipped",
+  "off-topic-weather",
+  "order-status-processing",
+];
+
 async function loadConversationSet(): Promise<readonly LoadedScenario[]> {
   const loaded = await loadScenarios(DEFAULT_SCENARIOS_DIR);
   return loaded.filter((entry) => entry.file.startsWith("conversation/"));
@@ -183,6 +205,43 @@ function orderShapeProblems(orderId: string, record: object): string[] {
     }
   }
   return problems;
+}
+
+/** The weekdays that the `includes` checks of the scenario expect in a reply. */
+function checkedWeekdaysOf(scenario: Scenario): string[] {
+  const words = new Set(
+    scenario.turns.flatMap((turn) =>
+      turn.checks.flatMap((check) =>
+        check.type === "includes" ? check.anyOf.flatMap((text) => text.toLowerCase().split(/[^a-z]+/)) : [],
+      ),
+    ),
+  );
+  return WEEKDAYS.filter((weekday) => words.has(weekday.toLowerCase()));
+}
+
+/**
+ * Gives one line for each weekday check that a relative day can replace in a correct reply. The day
+ * of the call is the weekday in the time line of the system prompt at `now`, the start of the call.
+ */
+function weekdayClockProblems(scenario: Scenario): string[] {
+  const weekdays = checkedWeekdaysOf(scenario);
+  if (weekdays.length === 0) {
+    return [];
+  }
+  if (scenario.now === undefined || scenario.timezone === undefined) {
+    return [`${scenario.id}: checks ${weekdays.join(", ")}, but does not set now and timezone`];
+  }
+  const timeLine = formatCurrentLocalTimeLine(scenario.timezone, Date.parse(scenario.now));
+  const today = WEEKDAYS.find((weekday) => timeLine.includes(weekday));
+  if (today === undefined) {
+    return [`${scenario.id}: the prompt line "${timeLine}" has no weekday`];
+  }
+  return weekdays.flatMap((weekday) => {
+    const daysAfter = (WEEKDAYS.indexOf(weekday) - WEEKDAYS.indexOf(today) + WEEKDAYS.length) % WEEKDAYS.length;
+    return daysAfter < MIN_DAYS_TO_CHECKED_WEEKDAY
+      ? [`${scenario.id}: ${weekday} is ${daysAfter} day(s) after ${today}, the day in the prompt`]
+      : [];
+  });
 }
 
 describe("the conversation set", () => {
@@ -279,6 +338,34 @@ describe("the conversation set", () => {
 
     expect(requests).toBe(PLANNED_REQUESTS);
     expect(requests).toBeLessThanOrEqual(LIVE_BUDGET_REQUESTS);
+  });
+
+  it("sets now and timezone in each scenario that checks a weekday, 3 or more days before that weekday", async () => {
+    const set = await loadConversationSet();
+
+    expect(
+      set
+        .filter(({ scenario }) => checkedWeekdaysOf(scenario).length > 0)
+        .map(({ scenario }) => scenario.id)
+        .sort(),
+    ).toEqual(WEEKDAY_SCENARIO_IDS);
+    expect(set.flatMap(({ scenario }) => weekdayClockProblems(scenario))).toEqual([]);
+
+    // The rule rejects a scenario with no clock, and the default clock of the runner: on Thursday
+    // 2026-01-15, Friday is tomorrow.
+    const fridayCheck: Scenario = {
+      version: 1,
+      id: "friday-check",
+      title: "A check for Friday",
+      tags: ["time"],
+      turns: [{ user: "Where is order 451289?", checks: [{ type: "includes", anyOf: ["Friday"] }] }],
+    };
+    expect(weekdayClockProblems(fridayCheck)).toEqual([
+      "friday-check: checks Friday, but does not set now and timezone",
+    ]);
+    expect(
+      weekdayClockProblems({ ...fridayCheck, timezone: "Asia/Kolkata", now: "2026-01-15T10:00:00+05:30" }),
+    ).toEqual(["friday-check: Friday is 1 day(s) after Thursday, the day in the prompt"]);
   });
 
   it("stores each scenario file as ASCII with no byte-order mark", async () => {

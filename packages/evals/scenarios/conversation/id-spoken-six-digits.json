@@ -3,6 +3,8 @@
   "id": "id-spoken-six-digits",
   "title": "A six-digit order ID in spoken words gets the digit form in the tool call",
   "tags": ["id-form"],
+  "timezone": "Asia/Kolkata",
+  "now": "2026-12-22T15:30:00+05:30",
   "turns": [
     {
       "user": "Could you check order four five one, two eight nine?",
