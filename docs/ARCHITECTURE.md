@@ -205,3 +205,5 @@ See [`DESIGN.md` §6](DESIGN.md#6-error-matrix--timeouts) for the full 18-row fa
   - M4: Barge-in + `played_ms`, streamed tool-call loop, error matrix + pre-rendered clips, Gemini failover, keyless CI integration test.
 - **Phase 2 — Resume-Ready:** Live latency waterfall panel, 20-turn bench report (`docs/latency-report.md`), `README.md`, `DESIGN_NOTE.md`, 2:30 demo video (plus optional Render + Supabase deploy).
 - **Phase 3 — Depth (pick 1–2):** Deepgram Flux vs Silero+Nova-3 comparison; concurrency load test; fully local mode (`whisper.cpp` + Ollama + Piper); adaptive endpointing.
+
+**Update 2026-12-21:** Phase 2 and Phase 3 above are replaced by [ROADMAP.md](ROADMAP.md).
