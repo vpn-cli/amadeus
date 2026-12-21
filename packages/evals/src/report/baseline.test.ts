@@ -539,6 +539,7 @@ describe("checkGate", () => {
   it.each<[string, readonly CheckSpec[]]>([
     ["with no checks", []],
     ["with a check", [["no_markdown", true]]],
+    ["with the check of the baseline turn and one more check", [["includes", true], ["no_markdown", true]]],
   ])("passes for a new turn %s in front of a turn with an equal user text, and lists only the new turn", (_, newTurn) => {
     const before = suite(
       scenario("alpha", [[["tool_call", true]], [["includes", true]]], undefined, [], { users: ["Check order 1089.", "Yes."] }),
@@ -573,6 +574,66 @@ describe("checkGate", () => {
     expect(gate.failures).toEqual([
       'alpha, turn 1 ("Yes."): the turn is in the baseline, but not in the run.',
       "The pass rate is lower than the baseline: 1 of 2 checks pass now, and 2 of 3 passed in the baseline.",
+    ]);
+    expect(gate.improvements).toEqual([]);
+    expect(gate.newTurnsAndChecks).toEqual([]);
+  });
+
+  describe("with a new turn that has an equal user text, the same checks and more checks, in front of the baseline turn", () => {
+    const before = suite(
+      scenario("alpha", [[["tool_call", true], ["includes", false]], [["no_markdown", true]]], undefined, [], {
+        users: ["Cancel order 1042.", "Yes."],
+      }),
+    );
+    const after = (newTurnPasses: boolean, oldTurnPasses: boolean): ReturnType<typeof suite> =>
+      suite(
+        scenario(
+          "alpha",
+          [
+            [["tool_call", true], ["includes", false]],
+            [["no_markdown", newTurnPasses], ["no_tool_call", true], ["max_words", true]],
+            [["no_markdown", oldTurnPasses]],
+          ],
+          undefined,
+          [],
+          { users: ["Cancel order 1042.", "Yes.", "Yes."] },
+        ),
+      );
+
+    it("fails for a regression of the baseline turn", () => {
+      const gate = checkGate(after(true, false), buildBaseline(before));
+
+      expect(gate.pass).toBe(false);
+      expect(gate.failures).toEqual([
+        "alpha, turn 3, check 1 (no_markdown): the check passed in the baseline and fails now. Reason of no_markdown.",
+      ]);
+      expect(gate.newTurnsAndChecks).toEqual(['alpha, turn 2 ("Yes."): the turn is not in the baseline.']);
+    });
+
+    it("passes if only the new turn fails a check", () => {
+      const gate = checkGate(after(false, true), buildBaseline(before));
+
+      expect(gate.pass).toBe(true);
+      expect(gate.failures).toEqual([]);
+      expect(gate.improvements).toEqual([]);
+      expect(gate.newTurnsAndChecks).toEqual(['alpha, turn 2 ("Yes."): the turn is not in the baseline.']);
+    });
+  });
+
+  it("names the removed turn, and no regression, if the run keeps the exact copy of the second of two turns with an equal user text", () => {
+    const before = suite(
+      scenario("alpha", [[["no_markdown", true], ["includes", true]], [["no_markdown", false]]], undefined, [], {
+        users: ["Yes.", "Yes."],
+      }),
+    );
+    const after = suite(scenario("alpha", [[["no_markdown", false]]], undefined, [], { users: ["Yes."] }));
+
+    const gate = checkGate(after, buildBaseline(before));
+
+    expect(gate.pass).toBe(false);
+    expect(gate.failures).toEqual([
+      'alpha, turn 1 ("Yes."): the turn is in the baseline, but not in the run.',
+      "The pass rate is lower than the baseline: 0 of 1 checks pass now, and 2 of 3 passed in the baseline.",
     ]);
     expect(gate.improvements).toEqual([]);
     expect(gate.newTurnsAndChecks).toEqual([]);

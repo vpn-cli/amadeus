@@ -329,24 +329,40 @@ function indexByKey(keys: readonly string[]): Map<string, number> {
   return new Map(keys.map((key, index) => [key, index]));
 }
 
-/** The value of a match of turns: first the number of matched pairs, then the number of equal checks in them. */
+/**
+ * The value of a match of turns. An equal check is a check of a baseline turn that has an equal
+ * check in its matched run turn. An other check is a check of a matched turn that has no equal
+ * check in the other turn of its pair.
+ */
 interface MatchScore {
   readonly pairs: number;
   readonly equalChecks: number;
+  readonly otherChecks: number;
 }
 
-const NO_PAIRS: MatchScore = { pairs: 0, equalChecks: 0 };
+const NO_PAIRS: MatchScore = { pairs: 0, equalChecks: 0, otherChecks: 0 };
 
+/** More pairs is better. Then more equal checks is better. Then fewer other checks is better. */
 function isBetter(a: MatchScore, b: MatchScore): boolean {
-  return a.pairs > b.pairs || (a.pairs === b.pairs && a.equalChecks > b.equalChecks);
+  if (a.pairs !== b.pairs) {
+    return a.pairs > b.pairs;
+  }
+  if (a.equalChecks !== b.equalChecks) {
+    return a.equalChecks > b.equalChecks;
+  }
+  return a.otherChecks < b.otherChecks;
 }
 
 /**
- * Matches the turns of a run with the turns of the baseline, as a diff of lines does. Two matched
- * turns have an equal user text, and the matched pairs keep the sequence of the scenario. The match
- * with the most pairs wins. If two matches have the same number of pairs, the match with more equal
- * checks wins, and then the match with the earlier pairs. So a turn that is added or removed in
- * front of a turn with an equal user text does not change the match of that turn.
+ * Matches the turns of a run with the turns of the baseline. Two matched turns have an equal user
+ * text, and the matched pairs keep the sequence of the scenario, as the common lines of a diff do.
+ *
+ * A best match has the most pairs. Of the matches with the most pairs, a best match has the most
+ * equal checks, and then the fewest other checks. So a baseline turn matches its exact copy before
+ * a turn that has the same checks and more checks.
+ *
+ * If two matches are still equal, the walk reads the turns from the start. At each step, it
+ * prefers a pair, then a new run turn, then a baseline turn that is not in the run.
  *
  * Gives the index of the matched run turn for each baseline turn, or `undefined` if there is none.
  */
@@ -364,10 +380,15 @@ function matchTurns(base: readonly BaselineTurn[], run: readonly TurnSummary[]):
     if (baseTurn === undefined || runTurn === undefined || baseTurn.user !== runTurn.user) {
       return null;
     }
+    const baseKeys = baseCheckKeys[i] ?? [];
     const runKeys = runCheckKeys[j] ?? new Set<string>();
-    const equalChecks = (baseCheckKeys[i] ?? []).filter((key) => runKeys.has(key)).length;
+    const equalChecks = baseKeys.filter((key) => runKeys.has(key)).length;
     const rest = scoreAt(i + 1, j + 1);
-    return { pairs: rest.pairs + 1, equalChecks: rest.equalChecks + equalChecks };
+    return {
+      pairs: rest.pairs + 1,
+      equalChecks: rest.equalChecks + equalChecks,
+      otherChecks: rest.otherChecks + baseKeys.length + runKeys.size - 2 * equalChecks,
+    };
   };
 
   for (let i = base.length - 1; i >= 0; i -= 1) {
