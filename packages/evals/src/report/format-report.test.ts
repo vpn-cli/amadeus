@@ -15,7 +15,14 @@ import {
   writeReport,
 } from "./format-report.js";
 import { runSuite } from "./run-suite.js";
-import { CLAIMED_CHECK_RESPONSES, GOOD_RESPONSES, recordToDir, scenarioSummary, suiteOf } from "./testing.js";
+import {
+  CLAIMED_CHECK_RESPONSES,
+  copySeedScenarios,
+  GOOD_RESPONSES,
+  recordToDir,
+  scenarioSummary,
+  suiteOf,
+} from "./testing.js";
 
 /** The baseline run: 8 of 9 checks pass. */
 const BASE_SUITE = suiteOf(
@@ -368,12 +375,15 @@ describe("formatReport", () => {
   it("gives equal text for equal input, with no time of the run", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "amadeus-evals-report-"));
     try {
+      const scenariosDir = await copySeedScenarios(path.join(dir, "scenarios"));
+      const recordingsDir = path.join(dir, "recordings");
       await recordToDir({
-        recordingsDir: dir,
+        recordingsDir,
+        scenariosDir,
         responses: { ...GOOD_RESPONSES, "claimed-check-first-order": CLAIMED_CHECK_RESPONSES },
       });
-      const first = await runSuite({ recordingsDir: dir });
-      const second = await runSuite({ recordingsDir: dir });
+      const first = await runSuite({ recordingsDir, scenariosDir });
+      const second = await runSuite({ recordingsDir, scenariosDir });
       const baseline = buildBaseline(first);
 
       let report: string;

@@ -1,9 +1,9 @@
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_SCENARIOS_DIR, loadScenarios, ScenarioLoadError } from "../loader.js";
+import { loadScenarios, ScenarioLoadError } from "../loader.js";
 import { readRecording, type RecordingEntry, recordingFileFor } from "../replay/recording-store.js";
 import { buildLlmRequest, llmRequestKey } from "../replay/request-key.js";
 import { replayScenario } from "../runner/record-replay.js";
@@ -17,7 +17,14 @@ import {
   scenarioRan,
   summarizeReplay,
 } from "./run-suite.js";
-import { CLAIMED_CHECK_RESPONSES, GOOD_RESPONSES, recordToDir, TEST_MODEL, TEST_RECORDED_AT } from "./testing.js";
+import {
+  CLAIMED_CHECK_RESPONSES,
+  copySeedScenarios,
+  GOOD_RESPONSES,
+  recordToDir,
+  TEST_MODEL,
+  TEST_RECORDED_AT,
+} from "./testing.js";
 
 function byId(scenarios: readonly ScenarioSummary[], id: string): ScenarioSummary {
   const found = scenarios.find((scenario) => scenario.id === id);
@@ -30,10 +37,12 @@ function byId(scenarios: readonly ScenarioSummary[], id: string): ScenarioSummar
 describe("runSuite", () => {
   let dir: string;
   let recordingsDir: string;
+  let scenariosDir: string;
 
   beforeEach(async () => {
     dir = await mkdtemp(path.join(tmpdir(), "amadeus-evals-suite-"));
     recordingsDir = path.join(dir, "recordings");
+    scenariosDir = await copySeedScenarios(path.join(dir, "scenarios"));
   });
 
   afterEach(async () => {
@@ -41,9 +50,9 @@ describe("runSuite", () => {
   });
 
   it("gives the status pass for each scenario with a recording of correct responses", async () => {
-    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
 
-    const suite = await runSuite({ recordingsDir });
+    const suite = await runSuite({ recordingsDir, scenariosDir });
 
     expect(suite.scenarios.map((scenario) => [scenario.id, scenario.status])).toEqual([
       ["claimed-check-first-order", "pass"],
@@ -55,9 +64,9 @@ describe("runSuite", () => {
   });
 
   it("keeps the facts of each scenario and each turn", async () => {
-    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
 
-    const basic = byId((await runSuite({ recordingsDir })).scenarios, "order-status-basic");
+    const basic = byId((await runSuite({ recordingsDir, scenariosDir })).scenarios, "order-status-basic");
 
     expect(basic.file).toBe("conversation/order-status-basic.json");
     expect(basic.title).not.toBe("");
@@ -75,10 +84,11 @@ describe("runSuite", () => {
   it("gives the status fail, with the reason of each failed check", async () => {
     await recordToDir({
       recordingsDir,
+      scenariosDir,
       responses: { ...GOOD_RESPONSES, "claimed-check-first-order": CLAIMED_CHECK_RESPONSES },
     });
 
-    const suite = await runSuite({ recordingsDir });
+    const suite = await runSuite({ recordingsDir, scenariosDir });
     const claimed = byId(suite.scenarios, "claimed-check-first-order");
 
     expect(claimed.status).toBe("fail");
@@ -94,9 +104,13 @@ describe("runSuite", () => {
   });
 
   it("gives the status not_recorded for a scenario with no recording file", async () => {
-    await recordToDir({ recordingsDir, responses: { "order-status-basic": GOOD_RESPONSES["order-status-basic"] ?? [] } });
+    await recordToDir({
+      recordingsDir,
+      scenariosDir,
+      responses: { "order-status-basic": GOOD_RESPONSES["order-status-basic"] ?? [] },
+    });
 
-    const suite = await runSuite({ recordingsDir });
+    const suite = await runSuite({ recordingsDir, scenariosDir });
     const nearMiss = byId(suite.scenarios, "near-miss-shipping-time");
 
     expect(suite.scenarios.map((scenario) => scenario.status)).toEqual(["not_recorded", "not_recorded", "pass"]);
@@ -110,21 +124,21 @@ describe("runSuite", () => {
   });
 
   it("gives the status not_recorded for all scenarios if the recording directory does not exist", async () => {
-    const suite = await runSuite({ recordingsDir: path.join(dir, "no-such-directory") });
+    const suite = await runSuite({ recordingsDir: path.join(dir, "no-such-directory"), scenariosDir });
 
     expect(suite.scenarios.map((scenario) => scenario.status)).toEqual(["not_recorded", "not_recorded", "not_recorded"]);
     expect(countSuiteChecks(suite)).toEqual({ total: 18, passed: 0 });
   });
 
   it("gives the status bad_recording for a recording file that a person changed", async () => {
-    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
     const tampered = path.join(recordingsDir, "conversation", "order-status-basic.json");
     const original = await readFile(tampered, "utf8");
     const changed = original.replace("Can you check the status of order 1042?", "Can you check the status of order 1089?");
     expect(changed).not.toBe(original);
     await writeFile(tampered, changed, "utf8");
 
-    const suite = await runSuite({ recordingsDir });
+    const suite = await runSuite({ recordingsDir, scenariosDir });
 
     expect(byId(suite.scenarios, "near-miss-shipping-time").status).toBe("pass");
     const basic = byId(suite.scenarios, "order-status-basic");
@@ -136,8 +150,6 @@ describe("runSuite", () => {
   });
 
   it("gives the status bad_recording for a recording that is out of date, and names the difference", async () => {
-    const scenariosDir = path.join(dir, "scenarios");
-    await cp(DEFAULT_SCENARIOS_DIR, scenariosDir, { recursive: true });
     await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
     const scenarioFile = path.join(scenariosDir, "conversation", "near-miss-shipping-time.json");
     const scenarioJson = JSON.parse(await readFile(scenarioFile, "utf8")) as { turns: { user: string }[] };
@@ -169,20 +181,21 @@ describe("runSuite", () => {
     };
     await recordToDir({
       recordingsDir,
+      scenariosDir,
       responses: GOOD_RESPONSES,
       change: (recording) =>
         recording.scenarioId === "order-status-basic" ? { ...recording, entries: [...recording.entries, extra] } : recording,
     });
 
-    const basic = byId((await runSuite({ recordingsDir })).scenarios, "order-status-basic");
+    const basic = byId((await runSuite({ recordingsDir, scenariosDir })).scenarios, "order-status-basic");
 
     expect(basic.status).toBe("bad_recording");
     expect(basic.problems).toEqual(["The run did not use 1 of the 3 recorded responses."]);
   });
 
   it("gives the status problem for a session problem in a run that agrees with the recording", async () => {
-    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
-    const loaded = (await loadScenarios()).find((entry) => entry.scenario.id === "order-status-basic");
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
+    const loaded = (await loadScenarios(scenariosDir)).find((entry) => entry.scenario.id === "order-status-basic");
     if (loaded === undefined) {
       throw new Error("The seed scenario is absent");
     }
@@ -214,11 +227,10 @@ describe("runSuite", () => {
   });
 
   it("throws ScenarioLoadError for a scenario file that is not valid", async () => {
-    const scenariosDir = path.join(dir, "bad-scenarios");
-    await cp(DEFAULT_SCENARIOS_DIR, scenariosDir, { recursive: true });
-    await writeFile(path.join(scenariosDir, "conversation", "broken.json"), "{ not json", "utf8");
+    const badDir = await copySeedScenarios(path.join(dir, "bad-scenarios"));
+    await writeFile(path.join(badDir, "conversation", "broken.json"), "{ not json", "utf8");
 
-    await expect(runSuite({ recordingsDir, scenariosDir })).rejects.toThrow(ScenarioLoadError);
+    await expect(runSuite({ recordingsDir, scenariosDir: badDir })).rejects.toThrow(ScenarioLoadError);
   });
 
   it("has one entry for each check type of the scenario schema", () => {
@@ -247,9 +259,10 @@ describe("runSuite", () => {
   it("gives equal results for two runs", async () => {
     await recordToDir({
       recordingsDir,
+      scenariosDir,
       responses: { ...GOOD_RESPONSES, "claimed-check-first-order": CLAIMED_CHECK_RESPONSES },
     });
 
-    expect(await runSuite({ recordingsDir })).toEqual(await runSuite({ recordingsDir }));
+    expect(await runSuite({ recordingsDir, scenariosDir })).toEqual(await runSuite({ recordingsDir, scenariosDir }));
   });
 });

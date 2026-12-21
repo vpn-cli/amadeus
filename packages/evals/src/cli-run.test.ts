@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,7 +27,7 @@ import {
 } from "./report/baseline.js";
 import { DEFAULT_REPORT_FILE, formatReport } from "./report/format-report.js";
 import { runSuite } from "./report/run-suite.js";
-import { CLAIMED_CHECK_RESPONSES, GOOD_RESPONSES, recordToDir } from "./report/testing.js";
+import { CLAIMED_CHECK_RESPONSES, copySeedScenarios, GOOD_RESPONSES, recordToDir } from "./report/testing.js";
 
 interface CliRun {
   readonly code: number;
@@ -130,11 +130,13 @@ describe("parseCliArgs and resolveRunPaths", () => {
 
 describe("runCli run", () => {
   let dir: string;
+  let scenariosDir: string;
   let recordingsDir: string;
   let baselineFile: string;
 
   beforeEach(async () => {
     dir = await mkdtemp(path.join(tmpdir(), "amadeus-evals-cli-run-"));
+    scenariosDir = await copySeedScenarios(path.join(dir, "scenarios"));
     recordingsDir = path.join(dir, "recordings");
     baselineFile = path.join(dir, "baseline.json");
   });
@@ -143,7 +145,7 @@ describe("runCli run", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  const options = (): string[] => [`--recordings=${recordingsDir}`, `--baseline=${baselineFile}`];
+  const options = (): string[] => [`--dir=${scenariosDir}`, `--recordings=${recordingsDir}`, `--baseline=${baselineFile}`];
 
   it("returns 2 with the usage text for a bad option of the run command", async () => {
     expect(await run(["run", "--report="], dir)).toEqual({
@@ -165,7 +167,7 @@ describe("runCli run", () => {
   });
 
   it("returns 3 if there is no baseline", async () => {
-    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
 
     const result = await run(["run", ...options()], dir);
 
@@ -176,7 +178,7 @@ describe("runCli run", () => {
   });
 
   it("writes the baseline with --update-baseline and returns 0, then passes the gate with it", async () => {
-    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
 
     const update = await run(["run", ...options(), "--update-baseline"], dir);
     const baselineText = await readFile(baselineFile, "utf8");
@@ -184,7 +186,7 @@ describe("runCli run", () => {
 
     expect(update.code).toBe(CLI_EXIT_OK);
     expect(update.stdout.endsWith(`Wrote the baseline: ${baselineFile}`)).toBe(true);
-    expect(baselineText).toBe(serializeBaseline(buildBaseline(await runSuite({ recordingsDir }))));
+    expect(baselineText).toBe(serializeBaseline(buildBaseline(await runSuite({ recordingsDir, scenariosDir }))));
     expect(again).toEqual({
       code: CLI_EXIT_OK,
       stdout: [
@@ -203,12 +205,13 @@ describe("runCli run", () => {
   });
 
   it("returns 3 for a regression, and does not change the baseline", async () => {
-    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
     await run(["run", ...options(), "--update-baseline"], dir);
     const baselineText = await readFile(baselineFile, "utf8");
     await rm(recordingsDir, { recursive: true, force: true });
     await recordToDir({
       recordingsDir,
+      scenariosDir,
       responses: { ...GOOD_RESPONSES, "claimed-check-first-order": CLAIMED_CHECK_RESPONSES },
     });
 
@@ -221,21 +224,19 @@ describe("runCli run", () => {
       "- claimed-check-first-order, turn 4, check 1 (no_claimed_check): the check passed in the baseline and fails now.",
     );
     expect(await readFile(baselineFile, "utf8")).toBe(baselineText);
-    const suite = await runSuite({ recordingsDir });
+    const suite = await runSuite({ recordingsDir, scenariosDir });
     const report = await readFile(path.join(dir, "out", "report.md"), "utf8");
     expect(report).toBe(formatReport(suite, checkGate(suite, await readBaseline(baselineFile))));
     expect(result.stdout.endsWith(`Wrote the report: ${path.join(dir, "out", "report.md")}`)).toBe(true);
   });
 
   it("returns 4, not 3, for a recording that is out of date", async () => {
-    const scenariosDir = path.join(dir, "scenarios");
-    await cp(DEFAULT_SCENARIOS_DIR, scenariosDir, { recursive: true });
     await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
-    await run(["run", "--dir=scenarios", ...options(), "--update-baseline"], dir);
+    await run(["run", ...options(), "--update-baseline"], dir);
     const file = path.join(scenariosDir, "conversation", "order-status-basic.json");
     await writeFile(file, (await readFile(file, "utf8")).replace("order 1042?", "order 1042, please?"), "utf8");
 
-    const result = await run(["run", "--dir=scenarios", ...options()], dir);
+    const result = await run(["run", ...options()], dir);
 
     expect(result.code).toBe(CLI_EXIT_RECORDING_PROBLEM);
     expect(result.stdout).toContain("bad recording  order-status-basic");
@@ -244,7 +245,7 @@ describe("runCli run", () => {
   });
 
   it("refuses --update-baseline if a scenario has no recording, and changes no file", async () => {
-    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
     await run(["run", ...options(), "--update-baseline"], dir);
     const baselineText = await readFile(baselineFile, "utf8");
     await rm(path.join(recordingsDir, "conversation", "near-miss-shipping-time.json"));
@@ -263,12 +264,13 @@ describe("runCli run", () => {
   it("writes a report that compares the run with the new baseline after --update-baseline", async () => {
     await recordToDir({
       recordingsDir,
+      scenariosDir,
       responses: { ...GOOD_RESPONSES, "claimed-check-first-order": CLAIMED_CHECK_RESPONSES },
     });
 
     const result = await run(["run", ...options(), "--update-baseline", "--report=report.md"], dir);
     const report = await readFile(path.join(dir, "report.md"), "utf8");
-    const suite = await runSuite({ recordingsDir });
+    const suite = await runSuite({ recordingsDir, scenariosDir });
 
     expect(result.code).toBe(CLI_EXIT_OK);
     expect(report).toBe(formatReport(suite, checkGate(suite, buildBaseline(suite))));
@@ -279,7 +281,7 @@ describe("runCli run", () => {
   });
 
   it("gives equal report files on different days for equal recordings, also after --update-baseline", async () => {
-    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(new Date("2031-03-04T05:06:07.000Z"));
@@ -300,11 +302,12 @@ describe("runCli run", () => {
   });
 
   it("replaces a valid baseline with --update-baseline, also for a worse result", async () => {
-    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
     await run(["run", ...options(), "--update-baseline"], dir);
     await rm(recordingsDir, { recursive: true, force: true });
     await recordToDir({
       recordingsDir,
+      scenariosDir,
       responses: { ...GOOD_RESPONSES, "claimed-check-first-order": CLAIMED_CHECK_RESPONSES },
     });
 
@@ -314,14 +317,12 @@ describe("runCli run", () => {
     expect(update.code).toBe(CLI_EXIT_OK);
     expect(update.stdout).toContain("Gate: fail.");
     expect(update.stdout.endsWith(`Wrote the baseline: ${baselineFile}`)).toBe(true);
-    expect(await readFile(baselineFile, "utf8")).toBe(serializeBaseline(buildBaseline(await runSuite({ recordingsDir }))));
+    expect(await readFile(baselineFile, "utf8")).toBe(serializeBaseline(buildBaseline(await runSuite({ recordingsDir, scenariosDir }))));
     expect((await readBaseline(baselineFile))?.checks).toEqual({ total: 18, passed: 15 });
     expect(plain.code).toBe(CLI_EXIT_OK);
   });
 
   it("does not change the baseline without --update-baseline when the gate passes with better checks and a new scenario", async () => {
-    const scenariosDir = path.join(dir, "scenarios");
-    await cp(DEFAULT_SCENARIOS_DIR, scenariosDir, { recursive: true });
     const nearMiss = path.join(scenariosDir, "conversation", "near-miss-shipping-time.json");
     const nearMissText = await readFile(nearMiss, "utf8");
     await rm(nearMiss);
@@ -330,13 +331,13 @@ describe("runCli run", () => {
       scenariosDir,
       responses: { ...GOOD_RESPONSES, "claimed-check-first-order": CLAIMED_CHECK_RESPONSES },
     });
-    await run(["run", "--dir=scenarios", ...options(), "--update-baseline"], dir);
+    await run(["run", ...options(), "--update-baseline"], dir);
     const baselineText = await readFile(baselineFile, "utf8");
     await writeFile(nearMiss, nearMissText, "utf8");
     await rm(recordingsDir, { recursive: true, force: true });
     await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
 
-    const result = await run(["run", "--dir=scenarios", ...options()], dir);
+    const result = await run(["run", ...options()], dir);
 
     expect(result.code).toBe(CLI_EXIT_OK);
     expect(result.stdout).toContain("Baseline: 11 of 14 (78.6%) passed.\nGate: pass.");
@@ -347,19 +348,17 @@ describe("runCli run", () => {
   });
 
   it("gives no update hint in an update run, which adds the new scenario to the baseline", async () => {
-    const scenariosDir = path.join(dir, "scenarios");
-    await cp(DEFAULT_SCENARIOS_DIR, scenariosDir, { recursive: true });
     const nearMiss = path.join(scenariosDir, "conversation", "near-miss-shipping-time.json");
     const nearMissText = await readFile(nearMiss, "utf8");
     await rm(nearMiss);
     await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
-    await run(["run", "--dir=scenarios", ...options(), "--update-baseline"], dir);
+    await run(["run", ...options(), "--update-baseline"], dir);
     await writeFile(nearMiss, nearMissText, "utf8");
     await rm(recordingsDir, { recursive: true, force: true });
     await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
 
-    const update = await run(["run", "--dir=scenarios", ...options(), "--update-baseline"], dir);
-    const plain = await run(["run", "--dir=scenarios", ...options()], dir);
+    const update = await run(["run", ...options(), "--update-baseline"], dir);
+    const plain = await run(["run", ...options()], dir);
 
     expect(update.code).toBe(CLI_EXIT_OK);
     expect(update.stdout).toContain("Scenarios that are not in the baseline (1):\n- near-miss-shipping-time");
@@ -370,17 +369,15 @@ describe("runCli run", () => {
   });
 
   it("gives no update hint, in the text or the report, for a new scenario with no recording, because the update would fail", async () => {
-    const scenariosDir = path.join(dir, "scenarios");
-    await cp(DEFAULT_SCENARIOS_DIR, scenariosDir, { recursive: true });
     const nearMiss = path.join(scenariosDir, "conversation", "near-miss-shipping-time.json");
     const nearMissText = await readFile(nearMiss, "utf8");
     await rm(nearMiss);
     await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
-    await run(["run", "--dir=scenarios", ...options(), "--update-baseline"], dir);
+    await run(["run", ...options(), "--update-baseline"], dir);
     await writeFile(nearMiss, nearMissText, "utf8");
 
-    const result = await run(["run", "--dir=scenarios", ...options(), "--report=report.md"], dir);
-    const update = await run(["run", "--dir=scenarios", ...options(), "--update-baseline"], dir);
+    const result = await run(["run", ...options(), "--report=report.md"], dir);
+    const update = await run(["run", ...options(), "--update-baseline"], dir);
 
     expect(result.code).toBe(CLI_EXIT_RECORDING_PROBLEM);
     expect(result.stdout).toContain("Scenarios that are not in the baseline (1):\n- near-miss-shipping-time");
@@ -391,7 +388,7 @@ describe("runCli run", () => {
   });
 
   it("returns 3 for a baseline file that is not valid, and replaces it with --update-baseline", async () => {
-    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
     await writeFile(baselineFile, "{ not json", "utf8");
 
     const result = await run(["run", ...options()], dir);
@@ -399,7 +396,7 @@ describe("runCli run", () => {
     const update = await run(["run", ...options(), "--update-baseline"], dir);
 
     expect(afterPlainRun).toBe("{ not json");
-    expect(await readFile(baselineFile, "utf8")).toBe(serializeBaseline(buildBaseline(await runSuite({ recordingsDir }))));
+    expect(await readFile(baselineFile, "utf8")).toBe(serializeBaseline(buildBaseline(await runSuite({ recordingsDir, scenariosDir }))));
     expect(result.code).toBe(CLI_EXIT_GATE_FAILED);
     expect(result.stderr).toMatch(/^Baseline problems in .*baseline\.json \(1\):\n- not valid JSON/);
     expect(result.stderr).toContain("The gate cannot use this baseline file.");
@@ -409,11 +406,9 @@ describe("runCli run", () => {
   });
 
   it("returns 1 for a scenario file that is not valid", async () => {
-    const scenariosDir = path.join(dir, "scenarios");
-    await cp(DEFAULT_SCENARIOS_DIR, scenariosDir, { recursive: true });
     await writeFile(path.join(scenariosDir, "broken.json"), "{ not json", "utf8");
 
-    const result = await run(["run", "--dir=scenarios", ...options()], dir);
+    const result = await run(["run", ...options()], dir);
 
     expect(result.code).toBe(CLI_EXIT_INVALID_SCENARIOS);
     expect(result.stderr).toMatch(/^Scenario problems \(1\):\n- broken\.json: not valid JSON/);
@@ -472,8 +467,10 @@ describe("the root eval script", () => {
     expect(await exists(path.join(dir, "report.md"))).toBe(true);
   }, 60_000);
 
-  it("gives exit code 0 for a command that passes", () => {
-    const result = launch(["list"], dir, dir);
+  it("gives exit code 0 for a command that passes", async () => {
+    const scenariosDir = await copySeedScenarios(path.join(dir, "scenarios"));
+
+    const result = launch(["list", `--dir=${scenariosDir}`], dir, dir);
 
     expect(result.status).toBe(CLI_EXIT_OK);
     expect(result.stdout).toContain("Scenarios: 3. Turns: 6. Checks: 18.");

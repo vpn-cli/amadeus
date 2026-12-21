@@ -1,6 +1,8 @@
+import { copyFile, mkdir } from "node:fs/promises";
+import path from "node:path";
 import { FakeLlmAdapter, type ScriptedLlmResponse } from "@amadeus/server/src/adapters/fakes/fake-llm.js";
 import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
-import { loadScenarios } from "../loader.js";
+import { DEFAULT_SCENARIOS_DIR, loadScenarios } from "../loader.js";
 import { type Recording, recordingFileFor, writeRecording } from "../replay/recording-store.js";
 import { recordScenario } from "../runner/record-replay.js";
 import type { ScenarioCheck, ScenarioCheckType } from "../scenario.js";
@@ -57,10 +59,33 @@ export const CLAIMED_CHECK_RESPONSES: readonly ScriptedLlmResponse[] = [
   reply("I need to check order 1042 again to give you the latest arrival time."),
 ];
 
+/**
+ * The files of the 3 seed scenarios, relative to the scenario directory. The scripted responses of
+ * this module are for these scenarios.
+ */
+export const SEED_SCENARIO_FILES: readonly string[] = [
+  "conversation/claimed-check-first-order.json",
+  "conversation/near-miss-shipping-time.json",
+  "conversation/order-status-basic.json",
+];
+
+/**
+ * Copies the 3 seed scenarios to `dir`, and gives `dir`. A test uses this copy in place of the
+ * scenario directory of the package, so a new scenario in the package does not change the test.
+ */
+export async function copySeedScenarios(dir: string): Promise<string> {
+  for (const file of SEED_SCENARIO_FILES) {
+    const target = path.join(dir, file);
+    await mkdir(path.dirname(target), { recursive: true });
+    await copyFile(path.join(DEFAULT_SCENARIOS_DIR, file), target);
+  }
+  return dir;
+}
+
 export interface RecordToDirOptions {
   readonly recordingsDir: string;
-  /** Default: the scenario directory of this package. */
-  readonly scenariosDir?: string;
+  /** The scenario directory, usually a copy from `copySeedScenarios`. */
+  readonly scenariosDir: string;
   /** The scripted responses for each scenario ID. A scenario with no entry gets no recording file. */
   readonly responses: Readonly<Record<string, readonly ScriptedLlmResponse[]>>;
   /** Changes a recording before it is written, for example to make it out of date. */

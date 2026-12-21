@@ -24,6 +24,7 @@ import { runSuite } from "./run-suite.js";
 import {
   type CheckSpec,
   CLAIMED_CHECK_RESPONSES,
+  copySeedScenarios,
   GOOD_RESPONSES,
   recordToDir,
   scenarioSummary,
@@ -808,19 +809,21 @@ describe("checkGate with a real replay run", () => {
   });
 
   it("passes for the recordings of the baseline, and fails after a reply became worse", async () => {
+    const scenariosDir = await copySeedScenarios(path.join(dir, "scenarios"));
     const goodDir = path.join(dir, "good");
     const worseDir = path.join(dir, "worse");
-    await recordToDir({ recordingsDir: goodDir, responses: GOOD_RESPONSES });
+    await recordToDir({ recordingsDir: goodDir, scenariosDir, responses: GOOD_RESPONSES });
     await recordToDir({
       recordingsDir: worseDir,
+      scenariosDir,
       responses: { ...GOOD_RESPONSES, "claimed-check-first-order": CLAIMED_CHECK_RESPONSES },
     });
     const file = path.join(dir, "baseline.json");
-    await writeBaseline(file, buildBaseline(await runSuite({ recordingsDir: goodDir })));
+    await writeBaseline(file, buildBaseline(await runSuite({ recordingsDir: goodDir, scenariosDir })));
     const baseline = await readBaseline(file);
 
-    const same = checkGate(await runSuite({ recordingsDir: goodDir }), baseline);
-    const worse = checkGate(await runSuite({ recordingsDir: worseDir }), baseline);
+    const same = checkGate(await runSuite({ recordingsDir: goodDir, scenariosDir }), baseline);
+    const worse = checkGate(await runSuite({ recordingsDir: worseDir, scenariosDir }), baseline);
 
     expect(baseline?.checks).toEqual({ total: 18, passed: 18 });
     expect(same.pass).toBe(true);
