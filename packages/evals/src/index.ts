@@ -8,3 +8,4 @@ export * from "./graders/grade.js";
 export * from "./replay/request-key.js";
 export * from "./replay/recording-store.js";
 export * from "./replay/replay-llm.js";
+export * from "./speech/index.js";
