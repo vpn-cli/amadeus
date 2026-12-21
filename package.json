@@ -12,7 +12,8 @@
     "lint": "eslint .",
     "bench": "pnpm --filter @amadeus/web test:e2e:bench",
     "bench:pool": "pnpm --filter @amadeus/web test:e2e:bench:pool",
-    "eval": "pnpm --filter @amadeus/evals eval"
+    "eval": "pnpm --filter @amadeus/evals eval",
+    "eval:turn-taking": "pnpm --filter @amadeus/evals eval:turn-taking"
   },
   "devDependencies": {
     "@eslint/js": "^9.25.0",
