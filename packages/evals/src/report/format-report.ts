@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalJson } from "../canonical-json.js";
 import type { ToolCallRecord } from "../turn-result.js";
-import { type GateResult, statusText } from "./baseline.js";
+import { baselineIsIncomplete, type GateResult, statusText, UPDATE_BASELINE_HINT } from "./baseline.js";
 import {
   CHECK_TYPES,
   type CheckCounts,
@@ -73,6 +73,7 @@ function gateSections(gate: GateResult): readonly { readonly title: string; read
     { title: "Gate failures", lines: gate.failures },
     { title: "Checks that became better", lines: gate.improvements },
     { title: "Scenarios that are not in the baseline", lines: gate.notInBaseline },
+    { title: "Turns and checks that are not in the baseline", lines: gate.newTurnsAndChecks },
   ].filter((section) => section.lines.length > 0);
 }
 
@@ -124,6 +125,10 @@ export function formatRunText(suite: SuiteSummary, gate: GateResult): string {
     for (const line of section.lines) {
       lines.push(`- ${line}`);
     }
+  }
+  if (baselineIsIncomplete(gate)) {
+    lines.push("");
+    lines.push(UPDATE_BASELINE_HINT);
   }
   return lines.join("\n");
 }
@@ -345,6 +350,10 @@ function gateSection(gate: GateResult): string[] {
     for (const line of section.lines) {
       lines.push(`- ${escapeMarkdown(line)}`);
     }
+  }
+  if (baselineIsIncomplete(gate)) {
+    lines.push("");
+    lines.push(escapeMarkdown(UPDATE_BASELINE_HINT));
   }
   return lines;
 }

@@ -136,6 +136,8 @@ describe("formatRunText", () => {
       "",
       "Scenarios that are not in the baseline (1):",
       "- new-scenario",
+      "",
+      "The baseline does not hold all scenarios, turns and checks of this run. If the results are correct, run pnpm eval run --update-baseline to add them.",
     ]);
   });
 
@@ -270,7 +272,41 @@ describe("formatReport", () => {
       "",
       "- new-scenario",
       "",
+      "The baseline does not hold all scenarios, turns and checks of this run. If the results are correct, run pnpm eval run --update-baseline to add them.",
+      "",
     ]);
+  });
+
+  it("does not call a run with more turns and checks than the baseline equal to it", () => {
+    const before = suiteOf(scenarioSummary("alpha", [[["tool_call", true]]]));
+    const after = suiteOf(scenarioSummary("alpha", [[["tool_call", true], ["includes", true]], [["max_words", true]]]));
+    const gate = checkGate(after, buildBaseline(before));
+
+    const report = formatReport(after, gate);
+    const text = formatRunText(after, gate);
+
+    expect(gate.pass).toBe(true);
+    expect(report).not.toContain("The run is equal to the baseline.");
+    expect(report).toContain(
+      [
+        "### Turns and checks that are not in the baseline",
+        "",
+        "- alpha, turn 1, check 2 (includes): the check is not in the baseline.",
+        '- alpha, turn 2 ("User text 2"): the turn is not in the baseline.',
+        "",
+        "The baseline does not hold all scenarios, turns and checks of this run. If the results are correct, run pnpm eval run --update-baseline to add them.",
+        "",
+      ].join("\n"),
+    );
+    expect(text.endsWith(
+      [
+        "Turns and checks that are not in the baseline (2):",
+        "- alpha, turn 1, check 2 (includes): the check is not in the baseline.",
+        '- alpha, turn 2 ("User text 2"): the turn is not in the baseline.',
+        "",
+        "The baseline does not hold all scenarios, turns and checks of this run. If the results are correct, run pnpm eval run --update-baseline to add them.",
+      ].join("\n"),
+    )).toBe(true);
   });
 
   it("tells that no check failed and that the run is equal to the baseline", () => {
