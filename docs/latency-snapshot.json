@@ -1,0 +1,178 @@
+{
+  "version": 1,
+  "source": {
+    "runIds": [
+      "2026-12-07T14-45-51-384Z",
+      "2026-12-09T09-36-41-082Z",
+      "2026-12-09T09-46-22-658Z"
+    ],
+    "totalTurns": 60,
+    "passedRuns": 3,
+    "failedRuns": 0,
+    "fixtureId": "b9a2cc65f008d9b9",
+    "promptVersions": [
+      "voice-v3.1"
+    ]
+  },
+  "slices": {
+    "all": {
+      "count": 60,
+      "vad_end_ms": {
+        "n": 60,
+        "median": 589.8,
+        "p90": 591.2
+      },
+      "stt_final_ms": {
+        "n": 60,
+        "median": 106.7,
+        "p90": 146.6
+      },
+      "llm_first_token_ms": {
+        "n": 60,
+        "median": 394.1,
+        "p90": 736.6
+      },
+      "first_sentence_ms": {
+        "n": 60,
+        "median": 0,
+        "p90": 0.1
+      },
+      "tool_ms": {
+        "n": 12,
+        "median": 306.6,
+        "p90": 763.8
+      },
+      "ack_audio_ms": {
+        "n": 12,
+        "median": 1083.3,
+        "p90": 1591.2
+      },
+      "tts_first_audio_ms": {
+        "n": 60,
+        "median": 102,
+        "p90": 107.2
+      },
+      "total_ms": {
+        "n": 60,
+        "median": 1227.4,
+        "p90": 2019.1
+      },
+      "total_client_ms": {
+        "n": 60,
+        "median": 1301.8,
+        "p90": 2046.6
+      },
+      "groq_queue_time_ms": {
+        "n": 60,
+        "median": 68.5,
+        "p90": 301.6
+      }
+    },
+    "plain": {
+      "count": 48,
+      "vad_end_ms": {
+        "n": 48,
+        "median": 580.9,
+        "p90": 591.2
+      },
+      "stt_final_ms": {
+        "n": 48,
+        "median": 107.6,
+        "p90": 148.3
+      },
+      "llm_first_token_ms": {
+        "n": 48,
+        "median": 392.2,
+        "p90": 651.2
+      },
+      "first_sentence_ms": {
+        "n": 48,
+        "median": 0,
+        "p90": 0.1
+      },
+      "tool_ms": {
+        "n": 0,
+        "median": null,
+        "p90": null
+      },
+      "ack_audio_ms": {
+        "n": 0,
+        "median": null,
+        "p90": null
+      },
+      "tts_first_audio_ms": {
+        "n": 48,
+        "median": 101.9,
+        "p90": 106.3
+      },
+      "total_ms": {
+        "n": 48,
+        "median": 1193.7,
+        "p90": 1443
+      },
+      "total_client_ms": {
+        "n": 48,
+        "median": 1273.1,
+        "p90": 1513.7
+      },
+      "groq_queue_time_ms": {
+        "n": 48,
+        "median": 57.8,
+        "p90": 284.1
+      }
+    },
+    "tool": {
+      "count": 12,
+      "vad_end_ms": {
+        "n": 12,
+        "median": 589.9,
+        "p90": 590.9
+      },
+      "stt_final_ms": {
+        "n": 12,
+        "median": 97.6,
+        "p90": 134.8
+      },
+      "llm_first_token_ms": {
+        "n": 12,
+        "median": 403.4,
+        "p90": 910.4
+      },
+      "first_sentence_ms": {
+        "n": 12,
+        "median": 0.1,
+        "p90": 0.5
+      },
+      "tool_ms": {
+        "n": 12,
+        "median": 306.6,
+        "p90": 763.8
+      },
+      "ack_audio_ms": {
+        "n": 12,
+        "median": 1083.3,
+        "p90": 1591.2
+      },
+      "tts_first_audio_ms": {
+        "n": 12,
+        "median": 104.1,
+        "p90": 108.8
+      },
+      "total_ms": {
+        "n": 12,
+        "median": 1689.6,
+        "p90": 2087.3
+      },
+      "total_client_ms": {
+        "n": 12,
+        "median": 1795.7,
+        "p90": 2255.4
+      },
+      "groq_queue_time_ms": {
+        "n": 12,
+        "median": 109.2,
+        "p90": 349.6
+      }
+    }
+  }
+}
