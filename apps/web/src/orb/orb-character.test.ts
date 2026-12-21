@@ -337,6 +337,47 @@ describe("OrbCharacter", () => {
     expect(character.isSleeping).toBe(false);
   });
 
+  it("does not fall asleep while excited, so it never hops in its sleep", () => {
+    const character = new OrbCharacter(seeded(31));
+    character.setExcited(true, 0);
+    const r = run(character, "IDLE", SLEEP_AFTER_SECONDS + 6);
+    expect(character.isSleeping).toBe(false);
+    // The excited hops go on.
+    expect(r.poses.slice(-120).some((p) => p.hopY > 0)).toBe(true);
+  });
+
+  it("a drag stays stable when the frames are slow (0.1 s)", () => {
+    const character = new OrbCharacter(seeded(32));
+    character.grab(0, 0, 0);
+    let maxPull = 0;
+    for (let i = 0; i < 100; i += 1) {
+      const t = i * 0.1;
+      character.drag(i % 2 === 0 ? -1.5 : 1.5, 0.5, t);
+      const p = character.update({ state: "IDLE", level: 0, motion: 1 }, t, 0.1);
+      maxPull = Math.max(maxPull, Math.hypot(p.pullX, p.pullY));
+    }
+    expect(maxPull).toBeLessThan(0.6);
+  });
+
+  it("a frame with NaN or a long pause does not break the pose", () => {
+    const character = new OrbCharacter(seeded(33));
+    const problems: number[] = [];
+    for (let i = 0; i < 300; i += 1) {
+      const t = i * DT;
+      const bad = i === 100;
+      const pause = i === 200;
+      const p = character.update(
+        { state: "SPEAKING", level: bad ? Number.NaN : 0.5, motion: bad ? Number.NaN : 1 },
+        t,
+        bad ? Number.NaN : pause ? 5 : DT,
+      );
+      if (!Object.values(p).every((value) => Number.isFinite(value)) || Math.abs(p.stretch) >= 0.4) {
+        problems.push(i);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
   it("a hover on a start button gives bouncy hops and big, shiny eyes", () => {
     const calm = run(new OrbCharacter(seeded(18)), "IDLE", 3, { motion: 1 });
     const character = new OrbCharacter(seeded(18));

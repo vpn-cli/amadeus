@@ -205,6 +205,9 @@ function follow(dt: number, tau: number): number {
   return dt > 0 && tau > 0 ? 1 - Math.exp(-dt / tau) : dt > 0 ? 1 : 0;
 }
 
+/** The longest spring step. The stiffest spring (140) is not stable at 0.1 s steps. */
+const SPRING_STEP = 1 / 60;
+
 function stepSpring(
   s: Spring,
   target: number,
@@ -212,9 +215,22 @@ function stepSpring(
   damping: number,
   dt: number,
 ): void {
-  s.v += (stiffness * (target - s.x) - damping * s.v) * dt;
-  s.x += s.v * dt;
+  // A slow frame is cut into steps of at most SPRING_STEP; at 60 fps this is one step.
+  const steps = Math.min(12, Math.max(1, Math.ceil(dt / SPRING_STEP - 1e-9)));
+  const h = dt / steps;
+  for (let i = 0; i < steps; i += 1) {
+    s.v += (stiffness * (target - s.x) - damping * s.v) * h;
+    s.x += s.v * h;
+  }
 }
+
+/** The value, or the fallback when the value is NaN or infinite. */
+function finiteOr(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
+/** The longest frame time that the character accepts, in seconds. */
+const MAX_FRAME_SECONDS = 0.1;
 
 function newPupil(): Pupil {
   return {
@@ -485,11 +501,13 @@ export class OrbCharacter {
     this.interact(timeSec);
   }
 
-  update(input: CharacterInput, t: number, dt: number): Pose {
+  update(input: CharacterInput, t: number, frameSeconds: number): Pose {
     const { state } = input;
-    const motion = clamp(input.motion, 0, 1);
+    // A bad input frame (NaN, a long pause) must not put NaN or a jump into the springs.
+    const dt = clamp(finiteOr(frameSeconds, 0), 0, MAX_FRAME_SECONDS);
+    const motion = clamp(finiteOr(input.motion, 0), 0, 1);
     this.motion = motion;
-    const level = clamp(input.level, 0, 1);
+    const level = clamp(finiteOr(input.level, 0), 0, 1);
     // Nods and bobs stay visible (smaller) under reduced motion: they show who talks.
     const gesture = 0.3 + 0.7 * motion;
 
@@ -501,6 +519,7 @@ export class OrbCharacter {
       idle &&
       !this.sleeping &&
       !this.held &&
+      !this.excited &&
       t - this.lastInteractionAt > SLEEP_AFTER_SECONDS
     ) {
       this.sleeping = true;
@@ -594,6 +613,7 @@ export class OrbCharacter {
     }
     if (
       this.excited &&
+      !this.sleeping &&
       motion > 0 &&
       !this.held &&
       !this.hop &&
