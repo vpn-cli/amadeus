@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { extractOrderIdsFromUserText, mergeKnownOrderIds } from "@amadeus/server/src/pipeline/order-intent.js";
 import { formatCurrentLocalTimeLine } from "@amadeus/server/src/pipeline/prompt.js";
+import { resolveTurnToolChoice } from "@amadeus/server/src/runtime/executors/llm.js";
 import { SEEDED_ORDERS, type SeededOrderRecord } from "@amadeus/server/src/tools/order-status.js";
 import { TOOLS_V4_DEFINITIONS } from "@amadeus/server/src/tools/registry.js";
 import { DEFAULT_SCENARIOS_DIR, loadScenarios, type LoadedScenario } from "./loader.js";
@@ -124,8 +126,34 @@ const ORDER_RECORD_FIELDS = {
   delivered_on: true,
 } satisfies Record<keyof SeededOrderRecord, true>;
 
-/** The request count of a turn with no tool call is 1, and of a turn with a tool call is 2. No retry. */
-const PLANNED_REQUESTS = 127;
+/**
+ * The tool-call class of a turn, for the request plan of a live record:
+ * - `expected`: the turn has one or more `tool_call` checks.
+ * - `forced`: the turn has no `tool_call` check, but rule G21 sends `tool_choice: "required"` in the
+ *   first request of the turn. Then the turn always has a tool call.
+ * - `possible`: a `reply_class` check allows `TOOL_CALL`, or no check of the turn fails a tool call.
+ * - `none`: a `no_tool_call` check, or a `reply_class` check without `TOOL_CALL`, fails a tool call.
+ */
+type ToolTurnClass = "expected" | "forced" | "possible" | "none";
+
+/**
+ * A live record sends 1 LLM request for a turn with no tool call, and 2 requests for a turn with a
+ * tool call. The minimum counts 2 requests for the `expected` and `forced` turns. The maximum also
+ * counts 2 requests for the `possible` turns. Retries, failovers and a second tool call in a
+ * follow-up request are not in the plan.
+ */
+const EXPECTED_REQUEST_PLAN = {
+  turns: 77,
+  expected: 40,
+  forced: 1,
+  possible: 14,
+  none: 22,
+  minRequests: 118,
+  maxRequests: 132,
+};
+
+/** The turns of the `forced` class. Rule G21 is the known gap of this scenario. */
+const FORCED_TOOL_TURNS = ["goodbye-mentions-order turn 2"];
 
 /** The live record runs on the free tier on 2 days. This is the limit for the full set. */
 const LIVE_BUDGET_REQUESTS = 170;
@@ -168,12 +196,31 @@ function turnsOf(set: readonly LoadedScenario[]): readonly ScenarioTurn[] {
   return set.flatMap(({ scenario }) => scenario.turns);
 }
 
-/** A turn can make a tool call if a check expects one or allows one. */
-function plannedRequestsOf(turn: ScenarioTurn): number {
-  const toolTurn = turn.checks.some(
-    (check) => check.type === "tool_call" || (check.type === "reply_class" && check.anyOf.includes("TOOL_CALL")),
-  );
-  return toolTurn ? 2 : 1;
+/**
+ * Gives the tool-call class of each turn of a scenario. As in the runtime, the order IDs of the user
+ * text of a turn are added to the known order IDs before the first LLM request of the turn.
+ */
+function toolTurnClassesOf(scenario: Scenario): ToolTurnClass[] {
+  let knownOrderIds: readonly string[] = [];
+  return scenario.turns.map((turn) => {
+    knownOrderIds = mergeKnownOrderIds(knownOrderIds, extractOrderIdsFromUserText(turn.user));
+    if (turn.checks.some((check) => check.type === "tool_call")) {
+      return "expected";
+    }
+    const toolChoice = resolveTurnToolChoice({
+      isFollowUp: false,
+      hasTools: TOOLS_V4_DEFINITIONS.length > 0,
+      turnUserText: turn.user,
+      knownOrderIds,
+    });
+    if (toolChoice === "required") {
+      return "forced";
+    }
+    const failsToolCall = turn.checks.some(
+      (check) => check.type === "no_tool_call" || (check.type === "reply_class" && !check.anyOf.includes("TOOL_CALL")),
+    );
+    return failsToolCall ? "none" : "possible";
+  });
 }
 
 /** Gives one line for each field of `record` that does not agree with `SeededOrderRecord`. */
@@ -332,12 +379,34 @@ describe("the conversation set", () => {
     expect(customOrders.flatMap(([orderId, record]) => orderShapeProblems(orderId, record))).toEqual([]);
   });
 
-  it("keeps the planned request count inside the live budget", async () => {
+  it("plans 118 to 132 LLM requests for a live record, inside the live budget", async () => {
     const set = await loadConversationSet();
-    const requests = turnsOf(set).reduce((sum, turn) => sum + plannedRequestsOf(turn), 0);
+    const turnClasses = set.flatMap(({ scenario }) =>
+      toolTurnClassesOf(scenario).map((toolTurnClass, turnIndex) => ({
+        where: `${scenario.id} turn ${turnIndex + 1}`,
+        toolTurnClass,
+      })),
+    );
+    const counts = countBy(turnClasses.map(({ toolTurnClass }) => toolTurnClass));
+    const expected = counts["expected"] ?? 0;
+    const forced = counts["forced"] ?? 0;
+    const possible = counts["possible"] ?? 0;
+    const minRequests = turnClasses.length + expected + forced;
+    const plan = {
+      turns: turnClasses.length,
+      expected,
+      forced,
+      possible,
+      none: counts["none"] ?? 0,
+      minRequests,
+      maxRequests: minRequests + possible,
+    };
 
-    expect(requests).toBe(PLANNED_REQUESTS);
-    expect(requests).toBeLessThanOrEqual(LIVE_BUDGET_REQUESTS);
+    expect(plan).toEqual(EXPECTED_REQUEST_PLAN);
+    expect(turnClasses.filter(({ toolTurnClass }) => toolTurnClass === "forced").map(({ where }) => where)).toEqual(
+      FORCED_TOOL_TURNS,
+    );
+    expect(plan.maxRequests).toBeLessThanOrEqual(LIVE_BUDGET_REQUESTS);
   });
 
   it("sets now and timezone in each scenario that checks a weekday, 3 or more days before that weekday", async () => {
