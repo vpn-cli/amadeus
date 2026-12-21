@@ -142,6 +142,23 @@ describe("readiness endpoint and session gate during drain", () => {
     return connectCall(t.wsUrl, await createSession(t.baseUrl));
   }
 
+  /**
+   * Sends one ws ping and waits for the pong, or for the close. A frame that
+   * the server sent before the pong (a notice or a close) arrives before it.
+   */
+  function pingRoundTrip(ws: WebSocket): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const done = (): void => {
+        ws.off("pong", done);
+        ws.off("close", done);
+        resolve();
+      };
+      ws.on("pong", done);
+      ws.on("close", done);
+      ws.ping();
+    });
+  }
+
   async function getReadyz(baseUrl: string) {
     const res = await fetch(`${baseUrl}/readyz`);
     return { status: res.status, body: (await res.json()) as unknown };
@@ -230,6 +247,8 @@ describe("readiness endpoint and session gate during drain", () => {
 
     const drained = drainer.drain(MAX_DRAIN_MS);
     scheduler.advanceBy(MAX_DRAIN_MS - 1);
+    await pingRoundTrip(call.ws);
+    expect(call.events.some((e) => e.type === "error")).toBe(false);
     expect(call.ws.readyState).toBe(WebSocket.OPEN);
 
     scheduler.advanceBy(1);
