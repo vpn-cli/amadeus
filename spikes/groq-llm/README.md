@@ -172,3 +172,27 @@ In practice call `9e56d523`, the agent said that it needed to check an order, or
 - `isBadPreToolAck` (`pretool-ack.ts`) marks 8 of 53 pre-tool texts in 6 task3e jsonl files. All 8 are bad. It marks no good text.
 - The app uses prompt `voice-v3.3` (G23), the `isBadPreToolAck` ack filter (G24) and the candidate E history (G25). Run B (base probes with the full E config, cell `v3_3tf-H2E`) is not done.
 - Groq RPD headers at 2026-12-17 23:32 IST fit a refill of 1 request every 14.4 min (4 samples). Not confirmed.
+
+## Quota report (task E1, 2026-12-21)
+
+The `quota` script sends 1 small chat request for each model and prints the rate-limit headers of the response. With `--dry-run` it sends no request.
+
+```powershell
+pnpm --dir spikes/groq-llm quota --quota-models=qwen/qwen3.8-27b,openai/gpt-oss-120b --groq-key=1
+```
+
+Result for key alias `1` (n = 1 request for each model). Time of the run: `2026-12-21T18:35:02.691Z`.
+
+| Model | HTTP | RPD limit | RPD remaining | RPD reset | TPM limit | TPM remaining | TPM reset | Note |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `qwen/qwen3.8-27b` | `200` | `100` | `99` | `14m24s` | `8000` | `7976` | `180ms` |  |
+| `openai/gpt-oss-120b` | `200` | `100` | `99` | `14m24s` | `8000` | `7917` | `622ms` |  |
+| `openai/gpt-oss-20b` | `200` | `100` | `99` | `14m24s` | `8000` | `7917` | `622ms` |  |
+| `openai/gpt-oss-safeguard-20b` | `200` | `100` | `99` | `14m24s` | `2000` | `1917` | `2.49s` |  |
+
+- `RPD` is the number of requests per day. `TPM` is the number of tokens per minute.
+- Each model has its own request limit. After 1 request to each model, each model showed `99` of `100`.
+- On 2026-11-28 the same header showed a limit of `1000` for the 3 Groq models (see "Live Benchmark Results" above). The limit is now `100`.
+- The reset value `14m24s` is `864 s`, which is 1 day divided by 100. This agrees with a refill of 1 request each `864 s`.
+- `--list-models` showed 11 active Groq models on 2026-12-21. Only 3 are general chat models: `qwen/qwen3.8-27b`, `openai/gpt-oss-120b` and `openai/gpt-oss-20b`.
+- Gemini returns no rate-limit headers. Its limits are not measured.
