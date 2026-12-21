@@ -361,8 +361,12 @@ function isBetter(a: MatchScore, b: MatchScore): boolean {
  * equal checks, and then the fewest other checks. So a baseline turn matches its exact copy before
  * a turn that has the same checks and more checks.
  *
- * If two matches are still equal, the walk reads the turns from the start. At each step, it
- * prefers a pair, then a new run turn, then a baseline turn that is not in the run.
+ * If two matches are still equal, the walk reads the turns from the start, and takes the first rule
+ * that applies at each step:
+ * 1. If a best match pairs the baseline turn with the run turn, they are a pair.
+ * 2. If a best match pairs the baseline turn with a later run turn, the run turn is new.
+ * 3. If not, the baseline turn is not in the run.
+ * So a turn with a user text that the other side does not have does not change the other pairs.
  *
  * Gives the index of the matched run turn for each baseline turn, or `undefined` if there is none.
  */
@@ -404,18 +408,30 @@ function matchTurns(base: readonly BaselineTurn[], run: readonly TurnSummary[]):
     }
   }
 
-  // Follow the best scores from the start, with the same preference: a pair, then a new run turn.
+  /** True if a best match of the turns from i and from j pairs baseline turn i with run turn k. */
+  const isBestPair = (i: number, j: number, k: number): boolean => {
+    const pair = pairScore(i, k);
+    return pair !== null && !isBetter(scoreAt(i, j), pair);
+  };
+  const pairsLater = (i: number, j: number): boolean => {
+    for (let k = j + 1; k < run.length; k += 1) {
+      if (isBestPair(i, j, k)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Follow the best scores from the start with the 3 rules of the doc comment. Each step keeps a best match.
   const matches: (number | undefined)[] = base.map(() => undefined);
   let i = 0;
   let j = 0;
   while (i < base.length && j < run.length) {
-    const score = scoreAt(i, j);
-    const pair = pairScore(i, j);
-    if (pair !== null && !isBetter(score, pair)) {
+    if (isBestPair(i, j, j)) {
       matches[i] = j;
       i += 1;
       j += 1;
-    } else if (!isBetter(score, scoreAt(i, j + 1))) {
+    } else if (pairsLater(i, j)) {
       j += 1;
     } else {
       i += 1;

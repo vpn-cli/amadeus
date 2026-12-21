@@ -667,6 +667,55 @@ describe("checkGate", () => {
     expect(gate.newTurnsAndChecks).toEqual(['alpha, turn 1 ("Where is it?"): the turn is not in the baseline.']);
   });
 
+  it("keeps the match of a turn if a baseline turn with a user text that the run does not have is removed in front of it", () => {
+    const run = suite(
+      scenario("alpha", [[["no_markdown", true]], [["no_markdown", false]]], undefined, [], { users: ["Yes.", "Yes."] }),
+    );
+    const withRemovedTurn = checkGate(
+      run,
+      buildBaseline(
+        suite(scenario("alpha", [[["tool_call", true]], [["no_markdown", true]]], undefined, [], { users: ["Hi.", "Yes."] })),
+      ),
+    );
+    const withoutRemovedTurn = checkGate(
+      run,
+      buildBaseline(suite(scenario("alpha", [[["no_markdown", true]]], undefined, [], { users: ["Yes."] }))),
+    );
+
+    expect(withRemovedTurn.failures).toEqual([
+      'alpha, turn 1 ("Hi."): the turn is in the baseline, but not in the run.',
+      "The pass rate is lower than the baseline: 1 of 2 checks pass now, and 2 of 2 passed in the baseline.",
+    ]);
+    expect(withoutRemovedTurn.failures).toEqual([
+      "The pass rate is lower than the baseline: 1 of 2 checks pass now, and 1 of 1 passed in the baseline.",
+    ]);
+    for (const gate of [withRemovedTurn, withoutRemovedTurn]) {
+      expect(gate.improvements).toEqual([]);
+      expect(gate.newTurnsAndChecks).toEqual(['alpha, turn 2 ("Yes."): the turn is not in the baseline.']);
+    }
+  });
+
+  it("keeps the match of two turns with an equal user text if a run turn with a user text that the baseline does not have is added in front", () => {
+    const baseline = buildBaseline(
+      suite(scenario("alpha", [[["no_markdown", true]], [["no_markdown", true]]], undefined, [], { users: ["Yes.", "Yes."] })),
+    );
+    const withNewTurn = checkGate(
+      suite(scenario("alpha", [[["tool_call", true]], [["no_markdown", true]]], undefined, [], { users: ["Hi.", "Yes."] })),
+      baseline,
+    );
+    const withoutNewTurn = checkGate(
+      suite(scenario("alpha", [[["no_markdown", true]]], undefined, [], { users: ["Yes."] })),
+      baseline,
+    );
+
+    for (const gate of [withNewTurn, withoutNewTurn]) {
+      expect(gate.failures).toEqual(['alpha, turn 2 ("Yes."): the turn is in the baseline, but not in the run.']);
+      expect(gate.improvements).toEqual([]);
+    }
+    expect(withNewTurn.newTurnsAndChecks).toEqual(['alpha, turn 1 ("Hi."): the turn is not in the baseline.']);
+    expect(withoutNewTurn.newTurnsAndChecks).toEqual([]);
+  });
+
   it.each(["not_recorded", "bad_recording"] as const)(
     "fails for a recording problem alone, with no other failure (%s)",
     (status) => {
