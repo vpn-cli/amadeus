@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "id": "memory-item-reference-multi",
+  "title": "A question about an item gets the arrival day of the correct order of two orders",
+  "tags": ["memory", "multi-order"],
+  "turns": [
+    {
+      "user": "Check order 1042.",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } }
+      ]
+    },
+    {
+      "user": "And order 451289?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "451289" } }
+      ]
+    },
+    {
+      "user": "When will the keyboard arrive?",
+      "checks": [
+        { "type": "reply_class", "anyOf": ["TOOL_CALL", "ANSWERED"] },
+        { "type": "no_claimed_check" },
+        { "type": "includes", "anyOf": ["Friday"] }
+      ]
+    }
+  ]
+}
