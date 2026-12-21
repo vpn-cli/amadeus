@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "clips": [
+    { "wav": "fixtures/audio/speech-normal.wav", "background": "room" },
+    { "wav": "fixtures/audio/mid-pause.wav", "background": "room", "turns": [[1], [2, 3]] },
+    { "wav": "fixtures/audio/cough.wav", "background": "cough" },
+    { "wav": "fixtures/audio/noise-only.wav", "background": "noise" },
+    { "wav": "fixtures/audio/echo-speakers.wav", "background": "echo" }
+  ]
+}
