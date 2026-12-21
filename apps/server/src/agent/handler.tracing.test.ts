@@ -36,6 +36,10 @@ vi.mock("../metrics/tracing-turn-store.js", async (importOriginal) => {
   return { ...mod, TracingTurnStore: CountingTracingTurnStore };
 });
 
+// Each test builds an app and runs a real-time WebSocket call. The first test also pays the
+// cold start of buildApp, which under CPU load can take longer than the 5000 ms vitest default.
+const CALL_TEST_TIMEOUT_MS = 15_000;
+
 const STAGE_FIELDS = {
   vad_end: "vad_end_ms",
   stt_final: "stt_final_ms",
@@ -251,7 +255,7 @@ describe("agent handler call traces (P2 traces)", () => {
     }
 
     await tracing.shutdown();
-  });
+  }, CALL_TEST_TIMEOUT_MS);
 
   it("bad_message: the call span ends with protocol_error and a stage_error event", async () => {
     const { exporter, tracing, createCallTrace } = tracedOptions();
@@ -273,12 +277,12 @@ describe("agent handler call traces (P2 traces)", () => {
       ],
     ]);
     await tracing.shutdown();
-  });
+  }, CALL_TEST_TIMEOUT_MS);
 
   it("export off: no createCallTrace means no trace object is made, and the call works", async () => {
     const { ws, rec } = await openSession({ createAdapters });
     const metrics = await runOneTurnAndEnd(ws, rec);
     expect(metrics.outcome).toBe("ok");
     expect(made.tracingStores).toBe(0);
-  });
+  }, CALL_TEST_TIMEOUT_MS);
 });
