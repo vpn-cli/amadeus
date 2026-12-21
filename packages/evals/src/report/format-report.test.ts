@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildBaseline, checkGate } from "./baseline.js";
 import {
   codeSpan,
@@ -362,15 +362,25 @@ describe("formatReport", () => {
       const second = await runSuite({ recordingsDir: dir });
       const baseline = buildBaseline(first);
 
-      const report = formatReport(first, checkGate(first, baseline));
+      let report: string;
+      let later: string;
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date("2031-03-04T05:06:07.000Z"));
+        report = formatReport(first, checkGate(first, baseline));
+        vi.setSystemTime(new Date("2033-08-09T10:11:12.000Z"));
+        later = formatReport(second, checkGate(second, baseline));
+      } finally {
+        vi.useRealTimers();
+      }
 
-      expect(formatReport(second, checkGate(second, baseline))).toBe(report);
+      expect(later).toBe(report);
+      expect(report).not.toMatch(/2031|2033/);
       expect(report).toContain("| Checks that pass | 15 of 18 (83.3%) |");
       expect(report).toContain("| Time of the recordings | 2026-12-22T10:00:00.000Z |");
       expect(report).toContain("### `claimed-check-first-order`, turn 4");
       expect(report).toContain('- Reply of the LLM: `"I need to check order 1042 again to give you the latest arrival time."`');
       expect(report).toContain("- Failed check `no_claimed_check`: The reply claims a check, but the turn has no tool call.");
-      expect(report).not.toContain(String(new Date().getFullYear() + 1));
       expect(report.match(/\d{4}-\d{2}-\d{2}T/g)).toHaveLength(1);
     } finally {
       await rm(dir, { recursive: true, force: true });
