@@ -13,3 +13,4 @@ export * from "./runner/llm-tap.js";
 export * from "./runner/run-scenario.js";
 export * from "./runner/record-replay.js";
 export * from "./report/run-suite.js";
+export * from "./report/baseline.js";
