@@ -1,0 +1,331 @@
+import { MIC_FRAME_BYTES, PROTOCOL_VERSION, type ServerJsonEvent } from "@amadeus/protocol";
+import { ToneClipSource } from "@amadeus/server/src/adapters/fakes/clip-source.js";
+import { FakeSttAdapter } from "@amadeus/server/src/adapters/fakes/fake-stt.js";
+import { FakeTtsAdapter } from "@amadeus/server/src/adapters/fakes/fake-tts.js";
+import { FakeVadAdapter } from "@amadeus/server/src/adapters/fakes/fake-vad.js";
+import type { LlmAdapter } from "@amadeus/server/src/adapters/types.js";
+import { TurnTimer } from "@amadeus/server/src/metrics/turn-timer.js";
+import {
+  SessionRuntime,
+  type SessionRuntimeOptions,
+  type SessionTransport,
+} from "@amadeus/server/src/runtime/session-runtime.js";
+import { VirtualTimerScheduler } from "@amadeus/server/src/runtime/timers.js";
+import { InMemoryTurnStore } from "@amadeus/server/src/runtime/turn-store.js";
+import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
+import type { SessionConfig } from "@amadeus/server/src/session/types.js";
+import type { SeededOrderRecord } from "@amadeus/server/src/tools/order-status.js";
+import { AppToolExecutor } from "@amadeus/server/src/tools/registry.js";
+import { type CheckOutcome, gradeTurn } from "../graders/grade.js";
+import type { Scenario } from "../scenario.js";
+import type { TurnResult } from "../turn-result.js";
+import { EvalClock } from "./eval-clock.js";
+import { LlmTap, type TappedLlmRequest } from "./llm-tap.js";
+
+/** The time zone of a scenario that gives none. */
+export const DEFAULT_EVAL_TIMEZONE = "Asia/Kolkata";
+
+/** The wall time at the start of a scenario that gives none. */
+export const DEFAULT_EVAL_NOW = "2026-01-15T10:00:00+05:30";
+
+/** The wall time moves by this value from one turn to the next turn. In a turn, it does not move. */
+export const TURN_WALL_STEP_MS = 30_000;
+
+/** The default limit for one turn, in milliseconds of virtual time. */
+export const DEFAULT_MAX_TURN_MS = 30_000;
+
+const FRAME_MS = 20;
+/** One turn uses 100 mic frames. The fake VAD finds speech from 100 ms to 500 ms of these frames. */
+const SLOT_FRAMES = 100;
+const SLOT_MS = SLOT_FRAMES * FRAME_MS;
+const SPEECH_START_MS = 100;
+const SPEECH_END_MS = 500;
+const VAD_ONSET_CONFIRM_MS = 256;
+const VAD_END_MS = 576;
+/** The fake VAD ends the speech at this frame of the slot. The runner sends the frames up to it, then waits. */
+const SPEECH_FRAMES = Math.ceil((SPEECH_END_MS + VAD_END_MS) / FRAME_MS) + 1;
+const STT_LATENCY_MS = 5;
+const START_MAX_MS = 5_000;
+const VIRTUAL_STEP_MS = 10;
+const REAL_STEP_MS = 5;
+const PCM_24K_BYTES_PER_MS = 48;
+
+/**
+ * How the virtual time moves while the runner waits for a turn.
+ * - `virtual`: in fixed steps, with no real wait. Use it for a replay run and for a scripted LLM.
+ * - `real`: by the real time that passed. Use it for an LLM that uses the network, so that the
+ *   timeouts of the session agree with real time.
+ */
+export type EvalPacing = "virtual" | "real";
+
+export interface RunScenarioOptions {
+  /** The LLM adapters of the session, in the sequence of `config.llmModels`. */
+  readonly llmAdapters: readonly LlmAdapter[];
+  /** Default: `virtual`. */
+  readonly pacing?: EvalPacing;
+  /** Default: the default session config of the server. */
+  readonly config?: SessionConfig;
+  /** Default: the default system prompt of the server. */
+  readonly systemPrompt?: string;
+  /** Default: `DEFAULT_MAX_TURN_MS`. */
+  readonly maxTurnMs?: number;
+}
+
+/** The result of one turn of a scenario. */
+export interface TurnRun {
+  readonly user: string;
+  /** The input of the graders: the raw text of the LLM, and the tool calls that it made. */
+  readonly result: TurnResult;
+  /** The text of the `agent_text` events: the reply as the caller gets it, after the runtime removed markdown. */
+  readonly agentText: string;
+  readonly llmRequests: readonly TappedLlmRequest[];
+  readonly outcomes: readonly CheckOutcome[];
+  /** Each line is a reason why the turn did not run correctly. A turn with a problem fails. */
+  readonly problems: readonly string[];
+  /** `true` if all checks pass and there is no problem. */
+  readonly pass: boolean;
+}
+
+/** The result of one scenario. It has one `TurnRun` for each turn of the scenario. */
+export interface ScenarioRun {
+  readonly scenarioId: string;
+  readonly turns: readonly TurnRun[];
+  readonly pass: boolean;
+}
+
+function createSilentLogger(): SessionRuntimeOptions["logger"] {
+  const noop = (): void => {};
+  const logger: Record<string, unknown> = {
+    level: "silent",
+    fatal: noop,
+    error: noop,
+    warn: noop,
+    info: noop,
+    debug: noop,
+    trace: noop,
+    silent: noop,
+  };
+  logger["child"] = () => logger;
+  return logger as unknown as SessionRuntimeOptions["logger"];
+}
+
+/**
+ * Makes the tool data from the `orders` field of a scenario. The runner does not check the fields
+ * of an order: the tool gives them to the LLM as they are. `found` and `order_id` are set here.
+ */
+function toOrderRecords(
+  orders: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+): Readonly<Record<string, SeededOrderRecord>> {
+  const records: Record<string, SeededOrderRecord> = {};
+  for (const [orderId, fields] of Object.entries(orders)) {
+    records[orderId] = { ...fields, found: true, order_id: orderId } as SeededOrderRecord;
+  }
+  return records;
+}
+
+function nextMacrotask(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+function realSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function isCompleteRequest(request: TappedLlmRequest): boolean {
+  return request.error === null && request.finishReason !== null && request.finishReason !== "abort";
+}
+
+function toTurnResult(requests: readonly TappedLlmRequest[]): TurnResult {
+  const complete = requests.filter(isCompleteRequest);
+  return {
+    reply: complete
+      .map((request) => request.text.trim())
+      .filter((text) => text !== "")
+      .join(" "),
+    toolCalls: complete.flatMap((request) => request.toolCalls),
+  };
+}
+
+function gradedTurn(
+  user: string,
+  checks: Scenario["turns"][number]["checks"],
+  requests: readonly TappedLlmRequest[],
+  agentText: string,
+  problems: readonly string[],
+): TurnRun {
+  const result = toTurnResult(requests);
+  const outcomes = gradeTurn(checks, result);
+  return {
+    user,
+    result,
+    agentText,
+    llmRequests: requests,
+    outcomes,
+    problems,
+    pass: problems.length === 0 && outcomes.every((outcome) => outcome.pass),
+  };
+}
+
+/**
+ * Runs one scenario as text through the real `SessionRuntime` of the server, and grades each turn.
+ *
+ * The session has a fake VAD, a fake STT that gives the user text of each turn, a fake TTS, the
+ * real tool executor, the real audio sink and the given LLM adapters. The runner is the client:
+ * it sends the mic frames, and it sends `playback_done` when the audio of a turn ends.
+ *
+ * The run uses virtual timers and a fixed wall time for each turn. Thus two runs with equal LLM
+ * responses send equal LLM requests.
+ */
+export async function runScenario(scenario: Scenario, options: RunScenarioOptions): Promise<ScenarioRun> {
+  const config = options.config ?? DEFAULT_SESSION_CONFIG;
+  const pacing = options.pacing ?? "virtual";
+  const maxTurnMs = options.maxTurnMs ?? DEFAULT_MAX_TURN_MS;
+  const wallStartMs = Date.parse(scenario.now ?? DEFAULT_EVAL_NOW);
+
+  const clock = new EvalClock(wallStartMs);
+  const scheduler = new VirtualTimerScheduler(clock);
+  const tap = new LlmTap();
+  const events: ServerJsonEvent[] = [];
+  let transportClosed = false;
+  const transport: SessionTransport = {
+    sendJson: (event) => {
+      events.push(event);
+    },
+    sendBinary: () => {},
+    close: () => {
+      transportClosed = true;
+    },
+    getBufferedAmount: () => 0,
+  };
+
+  const runtime = new SessionRuntime({
+    sessionId: `eval-${scenario.id}`,
+    config,
+    clock,
+    scheduler,
+    logger: createSilentLogger(),
+    vadAdapter: new FakeVadAdapter({
+      onsetConfirmMs: VAD_ONSET_CONFIRM_MS,
+      vadEndMs: VAD_END_MS,
+      labels: scenario.turns.map((_turn, index) => ({
+        index: index + 1,
+        startMs: index * SLOT_MS + SPEECH_START_MS,
+        endMs: index * SLOT_MS + SPEECH_END_MS,
+        text: `turn-${index + 1}`,
+      })),
+    }),
+    sttAdapter: new FakeSttAdapter({
+      scheduler,
+      turns: scenario.turns.map((turn) => ({ text: turn.user, latencyMs: STT_LATENCY_MS })),
+    }),
+    llmAdapters: options.llmAdapters.map((adapter) => tap.wrap(adapter)),
+    ttsAdapter: new FakeTtsAdapter({ scheduler }),
+    toolExecutor: new AppToolExecutor(
+      scenario.orders !== undefined ? { orders: toOrderRecords(scenario.orders) } : {},
+    ),
+    clipSource: new ToneClipSource(config.clips),
+    turnStore: new InMemoryTurnStore(),
+    turnTimer: new TurnTimer(),
+    transport,
+    ...(options.systemPrompt !== undefined ? { systemPrompt: options.systemPrompt } : {}),
+  });
+
+  const sessionEnded = (): boolean => transportClosed || runtime.isClosed || runtime.state.state === "ENDED";
+
+  /** Moves the virtual time by one step, and lets the pending work of the session run. */
+  const pump = async (): Promise<void> => {
+    if (pacing === "virtual") {
+      scheduler.advanceBy(VIRTUAL_STEP_MS);
+      await nextMacrotask();
+      return;
+    }
+    const before = performance.now();
+    await realSleep(REAL_STEP_MS);
+    scheduler.advanceBy(performance.now() - before);
+    await nextMacrotask();
+  };
+
+  /** Waits until `isDone` gives true. Gives false if `maxMs` of virtual time pass first. */
+  const waitUntil = async (isDone: () => boolean, maxMs: number): Promise<boolean> => {
+    const startMs = clock.now();
+    while (!isDone()) {
+      if (clock.now() - startMs >= maxMs) {
+        return false;
+      }
+      await pump();
+    }
+    return true;
+  };
+
+  const micFrame = new Uint8Array(MIC_FRAME_BYTES);
+  const sendMicFrames = async (count: number): Promise<void> => {
+    for (let frame = 0; frame < count && !sessionEnded(); frame += 1) {
+      scheduler.advanceBy(FRAME_MS);
+      runtime.handleMicFrame(micFrame);
+      await nextMacrotask();
+    }
+  };
+
+  const turns: TurnRun[] = [];
+  try {
+    runtime.startSession(scenario.timezone ?? DEFAULT_EVAL_TIMEZONE, PROTOCOL_VERSION);
+    const started = await waitUntil(() => runtime.state.state === "LISTENING" || sessionEnded(), START_MAX_MS);
+    const startProblem = !started || sessionEnded() ? "The session did not start." : null;
+
+    for (const [index, turn] of scenario.turns.entries()) {
+      if (startProblem !== null || sessionEnded()) {
+        turns.push(gradedTurn(turn.user, turn.checks, [], "", [startProblem ?? "The call ended before this turn."]));
+        continue;
+      }
+
+      clock.setWallNow(wallStartMs + index * TURN_WALL_STEP_MS);
+      const firstEvent = events.length;
+      let scanned = firstEvent;
+      let playbackDone = false;
+      tap.takeRequests();
+
+      await sendMicFrames(SPEECH_FRAMES);
+      const ended = await waitUntil(() => {
+        for (; scanned < events.length; scanned += 1) {
+          const event = events[scanned];
+          if (event?.type === "agent_audio_end") {
+            runtime.handlePlaybackDone(event.turn_id, Math.ceil(event.total_bytes / PCM_24K_BYTES_PER_MS));
+            playbackDone = true;
+          }
+        }
+        return sessionEnded() || (playbackDone && runtime.state.state === "LISTENING");
+      }, maxTurnMs);
+      await sendMicFrames(SLOT_FRAMES - SPEECH_FRAMES);
+
+      const turnEvents = events.slice(firstEvent);
+      const requests = tap.takeRequests();
+      const problems: string[] = [];
+      if (!ended) {
+        problems.push(`The turn did not end in ${maxTurnMs} ms of virtual time.`);
+      }
+      for (const event of turnEvents) {
+        if (event.type === "error") {
+          problems.push(`The session reported the error ${event.code} at stage ${event.stage}: ${event.message}`);
+        }
+      }
+      requests.forEach((request, requestIndex) => {
+        if (request.error !== null) {
+          problems.push(`LLM request ${requestIndex + 1} of the turn (${request.model}) gave an error: ${request.error}`);
+        }
+      });
+      const agentText = turnEvents
+        .flatMap((event) => (event.type === "agent_text" ? [event.text.trim()] : []))
+        .filter((text) => text !== "")
+        .join(" ");
+      turns.push(gradedTurn(turn.user, turn.checks, requests, agentText, problems));
+    }
+  } finally {
+    runtime.close();
+  }
+
+  return { scenarioId: scenario.id, turns, pass: turns.every((turn) => turn.pass) };
+}

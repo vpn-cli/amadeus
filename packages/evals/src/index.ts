@@ -8,4 +8,8 @@ export * from "./graders/grade.js";
 export * from "./replay/request-key.js";
 export * from "./replay/recording-store.js";
 export * from "./replay/replay-llm.js";
+export * from "./runner/eval-clock.js";
+export * from "./runner/llm-tap.js";
+export * from "./runner/run-scenario.js";
+export * from "./runner/record-replay.js";
 export * from "./speech/index.js";

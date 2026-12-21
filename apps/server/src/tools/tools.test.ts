@@ -84,6 +84,46 @@ describe("tools-v4 registry", () => {
     });
   });
 
+  it("uses the orders of the constructor option in place of the seeded orders", async () => {
+    const executor = new AppToolExecutor({
+      orders: {
+        "7001": {
+          found: true,
+          order_id: "7001",
+          status: "processing",
+          item: "Desk Lamp",
+          carrier: "Delhivery",
+          eta: "Monday",
+        },
+      },
+    });
+    const ctx = {
+      sessionId: "s-1",
+      timezone: "Asia/Kolkata",
+      signal: new AbortController().signal,
+    };
+
+    expect(executor.definitions).toBe(TOOLS_V4_DEFINITIONS);
+    expect(
+      await executor.execute("get_order_status", '{"order_id":"7001"}', ctx),
+    ).toEqual({
+      found: true,
+      order_id: "7001",
+      status: "processing",
+      item: "Desk Lamp",
+      carrier: "Delhivery",
+      eta: "Monday",
+    });
+    expect(
+      await executor.execute("get_order_status", '{"order_id":"1042"}', ctx),
+    ).toEqual({
+      found: false,
+      order_id: "1042",
+      status: "not_found",
+      message: "Order 1042 was not found.",
+    });
+  });
+
   it("passes not_found to follow-up LLM without STAGE_ERROR in SessionRuntime (J4)", async () => {
     const clock = new VirtualClock(1000);
     const scheduler = new VirtualTimerScheduler(clock);
