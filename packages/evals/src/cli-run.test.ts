@@ -145,7 +145,8 @@ describe("runCli run", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  const options = (): string[] => [`--dir=${scenariosDir}`, `--recordings=${recordingsDir}`, `--baseline=${baselineFile}`];
+  // The scenario folder is relative, so the tests also check that the run command resolves --dir from the folder of the caller.
+  const options = (): string[] => ["--dir=scenarios", `--recordings=${recordingsDir}`, `--baseline=${baselineFile}`];
 
   it("returns 2 with the usage text for a bad option of the run command", async () => {
     expect(await run(["run", "--report="], dir)).toEqual({
