@@ -8,7 +8,7 @@ import {
   recordingFileFor,
 } from "../replay/recording-store.js";
 import { replayScenario, type ReplayScenarioResult } from "../runner/record-replay.js";
-import type { ScenarioCheckType } from "../scenario.js";
+import type { ScenarioCheck, ScenarioCheckType } from "../scenario.js";
 import type { ToolCallRecord } from "../turn-result.js";
 
 /**
@@ -41,6 +41,9 @@ const CHECK_TYPE_SET: Readonly<Record<ScenarioCheckType, true>> = {
 export const CHECK_TYPES = Object.keys(CHECK_TYPE_SET) as readonly ScenarioCheckType[];
 
 export interface CheckSummary {
+  /** The definition of the check, as in the scenario file. */
+  readonly check: ScenarioCheck;
+  /** Equal to `check.type`. */
   readonly type: ScenarioCheckType;
   readonly pass: boolean;
   readonly detail: string;
@@ -123,7 +126,7 @@ export function summarizeScenarioNotRun(
       user: turn.user,
       reply: "",
       toolCalls: [],
-      checks: turn.checks.map((check) => ({ type: check.type, pass: false, detail: NOT_RUN_DETAIL })),
+      checks: turn.checks.map((check) => ({ check, type: check.type, pass: false, detail: NOT_RUN_DETAIL })),
     })),
     problems,
     models: [],
@@ -171,7 +174,12 @@ export function summarizeReplay(
     user: turn.user,
     reply: turn.result.reply,
     toolCalls: turn.result.toolCalls,
-    checks: turn.outcomes.map((outcome) => ({ type: outcome.check.type, pass: outcome.pass, detail: outcome.detail })),
+    checks: turn.outcomes.map((outcome) => ({
+      check: outcome.check,
+      type: outcome.check.type,
+      pass: outcome.pass,
+      detail: outcome.detail,
+    })),
   }));
   const allPass = turns.every((turn) => turn.checks.every((check) => check.pass));
 

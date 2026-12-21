@@ -2,9 +2,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { formatIssuePath, ScenarioIdSchema, type ScenarioCheckType } from "../scenario.js";
+import { canonicalJson } from "../canonical-json.js";
+import { formatIssuePath, type ScenarioCheck, ScenarioCheckSchema, ScenarioIdSchema } from "../scenario.js";
 import {
-  CHECK_TYPES,
   type CheckCounts,
   countSuiteChecks,
   scenarioRan,
@@ -16,6 +16,9 @@ import {
 /**
  * The baseline: the result of each check of each scenario, from a run that a person accepted.
  * The gate compares each subsequent run with it. Only an explicit update writes a new baseline.
+ *
+ * The baseline identifies a turn by its user text, and a check by its full definition. So a check
+ * that moves in its turn keeps its result, and a check that changes is a different check.
  */
 
 export const BASELINE_VERSION = 1 as const;
@@ -24,14 +27,20 @@ export const BASELINE_VERSION = 1 as const;
 export const DEFAULT_BASELINE_FILE = fileURLToPath(new URL("../../baseline.json", import.meta.url));
 
 export interface BaselineCheck {
-  readonly type: ScenarioCheckType;
+  readonly check: ScenarioCheck;
   readonly pass: boolean;
+}
+
+export interface BaselineTurn {
+  readonly user: string;
+  /** In the sequence of the scenario. */
+  readonly checks: readonly BaselineCheck[];
 }
 
 export interface BaselineScenario {
   readonly id: string;
-  /** One list for each turn. Each list has one entry for each check of the turn, in the sequence of the scenario. */
-  readonly turns: readonly (readonly BaselineCheck[])[];
+  /** In the sequence of the scenario. */
+  readonly turns: readonly BaselineTurn[];
 }
 
 export interface Baseline {
@@ -44,14 +53,14 @@ export interface Baseline {
 
 const CountSchema = z.number().int().min(0);
 
-const BaselineCheckSchema = z.object({ type: z.enum(CHECK_TYPES), pass: z.boolean() }).strict();
+const BaselineCheckSchema = z.object({ check: ScenarioCheckSchema, pass: z.boolean() }).strict();
 
-const BaselineScenarioSchema = z
-  .object({ id: ScenarioIdSchema, turns: z.array(z.array(BaselineCheckSchema)).min(1) })
-  .strict();
+const BaselineTurnSchema = z.object({ user: z.string().min(1), checks: z.array(BaselineCheckSchema) }).strict();
+
+const BaselineScenarioSchema = z.object({ id: ScenarioIdSchema, turns: z.array(BaselineTurnSchema).min(1) }).strict();
 
 function countBaselineChecks(scenarios: readonly BaselineScenario[]): CheckCounts {
-  const checks = scenarios.flatMap((scenario) => scenario.turns.flat());
+  const checks = scenarios.flatMap((scenario) => scenario.turns.flatMap((turn) => turn.checks));
   return { total: checks.length, passed: checks.filter((check) => check.pass).length };
 }
 
@@ -66,7 +75,11 @@ export const BaselineSchema = z
     const seen = new Set<string>();
     baseline.scenarios.forEach((scenario, index) => {
       if (seen.has(scenario.id)) {
-        ctx.addIssue({ code: "custom", path: ["scenarios", index, "id"], message: `The scenario ID "${scenario.id}" is in the file more than one time` });
+        ctx.addIssue({
+          code: "custom",
+          path: ["scenarios", index, "id"],
+          message: `The scenario ID "${scenario.id}" is in the file more than one time`,
+        });
       }
       seen.add(scenario.id);
     });
@@ -125,19 +138,51 @@ export function buildBaseline(suite: SuiteSummary): Baseline {
   const scenarios: BaselineScenario[] = suite.scenarios
     .map((scenario) => ({
       id: scenario.id,
-      turns: scenario.turns.map((turn) => turn.checks.map((check) => ({ type: check.type, pass: check.pass }))),
+      turns: scenario.turns.map((turn) => ({
+        user: turn.user,
+        checks: turn.checks.map((check) => ({ check: check.check, pass: check.pass })),
+      })),
     }))
     .sort((a, b) => compareText(a.id, b.id));
   return { version: BASELINE_VERSION, checks: countBaselineChecks(scenarios), scenarios };
 }
 
+/** The identity of a check: the canonical JSON of its definition. */
+export function checkKey(check: ScenarioCheck): string {
+  return canonicalJson(check);
+}
+
+/** JSON on one line, with a space after each separator. Object keys are sorted. Undefined values are left out. */
+function inlineJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => (item === undefined ? "null" : inlineJson(item))).join(", ")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => compareText(a, b));
+    return entries.length === 0
+      ? "{}"
+      : `{ ${entries.map(([key, item]) => `${JSON.stringify(key)}: ${inlineJson(item)}`).join(", ")} }`;
+  }
+  return JSON.stringify(value);
+}
+
+/** The definition of a check on one line, with `type` first. For example `{ "type": "max_words", "value": 40 }`. */
+export function formatCheck(check: ScenarioCheck): string {
+  const { type, ...rest } = check;
+  const restText = inlineJson(rest);
+  return restText === "{}" ? `{ "type": ${JSON.stringify(type)} }` : `{ "type": ${JSON.stringify(type)}, ${restText.slice(2)}`;
+}
+
 /**
- * Gives the text of a baseline file. Equal baselines give equal text. Each turn is on one line,
- * so a diff shows the turn that changed.
+ * Gives the text of a baseline file. Equal baselines give equal text. Each check is on one line,
+ * so a diff shows the check that changed.
  */
 export function serializeBaseline(baseline: Baseline): string {
   const scenarios = [...baseline.scenarios].sort((a, b) => compareText(a.id, b.id));
   const lines: string[] = [];
+  const last = (index: number, length: number): string => (index === length - 1 ? "" : ",");
   lines.push("{");
   lines.push(`  "version": ${baseline.version},`);
   lines.push(`  "checks": { "total": ${baseline.checks.total}, "passed": ${baseline.checks.passed} },`);
@@ -150,11 +195,23 @@ export function serializeBaseline(baseline: Baseline): string {
       lines.push(`      "id": ${JSON.stringify(scenario.id)},`);
       lines.push(`      "turns": [`);
       scenario.turns.forEach((turn, turnIndex) => {
-        const checks = turn.map((check) => `{ "type": ${JSON.stringify(check.type)}, "pass": ${check.pass} }`);
-        lines.push(`        [${checks.join(", ")}]${turnIndex === scenario.turns.length - 1 ? "" : ","}`);
+        lines.push("        {");
+        lines.push(`          "user": ${JSON.stringify(turn.user)},`);
+        if (turn.checks.length === 0) {
+          lines.push(`          "checks": []`);
+        } else {
+          lines.push(`          "checks": [`);
+          turn.checks.forEach((check, checkIndex) => {
+            lines.push(
+              `            { "pass": ${check.pass}, "check": ${formatCheck(check.check)} }${last(checkIndex, turn.checks.length)}`,
+            );
+          });
+          lines.push("          ]");
+        }
+        lines.push(`        }${last(turnIndex, scenario.turns.length)}`);
       });
       lines.push("      ]");
-      lines.push(`    }${scenarioIndex === scenarios.length - 1 ? "" : ","}`);
+      lines.push(`    }${last(scenarioIndex, scenarios.length)}`);
     });
     lines.push("  ]");
   }
@@ -224,6 +281,11 @@ export interface GateResult {
   readonly improvements: readonly string[];
   /** The IDs of the scenarios of the run that are not in the baseline. They do not fail the gate. */
   readonly notInBaseline: readonly string[];
+  /**
+   * The turns and the checks of the run that are not in the baseline, in the scenarios that are in
+   * the baseline. One line for each turn or check. They do not fail the gate.
+   */
+  readonly newTurnsAndChecks: readonly string[];
   readonly runCounts: CheckCounts;
   /** `null` if there is no baseline. */
   readonly baselineCounts: CheckCounts | null;
@@ -242,30 +304,81 @@ export function statusText(status: ScenarioStatus): string {
   return STATUS_TEXT[status];
 }
 
-function compareScenario(
-  base: BaselineScenario,
-  scenario: ScenarioSummary,
-  failures: string[],
-  improvements: string[],
-): void {
-  base.turns.forEach((baseTurn, turnIndex) => {
-    const turn = scenario.turns[turnIndex];
-    const turnName = `${base.id}, turn ${turnIndex + 1}`;
-    if (turn === undefined) {
-      failures.push(`${turnName}: the turn is in the baseline, but not in the run.`);
+/**
+ * Gives each item a key that is unique in the list: the key of the item, and its occurrence
+ * number among the items with an equal key. So two equal checks in one turn are two items.
+ */
+function occurrenceKeys<T>(items: readonly T[], keyOf: (item: T) => string): string[] {
+  const seen = new Map<string, number>();
+  return items.map((item) => {
+    const key = keyOf(item);
+    const occurrence = (seen.get(key) ?? 0) + 1;
+    seen.set(key, occurrence);
+    return `${occurrence}\u0000${key}`;
+  });
+}
+
+function indexByKey(keys: readonly string[]): Map<string, number> {
+  return new Map(keys.map((key, index) => [key, index]));
+}
+
+interface GateLists {
+  readonly failures: string[];
+  readonly improvements: string[];
+  readonly newTurnsAndChecks: string[];
+}
+
+function compareScenario(base: BaselineScenario, scenario: ScenarioSummary, lists: GateLists): void {
+  const runTurnByKey = indexByKey(occurrenceKeys(scenario.turns, (turn) => turn.user));
+  const baseTurnKeys = occurrenceKeys(base.turns, (turn) => turn.user);
+  const matchedRunTurns = new Set<number>();
+
+  base.turns.forEach((baseTurn, baseTurnIndex) => {
+    const runTurnIndex = runTurnByKey.get(baseTurnKeys[baseTurnIndex] ?? "");
+    const turn = runTurnIndex === undefined ? undefined : scenario.turns[runTurnIndex];
+    if (runTurnIndex === undefined || turn === undefined) {
+      lists.failures.push(
+        `${base.id}, turn ${baseTurnIndex + 1} (${JSON.stringify(baseTurn.user)}): the turn is in the baseline, but not in the run.`,
+      );
       return;
     }
-    baseTurn.forEach((baseCheck, checkIndex) => {
-      const check = turn.checks[checkIndex];
-      const checkName = `${turnName}, check ${checkIndex + 1} (${baseCheck.type})`;
-      if (check === undefined || check.type !== baseCheck.type) {
-        failures.push(`${checkName}: the check is in the baseline, but not in the run.`);
-      } else if (baseCheck.pass && !check.pass) {
-        failures.push(`${checkName}: the check passed in the baseline and fails now. ${check.detail}`);
+    matchedRunTurns.add(runTurnIndex);
+    const turnName = `${base.id}, turn ${runTurnIndex + 1}`;
+    const runCheckByKey = indexByKey(occurrenceKeys(turn.checks, (check) => checkKey(check.check)));
+    const baseCheckKeys = occurrenceKeys(baseTurn.checks, (check) => checkKey(check.check));
+    const matchedRunChecks = new Set<number>();
+
+    baseTurn.checks.forEach((baseCheck, baseCheckIndex) => {
+      const runCheckIndex = runCheckByKey.get(baseCheckKeys[baseCheckIndex] ?? "");
+      const check = runCheckIndex === undefined ? undefined : turn.checks[runCheckIndex];
+      if (runCheckIndex === undefined || check === undefined) {
+        lists.failures.push(
+          `${turnName}, check ${formatCheck(baseCheck.check)}: the check is in the baseline, but not in the run.`,
+        );
+        return;
+      }
+      matchedRunChecks.add(runCheckIndex);
+      const checkName = `${turnName}, check ${runCheckIndex + 1} (${check.type})`;
+      if (baseCheck.pass && !check.pass) {
+        lists.failures.push(`${checkName}: the check passed in the baseline and fails now. ${check.detail}`);
       } else if (!baseCheck.pass && check.pass) {
-        improvements.push(`${checkName}: the check failed in the baseline and passes now.`);
+        lists.improvements.push(`${checkName}: the check failed in the baseline and passes now.`);
       }
     });
+
+    turn.checks.forEach((check, checkIndex) => {
+      if (!matchedRunChecks.has(checkIndex)) {
+        lists.newTurnsAndChecks.push(`${turnName}, check ${checkIndex + 1} (${check.type}): the check is not in the baseline.`);
+      }
+    });
+  });
+
+  scenario.turns.forEach((turn, turnIndex) => {
+    if (!matchedRunTurns.has(turnIndex)) {
+      lists.newTurnsAndChecks.push(
+        `${scenario.id}, turn ${turnIndex + 1} (${JSON.stringify(turn.user)}): the turn is not in the baseline.`,
+      );
+    }
   });
 }
 
@@ -277,11 +390,14 @@ function compareScenario(
  * - a check that passed in the baseline and fails now fails the gate;
  * - a pass rate lower than that of the baseline fails the gate;
  * - a run with no baseline fails the gate.
+ *
+ * A turn matches a baseline turn with an equal user text. A check matches a baseline check of the
+ * matched turn with an equal definition. A check that changed is not in the baseline, and the
+ * check of the baseline with the old definition is not in the run.
  */
 export function checkGate(suite: SuiteSummary, baseline: Baseline | null): GateResult {
   const recordingProblems: string[] = [];
-  const failures: string[] = [];
-  const improvements: string[] = [];
+  const lists: GateLists = { failures: [], improvements: [], newTurnsAndChecks: [] };
   const notInBaseline: string[] = [];
   const runCounts = countSuiteChecks(suite);
 
@@ -289,21 +405,21 @@ export function checkGate(suite: SuiteSummary, baseline: Baseline | null): GateR
     if (scenario.status === "bad_recording" || scenario.status === "not_recorded") {
       recordingProblems.push(`${scenario.id}: ${statusText(scenario.status)}. ${scenario.problems.join(" ")}`);
     } else if (scenario.status === "problem") {
-      failures.push(`${scenario.id}: the session had a problem. ${scenario.problems.join(" ")}`);
+      lists.failures.push(`${scenario.id}: the session had a problem. ${scenario.problems.join(" ")}`);
     }
   }
 
   if (baseline === null) {
-    failures.push("There is no baseline. The gate cannot compare the run.");
+    lists.failures.push("There is no baseline. The gate cannot compare the run.");
   } else {
     const byId = new Map(suite.scenarios.map((scenario) => [scenario.id, scenario]));
     const baselineIds = new Set(baseline.scenarios.map((scenario) => scenario.id));
     for (const base of baseline.scenarios) {
       const scenario = byId.get(base.id);
       if (scenario === undefined) {
-        failures.push(`${base.id}: the scenario is in the baseline, but not in the run.`);
+        lists.failures.push(`${base.id}: the scenario is in the baseline, but not in the run.`);
       } else if (scenarioRan(scenario.status)) {
-        compareScenario(base, scenario, failures, improvements);
+        compareScenario(base, scenario, lists);
       }
     }
     for (const scenario of suite.scenarios) {
@@ -313,7 +429,7 @@ export function checkGate(suite: SuiteSummary, baseline: Baseline | null): GateR
     }
     // Compare the two fractions as integers, so there is no rounding.
     if (runCounts.passed * baseline.checks.total < baseline.checks.passed * runCounts.total) {
-      failures.push(
+      lists.failures.push(
         `The pass rate is lower than the baseline: ${runCounts.passed} of ${runCounts.total} checks pass now, ` +
           `and ${baseline.checks.passed} of ${baseline.checks.total} passed in the baseline.`,
       );
@@ -321,12 +437,23 @@ export function checkGate(suite: SuiteSummary, baseline: Baseline | null): GateR
   }
 
   return {
-    pass: recordingProblems.length === 0 && failures.length === 0,
+    pass: recordingProblems.length === 0 && lists.failures.length === 0,
     recordingProblems,
-    failures,
-    improvements,
+    failures: lists.failures,
+    improvements: lists.improvements,
     notInBaseline,
+    newTurnsAndChecks: lists.newTurnsAndChecks,
     runCounts,
     baselineCounts: baseline === null ? null : baseline.checks,
   };
 }
+
+/** `true` if the baseline does not hold one or more scenarios, turns or checks of the run. */
+export function baselineIsIncomplete(gate: GateResult): boolean {
+  return gate.notInBaseline.length > 0 || gate.newTurnsAndChecks.length > 0;
+}
+
+/** The text that tells a person how to add the new scenarios, turns and checks to the baseline. */
+export const UPDATE_BASELINE_HINT =
+  "The baseline does not hold all scenarios, turns and checks of this run. " +
+  "If the results are correct, run pnpm eval run --update-baseline to add them.";

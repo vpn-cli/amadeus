@@ -3,7 +3,7 @@ import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
 import { loadScenarios } from "../loader.js";
 import { type Recording, recordingFileFor, writeRecording } from "../replay/recording-store.js";
 import { recordScenario } from "../runner/record-replay.js";
-import type { ScenarioCheckType } from "../scenario.js";
+import type { ScenarioCheck, ScenarioCheckType } from "../scenario.js";
 import type { ToolCallRecord } from "../turn-result.js";
 import type { ScenarioStatus, ScenarioSummary, SuiteSummary } from "./run-suite.js";
 
@@ -92,10 +92,29 @@ export async function recordToDir(options: RecordToDirOptions): Promise<void> {
   }
 }
 
-export type CheckSpec = readonly [type: ScenarioCheckType, pass: boolean];
+/** A check of a hand-made summary: a check type with its default definition, or a full definition. */
+export type CheckSpec = readonly [check: ScenarioCheckType | ScenarioCheck, pass: boolean];
+
+/** The default definition of each check type in a hand-made summary. */
+export const DEFAULT_CHECKS: Readonly<{ [Type in ScenarioCheckType]: Extract<ScenarioCheck, { type: Type }> }> = {
+  tool_call: { type: "tool_call", name: "get_order_status" },
+  no_tool_call: { type: "no_tool_call" },
+  reply_class: { type: "reply_class", anyOf: ["ANSWERED"] },
+  no_claimed_check: { type: "no_claimed_check" },
+  includes: { type: "includes", anyOf: ["tomorrow"] },
+  excludes: { type: "excludes", noneOf: ["yesterday"] },
+  max_words: { type: "max_words", value: 40 },
+  no_markdown: { type: "no_markdown" },
+};
+
+function checkOf(spec: ScenarioCheckType | ScenarioCheck): ScenarioCheck {
+  return typeof spec === "string" ? DEFAULT_CHECKS[spec] : spec;
+}
 
 export interface SummaryExtras {
   readonly tags?: readonly string[];
+  /** The user text of each turn. Default: `User text <n>`. */
+  readonly users?: readonly string[];
   readonly replies?: readonly string[];
   readonly toolCalls?: readonly (readonly ToolCallRecord[])[];
   readonly models?: readonly string[];
@@ -121,10 +140,13 @@ export function scenarioSummary(
     tags: extras.tags ?? ["test"],
     status: status ?? (allPass ? "pass" : "fail"),
     turns: turns.map((turn, index) => ({
-      user: `User text ${index + 1}`,
+      user: extras.users?.[index] ?? `User text ${index + 1}`,
       reply: extras.replies?.[index] ?? `Reply ${index + 1}`,
       toolCalls: extras.toolCalls?.[index] ?? [],
-      checks: turn.map(([type, pass]) => ({ type, pass, detail: pass ? `Detail of ${type}.` : `Reason of ${type}.` })),
+      checks: turn.map(([spec, pass]) => {
+        const check = checkOf(spec);
+        return { check, type: check.type, pass, detail: pass ? `Detail of ${check.type}.` : `Reason of ${check.type}.` };
+      }),
     })),
     problems,
     models: extras.models ?? ["model-a"],

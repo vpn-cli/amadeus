@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ScenarioCheck } from "../scenario.js";
 import {
   type Baseline,
   BASELINE_VERSION,
@@ -10,10 +11,12 @@ import {
   buildBaseline,
   checkGate,
   DEFAULT_BASELINE_FILE,
+  formatCheck,
   parseBaseline,
   readBaseline,
   serializeBaseline,
   statusText,
+  UPDATE_BASELINE_HINT,
   writeBaseline,
 } from "./baseline.js";
 import { runSuite } from "./run-suite.js";
@@ -41,7 +44,7 @@ const BASE_SUITE = suite(ALPHA, BETA);
 const BASE = buildBaseline(BASE_SUITE);
 
 describe("buildBaseline", () => {
-  it("keeps the type and the result of each check, with the scenarios sorted by ID", () => {
+  it("keeps the user text of each turn, and the definition and the result of each check, with the scenarios sorted by ID", () => {
     const baseline = buildBaseline(suite(BETA, scenario("alpha", [[["tool_call", true], ["includes", false]]])));
 
     expect(baseline).toEqual({
@@ -51,13 +54,16 @@ describe("buildBaseline", () => {
         {
           id: "alpha",
           turns: [
-            [
-              { type: "tool_call", pass: true },
-              { type: "includes", pass: false },
-            ],
+            {
+              user: "User text 1",
+              checks: [
+                { check: { type: "tool_call", name: "get_order_status" }, pass: true },
+                { check: { type: "includes", anyOf: ["tomorrow"] }, pass: false },
+              ],
+            },
           ],
         },
-        { id: "beta", turns: [[{ type: "max_words", pass: true }]] },
+        { id: "beta", turns: [{ user: "User text 1", checks: [{ check: { type: "max_words", value: 40 }, pass: true }] }] },
       ],
     });
   });
@@ -89,8 +95,13 @@ describe("buildBaseline", () => {
   });
 });
 
+/** Baseline data with one scenario, one turn and one check. */
+function oneCheck(check: unknown): unknown {
+  return { version: 1, checks: { total: 1, passed: 1 }, scenarios: [{ id: "alpha", turns: [{ user: "Hi", checks: [check] }] }] };
+}
+
 describe("serializeBaseline and parseBaseline", () => {
-  it("writes one line for each turn", () => {
+  it("writes one line for each check", () => {
     expect(serializeBaseline(BASE)).toBe(
       [
         "{",
@@ -100,14 +111,30 @@ describe("serializeBaseline and parseBaseline", () => {
         "    {",
         '      "id": "alpha",',
         '      "turns": [',
-        '        [{ "type": "tool_call", "pass": true }, { "type": "includes", "pass": true }],',
-        '        [{ "type": "no_tool_call", "pass": true }]',
+        "        {",
+        '          "user": "User text 1",',
+        '          "checks": [',
+        '            { "pass": true, "check": { "type": "tool_call", "name": "get_order_status" } },',
+        '            { "pass": true, "check": { "type": "includes", "anyOf": ["tomorrow"] } }',
+        "          ]",
+        "        },",
+        "        {",
+        '          "user": "User text 2",',
+        '          "checks": [',
+        '            { "pass": true, "check": { "type": "no_tool_call" } }',
+        "          ]",
+        "        }",
         "      ]",
         "    },",
         "    {",
         '      "id": "beta",',
         '      "turns": [',
-        '        [{ "type": "max_words", "pass": true }]',
+        "        {",
+        '          "user": "User text 1",',
+        '          "checks": [',
+        '            { "pass": true, "check": { "type": "max_words", "value": 40 } }',
+        "          ]",
+        "        }",
         "      ]",
         "    }",
         "  ]",
@@ -115,6 +142,27 @@ describe("serializeBaseline and parseBaseline", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  it("writes a turn with no checks, and a user text with quotes, as valid JSON", () => {
+    const withEmptyTurn = buildBaseline(
+      suite(scenario("alpha", [[], [["no_markdown", true]]], undefined, [], { users: ['He said "stop".', "Next."] })),
+    );
+    const text = serializeBaseline(withEmptyTurn);
+
+    expect(text).toContain('          "user": "He said \\"stop\\".",\n          "checks": []\n');
+    expect(parseBaseline(JSON.parse(text))).toEqual({ ok: true, baseline: withEmptyTurn });
+  });
+
+  it("writes a check definition with its type first, the other keys sorted, and no undefined value", () => {
+    expect(formatCheck({ type: "tool_call", name: "get_order_status", args: { order_id: "1042", b: [1, "x"] } })).toBe(
+      '{ "type": "tool_call", "args": { "b": [1, "x"], "order_id": "1042" }, "name": "get_order_status" }',
+    );
+    expect(formatCheck({ type: "tool_call", name: "get_order_status", args: undefined })).toBe(
+      '{ "type": "tool_call", "name": "get_order_status" }',
+    );
+    expect(formatCheck({ type: "no_markdown" })).toBe('{ "type": "no_markdown" }');
+    expect(formatCheck({ type: "tool_call", name: "x", args: {} })).toBe('{ "type": "tool_call", "args": {}, "name": "x" }');
   });
 
   it("writes an empty baseline as valid JSON", () => {
@@ -138,15 +186,35 @@ describe("serializeBaseline and parseBaseline", () => {
     ["a key that is not known", { ...BASE, extra: true }, "(root): "],
     [
       "a check type that is not known",
-      { ...BASE, scenarios: [{ id: "alpha", turns: [[{ type: "sounds_nice", pass: true }]] }], checks: { total: 1, passed: 1 } },
-      "scenarios[0].turns[0][0].type: ",
+      oneCheck({ check: { type: "sounds_nice" }, pass: true }),
+      "scenarios[0].turns[0].checks[0].check.type: ",
+    ],
+    [
+      "a check definition that is not valid",
+      oneCheck({ check: { type: "max_words", value: 0 }, pass: true }),
+      "scenarios[0].turns[0].checks[0].check.value: ",
+    ],
+    [
+      "a check definition with a key that is not known",
+      oneCheck({ check: { type: "no_markdown", extra: 1 }, pass: true }),
+      "scenarios[0].turns[0].checks[0].check: ",
     ],
     [
       "a scenario with no turns",
       { ...BASE, scenarios: [{ id: "alpha", turns: [] }], checks: { total: 0, passed: 0 } },
       "scenarios[0].turns: ",
     ],
-    ["a pass value that is not a boolean", { ...BASE, scenarios: [{ id: "alpha", turns: [[{ type: "includes", pass: "yes" }]] }] }, "scenarios[0].turns[0][0].pass: "],
+    [
+      "a turn with no user text",
+      { ...BASE, scenarios: [{ id: "alpha", turns: [{ user: "", checks: [] }] }], checks: { total: 0, passed: 0 } },
+      "scenarios[0].turns[0].user: ",
+    ],
+    [
+      "a turn in the format of a list",
+      { ...BASE, scenarios: [{ id: "alpha", turns: [[{ type: "includes", pass: true }]] }], checks: { total: 1, passed: 1 } },
+      "scenarios[0].turns[0]: ",
+    ],
+    ["a pass value that is not a boolean", oneCheck({ check: { type: "no_markdown" }, pass: "yes" }), "scenarios[0].turns[0].checks[0].pass: "],
   ])("rejects %s", (_name, input, issueStart) => {
     const result = parseBaseline(input);
 
@@ -243,6 +311,7 @@ describe("checkGate", () => {
       failures: [],
       improvements: [],
       notInBaseline: [],
+      newTurnsAndChecks: [],
       runCounts: { total: 4, passed: 4 },
       baselineCounts: { total: 4, passed: 4 },
     });
@@ -323,18 +392,20 @@ describe("checkGate", () => {
   it("fails for a turn that is in the baseline, but not in the run", () => {
     const run = suite(scenario("alpha", [[["tool_call", true], ["includes", true]]]), BETA);
 
-    expect(checkGate(run, BASE).failures).toEqual(["alpha, turn 2: the turn is in the baseline, but not in the run."]);
+    expect(checkGate(run, BASE).failures).toEqual([
+      'alpha, turn 2 ("User text 2"): the turn is in the baseline, but not in the run.',
+    ]);
   });
 
   it("fails for a check that is in the baseline, but not in the run", () => {
     const run = suite(scenario("alpha", [[["tool_call", true]], [["no_tool_call", true]]]), BETA);
 
     expect(checkGate(run, BASE).failures).toEqual([
-      "alpha, turn 1, check 2 (includes): the check is in the baseline, but not in the run.",
+      'alpha, turn 1, check { "type": "includes", "anyOf": ["tomorrow"] }: the check is in the baseline, but not in the run.',
     ]);
   });
 
-  it("fails for a check with a different type at the position of a baseline check", () => {
+  it("fails for a check of another type in place of a baseline check, and lists the other check as new", () => {
     const run = suite(
       scenario("alpha", [
         [
@@ -345,10 +416,12 @@ describe("checkGate", () => {
       ]),
       BETA,
     );
+    const gate = checkGate(run, BASE);
 
-    expect(checkGate(run, BASE).failures).toEqual([
-      "alpha, turn 1, check 2 (includes): the check is in the baseline, but not in the run.",
+    expect(gate.failures).toEqual([
+      'alpha, turn 1, check { "type": "includes", "anyOf": ["tomorrow"] }: the check is in the baseline, but not in the run.',
     ]);
+    expect(gate.newTurnsAndChecks).toEqual(["alpha, turn 1, check 2 (excludes): the check is not in the baseline."]);
   });
 
   it("passes for a new scenario and a new check that pass, and lists the new scenario", () => {
@@ -369,7 +442,158 @@ describe("checkGate", () => {
 
     expect(gate.pass).toBe(true);
     expect(gate.notInBaseline).toEqual(["gamma"]);
+    expect(gate.newTurnsAndChecks).toEqual(["alpha, turn 1, check 3 (no_markdown): the check is not in the baseline."]);
     expect(gate.runCounts).toEqual({ total: 6, passed: 6 });
+  });
+
+  it("fails for a regression of a check that moved in its turn", () => {
+    const tomorrow: ScenarioCheck = { type: "includes", anyOf: ["tomorrow"] };
+    const sixPm: ScenarioCheck = { type: "includes", anyOf: ["6 PM"] };
+    const before = suite(scenario("alpha", [[["tool_call", true], [tomorrow, true], [sixPm, false]]]));
+    const after = suite(scenario("alpha", [[["tool_call", true], [sixPm, true], [tomorrow, false]]]));
+
+    const gate = checkGate(after, buildBaseline(before));
+
+    expect(gate.pass).toBe(false);
+    expect(gate.failures).toEqual([
+      "alpha, turn 1, check 3 (includes): the check passed in the baseline and fails now. Reason of includes.",
+    ]);
+    expect(gate.improvements).toEqual(["alpha, turn 1, check 2 (includes): the check failed in the baseline and passes now."]);
+    expect(gate.newTurnsAndChecks).toEqual([]);
+  });
+
+  it("passes for a new check in front of the baseline checks, and lists it as new", () => {
+    const before = suite(scenario("alpha", [[["includes", true]]]));
+    const after = suite(scenario("alpha", [[["no_claimed_check", true], ["includes", true]]]));
+
+    const gate = checkGate(after, buildBaseline(before));
+
+    expect(gate.pass).toBe(true);
+    expect(gate.failures).toEqual([]);
+    expect(gate.newTurnsAndChecks).toEqual(["alpha, turn 1, check 1 (no_claimed_check): the check is not in the baseline."]);
+  });
+
+  it("fails for a check with a changed definition at the same position", () => {
+    const before = suite(scenario("alpha", [[[{ type: "max_words", value: 25 }, true]]]));
+    const after = suite(scenario("alpha", [[[{ type: "max_words", value: 200 }, true]]]));
+
+    const gate = checkGate(after, buildBaseline(before));
+
+    expect(gate.pass).toBe(false);
+    expect(gate.failures).toEqual([
+      'alpha, turn 1, check { "type": "max_words", "value": 25 }: the check is in the baseline, but not in the run.',
+    ]);
+    expect(gate.newTurnsAndChecks).toEqual(["alpha, turn 1, check 1 (max_words): the check is not in the baseline."]);
+  });
+
+  it("matches a check with equal arguments in a different key sequence", () => {
+    const before = suite(scenario("alpha", [[[{ type: "tool_call", name: "t", args: { a: 1, b: 2 } }, true]]]));
+    const after = suite(scenario("alpha", [[[{ type: "tool_call", name: "t", args: { b: 2, a: 1 } }, false]]]));
+
+    expect(checkGate(after, buildBaseline(before)).failures).toEqual([
+      "alpha, turn 1, check 1 (tool_call): the check passed in the baseline and fails now. Reason of tool_call.",
+      "The pass rate is lower than the baseline: 0 of 1 checks pass now, and 1 of 1 passed in the baseline.",
+    ]);
+  });
+
+  it("matches turns by their user text, and lists a new turn between them", () => {
+    const before = suite(
+      scenario("alpha", [[["tool_call", true]], [["includes", true]]], undefined, [], { users: ["Hi.", "Where is it?"] }),
+    );
+    const after = suite(
+      scenario("alpha", [[["tool_call", true]], [["no_markdown", true]], [["includes", false]]], undefined, [], {
+        users: ["Hi.", "Wait.", "Where is it?"],
+      }),
+    );
+
+    const gate = checkGate(after, buildBaseline(before));
+
+    expect(gate.failures).toEqual([
+      "alpha, turn 3, check 1 (includes): the check passed in the baseline and fails now. Reason of includes.",
+      "The pass rate is lower than the baseline: 2 of 3 checks pass now, and 2 of 2 passed in the baseline.",
+    ]);
+    expect(gate.newTurnsAndChecks).toEqual(['alpha, turn 2 ("Wait."): the turn is not in the baseline.']);
+  });
+
+  it("fails if one of two equal turns or one of two equal checks is not in the run", () => {
+    const before = suite(
+      scenario("alpha", [[["no_markdown", true], ["no_markdown", true]], [["includes", true]], [["includes", true]]], undefined, [], {
+        users: ["Hi.", "Yes.", "Yes."],
+      }),
+    );
+    const after = suite(
+      scenario("alpha", [[["no_markdown", true]], [["includes", true]]], undefined, [], { users: ["Hi.", "Yes."] }),
+    );
+
+    const gate = checkGate(after, buildBaseline(before));
+
+    expect(gate.pass).toBe(false);
+    expect(gate.failures).toEqual([
+      'alpha, turn 1, check { "type": "no_markdown" }: the check is in the baseline, but not in the run.',
+      'alpha, turn 3 ("Yes."): the turn is in the baseline, but not in the run.',
+    ]);
+  });
+
+  it.each(["not_recorded", "bad_recording"] as const)(
+    "fails for a recording problem alone, with no other failure (%s)",
+    (status) => {
+      const before = suite(scenario("alpha", [[["tool_call", true], ["includes", true]]]), scenario("beta", [[["max_words", false]]]));
+      const after = suite(
+        scenario("alpha", [[["tool_call", true], ["includes", true]]]),
+        scenario("beta", [[["max_words", false]]], status, ["The recording has a problem."]),
+      );
+
+      const gate = checkGate(after, buildBaseline(before));
+
+      expect(gate.runCounts).toEqual({ total: 3, passed: 2 });
+      expect(gate.baselineCounts).toEqual({ total: 3, passed: 2 });
+      expect(gate.failures).toEqual([]);
+      expect(gate.recordingProblems).toHaveLength(1);
+      expect(gate.pass).toBe(false);
+    },
+  );
+
+  it("fails for a new scenario with no recording, with no other failure", () => {
+    const before = suite(scenario("alpha", [[["includes", false]]]));
+    const after = suite(
+      scenario("alpha", [[["includes", false]]]),
+      scenario("gamma", [[["includes", false]]], "not_recorded", ["The scenario has no recording file."]),
+    );
+
+    const gate = checkGate(after, buildBaseline(before));
+
+    expect(gate.failures).toEqual([]);
+    expect(gate.notInBaseline).toEqual(["gamma"]);
+    expect(gate.recordingProblems).toEqual(["gamma: not recorded. The scenario has no recording file."]);
+    expect(gate.pass).toBe(false);
+  });
+
+  it("fails for a pass rate that is lower by less than 0.1 percentage points", () => {
+    const many = Array.from({ length: 2000 }, (): CheckSpec => ["no_markdown", true]);
+    const before = suite(scenario("alpha", [many]));
+    const after = suite(scenario("alpha", [many]), scenario("gamma", [[["max_words", false]]]));
+
+    const gate = checkGate(after, buildBaseline(before));
+
+    expect(gate.failures).toEqual([
+      "The pass rate is lower than the baseline: 2000 of 2001 checks pass now, and 2000 of 2000 passed in the baseline.",
+    ]);
+  });
+
+  it("passes for an exactly equal pass rate from large numbers of checks", () => {
+    const before = suite(scenario("alpha", [[["includes", true], ["excludes", false]]]));
+    const half = Array.from({ length: 2000 }, (_, index): CheckSpec => ["no_markdown", index % 2 === 0]);
+    const after = suite(scenario("alpha", [[["includes", true], ["excludes", false]]]), scenario("gamma", [half]));
+
+    const gate = checkGate(after, buildBaseline(before));
+
+    expect(gate.runCounts).toEqual({ total: 2002, passed: 1001 });
+    expect(gate.failures).toEqual([]);
+    expect(gate.pass).toBe(true);
+  });
+
+  it("has a hint that names the update option", () => {
+    expect(UPDATE_BASELINE_HINT).toContain("pnpm eval run --update-baseline");
   });
 
   it("fails for a lower pass rate from a new scenario, with no tolerance", () => {
