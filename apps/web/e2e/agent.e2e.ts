@@ -12,7 +12,7 @@ import {
   parseWav,
 } from "@amadeus/audio";
 import { GetSessionResponseSchema } from "@amadeus/protocol";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, "..");
@@ -39,10 +39,21 @@ const LEADING_SILENCE_MS = 3000;
 const GAP_SILENCE_MS = 3000;
 const TRAILING_SILENCE_MS = 3000;
 const TURNS_TIMEOUT_MS = 45000;
+// session_ready must arrive at least this long before the first clip starts.
+const SESSION_READY_MARGIN_MS = 200;
 
 interface E2eProbe {
   visitedStates: string[];
   playbackDoneEvents: Array<{ turn_id: number; played_ms: number }>;
+  micOpenedAtMs: number | null;
+  sessionReadyAtMs: number | null;
+  timeline: Array<{ atMs: number; event: string }>;
+}
+
+interface FakeMicInput {
+  readonly wavPath: string;
+  // Start and end of each clip, in ms from the start of the file.
+  readonly clipWindowsMs: ReadonlyArray<readonly [number, number]>;
 }
 
 function assert(condition: boolean, message: string): asserts condition {
@@ -116,7 +127,7 @@ function parseLabels(text: string): UtteranceLabel[] {
   return labels;
 }
 
-async function prepareFakeMicWav(tempDir: string): Promise<string> {
+async function prepareFakeMicWav(tempDir: string): Promise<FakeMicInput> {
   const raw = new Uint8Array(await readFile(FIXTURE_WAV));
   const parsed = parseWav(raw);
   const source = parsed.samples;
@@ -152,12 +163,19 @@ async function prepareFakeMicWav(tempDir: string): Promise<string> {
     totalSamples += clip.length;
   }
   const composite = new Int16Array(totalSamples);
+  const clipWindowsMs: Array<readonly [number, number]> = [];
+  const samplesToMs = (samples: number): number =>
+    Math.round((samples * 1000) / rate);
   let offset = msToSamples(LEADING_SILENCE_MS);
   for (const [index, clip] of clips.entries()) {
     if (index > 0) {
       offset += gapSamples;
     }
     composite.set(clip, offset);
+    clipWindowsMs.push([
+      samplesToMs(offset),
+      samplesToMs(offset + clip.length),
+    ]);
     offset += clip.length;
   }
 
@@ -177,7 +195,34 @@ async function prepareFakeMicWav(tempDir: string): Promise<string> {
   const outWav = encodePcm16Wav(outSamples, FAKE_MIC_TARGET_RATE, 1);
   const outPath = path.join(tempDir, "speech-normal-utterances-48k.wav");
   await writeFile(outPath, outWav);
-  return outPath;
+  return { wavPath: outPath, clipWindowsMs };
+}
+
+async function printFailureTimeline(
+  page: Page,
+  clipWindowsMs: FakeMicInput["clipWindowsMs"],
+): Promise<void> {
+  console.error(
+    `Fake mic clips (ms after the mic opened): ${clipWindowsMs.map(([start, end]) => `${start}-${end}`).join(", ")}`,
+  );
+  try {
+    const probe = await page.evaluate(
+      () => (window as unknown as { __amadeusE2e?: E2eProbe }).__amadeusE2e,
+    );
+    if (!probe) {
+      console.error("Turn timeline: the page has no probe data");
+      return;
+    }
+    const originMs = probe.micOpenedAtMs ?? probe.timeline[0]?.atMs ?? 0;
+    console.error("Turn timeline (ms after the mic opened):");
+    for (const entry of probe.timeline) {
+      console.error(
+        `  ${(entry.atMs - originMs).toFixed(0).padStart(7)}  ${entry.event}`,
+      );
+    }
+  } catch (err) {
+    console.error("Turn timeline: not available:", err);
+  }
 }
 
 async function stopProcess(proc: ChildProcess | null): Promise<void> {
@@ -203,7 +248,7 @@ async function main(): Promise<void> {
   let previewProc: ChildProcess | null = null;
 
   try {
-    const fakeMicWavPath = await prepareFakeMicWav(tempDir);
+    const fakeMic = await prepareFakeMicWav(tempDir);
     const dbPath = path.join(tempDir, "agent-e2e.db");
     const serverPort = await getFreePort();
     const previewPort = await getFreePort();
@@ -267,13 +312,15 @@ async function main(): Promise<void> {
       args: [
         "--use-fake-ui-for-media-stream",
         "--use-fake-device-for-media-stream",
-        `--use-file-for-fake-audio-capture=${fakeMicWavPath}%noloop`,
+        `--use-file-for-fake-audio-capture=${fakeMic.wavPath}%noloop`,
       ],
     });
 
+    let pageForDiagnostics: Page | null = null;
     try {
       const context = await browser.newContext();
       const page = await context.newPage();
+      pageForDiagnostics = page;
       const browserErrors: string[] = [];
 
       page.on("pageerror", (err) => {
@@ -289,8 +336,35 @@ async function main(): Promise<void> {
         const probe = {
           visitedStates: [],
           playbackDoneEvents: [],
+          micOpenedAtMs: null,
+          sessionReadyAtMs: null,
+          timeline: [],
         };
         window.__amadeusE2e = probe;
+
+        const note = (event) => {
+          if (probe.timeline.length < 500) {
+            probe.timeline.push({ atMs: performance.now(), event });
+          }
+        };
+        const describe = (direction, msg) => {
+          let text = direction + " " + msg.type;
+          if (typeof msg.state === "string") text += " " + msg.state;
+          if (typeof msg.turn_id === "number") text += " turn=" + msg.turn_id;
+          if (typeof msg.played_ms === "number") text += " played_ms=" + Math.round(msg.played_ms);
+          return text;
+        };
+
+        const mediaDevices = navigator.mediaDevices;
+        if (mediaDevices && typeof mediaDevices.getUserMedia === "function") {
+          const originalGetUserMedia = mediaDevices.getUserMedia.bind(mediaDevices);
+          mediaDevices.getUserMedia = async (constraints) => {
+            const stream = await originalGetUserMedia(constraints);
+            probe.micOpenedAtMs = performance.now();
+            note("mic opened");
+            return stream;
+          };
+        }
 
         const OriginalWebSocket = window.WebSocket;
         class WrappedWebSocket extends OriginalWebSocket {
@@ -304,6 +378,12 @@ async function main(): Promise<void> {
               if (typeof event.data === "string") {
                 try {
                   const parsed = JSON.parse(event.data);
+                  if (parsed && typeof parsed.type === "string") {
+                    note(describe("server>", parsed));
+                    if (parsed.type === "session_ready" && probe.sessionReadyAtMs === null) {
+                      probe.sessionReadyAtMs = performance.now();
+                    }
+                  }
                   if (parsed && parsed.type === "state" && typeof parsed.state === "string") {
                     probe.visitedStates.push(parsed.state);
                   }
@@ -316,6 +396,9 @@ async function main(): Promise<void> {
             if (typeof data === "string") {
               try {
                 const parsed = JSON.parse(data);
+                if (parsed && typeof parsed.type === "string") {
+                  note(describe("client>", parsed));
+                }
                 if (
                   parsed &&
                   parsed.type === "playback_done" &&
@@ -353,6 +436,30 @@ async function main(): Promise<void> {
       await page.waitForSelector(
         '[data-testid="server-state"][data-state="LISTENING"]',
         { timeout: 10000 },
+      );
+
+      // Frames before session_ready are dropped. If session_ready is late,
+      // the server does not hear all of the first utterance, and the turn
+      // counts below do not test what they claim.
+      const readyTiming = await page.evaluate(() => {
+        const probe = (window as unknown as { __amadeusE2e?: E2eProbe })
+          .__amadeusE2e;
+        return {
+          micOpenedAtMs: probe?.micOpenedAtMs ?? null,
+          sessionReadyAtMs: probe?.sessionReadyAtMs ?? null,
+        };
+      });
+      assert(
+        readyTiming.micOpenedAtMs !== null &&
+          readyTiming.sessionReadyAtMs !== null,
+        `Expected the probe to record the mic open time and session_ready, got ${JSON.stringify(readyTiming)}`,
+      );
+      const firstClipStartMs = fakeMic.clipWindowsMs[0]![0];
+      const sessionReadyDelayMs =
+        readyTiming.sessionReadyAtMs - readyTiming.micOpenedAtMs;
+      assert(
+        sessionReadyDelayMs <= firstClipStartMs - SESSION_READY_MARGIN_MS,
+        `Expected session_ready at least ${SESSION_READY_MARGIN_MS} ms before the first clip (${firstClipStartMs} ms after the mic opened), got ${sessionReadyDelayMs.toFixed(0)} ms`,
       );
 
       try {
@@ -398,15 +505,13 @@ async function main(): Promise<void> {
           errorBanner:
             document.querySelector('[data-testid="error-banner"]')
               ?.textContent ?? null,
-          probe: (window as unknown as { __amadeusE2e?: E2eProbe })
-            .__amadeusE2e,
+          visitedStates:
+            (window as unknown as { __amadeusE2e?: E2eProbe }).__amadeusE2e
+              ?.visitedStates ?? [],
         }));
         console.error("E2E timeout diagnostics:", JSON.stringify(diag, null, 2));
         if (browserErrors.length > 0) {
           console.error("Browser errors:", browserErrors);
-        }
-        if (serverStderr.trim().length > 0) {
-          console.error("Server stderr:", serverStderr.trim());
         }
         throw err;
       }
@@ -424,10 +529,13 @@ async function main(): Promise<void> {
         .count();
 
       const probe = await page.evaluate(
-        () =>
+        (): E2eProbe =>
           (window as unknown as { __amadeusE2e?: E2eProbe }).__amadeusE2e ?? {
             visitedStates: [],
             playbackDoneEvents: [],
+            micOpenedAtMs: null,
+            sessionReadyAtMs: null,
+            timeline: [],
           },
       );
 
@@ -537,6 +645,9 @@ async function main(): Promise<void> {
         `Client latencies:   ${sessionJson.metrics.map((m) => `t${m.turn_id}=${m.total_client_ms?.toFixed(1)}ms(${m.client_latency_source})`).join(", ")}`,
       );
       console.log(`End reason:         ${endReasonText}`);
+      console.log(
+        `session_ready:      ${sessionReadyDelayMs.toFixed(0)} ms after the mic opened (first clip at ${firstClipStartMs} ms)`,
+      );
 
       if (serverStderr.trim().length > 0) {
         console.warn("Server stderr:", serverStderr.trim());
@@ -544,6 +655,14 @@ async function main(): Promise<void> {
       if (previewStderr.trim().length > 0) {
         console.warn("Preview stderr:", previewStderr.trim());
       }
+    } catch (err) {
+      if (pageForDiagnostics) {
+        await printFailureTimeline(pageForDiagnostics, fakeMic.clipWindowsMs);
+      }
+      if (serverStderr.trim().length > 0) {
+        console.error("Server stderr:", serverStderr.trim());
+      }
+      throw err;
     } finally {
       await browser.close();
     }
