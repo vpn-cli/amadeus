@@ -534,6 +534,76 @@ describe("checkGate", () => {
     ]);
   });
 
+  it.each<[string, readonly CheckSpec[]]>([
+    ["with no checks", []],
+    ["with a check", [["no_markdown", true]]],
+  ])("passes for a new turn %s in front of a turn with an equal user text, and lists only the new turn", (_, newTurn) => {
+    const before = suite(
+      scenario("alpha", [[["tool_call", true]], [["includes", true]]], undefined, [], { users: ["Check order 1089.", "Yes."] }),
+    );
+    const after = suite(
+      scenario("alpha", [[["tool_call", true]], newTurn, [["includes", true]]], undefined, [], {
+        users: ["Check order 1089.", "Yes.", "Yes."],
+      }),
+    );
+
+    const gate = checkGate(after, buildBaseline(before));
+
+    expect(gate.pass).toBe(true);
+    expect(gate.failures).toEqual([]);
+    expect(gate.improvements).toEqual([]);
+    expect(gate.newTurnsAndChecks).toEqual(['alpha, turn 2 ("Yes."): the turn is not in the baseline.']);
+  });
+
+  it("names the removed turn, and no regression, for a turn removed in front of a turn with an equal user text", () => {
+    const before = suite(
+      scenario("alpha", [[["includes", true]], [["tool_call", true]], [["includes", false]]], undefined, [], {
+        users: ["Yes.", "Check order 1089.", "Yes."],
+      }),
+    );
+    const after = suite(
+      scenario("alpha", [[["tool_call", true]], [["includes", false]]], undefined, [], { users: ["Check order 1089.", "Yes."] }),
+    );
+
+    const gate = checkGate(after, buildBaseline(before));
+
+    expect(gate.pass).toBe(false);
+    expect(gate.failures).toEqual([
+      'alpha, turn 1 ("Yes."): the turn is in the baseline, but not in the run.',
+      "The pass rate is lower than the baseline: 1 of 2 checks pass now, and 2 of 3 passed in the baseline.",
+    ]);
+    expect(gate.improvements).toEqual([]);
+    expect(gate.newTurnsAndChecks).toEqual([]);
+  });
+
+  it("matches a baseline turn with the run turn that has its checks, of the turns with an equal user text", () => {
+    const before = suite(scenario("alpha", [[["includes", true]]], undefined, [], { users: ["Yes."] }));
+    const after = suite(
+      scenario("alpha", [[["no_markdown", true]], [["includes", true]]], undefined, [], { users: ["Yes.", "Yes."] }),
+    );
+
+    const gate = checkGate(after, buildBaseline(before));
+
+    expect(gate.pass).toBe(true);
+    expect(gate.failures).toEqual([]);
+    expect(gate.newTurnsAndChecks).toEqual(['alpha, turn 1 ("Yes."): the turn is not in the baseline.']);
+  });
+
+  it("reports one of two turns that changed places as a baseline turn that is not in the run, and as a new turn", () => {
+    const before = suite(
+      scenario("alpha", [[["tool_call", true]], [["includes", true]]], undefined, [], { users: ["Hi.", "Where is it?"] }),
+    );
+    const after = suite(
+      scenario("alpha", [[["includes", true]], [["tool_call", true]]], undefined, [], { users: ["Where is it?", "Hi."] }),
+    );
+
+    const gate = checkGate(after, buildBaseline(before));
+
+    expect(gate.pass).toBe(false);
+    expect(gate.failures).toEqual(['alpha, turn 2 ("Where is it?"): the turn is in the baseline, but not in the run.']);
+    expect(gate.newTurnsAndChecks).toEqual(['alpha, turn 1 ("Where is it?"): the turn is not in the baseline.']);
+  });
+
   it.each(["not_recorded", "bad_recording"] as const)(
     "fails for a recording problem alone, with no other failure (%s)",
     (status) => {

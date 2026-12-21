@@ -11,14 +11,16 @@ import {
   type ScenarioStatus,
   type ScenarioSummary,
   type SuiteSummary,
+  type TurnSummary,
 } from "./run-suite.js";
 
 /**
  * The baseline: the result of each check of each scenario, from a run that a person accepted.
  * The gate compares each subsequent run with it. Only an explicit update writes a new baseline.
  *
- * The baseline identifies a turn by its user text, and a check by its full definition. So a check
- * that moves in its turn keeps its result, and a check that changes is a different check.
+ * The gate matches the turns of a run with the turns of the baseline by their user texts, in the
+ * sequence of the scenario. It matches a check by its full definition. So a check that moves in
+ * its turn keeps its result, and a check that changes is a different check.
  */
 
 export const BASELINE_VERSION = 1 as const;
@@ -322,6 +324,80 @@ function indexByKey(keys: readonly string[]): Map<string, number> {
   return new Map(keys.map((key, index) => [key, index]));
 }
 
+/** The value of a match of turns: first the number of matched pairs, then the number of equal checks in them. */
+interface MatchScore {
+  readonly pairs: number;
+  readonly equalChecks: number;
+}
+
+const NO_PAIRS: MatchScore = { pairs: 0, equalChecks: 0 };
+
+function isBetter(a: MatchScore, b: MatchScore): boolean {
+  return a.pairs > b.pairs || (a.pairs === b.pairs && a.equalChecks > b.equalChecks);
+}
+
+/**
+ * Matches the turns of a run with the turns of the baseline, as a diff of lines does. Two matched
+ * turns have an equal user text, and the matched pairs keep the sequence of the scenario. The match
+ * with the most pairs wins. If two matches have the same number of pairs, the match with more equal
+ * checks wins, and then the match with the earlier pairs. So a turn that is added or removed in
+ * front of a turn with an equal user text does not change the match of that turn.
+ *
+ * Gives the index of the matched run turn for each baseline turn, or `undefined` if there is none.
+ */
+function matchTurns(base: readonly BaselineTurn[], run: readonly TurnSummary[]): (number | undefined)[] {
+  const baseCheckKeys = base.map((turn) => occurrenceKeys(turn.checks, (check) => checkKey(check.check)));
+  const runCheckKeys = run.map((turn) => new Set(occurrenceKeys(turn.checks, (check) => checkKey(check.check))));
+  const width = run.length + 1;
+  // The value at i * width + j is the best score for the baseline turns from i and the run turns from j.
+  const best = new Array<MatchScore>((base.length + 1) * width).fill(NO_PAIRS);
+  const scoreAt = (i: number, j: number): MatchScore => best[i * width + j] ?? NO_PAIRS;
+  /** The best score if baseline turn i and run turn j are a pair. `null` if their user texts are not equal. */
+  const pairScore = (i: number, j: number): MatchScore | null => {
+    const baseTurn = base[i];
+    const runTurn = run[j];
+    if (baseTurn === undefined || runTurn === undefined || baseTurn.user !== runTurn.user) {
+      return null;
+    }
+    const runKeys = runCheckKeys[j] ?? new Set<string>();
+    const equalChecks = (baseCheckKeys[i] ?? []).filter((key) => runKeys.has(key)).length;
+    const rest = scoreAt(i + 1, j + 1);
+    return { pairs: rest.pairs + 1, equalChecks: rest.equalChecks + equalChecks };
+  };
+
+  for (let i = base.length - 1; i >= 0; i -= 1) {
+    for (let j = run.length - 1; j >= 0; j -= 1) {
+      const skipBase = scoreAt(i + 1, j);
+      const skipRun = scoreAt(i, j + 1);
+      let score = isBetter(skipBase, skipRun) ? skipBase : skipRun;
+      const pair = pairScore(i, j);
+      if (pair !== null && !isBetter(score, pair)) {
+        score = pair;
+      }
+      best[i * width + j] = score;
+    }
+  }
+
+  // Follow the best scores from the start, with the same preference: a pair, then a new run turn.
+  const matches: (number | undefined)[] = base.map(() => undefined);
+  let i = 0;
+  let j = 0;
+  while (i < base.length && j < run.length) {
+    const score = scoreAt(i, j);
+    const pair = pairScore(i, j);
+    if (pair !== null && !isBetter(score, pair)) {
+      matches[i] = j;
+      i += 1;
+      j += 1;
+    } else if (!isBetter(score, scoreAt(i, j + 1))) {
+      j += 1;
+    } else {
+      i += 1;
+    }
+  }
+  return matches;
+}
+
 interface GateLists {
   readonly failures: string[];
   readonly improvements: string[];
@@ -329,12 +405,11 @@ interface GateLists {
 }
 
 function compareScenario(base: BaselineScenario, scenario: ScenarioSummary, lists: GateLists): void {
-  const runTurnByKey = indexByKey(occurrenceKeys(scenario.turns, (turn) => turn.user));
-  const baseTurnKeys = occurrenceKeys(base.turns, (turn) => turn.user);
+  const runTurnOfBase = matchTurns(base.turns, scenario.turns);
   const matchedRunTurns = new Set<number>();
 
   base.turns.forEach((baseTurn, baseTurnIndex) => {
-    const runTurnIndex = runTurnByKey.get(baseTurnKeys[baseTurnIndex] ?? "");
+    const runTurnIndex = runTurnOfBase[baseTurnIndex];
     const turn = runTurnIndex === undefined ? undefined : scenario.turns[runTurnIndex];
     if (runTurnIndex === undefined || turn === undefined) {
       lists.failures.push(
@@ -391,9 +466,11 @@ function compareScenario(base: BaselineScenario, scenario: ScenarioSummary, list
  * - a pass rate lower than that of the baseline fails the gate;
  * - a run with no baseline fails the gate.
  *
- * A turn matches a baseline turn with an equal user text. A check matches a baseline check of the
- * matched turn with an equal definition. A check that changed is not in the baseline, and the
- * check of the baseline with the old definition is not in the run.
+ * A turn matches a baseline turn with an equal user text, and the matched turns keep the sequence
+ * of the scenario. So if two turns change places, one of them is a new turn, and its baseline turn
+ * is not in the run: the conversation in front of it is different. A check matches a baseline
+ * check of the matched turn with an equal definition. A check that changed is not in the baseline,
+ * and the check of the baseline with the old definition is not in the run.
  */
 export function checkGate(suite: SuiteSummary, baseline: Baseline | null): GateResult {
   const recordingProblems: string[] = [];
