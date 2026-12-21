@@ -337,8 +337,10 @@ function checkRan(status: LatencyCheckStatus): boolean {
 
 /**
  * Compares the current stats with the baseline. The gate fails on a
- * `regression` or `missing` check, on a run problem, on a fixture that is not
- * the fixture of the baseline, and when no check ran.
+ * `regression` or `missing` check, on a run problem, on a FAILED run in the
+ * current stats (`source.failedRuns`, also for a stats file with no run
+ * problems), on a fixture that is not the fixture of the baseline, and when
+ * no check ran.
  */
 export function compareLatency(
   baseline: LatencyBaseline,
@@ -349,6 +351,11 @@ export function compareLatency(
     evaluateCheck(check, baseline, current),
   );
   const problems = [...runProblems];
+  if (current.source.failedRuns > 0) {
+    problems.push(
+      `The current stats include ${current.source.failedRuns} FAILED run(s) (source.failedRuns = ${current.source.failedRuns}).`,
+    );
+  }
   if (current.source.fixtureId !== baseline.source.fixtureId) {
     problems.push(
       `The fixture of the current runs (${current.source.fixtureId}) is not the fixture of the baseline (${baseline.source.fixtureId}).`,

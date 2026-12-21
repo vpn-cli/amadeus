@@ -42,7 +42,7 @@ For each check, the gate does these steps:
 The gate fails in these conditions:
 
 - One or more checks have the status `regression` or `missing`.
-- One or more runs have the status `FAILED` from `summarizeBenchRun`. This status means fewer than 20 turns, a barge-in, or a turn outcome that is not `ok`.
+- One or more runs have the status `FAILED` from `summarizeBenchRun`. This status means fewer than 20 turns, a barge-in, or a turn outcome that is not `ok`. For a stats file (`--snapshot` and the CI test), the gate uses the count in `source.failedRuns`.
 - The runs use more than one fixture, or a fixture that is not the fixture of the baseline.
 - No check ran.
 

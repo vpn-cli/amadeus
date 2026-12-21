@@ -333,6 +333,21 @@ describe("bench:gate comparison", () => {
     expect(io.writes).toEqual([]);
   });
 
+  it("exits 1 for a --snapshot file with source.failedRuns 1, also when each check passes", async () => {
+    const baseline = baselineFor(NORMAL_RUNS);
+    const stats = statsOnly(baseline);
+    const failedStats: LatencyStats = { ...stats, source: { ...stats.source, passedRuns: 2, failedRuns: 1 } };
+    const io = memoryIo({
+      [BASELINE]: serializeLatencyJson(baseline),
+      [path.join(CWD, "failed.json")]: serializeLatencyJson(failedStats),
+    });
+    expect(await runLatencyGateCli(["--snapshot=failed.json"], io)).toBe(1);
+    const stdout = io.out.join("\n");
+    expect(stdout).toContain("Latency gate: FAIL (13 checks: 13 pass, 0 improved, 0 regression, 0 missing, 0 skipped)");
+    expect(stdout).toContain("Problem: The current stats include 1 FAILED run(s) (source.failedRuns = 1).");
+    expect(io.writes).toEqual([]);
+  });
+
   it("exits 2 for a --snapshot file that is a baseline file", async () => {
     const io = memoryIo(standardFiles());
     expect(await runLatencyGateCli([`--snapshot=${BASELINE}`], io)).toBe(2);

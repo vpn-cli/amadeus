@@ -484,6 +484,23 @@ describe("gate failures that are not check results", () => {
     );
   });
 
+  it("fails on a FAILED run in the current stats (source.failedRuns), also with no run problem", () => {
+    const stats = uniformStats(1000, 60);
+    const current: LatencyStats = {
+      ...stats,
+      source: { ...stats.source, runIds: ["run-1", "run-2"], passedRuns: 1, failedRuns: 1 },
+    };
+    const result = compareLatency(baseline, current);
+    expect(onlyCheck(result).status).toBe("pass");
+    expect(result.passed).toBe(false);
+    expect(result.problems).toEqual([
+      "The current stats include 1 FAILED run(s) (source.failedRuns = 1).",
+    ]);
+    expect(renderLatencyGateText(result, baseline, current)).toContain(
+      "Problem: The current stats include 1 FAILED run(s) (source.failedRuns = 1).",
+    );
+  });
+
   it("fails on a fixtureId difference", () => {
     const result = compareLatency(baseline, uniformStats(1000, 60, "0123456789abcdef"));
     expect(onlyCheck(result).status).toBe("pass");
