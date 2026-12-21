@@ -102,6 +102,7 @@ import {
   toCallProbeSampleFields,
   type Task3eAttemptResult,
 } from "./task3e.js";
+import { collectQuotaReport, formatQuotaReport, parseQuotaModelsFlag } from "./quota-report.js";
 import { formatHeaderRpdLine, parseRpdSourceFlag, runHeaderRpdCheck } from "./rpd-headers.js";
 import {
   GROQ_TPD_LIMIT,
@@ -2342,6 +2343,36 @@ async function printAvailableModels(): Promise<void> {
   }
 }
 
+/** E1: prints the request and token limits of each model in `--quota-models` (1 chat request each). */
+async function runQuotaReport(): Promise<void> {
+  loadEnvFromRoot();
+  const argv = process.argv.slice(2);
+  const models = parseQuotaModelsFlag(parseCliStringFlag(argv, "--quota-models"));
+  const groqAlias = parseGroqKeyAlias(argv);
+  console.log(
+    `Quota report: ${models.length} model(s), 1 chat request for each model, key alias groq:${groqAlias}`,
+  );
+  if (argv.includes("--dry-run")) {
+    for (const model of models) {
+      console.log(`  dry run, no request: ${model}`);
+    }
+    return;
+  }
+  const keys = loadApiKeysConfig(process.env, { groqAlias });
+  const rows = await collectQuotaReport({
+    fetchImpl: globalThis.fetch,
+    baseUrl: GROQ_BASE_URL,
+    apiKey: keys.groqApiKey,
+    keyAlias: keys.groqKeyAlias,
+    models,
+    recordLedger: (entry) => appendUsageLedgerEntry(USAGE_LEDGER_PATH, entry),
+  });
+  console.log(`Time: ${new Date().toISOString()}`);
+  for (const line of formatQuotaReport(rows)) {
+    console.log(line);
+  }
+}
+
 async function runTask3cDiagnosis(): Promise<void> {
   loadEnvFromRoot();
   const cfg: SpikeEnvConfig = loadSpikeConfig(process.env);
@@ -4501,6 +4532,10 @@ async function runTask3eExperiment(): Promise<void> {
 async function main(): Promise<void> {
   if (process.argv.includes("--list-models")) {
     await printAvailableModels();
+    return;
+  }
+  if (process.argv.includes("--quota-report")) {
+    await runQuotaReport();
     return;
   }
   if (process.argv.includes("--task3c")) {
