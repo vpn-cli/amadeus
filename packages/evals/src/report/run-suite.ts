@@ -1,0 +1,215 @@
+import type { SessionConfig } from "@amadeus/server/src/session/types.js";
+import { DEFAULT_SCENARIOS_DIR, loadScenarios, type LoadedScenario } from "../loader.js";
+import {
+  DEFAULT_RECORDINGS_DIR,
+  readRecording,
+  type Recording,
+  RecordingFileError,
+  recordingFileFor,
+} from "../replay/recording-store.js";
+import { replayScenario, type ReplayScenarioResult } from "../runner/record-replay.js";
+import type { ScenarioCheckType } from "../scenario.js";
+import type { ToolCallRecord } from "../turn-result.js";
+
+/**
+ * The status of one scenario in a suite run.
+ * - `pass`: the scenario ran, and all its checks pass.
+ * - `fail`: the scenario ran, and one or more checks fail.
+ * - `problem`: the scenario did not run correctly. Its recording is not valid or is out of date.
+ * - `not_recorded`: the scenario has no recording file.
+ */
+export type ScenarioStatus = "pass" | "fail" | "problem" | "not_recorded";
+
+export interface CheckSummary {
+  readonly type: ScenarioCheckType;
+  readonly pass: boolean;
+  readonly detail: string;
+}
+
+export interface TurnSummary {
+  readonly user: string;
+  /** The raw text of the LLM for this turn. Empty if the scenario did not run. */
+  readonly reply: string;
+  readonly toolCalls: readonly ToolCallRecord[];
+  readonly checks: readonly CheckSummary[];
+}
+
+export interface ScenarioSummary {
+  readonly id: string;
+  /** The path of the scenario file from the scenario directory, with `/` separators. */
+  readonly file: string;
+  readonly title: string;
+  readonly tags: readonly string[];
+  readonly status: ScenarioStatus;
+  /** One entry for each turn of the scenario, also if the scenario did not run. */
+  readonly turns: readonly TurnSummary[];
+  /** The reasons for the status `problem` or `not_recorded`. Empty for `pass` and `fail`. */
+  readonly problems: readonly string[];
+  /** The models of the recorded LLM requests, in sorted sequence. */
+  readonly models: readonly string[];
+  /** The time of the record run. `null` if there is no valid recording. */
+  readonly recordedAt: string | null;
+}
+
+/** The result of a run of all scenarios, in the sequence of their files. */
+export interface SuiteSummary {
+  readonly scenarios: readonly ScenarioSummary[];
+}
+
+export interface CheckCounts {
+  readonly total: number;
+  readonly passed: number;
+}
+
+/** The detail of a check of a scenario that did not run. */
+export const NOT_RUN_DETAIL = "Not run.";
+
+/**
+ * Counts the checks of one scenario. A check counts as passed only if the scenario has the status
+ * `pass` or `fail`. The check results of a scenario with a problem are not reliable.
+ */
+export function countScenarioChecks(scenario: ScenarioSummary): CheckCounts {
+  const checks = scenario.turns.flatMap((turn) => turn.checks);
+  const ran = scenario.status === "pass" || scenario.status === "fail";
+  return { total: checks.length, passed: ran ? checks.filter((check) => check.pass).length : 0 };
+}
+
+/** Counts the checks of all scenarios. */
+export function countSuiteChecks(suite: SuiteSummary): CheckCounts {
+  return suite.scenarios.map(countScenarioChecks).reduce(
+    (sum, counts) => ({ total: sum.total + counts.total, passed: sum.passed + counts.passed }),
+    { total: 0, passed: 0 },
+  );
+}
+
+function modelsOf(recording: Recording): readonly string[] {
+  return [...new Set(recording.entries.map((entry) => entry.request.model))].sort();
+}
+
+/** The summary of a scenario that did not run. Each check has `pass: false`. */
+export function summarizeScenarioNotRun(
+  loaded: LoadedScenario,
+  status: "problem" | "not_recorded",
+  problems: readonly string[],
+): ScenarioSummary {
+  const { scenario } = loaded;
+  return {
+    id: scenario.id,
+    file: loaded.file,
+    title: scenario.title,
+    tags: scenario.tags,
+    status,
+    turns: scenario.turns.map((turn) => ({
+      user: turn.user,
+      reply: "",
+      toolCalls: [],
+      checks: turn.checks.map((check) => ({ type: check.type, pass: false, detail: NOT_RUN_DETAIL })),
+    })),
+    problems,
+    models: [],
+    recordedAt: null,
+  };
+}
+
+/** The summary of a scenario after a replay run. */
+export function summarizeReplay(
+  loaded: LoadedScenario,
+  recording: Recording,
+  replayed: ReplayScenarioResult,
+): ScenarioSummary {
+  const { scenario } = loaded;
+  const problems: string[] = [];
+  const firstMiss = replayed.misses[0];
+  if (firstMiss !== undefined) {
+    // After the first miss, the runtime tries the subsequent models. Those misses are a result of the first.
+    problems.push(
+      `LLM request ${firstMiss.requestNumber} (${firstMiss.model}) has no recorded response. ${firstMiss.reason}`,
+    );
+    const subsequent = replayed.misses.length - 1;
+    if (subsequent > 0) {
+      problems.push(`${subsequent} subsequent LLM ${subsequent === 1 ? "request has" : "requests have"} no recorded response.`);
+    }
+  } else {
+    replayed.run.turns.forEach((turn, index) => {
+      for (const problem of turn.problems) {
+        problems.push(`Turn ${index + 1}: ${problem}`);
+      }
+    });
+    if (replayed.unusedEntryCount > 0) {
+      problems.push(
+        `The run did not use ${replayed.unusedEntryCount} of the ${recording.entries.length} recorded responses.`,
+      );
+    }
+  }
+
+  const turns: TurnSummary[] = replayed.run.turns.map((turn) => ({
+    user: turn.user,
+    reply: turn.result.reply,
+    toolCalls: turn.result.toolCalls,
+    checks: turn.outcomes.map((outcome) => ({ type: outcome.check.type, pass: outcome.pass, detail: outcome.detail })),
+  }));
+  const allPass = turns.every((turn) => turn.checks.every((check) => check.pass));
+
+  return {
+    id: scenario.id,
+    file: loaded.file,
+    title: scenario.title,
+    tags: scenario.tags,
+    status: problems.length > 0 ? "problem" : allPass ? "pass" : "fail",
+    turns,
+    problems,
+    models: modelsOf(recording),
+    recordedAt: recording.recordedAt,
+  };
+}
+
+export interface RunSuiteOptions {
+  /** Default: the scenario directory of this package. */
+  readonly scenariosDir?: string;
+  /** Default: the recording directory of this package. */
+  readonly recordingsDir?: string;
+  /** Default: the default session config of the server. */
+  readonly config?: SessionConfig;
+}
+
+/**
+ * Runs all scenarios in replay mode. The run needs no API key and no network.
+ *
+ * A scenario with no recording file gets the status `not_recorded`. A scenario with a recording
+ * that is not valid or is out of date gets the status `problem`. The function throws
+ * `ScenarioLoadError` if a scenario file is not valid.
+ */
+export async function runSuite(options: RunSuiteOptions = {}): Promise<SuiteSummary> {
+  const recordingsDir = options.recordingsDir ?? DEFAULT_RECORDINGS_DIR;
+  const loadedScenarios = await loadScenarios(options.scenariosDir ?? DEFAULT_SCENARIOS_DIR);
+  const scenarios: ScenarioSummary[] = [];
+
+  for (const loaded of loadedScenarios) {
+    let recording: Recording | null;
+    try {
+      recording = await readRecording(recordingFileFor(loaded.file, recordingsDir));
+    } catch (err) {
+      if (err instanceof RecordingFileError) {
+        scenarios.push(
+          summarizeScenarioNotRun(
+            loaded,
+            "problem",
+            err.problems.map((problem) => `The recording file is not valid: ${problem}`),
+          ),
+        );
+        continue;
+      }
+      throw err;
+    }
+    if (recording === null) {
+      scenarios.push(summarizeScenarioNotRun(loaded, "not_recorded", ["The scenario has no recording file."]));
+      continue;
+    }
+    const replayed = await replayScenario(loaded.scenario, recording, {
+      ...(options.config !== undefined ? { config: options.config } : {}),
+    });
+    scenarios.push(summarizeReplay(loaded, recording, replayed));
+  }
+
+  return { scenarios };
+}
