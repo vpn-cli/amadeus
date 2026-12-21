@@ -133,8 +133,10 @@ describe("agent handler call traces (P2 traces)", () => {
     const app = await buildApp({ logger: false, voiceMode: "agent", agentOptions });
     apps.push(app);
     const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
-    const createRes = await fetch(`${baseUrl}/sessions`, { method: "POST" });
-    const { session_id } = (await createRes.json()) as { session_id: string };
+    // app.inject, not fetch: fetch refuses the "bad ports" of the Fetch standard (for
+    // example 6000), and port 0 can give one of them when the OS port range starts at 1024.
+    const createRes = await app.inject({ method: "POST", url: "/sessions" });
+    const { session_id } = createRes.json<{ session_id: string }>();
     const ws = new WebSocket(
       `${baseUrl.replace(/^http/i, "ws")}/ws/voice?session_id=${encodeURIComponent(session_id)}`,
     );
