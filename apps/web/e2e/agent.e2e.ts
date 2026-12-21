@@ -35,7 +35,7 @@ const EXPECTED_TURNS = 4;
 // cannot open an extra VAD segment. Chromium plays the file one time
 // (%noloop), so no turn can start after the last utterance.
 const CLIP_PAD_MS = 100;
-const LEADING_SILENCE_MS = 3000;
+const LEADING_SILENCE_MS = 5000;
 const GAP_SILENCE_MS = 3000;
 const TRAILING_SILENCE_MS = 3000;
 const TURNS_TIMEOUT_MS = 45000;
