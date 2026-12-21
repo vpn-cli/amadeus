@@ -15,27 +15,61 @@ export interface LlmRequest {
   readonly tools: readonly ToolDefinition[];
 }
 
+function contractMessage(message: LlmMessage): LlmMessage {
+  return {
+    role: message.role,
+    content: message.content,
+    ...(message.tool_call_id !== undefined ? { tool_call_id: message.tool_call_id } : {}),
+    ...(message.tool_calls !== undefined
+      ? {
+          tool_calls: message.tool_calls.map((call) => ({
+            id: call.id,
+            name: call.name,
+            argumentsJson: call.argumentsJson,
+          })),
+        }
+      : {}),
+  };
+}
+
+function contractTool(tool: ToolDefinition): ToolDefinition {
+  return { name: tool.name, description: tool.description, parametersJsonSchema: tool.parametersJsonSchema };
+}
+
 /**
- * Makes the request object for one call of `LlmAdapter.stream`. The result is a copy that holds
- * plain JSON data only, so a later change to `messages` or `tools` does not change it.
+ * Gives a copy of a request that holds plain JSON data only. The copy has only the fields of the
+ * adapter contract (`LlmMessage`, `ToolDefinition`), in a fixed sequence. A later change to the
+ * input does not change the copy.
  */
+export function normalizeLlmRequest(request: LlmRequest): LlmRequest {
+  return JSON.parse(
+    JSON.stringify({
+      model: request.model,
+      toolChoice: request.toolChoice,
+      messages: request.messages.map(contractMessage),
+      tools: request.tools.map(contractTool),
+    }),
+  ) as LlmRequest;
+}
+
+/** Makes the normalized request object for one call of `LlmAdapter.stream`. */
 export function buildLlmRequest(
   model: string,
   messages: readonly LlmMessage[],
   tools: readonly ToolDefinition[],
   toolChoice: LlmToolChoice = DEFAULT_TOOL_CHOICE,
 ): LlmRequest {
-  return JSON.parse(JSON.stringify({ model, toolChoice, messages, tools })) as LlmRequest;
+  return normalizeLlmRequest({ model, toolChoice, messages, tools });
 }
 
 /**
- * The key of a request: the SHA-256 hash (64 hexadecimal characters) of its canonical JSON.
- * Two requests have the same key if, and only if, their model, tool choice, messages and tools
- * are equal. The sequence of the keys in an object has no effect.
+ * The key of a request: the SHA-256 hash (64 hexadecimal characters) of the canonical JSON of the
+ * normalized request. Two requests have the same key if, and only if, their model, tool choice,
+ * messages and tools are equal. The sequence of the keys in an object has no effect, and a field
+ * that is not in the adapter contract has no effect.
  */
 export function llmRequestKey(request: LlmRequest): string {
-  const { model, toolChoice, messages, tools } = request;
-  return createHash("sha256").update(canonicalJson({ model, toolChoice, messages, tools }), "utf8").digest("hex");
+  return createHash("sha256").update(canonicalJson(normalizeLlmRequest(request)), "utf8").digest("hex");
 }
 
 function messageLabel(index: number, message: LlmMessage | undefined): string {

@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import type { LlmMessage, ToolDefinition } from "@amadeus/server/src/adapters/types.js";
 import { describe, expect, it } from "vitest";
-import { buildLlmRequest, describeRequestDifference, llmRequestKey, type LlmRequest } from "./request-key.js";
+import {
+  buildLlmRequest,
+  describeRequestDifference,
+  llmRequestKey,
+  normalizeLlmRequest,
+  type LlmRequest,
+} from "./request-key.js";
 
 const MODEL = "qwen/qwen3.8-27b";
 
@@ -55,6 +61,34 @@ describe("buildLlmRequest", () => {
     expect(buildLlmRequest(MODEL, [message], []).messages[0]).toEqual({ role: "user", content: "Hello." });
     expect(Object.keys(buildLlmRequest(MODEL, [message], []).messages[0] ?? {})).toEqual(["role", "content"]);
   });
+
+  it("keeps only the fields of the adapter contract, in a fixed sequence", () => {
+    const message = { tool_call_id: "call_1", internalNote: "x", content: "{}", role: "tool" } as LlmMessage;
+    const tool = { internalNote: "x", parametersJsonSchema: {}, description: "d", name: "n" } as ToolDefinition;
+    const built = buildLlmRequest(MODEL, [message], [tool]);
+
+    expect(JSON.stringify(built)).toBe(
+      '{"model":"qwen/qwen3.8-27b","toolChoice":"auto",' +
+        '"messages":[{"role":"tool","content":"{}","tool_call_id":"call_1"}],' +
+        '"tools":[{"name":"n","description":"d","parametersJsonSchema":{}}]}',
+    );
+  });
+});
+
+describe("normalizeLlmRequest", () => {
+  it("gives an equal request for a request that is normalized", () => {
+    expect(normalizeLlmRequest(request())).toEqual(request());
+    expect(normalizeLlmRequest(request())).not.toBe(request());
+  });
+
+  it("keeps the sequence of the fields of a tool call", () => {
+    const call = { argumentsJson: "{}", extra: 1, name: "get_order_status", id: "call_1" };
+    const normal = normalizeLlmRequest(request({ messages: [{ role: "assistant", content: null, tool_calls: [call] }] }));
+
+    expect(JSON.stringify(normal.messages[0])).toBe(
+      '{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","name":"get_order_status","argumentsJson":"{}"}]}',
+    );
+  });
 });
 
 describe("llmRequestKey", () => {
@@ -102,6 +136,16 @@ describe("llmRequestKey", () => {
 
   it("does not change with a property that is not a part of the request", () => {
     const withExtra = { ...request(), recordedAt: "2026-12-22T10:00:00Z" } as LlmRequest;
+
+    expect(llmRequestKey(withExtra)).toBe(llmRequestKey(request()));
+  });
+
+  it("does not change with a field that is not in the adapter contract", () => {
+    const withExtra: LlmRequest = {
+      ...request(),
+      messages: MESSAGES.map((message) => ({ ...message, internalNote: "x" }) as LlmMessage),
+      tools: [{ ...ORDER_TOOL, internalNote: "x" } as ToolDefinition],
+    };
 
     expect(llmRequestKey(withExtra)).toBe(llmRequestKey(request()));
   });
