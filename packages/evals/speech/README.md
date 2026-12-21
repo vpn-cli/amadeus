@@ -48,7 +48,7 @@ The set has 27 clips (20 synthetic, 7 human), 198 reference words after normaliz
 3. Each segment ends at or before the end of its file.
 4. A `bench` clip: the manifest has the clip `index`, and the manifest file is the `wav` of the row.
 5. A `bench` clip: the manifest `text` and `expectedOrderId` are the `text` and the `orderId` of the row. The row has no segment.
-6. An `audacity` clip: the label file is `<wav name>.labels.txt`, and it has the label `index`.
+6. An `audacity` clip: the label file of `<name>.wav` is `<name>.labels.txt` in the same folder, and it has the label `index`.
 7. An `audacity` clip: the label start, end and text are the segment and the text of the row.
 8. The text has 1 or more words after normalization. The IDs of the text are `[orderId]`, or none if `orderId` is `null`.
 9. A noise segment has a power of more than 0. Each `knownIds` entry is in the text, and `orderId` is `null` or in `knownIds`.
@@ -107,7 +107,7 @@ The noise sources:
 
 1. Record the clip with `spikes/browser-capture` (16 kHz, mono, PCM16).
 2. Put the WAV file in `fixtures/audio/`.
-3. Label each utterance in Audacity. Export the labels to `<wav name>.labels.txt` in the same folder. Write the transcript as the label text.
+3. Label each utterance in Audacity. Export the labels of `<name>.wav` to `<name>.labels.txt` in the same folder. Write the transcript as the label text.
 4. Add one row for each label to `clips` in `speech-set.json`. Copy `startMs`, `endMs` and `text` from the label file. Do not type the text again.
 5. Set `orderId` to the ID that the speaker says, or `null`.
 6. Run `pnpm --filter @amadeus/evals test`. If the keyless check reports a problem, correct the row.

@@ -251,6 +251,18 @@ describe("loadSpeechSet on a temporary folder", () => {
       ]);
     });
 
+    it.each(["fixtures/talk.txt", "fixtures/talk"])(
+      "reports the label file %s, which is not fixtures/talk.labels.txt",
+      async (labels) => {
+        await put(labels, LABELS);
+        const set = baseSet();
+        row(set, "clips", 1).source = { kind: "audacity", labels, index: 1 };
+        expect(await problemsOf(set)).toEqual([
+          `clips[1] (human-1): the label file ${labels} is not the label file of fixtures/talk.wav`,
+        ]);
+      },
+    );
+
     it("reports an index that is not in the label file", async () => {
       const set = baseSet();
       row(set, "clips", 1).source = { kind: "audacity", labels: "fixtures/talk.labels.txt", index: 3 };

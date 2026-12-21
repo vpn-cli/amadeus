@@ -94,12 +94,9 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
-function stemOfWav(wavPath: string): string {
-  return wavPath.replace(/\.wav$/, "");
-}
-
-function stemOfLabels(labelsPath: string): string {
-  return labelsPath.endsWith(".labels.txt") ? labelsPath.slice(0, -".labels.txt".length) : labelsPath.replace(/\.[^./]*$/, "");
+/** The label file of `<name>.wav` is `<name>.labels.txt` in the same folder, as in `fixtures/audio/README.md`. */
+function labelsPathOf(wavPath: string): string {
+  return `${wavPath.replace(/\.wav$/, "")}.labels.txt`;
 }
 
 async function readPcmWav(rootDir: string, wavPath: string, sampleRate: number): Promise<Outcome<PcmWav>> {
@@ -253,7 +250,7 @@ async function audacitySourceProblems(
   source: { readonly labels: string; readonly index: number },
   cache: FileCache,
 ): Promise<string[]> {
-  if (stemOfLabels(source.labels) !== stemOfWav(clip.wav)) {
+  if (source.labels !== labelsPathOf(clip.wav)) {
     return [`the label file ${source.labels} is not the label file of ${clip.wav}`];
   }
   const labels = await cache.labels(source.labels);
