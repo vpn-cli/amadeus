@@ -33,7 +33,10 @@ const BASE_SUITE = suiteOf(
   scenarioSummary("removed-scenario", [[["excludes", true]]]),
 );
 
-/** A run with 2 regressions, 1 better check, 1 scenario with no recording, 1 new scenario and 1 removed scenario. */
+/**
+ * A run with 2 regressions, 1 better check, 1 scenario with no recording, 1 new scenario and 1 removed
+ * scenario. Its text has no hint to update the baseline, because an update needs a result for each scenario.
+ */
 const MIXED_SUITE = suiteOf(
   scenarioSummary("order-status-basic", [[["tool_call", true], ["includes", true]]], undefined, [], {
     tags: ["order-status", "tool"],
@@ -137,8 +140,6 @@ describe("formatRunText", () => {
       "",
       "Scenarios that are not in the baseline (1):",
       "- new-scenario",
-      "",
-      "The baseline does not hold all scenarios, turns and checks of this run. If the results are correct, run pnpm eval run --update-baseline to add them.",
     ]);
   });
 
@@ -272,8 +273,6 @@ describe("formatReport", () => {
       "### Scenarios that are not in the baseline",
       "",
       "- new-scenario",
-      "",
-      "The baseline does not hold all scenarios, turns and checks of this run. If the results are correct, run pnpm eval run --update-baseline to add them.",
       "",
     ]);
   });

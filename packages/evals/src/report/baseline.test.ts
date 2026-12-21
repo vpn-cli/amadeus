@@ -17,6 +17,7 @@ import {
   serializeBaseline,
   statusText,
   UPDATE_BASELINE_HINT,
+  updateBaselineHint,
   writeBaseline,
 } from "./baseline.js";
 import { runSuite } from "./run-suite.js";
@@ -662,10 +663,6 @@ describe("checkGate", () => {
     expect(gate.pass).toBe(true);
   });
 
-  it("has a hint that names the update option", () => {
-    expect(UPDATE_BASELINE_HINT).toContain("pnpm eval run --update-baseline");
-  });
-
   it("fails for a lower pass rate from a new scenario, with no tolerance", () => {
     const many = Array.from({ length: 99 }, (): CheckSpec => ["no_markdown", true]);
     const baseSuite = suite(scenario("alpha", [many]));
@@ -749,6 +746,53 @@ describe("checkGate", () => {
       "bad recording",
       "not recorded",
     ]);
+  });
+});
+
+describe("updateBaselineHint", () => {
+  const before = suite(scenario("alpha", [[["includes", true]]]));
+
+  it.each([
+    ["scenario", suite(scenario("alpha", [[["includes", true]]]), scenario("beta", [[["includes", false]]]))],
+    ["turn", suite(scenario("alpha", [[["includes", true]], [["no_markdown", true]]]))],
+    ["check", suite(scenario("alpha", [[["includes", true], ["no_markdown", false]]]))],
+  ])("gives the hint for a new %s if each scenario ran to its end", (_, run) => {
+    expect(updateBaselineHint(run, checkGate(run, buildBaseline(before)))).toBe(UPDATE_BASELINE_HINT);
+  });
+
+  it("gives no hint if the baseline holds each scenario, turn and check of the run", () => {
+    const after = suite(scenario("alpha", [[["includes", false]]]));
+
+    expect(updateBaselineHint(after, checkGate(after, buildBaseline(before)))).toBeNull();
+  });
+
+  it.each(["not_recorded", "bad_recording", "problem"] as const)(
+    "gives no hint for a new scenario that did not run to its end (%s), because an update would fail",
+    (status) => {
+      const after = suite(scenario("alpha", [[["includes", true]]]), scenario("beta", [[["includes", false]]], status, ["A problem."]));
+      const gate = checkGate(after, buildBaseline(before));
+
+      expect(gate.notInBaseline).toEqual(["beta"]);
+      expect(updateBaselineHint(after, gate)).toBeNull();
+      expect(() => buildBaseline(after)).toThrow(BaselineBuildError);
+    },
+  );
+
+  it("gives no hint for a new scenario that ran if a scenario of the baseline did not run to its end", () => {
+    const after = suite(
+      scenario("alpha", [[["includes", false]]], "problem", ["Turn 1: a problem."]),
+      scenario("beta", [[["includes", true]]]),
+    );
+
+    expect(updateBaselineHint(after, checkGate(after, buildBaseline(before)))).toBeNull();
+  });
+
+  it("gives no hint if there is no baseline", () => {
+    expect(updateBaselineHint(before, checkGate(before, null))).toBeNull();
+  });
+
+  it("names the update option", () => {
+    expect(UPDATE_BASELINE_HINT).toContain("pnpm eval run --update-baseline");
   });
 });
 

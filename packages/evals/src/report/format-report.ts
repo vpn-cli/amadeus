@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalJson } from "../canonical-json.js";
 import type { ToolCallRecord } from "../turn-result.js";
-import { baselineIsIncomplete, type GateResult, statusText, UPDATE_BASELINE_HINT } from "./baseline.js";
+import { type GateResult, statusText, updateBaselineHint } from "./baseline.js";
 import {
   CHECK_TYPES,
   type CheckCounts,
@@ -126,9 +126,10 @@ export function formatRunText(suite: SuiteSummary, gate: GateResult): string {
       lines.push(`- ${line}`);
     }
   }
-  if (baselineIsIncomplete(gate)) {
+  const hint = updateBaselineHint(suite, gate);
+  if (hint !== null) {
     lines.push("");
-    lines.push(UPDATE_BASELINE_HINT);
+    lines.push(hint);
   }
   return lines.join("\n");
 }
@@ -327,7 +328,7 @@ function problemSection(suite: SuiteSummary): string[] {
   return lines;
 }
 
-function gateSection(gate: GateResult): string[] {
+function gateSection(suite: SuiteSummary, gate: GateResult): string[] {
   const lines: string[] = [
     "## Comparison with the baseline",
     "",
@@ -355,9 +356,10 @@ function gateSection(gate: GateResult): string[] {
       lines.push(`- ${escapeMarkdown(line)}`);
     }
   }
-  if (baselineIsIncomplete(gate)) {
+  const hint = updateBaselineHint(suite, gate);
+  if (hint !== null) {
     lines.push("");
-    lines.push(escapeMarkdown(UPDATE_BASELINE_HINT));
+    lines.push(escapeMarkdown(hint));
   }
   return lines;
 }
@@ -379,7 +381,7 @@ export function formatReport(suite: SuiteSummary, gate: GateResult): string {
     scenarioSection(suite),
     failedCheckSection(suite),
     problemSection(suite),
-    gateSection(gate),
+    gateSection(suite, gate),
   ];
   return `${sections.map((section) => section.join("\n")).join("\n\n")}\n`;
 }

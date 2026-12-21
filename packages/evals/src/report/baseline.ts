@@ -128,12 +128,17 @@ function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/** The IDs of the scenarios that did not run to their end. */
+function scenariosNotRun(suite: SuiteSummary): string[] {
+  return suite.scenarios.filter((scenario) => !scenarioRan(scenario.status)).map((scenario) => scenario.id);
+}
+
 /**
  * Makes a baseline from a suite run. A failed check is permitted: the baseline then records that
  * the check fails. Throws `BaselineBuildError` if a scenario did not run to its end.
  */
 export function buildBaseline(suite: SuiteSummary): Baseline {
-  const notRun = suite.scenarios.filter((scenario) => !scenarioRan(scenario.status)).map((scenario) => scenario.id);
+  const notRun = scenariosNotRun(suite);
   if (notRun.length > 0) {
     throw new BaselineBuildError(notRun);
   }
@@ -525,12 +530,17 @@ export function checkGate(suite: SuiteSummary, baseline: Baseline | null): GateR
   };
 }
 
-/** `true` if the baseline does not hold one or more scenarios, turns or checks of the run. */
-export function baselineIsIncomplete(gate: GateResult): boolean {
-  return gate.notInBaseline.length > 0 || gate.newTurnsAndChecks.length > 0;
-}
-
 /** The text that tells a person how to add the new scenarios, turns and checks to the baseline. */
 export const UPDATE_BASELINE_HINT =
   "The baseline does not hold all scenarios, turns and checks of this run. " +
   "If the results are correct, run pnpm eval run --update-baseline to add them.";
+
+/**
+ * The hint to update the baseline, or `null`. There is a hint only if the baseline does not hold
+ * one or more scenarios, turns or checks of the run, and an update can succeed: an update needs a
+ * result for each scenario, so each scenario must run to its end.
+ */
+export function updateBaselineHint(suite: SuiteSummary, gate: GateResult): string | null {
+  const incomplete = gate.notInBaseline.length > 0 || gate.newTurnsAndChecks.length > 0;
+  return incomplete && scenariosNotRun(suite).length === 0 ? UPDATE_BASELINE_HINT : null;
+}

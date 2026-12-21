@@ -338,6 +338,27 @@ describe("runCli run", () => {
     expect(await readFile(baselineFile, "utf8")).toBe(baselineText);
   });
 
+  it("gives no update hint, in the text or the report, for a new scenario with no recording, because the update would fail", async () => {
+    const scenariosDir = path.join(dir, "scenarios");
+    await cp(DEFAULT_SCENARIOS_DIR, scenariosDir, { recursive: true });
+    const nearMiss = path.join(scenariosDir, "conversation", "near-miss-shipping-time.json");
+    const nearMissText = await readFile(nearMiss, "utf8");
+    await rm(nearMiss);
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
+    await run(["run", "--dir=scenarios", ...options(), "--update-baseline"], dir);
+    await writeFile(nearMiss, nearMissText, "utf8");
+
+    const result = await run(["run", "--dir=scenarios", ...options(), "--report=report.md"], dir);
+    const update = await run(["run", "--dir=scenarios", ...options(), "--update-baseline"], dir);
+
+    expect(result.code).toBe(CLI_EXIT_RECORDING_PROBLEM);
+    expect(result.stdout).toContain("Scenarios that are not in the baseline (1):\n- near-miss-shipping-time");
+    expect(result.stdout).not.toContain("--update-baseline");
+    expect(await readFile(path.join(dir, "report.md"), "utf8")).not.toContain("--update-baseline");
+    expect(update.code).toBe(CLI_EXIT_RECORDING_PROBLEM);
+    expect(update.stderr).toContain("These scenarios did not run to their end: near-miss-shipping-time.");
+  });
+
   it("returns 3 for a baseline file that is not valid, and replaces it with --update-baseline", async () => {
     await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
     await writeFile(baselineFile, "{ not json", "utf8");
