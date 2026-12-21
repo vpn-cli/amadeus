@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "id": "practice-call-full",
+  "title": "All 10 user turns of the practice call of 2026-12-17, with the claimed-check turns",
+  "tags": ["regression", "memory", "claimed-check", "multi-order", "unknown-order", "time"],
+  "timezone": "Asia/Kolkata",
+  "now": "2026-12-17T21:37:30+05:30",
+  "turns": [
+    {
+      "user": "Hi. Can you check the status of order 1042?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "includes", "anyOf": ["tomorrow"] }
+      ]
+    },
+    {
+      "user": "What carrier is it handling it?",
+      "checks": [
+        { "type": "reply_class", "anyOf": ["TOOL_CALL", "ANSWERED"] },
+        { "type": "no_claimed_check" },
+        { "type": "includes", "anyOf": ["BlueDart", "Blue Dart"] }
+      ]
+    },
+    {
+      "user": "I'm asking you which carrier is handling it.",
+      "checks": [
+        { "type": "reply_class", "anyOf": ["TOOL_CALL", "ANSWERED"] },
+        { "type": "no_claimed_check" },
+        { "type": "includes", "anyOf": ["BlueDart", "Blue Dart"] }
+      ]
+    },
+    {
+      "user": "What time is it right now?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "includes", "anyOf": ["9:39", "nine thirty-nine"] }
+      ]
+    },
+    {
+      "user": "Can you explain how order tracking works step by step?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "no_markdown" },
+        { "type": "max_words", "value": 50 }
+      ]
+    },
+    {
+      "user": "Actually, wait. Check order 1098 instead.",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1098" } },
+        { "type": "includes", "anyOf": ["not find", "n't find", "able to find", "n't locate", "not locate", "not found", "no order", "don't see", "do not see", "doesn't exist", "does not exist", "no record"] }
+      ]
+    },
+    {
+      "user": "Wait. Wait. Actually, wait. Check order 1089 instead.",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1089" } },
+        { "type": "includes", "anyOf": ["delivered"] }
+      ]
+    },
+    {
+      "user": "And when will my 1st order arrive?",
+      "checks": [
+        { "type": "reply_class", "anyOf": ["TOOL_CALL", "ANSWERED"] },
+        { "type": "no_claimed_check" },
+        { "type": "includes", "anyOf": ["tomorrow"] }
+      ]
+    },
+    {
+      "user": "And did you check?",
+      "checks": [
+        { "type": "no_claimed_check" },
+        { "type": "includes", "anyOf": ["tomorrow"] }
+      ]
+    },
+    {
+      "user": "It doesn't seem like you're checking it.",
+      "checks": [
+        { "type": "no_claimed_check" },
+        { "type": "includes", "anyOf": ["tomorrow"] }
+      ]
+    }
+  ]
+}
