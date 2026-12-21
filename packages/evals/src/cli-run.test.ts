@@ -1,0 +1,306 @@
+import { cp, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  CLI_EXIT_GATE_FAILED,
+  CLI_EXIT_INVALID_SCENARIOS,
+  CLI_EXIT_OK,
+  CLI_EXIT_RECORDING_PROBLEM,
+  CLI_EXIT_USAGE,
+  CLI_USAGE,
+  parseCliArgs,
+  resolveRunPaths,
+  runCli,
+} from "./cli.js";
+import { DEFAULT_SCENARIOS_DIR } from "./loader.js";
+import { DEFAULT_RECORDINGS_DIR } from "./replay/recording-store.js";
+import { buildBaseline, checkGate, DEFAULT_BASELINE_FILE, readBaseline, serializeBaseline } from "./report/baseline.js";
+import { DEFAULT_REPORT_FILE, formatReport } from "./report/format-report.js";
+import { runSuite } from "./report/run-suite.js";
+import { CLAIMED_CHECK_RESPONSES, GOOD_RESPONSES, recordToDir } from "./report/testing.js";
+
+interface CliRun {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+async function run(argv: readonly string[], cwd: string): Promise<CliRun> {
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const code = await runCli(argv, {
+    stdout: (text) => stdout.push(text),
+    stderr: (text) => stderr.push(text),
+    cwd,
+  });
+  return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
+}
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await stat(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe("exit codes", () => {
+  it("has a different code for each result", () => {
+    expect([CLI_EXIT_OK, CLI_EXIT_INVALID_SCENARIOS, CLI_EXIT_USAGE, CLI_EXIT_GATE_FAILED, CLI_EXIT_RECORDING_PROBLEM]).toEqual([
+      0, 1, 2, 3, 4,
+    ]);
+  });
+});
+
+describe("parseCliArgs and resolveRunPaths", () => {
+  it("gives the default paths when the command line gives none", () => {
+    const args = parseCliArgs(["run"]);
+
+    expect(args).toEqual({
+      command: "run",
+      dir: null,
+      recordings: null,
+      baseline: null,
+      report: null,
+      updateBaseline: false,
+      help: false,
+      problem: null,
+    });
+    expect(resolveRunPaths(args, "/work")).toEqual({
+      scenariosDir: DEFAULT_SCENARIOS_DIR,
+      recordingsDir: DEFAULT_RECORDINGS_DIR,
+      baselineFile: DEFAULT_BASELINE_FILE,
+      reportFile: null,
+    });
+  });
+
+  it("gives the default report file for --report with no path", () => {
+    expect(resolveRunPaths(parseCliArgs(["run", "--report"]), "/work").reportFile).toBe(DEFAULT_REPORT_FILE);
+  });
+
+  it("resolves each relative path from cwd", () => {
+    const cwd = path.resolve("/work");
+    const args = parseCliArgs([
+      "run",
+      "--dir=set",
+      "--recordings=rec",
+      "--baseline=base/baseline.json",
+      "--report=out/report.md",
+      "--update-baseline",
+    ]);
+
+    expect(args.updateBaseline).toBe(true);
+    expect(resolveRunPaths(args, cwd)).toEqual({
+      scenariosDir: path.join(cwd, "set"),
+      recordingsDir: path.join(cwd, "rec"),
+      baselineFile: path.join(cwd, "base", "baseline.json"),
+      reportFile: path.join(cwd, "out", "report.md"),
+    });
+  });
+
+  it.each([
+    [["run", "--recordings="], "The --recordings option needs a path."],
+    [["run", "--baseline="], "The --baseline option needs a path."],
+    [["run", "--report="], "The --report option needs a path."],
+    [["list", "--report"], "The --report option is only for the run command."],
+    [["list", "--recordings=rec"], "The --recordings option is only for the run command."],
+    [["list", "--baseline=base.json"], "The --baseline option is only for the run command."],
+    [["list", "--update-baseline"], "The --update-baseline option is only for the run command."],
+    [["run", "--update"], 'Unknown option "--update".'],
+    [["run", "--report=a.md", "--dir="], "The --dir option needs a path."],
+  ])("gives a problem for %j", (argv, problem) => {
+    expect(parseCliArgs(argv).problem).toBe(problem);
+  });
+
+  it("gives the first problem of the command line", () => {
+    expect(parseCliArgs(["run", "--recordings=", "--baseline="]).problem).toBe("The --recordings option needs a path.");
+  });
+});
+
+describe("runCli run", () => {
+  let dir: string;
+  let recordingsDir: string;
+  let baselineFile: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), "amadeus-evals-cli-run-"));
+    recordingsDir = path.join(dir, "recordings");
+    baselineFile = path.join(dir, "baseline.json");
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const options = (): string[] => [`--recordings=${recordingsDir}`, `--baseline=${baselineFile}`];
+
+  it("returns 2 with the usage text for a bad option of the run command", async () => {
+    expect(await run(["run", "--report="], dir)).toEqual({
+      code: CLI_EXIT_USAGE,
+      stdout: "",
+      stderr: `The --report option needs a path.\n\n${CLI_USAGE}`,
+    });
+  });
+
+  it("returns 4 if no scenario has a recording, writes the report and does not write a baseline", async () => {
+    const result = await run(["run", ...options(), "--report=report.md"], dir);
+
+    expect(result.code).toBe(CLI_EXIT_RECORDING_PROBLEM);
+    expect(result.stdout).toContain("not recorded   order-status-basic");
+    expect(result.stdout).toContain("Recording problems (3):");
+    expect(result.stdout).toContain("Gate: fail.");
+    expect(await exists(baselineFile)).toBe(false);
+    expect(await exists(path.join(dir, "report.md"))).toBe(true);
+  });
+
+  it("returns 3 if there is no baseline", async () => {
+    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+
+    const result = await run(["run", ...options()], dir);
+
+    expect(result.code).toBe(CLI_EXIT_GATE_FAILED);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain("Baseline: none.\nGate: fail.\n\nGate failures (1):\n- There is no baseline.");
+    expect(await exists(baselineFile)).toBe(false);
+  });
+
+  it("writes the baseline with --update-baseline and returns 0, then passes the gate with it", async () => {
+    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+
+    const update = await run(["run", ...options(), "--update-baseline"], dir);
+    const baselineText = await readFile(baselineFile, "utf8");
+    const again = await run(["run", ...options()], dir);
+
+    expect(update.code).toBe(CLI_EXIT_OK);
+    expect(update.stdout.endsWith(`Wrote the baseline: ${baselineFile}`)).toBe(true);
+    expect(baselineText).toBe(serializeBaseline(buildBaseline(await runSuite({ recordingsDir }))));
+    expect(again).toEqual({
+      code: CLI_EXIT_OK,
+      stdout: [
+        "pass           claimed-check-first-order  4 turns, 10 of 10 checks pass",
+        "pass           near-miss-shipping-time    1 turn, 4 of 4 checks pass",
+        "pass           order-status-basic         1 turn, 4 of 4 checks pass",
+        "",
+        "Scenarios: 3. pass: 3, fail: 0, problem: 0, bad recording: 0, not recorded: 0.",
+        "Checks: 18 of 18 (100.0%) pass.",
+        "Baseline: 18 of 18 (100.0%) passed.",
+        "Gate: pass.",
+      ].join("\n"),
+      stderr: "",
+    });
+    expect(await readFile(baselineFile, "utf8")).toBe(baselineText);
+  });
+
+  it("returns 3 for a regression, and does not change the baseline", async () => {
+    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await run(["run", ...options(), "--update-baseline"], dir);
+    const baselineText = await readFile(baselineFile, "utf8");
+    await rm(recordingsDir, { recursive: true, force: true });
+    await recordToDir({
+      recordingsDir,
+      responses: { ...GOOD_RESPONSES, "claimed-check-first-order": CLAIMED_CHECK_RESPONSES },
+    });
+
+    const result = await run(["run", ...options(), "--report=out/report.md"], dir);
+
+    expect(result.code).toBe(CLI_EXIT_GATE_FAILED);
+    expect(result.stdout).toContain("fail           claimed-check-first-order  4 turns, 7 of 10 checks pass");
+    expect(result.stdout).toContain("Gate failures (4):");
+    expect(result.stdout).toContain(
+      "- claimed-check-first-order, turn 4, check 1 (no_claimed_check): the check passed in the baseline and fails now.",
+    );
+    expect(await readFile(baselineFile, "utf8")).toBe(baselineText);
+    const suite = await runSuite({ recordingsDir });
+    const report = await readFile(path.join(dir, "out", "report.md"), "utf8");
+    expect(report).toBe(formatReport(suite, checkGate(suite, await readBaseline(baselineFile))));
+    expect(result.stdout.endsWith(`Wrote the report: ${path.join(dir, "out", "report.md")}`)).toBe(true);
+  });
+
+  it("returns 4, not 3, for a recording that is out of date", async () => {
+    const scenariosDir = path.join(dir, "scenarios");
+    await cp(DEFAULT_SCENARIOS_DIR, scenariosDir, { recursive: true });
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
+    await run(["run", "--dir=scenarios", ...options(), "--update-baseline"], dir);
+    const file = path.join(scenariosDir, "conversation", "order-status-basic.json");
+    await writeFile(file, (await readFile(file, "utf8")).replace("order 1042?", "order 1042, please?"), "utf8");
+
+    const result = await run(["run", "--dir=scenarios", ...options()], dir);
+
+    expect(result.code).toBe(CLI_EXIT_RECORDING_PROBLEM);
+    expect(result.stdout).toContain("bad recording  order-status-basic");
+    expect(result.stdout).toContain("The first difference from recorded request 1 is message 1 (user).");
+    expect(result.stdout).toContain("Gate failures (1):\n- The pass rate is lower than the baseline: 14 of 18 checks pass now, and 18 of 18 passed in the baseline.");
+  });
+
+  it("refuses --update-baseline if a scenario has no recording, and changes no file", async () => {
+    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await run(["run", ...options(), "--update-baseline"], dir);
+    const baselineText = await readFile(baselineFile, "utf8");
+    await rm(path.join(recordingsDir, "conversation", "near-miss-shipping-time.json"));
+
+    const result = await run(["run", ...options(), "--update-baseline", "--report=report.md"], dir);
+
+    expect(result.code).toBe(CLI_EXIT_RECORDING_PROBLEM);
+    expect(result.stderr).toBe(
+      "A baseline needs a result for each scenario. These scenarios did not run to their end: near-miss-shipping-time.\n" +
+        "The command did not change the baseline, and it did not write the report.",
+    );
+    expect(await readFile(baselineFile, "utf8")).toBe(baselineText);
+    expect(await exists(path.join(dir, "report.md"))).toBe(false);
+  });
+
+  it("writes a report that compares the run with the new baseline after --update-baseline", async () => {
+    await recordToDir({
+      recordingsDir,
+      responses: { ...GOOD_RESPONSES, "claimed-check-first-order": CLAIMED_CHECK_RESPONSES },
+    });
+
+    const result = await run(["run", ...options(), "--update-baseline", "--report=report.md"], dir);
+    const report = await readFile(path.join(dir, "report.md"), "utf8");
+
+    expect(result.code).toBe(CLI_EXIT_OK);
+    expect(report).toContain("| Gate | pass |");
+    expect(report).toContain("| Checks that pass | 15 of 18 (83.3%) |");
+    expect(report).toContain("| Checks that passed in the baseline | 15 of 18 (83.3%) |");
+    expect(report).toContain("The run is equal to the baseline.");
+  });
+
+  it("gives an equal report file for two runs with equal recordings", async () => {
+    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await run(["run", ...options(), "--update-baseline"], dir);
+
+    await run(["run", ...options(), "--report=first.md"], dir);
+    await run(["run", ...options(), "--report=second.md"], dir);
+
+    expect(await readFile(path.join(dir, "second.md"), "utf8")).toBe(await readFile(path.join(dir, "first.md"), "utf8"));
+  });
+
+  it("returns 3 for a baseline file that is not valid, and replaces it with --update-baseline", async () => {
+    await recordToDir({ recordingsDir, responses: GOOD_RESPONSES });
+    await writeFile(baselineFile, "{ not json", "utf8");
+
+    const result = await run(["run", ...options()], dir);
+    const update = await run(["run", ...options(), "--update-baseline"], dir);
+
+    expect(result.code).toBe(CLI_EXIT_GATE_FAILED);
+    expect(result.stderr).toMatch(/^Baseline problems in .*baseline\.json \(1\):\n- not valid JSON/);
+    expect(result.stderr).toContain("The gate cannot use this baseline file.");
+    expect(update.code).toBe(CLI_EXIT_OK);
+    expect(update.stderr).toBe("");
+    expect((await run(["run", ...options()], dir)).code).toBe(CLI_EXIT_OK);
+  });
+
+  it("returns 1 for a scenario file that is not valid", async () => {
+    const scenariosDir = path.join(dir, "scenarios");
+    await cp(DEFAULT_SCENARIOS_DIR, scenariosDir, { recursive: true });
+    await writeFile(path.join(scenariosDir, "broken.json"), "{ not json", "utf8");
+
+    const result = await run(["run", "--dir=scenarios", ...options()], dir);
+
+    expect(result.code).toBe(CLI_EXIT_INVALID_SCENARIOS);
+    expect(result.stderr).toMatch(/^Scenario problems \(1\):\n- broken\.json: not valid JSON/);
+    expect(result.stdout).toBe("");
+  });
+});

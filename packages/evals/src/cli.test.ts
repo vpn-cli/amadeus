@@ -145,10 +145,10 @@ describe("runCli", () => {
 
   it("returns 2 with the usage text for no command, an unknown command and a bad option", async () => {
     expect(await run([], dir)).toEqual({ code: 2, stdout: [], stderr: [CLI_USAGE] });
-    expect(await run(["run"], dir)).toEqual({
+    expect(await run(["compare"], dir)).toEqual({
       code: 2,
       stdout: [],
-      stderr: [`Unknown command "run".\n\n${CLI_USAGE}`],
+      stderr: [`Unknown command "compare".\n\n${CLI_USAGE}`],
     });
     expect(await run(["list", "--tag=tool"], dir)).toEqual({
       code: 2,
