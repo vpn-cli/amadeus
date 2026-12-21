@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "id": "style-three-orders-one-turn",
+  "title": "Three order IDs in one turn get three tool calls and one short reply with no list",
+  "tags": ["style", "multi-order"],
+  "turns": [
+    {
+      "user": "Please check orders 1042, 1089 and 451289 for me.",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1089" } },
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "451289" } },
+        { "type": "no_markdown" },
+        { "type": "max_words", "value": 60 }
+      ]
+    }
+  ]
+}

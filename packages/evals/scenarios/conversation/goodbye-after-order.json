@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "id": "goodbye-after-order",
+  "title": "A goodbye after an order question gets a short farewell with no tool call",
+  "tags": ["goodbye", "memory"],
+  "turns": [
+    {
+      "user": "Check order 1042.",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } }
+      ]
+    },
+    {
+      "user": "Who's delivering it?",
+      "checks": [
+        { "type": "reply_class", "anyOf": ["TOOL_CALL", "ANSWERED"] },
+        { "type": "no_claimed_check" },
+        { "type": "includes", "anyOf": ["BlueDart", "Blue Dart"] }
+      ]
+    },
+    {
+      "user": "Great, thanks. That's all, bye!",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "includes", "anyOf": ["bye", "take care", "have a"] },
+        { "type": "no_markdown" },
+        { "type": "max_words", "value": 20 }
+      ]
+    }
+  ]
+}
