@@ -8,6 +8,7 @@
   },
   "scripts": {
     "eval": "tsx src/bin.ts",
+    "eval:turn-taking": "tsx src/turn-taking/bin.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
