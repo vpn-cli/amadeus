@@ -16,3 +16,8 @@ export * from "./report/run-suite.js";
 export * from "./report/baseline.js";
 export * from "./report/format-report.js";
 export * from "./speech/index.js";
+export * from "./judge/summary.js";
+export * from "./judge/route.js";
+export * from "./judge/prompt.js";
+export * from "./judge/config.js";
+export * from "./judge/budget.js";
