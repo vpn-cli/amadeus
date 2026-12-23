@@ -9,6 +9,7 @@ import Fastify, {
 import { z } from "zod";
 import { resolveClientAddress } from "./abuse/client-address.js";
 import { loadAbuseConfig, type AbuseConfig } from "./abuse/config.js";
+import { msUntilNextUtcDay, utcDayKey } from "./abuse/daily-limit.js";
 import { isOriginAllowed } from "./abuse/origin.js";
 import { RATE_LIMIT_WINDOW_MS, RateLimiter } from "./abuse/rate-limit.js";
 import { REFUSALS, refusalBody, type AbuseRefusal } from "./abuse/refusal.js";
@@ -19,6 +20,7 @@ import {
 } from "./agent/handler.js";
 import { loadConfig, loadDatabasePath, loadVoiceMode, type ServerConfig } from "./config.js";
 import { openDatabase, type DatabaseHandle } from "./db/client.js";
+import { DailyCallRepository } from "./db/daily-call-repo.js";
 import { TurnRepository } from "./db/repo.js";
 import { handleEchoVoiceConnection } from "./echo/handler.js";
 import { ConnectionDrainer } from "./lifecycle/drain.js";
@@ -94,6 +96,7 @@ export async function buildApp(
         : loadDatabasePath());
   const dbHandle: DatabaseHandle = openDatabase(databasePath);
   const turnRepository = new TurnRepository(dbHandle.db);
+  const dailyCalls = new DailyCallRepository(dbHandle.db);
 
   const defaultVoiceMode = options.voiceMode ?? loadVoiceMode();
   const sessions = new SessionStore(config.sessionConnectTtlMs);
@@ -232,6 +235,26 @@ export async function buildApp(
         error: "bad_request",
         message: "Invalid session creation body",
       });
+    }
+    // The concurrent check comes before the daily step, so a full store adds nothing to the count.
+    if (
+      abuseConfig.maxConcurrentSessions !== null &&
+      sessions.size >= abuseConfig.maxConcurrentSessions
+    ) {
+      return sendRefusal(reply, REFUSALS.too_many_sessions);
+    }
+    if (abuseConfig.dailyCallLimit !== null) {
+      // Synchronous SQLite read and write: atomic in one process, and not on the audio path of a call.
+      const wallNow = clock.wallNow();
+      const day = utcDayKey(wallNow);
+      if (dailyCalls.getCount(day) >= abuseConfig.dailyCallLimit) {
+        return sendRefusal(
+          reply,
+          REFUSALS.daily_limit_reached,
+          Math.max(1, Math.ceil(msUntilNextUtcDay(wallNow) / 1000)),
+        );
+      }
+      dailyCalls.increment(day);
     }
     const mode = parsed.data.mode ?? defaultVoiceMode;
     const session = sessions.create(mode);
