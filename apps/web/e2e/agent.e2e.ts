@@ -1,30 +1,38 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import net from "node:net";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import {
-  createResampler,
-  encodePcm16Wav,
-  float32ToInt16,
-  int16ToFloat32,
-  parseWav,
-} from "@amadeus/audio";
+import { parseWav } from "@amadeus/audio";
 import { GetSessionResponseSchema } from "@amadeus/protocol";
-import { chromium, type Page } from "playwright";
+import type { Page } from "playwright";
+import {
+  assert,
+  assertSessionReadyBefore,
+  clickWhenEnabled,
+  collectBrowserErrors,
+  getFreePort,
+  launchFakeMicBrowser,
+  PAGE_READ_TIMEOUT_MS,
+  parseLabels,
+  printFailureTimeline,
+  printServiceFailures,
+  PROBE_INIT_SCRIPT,
+  readProbe,
+  REPO_ROOT,
+  startAgentServer,
+  startPreview,
+  stopProcess,
+  withTimeout,
+  writeFakeMicWav,
+  type E2eProbe,
+  type ServiceProcess,
+} from "./agent-harness.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const WEB_ROOT = path.resolve(__dirname, "..");
-const REPO_ROOT = path.resolve(WEB_ROOT, "../..");
-const SERVER_ROOT = path.join(REPO_ROOT, "apps/server");
 const FIXTURE_WAV = path.join(REPO_ROOT, "fixtures/audio/speech-normal.wav");
 const FIXTURE_LABELS = path.join(
   REPO_ROOT,
   "fixtures/audio/speech-normal.labels.txt",
 );
 
-const FAKE_MIC_TARGET_RATE = 48000;
 const EXPECTED_TURNS = 4;
 
 // The fake mic file holds each labeled utterance one time, with digital
@@ -34,172 +42,17 @@ const EXPECTED_TURNS = 4;
 // recording's room noise between utterances is not in the file, so it
 // cannot open an extra VAD segment. Chromium plays the file one time
 // (%noloop), so no turn can start after the last utterance.
+// agent-room-noise.e2e.ts tests that room noise alone opens no turn.
 const CLIP_PAD_MS = 100;
 const LEADING_SILENCE_MS = 5000;
 const GAP_SILENCE_MS = 3000;
 const TRAILING_SILENCE_MS = 3000;
 const TURNS_TIMEOUT_MS = 45000;
-// session_ready must arrive at least this long before the first clip starts.
-const SESSION_READY_MARGIN_MS = 200;
-// page.evaluate has no time limit. A page whose main thread hangs never
-// answers, so the reads in the failure paths get this limit.
-const PAGE_READ_TIMEOUT_MS = 5000;
-// The same limit as the default timeout of locator.click.
-const CLICK_TIMEOUT_MS = 30000;
-
-interface E2eProbe {
-  visitedStates: string[];
-  playbackDoneEvents: Array<{ turn_id: number; played_ms: number }>;
-  micOpenedAtMs: number | null;
-  sessionReadyAtMs: number | null;
-  timeline: Array<{ atMs: number; event: string }>;
-}
 
 interface FakeMicInput {
   readonly wavPath: string;
   // Start and end of each clip, in ms from the start of the file.
   readonly clipWindowsMs: ReadonlyArray<readonly [number, number]>;
-}
-
-function assert(condition: boolean, message: string): asserts condition {
-  if (!condition) {
-    throw new Error(`Assertion failed: ${message}`);
-  }
-}
-
-async function getFreePort(): Promise<number> {
-  return await new Promise<number>((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") {
-        server.close(() => reject(new Error("Failed to acquire free port")));
-        return;
-      }
-      const { port } = addr;
-      server.close((err) => {
-        if (err) {
-          reject(err);
-        } else {
-          resolve(port);
-        }
-      });
-    });
-  });
-}
-
-async function withTimeout<T>(
-  work: Promise<T>,
-  timeoutMs: number,
-  what: string,
-): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`${what} timed out after ${timeoutMs} ms`)),
-      timeoutMs,
-    );
-    timer.unref();
-  });
-  try {
-    return await Promise.race([work, limit]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-// The exit of a child process, recorded when it happens. A crash of the
-// server or the preview otherwise shows only as a timeout.
-interface ChildStatus {
-  readonly name: string;
-  exit: {
-    readonly code: number | null;
-    readonly signal: NodeJS.Signals | null;
-    readonly afterMs: number;
-  } | null;
-}
-
-function watchChild(
-  name: string,
-  proc: ChildProcess,
-  startedAtMs: number,
-): ChildStatus {
-  const status: ChildStatus = { name, exit: null };
-  proc.once("exit", (code, signal) => {
-    status.exit = { code, signal, afterMs: Date.now() - startedAtMs };
-  });
-  return status;
-}
-
-function describeChild(status: ChildStatus): string {
-  if (!status.exit) {
-    return `${status.name} process: running`;
-  }
-  const { code, signal, afterMs } = status.exit;
-  return `${status.name} process: exited with code ${String(code)} and signal ${String(signal)}, ${afterMs} ms after the test started`;
-}
-
-// locator.click waits until the button is "stable", and Playwright checks
-// that with two animation frames. A busy renderer can draw no frame for more
-// than 30 s while its JS still runs. The selector wait below does not need a
-// frame, and the dispatched click is the same DOM event that React handles.
-async function clickWhenEnabled(page: Page, testId: string): Promise<void> {
-  await page.waitForSelector(`[data-testid="${testId}"]:not([disabled])`, {
-    state: "visible",
-    timeout: CLICK_TIMEOUT_MS,
-  });
-  await page.getByTestId(testId).dispatchEvent("click");
-}
-
-async function waitForHttpOk(
-  url: string,
-  timeoutMs: number,
-  child: ChildStatus,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  let lastErr: unknown;
-  while (Date.now() < deadline) {
-    if (child.exit) {
-      throw new Error(`${describeChild(child)}, before ${url} answered`);
-    }
-    try {
-      const res = await fetch(url);
-      if (res.ok) {
-        return;
-      }
-      lastErr = new Error(`HTTP ${res.status}`);
-    } catch (err) {
-      lastErr = err;
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`Timed out waiting for ${url}: ${String(lastErr)}`);
-}
-
-interface UtteranceLabel {
-  readonly startSec: number;
-  readonly endSec: number;
-}
-
-function parseLabels(text: string): UtteranceLabel[] {
-  const labels: UtteranceLabel[] = [];
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line.length === 0 || line.startsWith("#")) {
-      continue;
-    }
-    const [start, end] = line.split("\t");
-    const startSec = Number(start);
-    const endSec = Number(end);
-    assert(
-      Number.isFinite(startSec) && Number.isFinite(endSec) && endSec > startSec,
-      `Bad label line in ${FIXTURE_LABELS}: "${line}"`,
-    );
-    labels.push({ startSec, endSec });
-  }
-  return labels;
 }
 
 async function prepareFakeMicWav(tempDir: string): Promise<FakeMicInput> {
@@ -210,7 +63,7 @@ async function prepareFakeMicWav(tempDir: string): Promise<FakeMicInput> {
     parsed.channels === 1 && source instanceof Int16Array,
     `Expected mono PCM16 WAV in ${FIXTURE_WAV}`,
   );
-  const labels = parseLabels(await readFile(FIXTURE_LABELS, "utf8"));
+  const labels = parseLabels(await readFile(FIXTURE_LABELS, "utf8"), FIXTURE_LABELS);
   assert(
     labels.length === EXPECTED_TURNS,
     `Expected ${EXPECTED_TURNS} labels in ${FIXTURE_LABELS}, got ${labels.length}`,
@@ -254,82 +107,16 @@ async function prepareFakeMicWav(tempDir: string): Promise<FakeMicInput> {
     offset += clip.length;
   }
 
-  let outSamples: Int16Array;
-  if (rate === FAKE_MIC_TARGET_RATE) {
-    outSamples = composite;
-  } else {
-    const floatIn = int16ToFloat32(composite);
-    const resampler = createResampler({
-      inputRate: parsed.sampleRate,
-      outputRate: FAKE_MIC_TARGET_RATE,
-    });
-    const floatOut = resampler.process(floatIn);
-    outSamples = float32ToInt16(floatOut);
-  }
-
-  const outWav = encodePcm16Wav(outSamples, FAKE_MIC_TARGET_RATE, 1);
   const outPath = path.join(tempDir, "speech-normal-utterances-48k.wav");
-  await writeFile(outPath, outWav);
+  await writeFakeMicWav(composite, rate, outPath);
   return { wavPath: outPath, clipWindowsMs };
-}
-
-async function printFailureTimeline(
-  page: Page,
-  clipWindowsMs: FakeMicInput["clipWindowsMs"],
-): Promise<void> {
-  console.error(
-    `Fake mic clips (ms after the mic opened): ${clipWindowsMs.map(([start, end]) => `${start}-${end}`).join(", ")}`,
-  );
-  try {
-    const probe = await withTimeout(
-      page.evaluate(
-        () => (window as unknown as { __amadeusE2e?: E2eProbe }).__amadeusE2e,
-      ),
-      PAGE_READ_TIMEOUT_MS,
-      "Timeline read",
-    );
-    if (!probe) {
-      console.error("Turn timeline: the page has no probe data");
-      return;
-    }
-    const originMs = probe.micOpenedAtMs ?? probe.timeline[0]?.atMs ?? 0;
-    console.error("Turn timeline (ms after the mic opened):");
-    for (const entry of probe.timeline) {
-      console.error(
-        `  ${(entry.atMs - originMs).toFixed(0).padStart(7)}  ${entry.event}`,
-      );
-    }
-  } catch (err) {
-    console.error("Turn timeline: not available:", err);
-  }
-}
-
-async function stopProcess(proc: ChildProcess | null): Promise<void> {
-  if (!proc || proc.exitCode !== null || proc.killed) {
-    return;
-  }
-  const exited = new Promise<void>((resolve) => {
-    proc.once("exit", () => resolve());
-  });
-  proc.kill("SIGTERM");
-  await Promise.race([
-    exited,
-    new Promise<void>((resolve) => setTimeout(resolve, 3000)),
-  ]);
-  if (proc.exitCode === null) {
-    proc.kill("SIGKILL");
-  }
 }
 
 async function main(): Promise<void> {
   const startedAtMs = Date.now();
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "amadeus-agent-e2e-"));
-  let serverProc: ChildProcess | null = null;
-  let previewProc: ChildProcess | null = null;
-  let serverStatus: ChildStatus | null = null;
-  let previewStatus: ChildStatus | null = null;
-  let serverStderr = "";
-  let previewStderr = "";
+  // Filled when each process starts, so the failure output can describe it.
+  const services: { server?: ServiceProcess; preview?: ServiceProcess } = {};
 
   try {
     const fakeMic = await prepareFakeMicWav(tempDir);
@@ -339,168 +126,29 @@ async function main(): Promise<void> {
     const serverUrl = `http://127.0.0.1:${serverPort}`;
     const previewUrl = `http://127.0.0.1:${previewPort}`;
 
-    const tsxCli = path.join(WEB_ROOT, "node_modules/tsx/dist/cli.mjs");
-    serverProc = spawn(process.execPath, [tsxCli, "src/main.ts"], {
-      cwd: SERVER_ROOT,
-      env: {
-        ...process.env,
-        PORT: String(serverPort),
-        HOST: "127.0.0.1",
-        LOG_LEVEL: "warn",
-        VOICE_MODE: "agent",
-        VOICE_ADAPTERS: "fake",
-        VAD_PROVIDER: "silero",
-        DATABASE_PATH: dbPath,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
+    await startAgentServer({
+      port: serverPort,
+      dbPath,
+      startedAtMs,
+      onStart: (service) => (services.server = service),
+    });
+    await startPreview({
+      port: previewPort,
+      serverUrl,
+      startedAtMs,
+      onStart: (service) => (services.preview = service),
     });
 
-    serverStatus = watchChild("server", serverProc, startedAtMs);
-    serverProc.stderr?.on("data", (chunk: Buffer) => {
-      serverStderr += chunk.toString();
-    });
-
-    await waitForHttpOk(`${serverUrl}/healthz`, 15000, serverStatus);
-
-    const viteBin = path.join(WEB_ROOT, "node_modules/vite/bin/vite.js");
-    previewProc = spawn(
-      process.execPath,
-      [
-        viteBin,
-        "preview",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        String(previewPort),
-        "--strictPort",
-      ],
-      {
-        cwd: WEB_ROOT,
-        env: {
-          ...process.env,
-          VITE_API_TARGET: serverUrl,
-        },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-
-    previewStatus = watchChild("preview", previewProc, startedAtMs);
-    previewProc.stderr?.on("data", (chunk: Buffer) => {
-      previewStderr += chunk.toString();
-    });
-
-    await waitForHttpOk(`${previewUrl}/`, 15000, previewStatus);
-
-    const browser = await chromium.launch({
-      headless: true,
-      args: [
-        "--use-fake-ui-for-media-stream",
-        "--use-fake-device-for-media-stream",
-        `--use-file-for-fake-audio-capture=${fakeMic.wavPath}%noloop`,
-      ],
-    });
+    const browser = await launchFakeMicBrowser(fakeMic.wavPath);
 
     let pageForDiagnostics: Page | null = null;
     try {
       const context = await browser.newContext();
       const page = await context.newPage();
       pageForDiagnostics = page;
-      const browserErrors: string[] = [];
+      const browserErrors = collectBrowserErrors(page);
 
-      page.on("pageerror", (err) => {
-        browserErrors.push(`pageerror: ${err.message}`);
-      });
-      page.on("console", (msg) => {
-        if (msg.type() === "error") {
-          browserErrors.push(`console.error: ${msg.text()}`);
-        }
-      });
-
-      await page.addInitScript(`(() => {
-        const probe = {
-          visitedStates: [],
-          playbackDoneEvents: [],
-          micOpenedAtMs: null,
-          sessionReadyAtMs: null,
-          timeline: [],
-        };
-        window.__amadeusE2e = probe;
-
-        const note = (event) => {
-          if (probe.timeline.length < 500) {
-            probe.timeline.push({ atMs: performance.now(), event });
-          }
-        };
-        const describe = (direction, msg) => {
-          let text = direction + " " + msg.type;
-          if (typeof msg.state === "string") text += " " + msg.state;
-          if (typeof msg.turn_id === "number") text += " turn=" + msg.turn_id;
-          if (typeof msg.played_ms === "number") text += " played_ms=" + Math.round(msg.played_ms);
-          return text;
-        };
-
-        const mediaDevices = navigator.mediaDevices;
-        if (mediaDevices && typeof mediaDevices.getUserMedia === "function") {
-          const originalGetUserMedia = mediaDevices.getUserMedia.bind(mediaDevices);
-          mediaDevices.getUserMedia = async (constraints) => {
-            const stream = await originalGetUserMedia(constraints);
-            probe.micOpenedAtMs = performance.now();
-            note("mic opened");
-            return stream;
-          };
-        }
-
-        const OriginalWebSocket = window.WebSocket;
-        class WrappedWebSocket extends OriginalWebSocket {
-          constructor(url, protocols) {
-            if (protocols !== undefined) {
-              super(url, protocols);
-            } else {
-              super(url);
-            }
-            this.addEventListener("message", (event) => {
-              if (typeof event.data === "string") {
-                try {
-                  const parsed = JSON.parse(event.data);
-                  if (parsed && typeof parsed.type === "string") {
-                    note(describe("server>", parsed));
-                    if (parsed.type === "session_ready" && probe.sessionReadyAtMs === null) {
-                      probe.sessionReadyAtMs = performance.now();
-                    }
-                  }
-                  if (parsed && parsed.type === "state" && typeof parsed.state === "string") {
-                    probe.visitedStates.push(parsed.state);
-                  }
-                } catch {}
-              }
-            });
-          }
-
-          send(data) {
-            if (typeof data === "string") {
-              try {
-                const parsed = JSON.parse(data);
-                if (parsed && typeof parsed.type === "string") {
-                  note(describe("client>", parsed));
-                }
-                if (
-                  parsed &&
-                  parsed.type === "playback_done" &&
-                  typeof parsed.turn_id === "number" &&
-                  typeof parsed.played_ms === "number"
-                ) {
-                  probe.playbackDoneEvents.push({
-                    turn_id: parsed.turn_id,
-                    played_ms: parsed.played_ms,
-                  });
-                }
-              } catch {}
-            }
-            return super.send(data);
-          }
-        }
-        window.WebSocket = WrappedWebSocket;
-      })();`);
+      await page.addInitScript(PROBE_INIT_SCRIPT);
 
       await page.goto(previewUrl, { waitUntil: "networkidle" });
 
@@ -522,28 +170,10 @@ async function main(): Promise<void> {
         { timeout: 10000 },
       );
 
-      // Frames before session_ready are dropped. If session_ready is late,
-      // the server does not hear all of the first utterance, and the turn
-      // counts below do not test what they claim.
-      const readyTiming = await page.evaluate(() => {
-        const probe = (window as unknown as { __amadeusE2e?: E2eProbe })
-          .__amadeusE2e;
-        return {
-          micOpenedAtMs: probe?.micOpenedAtMs ?? null,
-          sessionReadyAtMs: probe?.sessionReadyAtMs ?? null,
-        };
-      });
-      assert(
-        readyTiming.micOpenedAtMs !== null &&
-          readyTiming.sessionReadyAtMs !== null,
-        `Expected the probe to record the mic open time and session_ready, got ${JSON.stringify(readyTiming)}`,
-      );
       const firstClipStartMs = fakeMic.clipWindowsMs[0]![0];
-      const sessionReadyDelayMs =
-        readyTiming.sessionReadyAtMs - readyTiming.micOpenedAtMs;
-      assert(
-        sessionReadyDelayMs <= firstClipStartMs - SESSION_READY_MARGIN_MS,
-        `Expected session_ready at least ${SESSION_READY_MARGIN_MS} ms before the first clip (${firstClipStartMs} ms after the mic opened), got ${sessionReadyDelayMs.toFixed(0)} ms`,
+      const sessionReadyDelayMs = await assertSessionReadyBefore(
+        page,
+        firstClipStartMs,
       );
 
       try {
@@ -623,16 +253,7 @@ async function main(): Promise<void> {
         .getByTestId("caption-agent-text")
         .count();
 
-      const probe = await page.evaluate(
-        (): E2eProbe =>
-          (window as unknown as { __amadeusE2e?: E2eProbe }).__amadeusE2e ?? {
-            visitedStates: [],
-            playbackDoneEvents: [],
-            micOpenedAtMs: null,
-            sessionReadyAtMs: null,
-            timeline: [],
-          },
-      );
+      const probe = await readProbe(page);
 
       await clickWhenEnabled(page, "end-call-btn");
       await page.waitForSelector(
@@ -744,6 +365,8 @@ async function main(): Promise<void> {
         `session_ready:      ${sessionReadyDelayMs.toFixed(0)} ms after the mic opened (first clip at ${firstClipStartMs} ms)`,
       );
 
+      const serverStderr = services.server?.stderr() ?? "";
+      const previewStderr = services.preview?.stderr() ?? "";
       if (serverStderr.trim().length > 0) {
         console.warn("Server stderr:", serverStderr.trim());
       }
@@ -759,20 +382,13 @@ async function main(): Promise<void> {
       await browser.close();
     }
   } catch (err) {
-    for (const status of [serverStatus, previewStatus]) {
-      if (status) {
-        console.error(describeChild(status));
-      }
-    }
-    if (serverStderr.trim().length > 0) {
-      console.error("Server stderr:", serverStderr.trim());
-    }
-    if (previewStderr.trim().length > 0) {
-      console.error("Preview stderr:", previewStderr.trim());
-    }
+    printServiceFailures(services);
     throw err;
   } finally {
-    await Promise.all([stopProcess(previewProc), stopProcess(serverProc)]);
+    await Promise.all([
+      stopProcess(services.preview?.proc ?? null),
+      stopProcess(services.server?.proc ?? null),
+    ]);
     await rm(tempDir, {
       recursive: true,
       force: true,
