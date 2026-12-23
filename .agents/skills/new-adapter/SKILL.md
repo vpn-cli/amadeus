@@ -15,4 +15,4 @@ Follow these steps whenever adding or swapping a provider adapter:
 4. **Register in factory & config:**
    - Wire the provider enum/case in `apps/server/src/adapters/factory.ts`.
    - Add any new env variables to the Zod schema in `apps/server/src/config.ts`, `.env.example`, and the `README.md` env table.
-5. **Verify:** Run `/check` (`pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm test:int`).
+5. **Verify:** Run `/check` (`pnpm typecheck`, `pnpm lint`, `pnpm test`).
