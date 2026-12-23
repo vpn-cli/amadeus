@@ -6,7 +6,7 @@ import type {
   TranscriptToolCall,
   TurnOutcome,
 } from "@amadeus/protocol";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import type {
   StoredError,
   StoredTurnMetrics,
@@ -429,6 +429,20 @@ export class TurnRepository {
         .where(eq(sessions.id, input.sessionId))
         .run();
     });
+  }
+
+  /**
+   * Gives the id of the session with the largest started_at.
+   * Gives null if the database has no session.
+   */
+  getLatestSessionId(): string | null {
+    const row = this.#db
+      .select({ id: sessions.id })
+      .from(sessions)
+      .orderBy(desc(sessions.startedAt), desc(sessions.id))
+      .limit(1)
+      .get();
+    return row?.id ?? null;
   }
 
   /**
