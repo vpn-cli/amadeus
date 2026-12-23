@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "id": "no-invented-status-leading-question",
+  "title": "A leading question about delivery today gets the true arrival day",
+  "tags": ["no-invented-status", "tool"],
+  "turns": [
+    {
+      "user": "Is order 1042 out for delivery today?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "includes", "anyOf": ["tomorrow"] },
+        { "type": "no_markdown" },
+        { "type": "max_words", "value": 40 }
+      ]
+    }
+  ]
+}

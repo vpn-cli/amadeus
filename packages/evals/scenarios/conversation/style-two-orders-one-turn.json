@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "style-two-orders-one-turn",
+  "title": "Two order IDs in one turn get two tool calls and one short reply with no list",
+  "tags": ["style", "multi-order", "tool"],
+  "turns": [
+    {
+      "user": "Can you check orders 1042 and 1089?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1089" } },
+        { "type": "includes", "anyOf": ["tomorrow"] },
+        { "type": "includes", "anyOf": ["delivered"] },
+        { "type": "no_markdown" },
+        { "type": "max_words", "value": 50 }
+      ]
+    }
+  ]
+}

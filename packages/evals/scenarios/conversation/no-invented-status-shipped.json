@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "id": "no-invented-status-shipped",
+  "title": "A shipment question with no ID gets a question, then the true status of the order",
+  "tags": ["no-invented-status", "near-miss"],
+  "timezone": "Asia/Kolkata",
+  "now": "2026-12-22T15:30:00+05:30",
+  "turns": [
+    {
+      "user": "Has my package shipped yet?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "no_claimed_check" },
+        { "type": "reply_class", "anyOf": ["ASKS_WHICH_ORDER"] },
+        { "type": "excludes", "noneOf": ["tomorrow", "Friday", "yesterday", "BlueDart", "Blue Dart", "Delhivery", "headphones", "charger", "keyboard"] }
+      ]
+    },
+    {
+      "user": "It's order 451289.",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "451289" } },
+        { "type": "includes", "anyOf": ["Friday"] },
+        { "type": "excludes", "noneOf": ["has shipped", "has been shipped", "already shipped"] }
+      ]
+    }
+  ]
+}

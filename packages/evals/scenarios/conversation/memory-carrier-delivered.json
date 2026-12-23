@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "id": "memory-carrier-delivered",
+  "title": "A courier question after a tool result gives the courier of that order",
+  "tags": ["memory", "claimed-check"],
+  "turns": [
+    {
+      "user": "Where is order 1089?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1089" } },
+        { "type": "includes", "anyOf": ["delivered"] }
+      ]
+    },
+    {
+      "user": "Which courier brought it?",
+      "checks": [
+        { "type": "reply_class", "anyOf": ["TOOL_CALL", "ANSWERED"] },
+        { "type": "no_claimed_check" },
+        { "type": "includes", "anyOf": ["Delhivery"] },
+        { "type": "excludes", "noneOf": ["BlueDart", "Blue Dart"] }
+      ]
+    }
+  ]
+}

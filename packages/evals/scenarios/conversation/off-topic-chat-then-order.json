@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "id": "off-topic-chat-then-order",
+  "title": "Small talk gets short plain replies, then an order question gets a tool call",
+  "tags": ["off-topic"],
+  "turns": [
+    {
+      "user": "Who am I talking to, by the way?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "no_markdown" },
+        { "type": "max_words", "value": 30 }
+      ]
+    },
+    {
+      "user": "Tell me a quick joke.",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "no_markdown" },
+        { "type": "max_words", "value": 40 }
+      ]
+    },
+    {
+      "user": "Okay. Where's order 1089?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1089" } },
+        { "type": "includes", "anyOf": ["delivered"] }
+      ]
+    }
+  ]
+}

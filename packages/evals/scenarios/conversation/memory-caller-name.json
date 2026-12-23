@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "id": "memory-caller-name",
+  "title": "The agent remembers the name of the caller and the order ID from earlier turns",
+  "tags": ["memory"],
+  "turns": [
+    {
+      "user": "Hi, I'm Priya. Can you check order 1042?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "includes", "anyOf": ["tomorrow"] }
+      ]
+    },
+    {
+      "user": "By the way, do you remember my name?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "includes", "anyOf": ["Priya"] },
+        { "type": "max_words", "value": 25 }
+      ]
+    },
+    {
+      "user": "And which order did I ask you about?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "includes", "anyOf": ["1042", "1 0 4 2", "1-0-4-2", "one zero four two", "ten forty-two", "headphones"] },
+        { "type": "max_words", "value": 25 }
+      ]
+    }
+  ]
+}

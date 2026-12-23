@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "order-status-check-again",
+  "title": "A request to check the same order again calls the tool again",
+  "tags": ["tool", "memory"],
+  "turns": [
+    {
+      "user": "What's the status of order 1042?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "includes", "anyOf": ["tomorrow"] }
+      ]
+    },
+    {
+      "user": "Thanks. Can you check it again, just to be sure?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "includes", "anyOf": ["tomorrow"] },
+        { "type": "max_words", "value": 40 }
+      ]
+    }
+  ]
+}
