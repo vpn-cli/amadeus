@@ -315,7 +315,7 @@ RULES THAT ALWAYS APPLY.
 - Never remove, skip or weaken a test, an assertion, a check or an eval to get a pass.
 - Never use 'git push --force', 'git push -f', 'git add -A', 'git add .' or 'git add -f'. Never merge. Never rebase. Never push to main.
 - Do not write to handoff/antigravity-log.md. The session that started the workflow writes it.
-HUMAN STEPS. A human step is a step that only a human can do: listen to a voice or to audio quality, a live call that needs keys, a decision about a human-owned contract, an approval of a visual design, a merge into main. Do not do a human step and do not guess its result. Report it as a human step. Do all other work without a stop. Do not list the merge of this branch into main as a human step: the session that started the run reports it for each run.`
+HUMAN STEPS. A human step is a step that only a human can do: listen to a voice or to audio quality, a live call that needs keys, a decision about a human-owned contract, an approval of a visual design, a ruling on an open STOP rule. Do not do a human step and do not guess its result. Report it as a human step. Do all other work without a stop. Do not list the merge of this branch into main as a human step: the session that started the run does the merge.`
 
 const parkCommand = (id, attempt) =>
   `git -C ${cwd} stash push -u -m "orchestrate ${runId} ${id} attempt ${attempt}"`

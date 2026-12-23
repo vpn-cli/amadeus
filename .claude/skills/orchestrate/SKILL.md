@@ -51,7 +51,7 @@ The script fixes this sequence. No agent can skip the verifier, the judge or the
 7. Do not stop for an approval of the plan. Vipin approved this on 2026-12-23. Use `planOnly: true` only when Vipin asks to see the plan first. Then save the result to `<runDir>/approved.json`, show the plan, and give it back as `args.approved` after the approval.
 8. When the workflow returns, save its result to `<runDir>/result.json`.
 9. Do the step for the status:
-   - `pass`: open a pull request to `main` and wait for CI. Report the commit hashes and the CI result. Do not merge (git.md rule 4).
+   - `pass`: open a pull request to `main` and wait for CI. If git.md rule 4 permits the merge (CI passes, no open STOP, no open human step, no change to a human-owned contract), merge the pull request with a merge commit and wait for the CI run of `main`. Report the commit hashes and the CI results. If rule 4 does not permit the merge, report why.
    - `fail`, `blocked` or `needs-human`: if the branch has commits, open a draft pull request. Report what is not done and why.
 10. Ping Vipin only when `humanSteps` is not empty or the status is not `pass`. Send one message that contains the full list of human steps. Use the PushNotification tool if the session has it. If the run passes and has no human step, the final report is sufficient.
 11. Append the report to `handoff/antigravity-log.md` (the workflow agents do not write it).
@@ -64,7 +64,9 @@ A human step is a step that only a human can do:
 - a live call to a provider that needs the keys;
 - a decision about a human-owned contract (`packages/protocol/**`, `apps/server/src/adapters/types.ts`);
 - an approval of a visual design;
-- a merge into `main`.
+- a ruling on a STOP rule that is open.
+
+A merge into `main` is not a human step. The session that starts the run does the merge when git.md rule 4 permits it.
 
 The agents do not do these steps and do not guess their results. They do all other work without a stop, and the workflow returns the human steps as one list.
 
