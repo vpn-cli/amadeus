@@ -19,6 +19,8 @@ import {
 } from "../runtime/turn-store.js";
 import type { SessionConfig } from "../session/types.js";
 import { TOOL_SCHEMA_VERSION } from "../tools/registry.js";
+import { UsageAccumulator } from "../usage/accumulator.js";
+import type { TurnUsageRow, UsageDelta } from "../usage/types.js";
 import { DEFAULT_SEGMENTER_CONFIG } from "../vad/segmenter.js";
 import type {
   FlushTurnInput,
@@ -109,6 +111,8 @@ export class DbTurnStore implements TurnStore {
   readonly #pendingAgentTurns = new Map<number, RepoAgentTurnInput>();
   readonly #pendingToolCalls = new Map<number, RepoToolCallInput[]>();
   readonly #pendingErrors: StoredError[] = [];
+  /** Usage counts that are not written to SQLite yet. */
+  readonly #pendingUsage = new UsageAccumulator();
   readonly #openTurnIds = new Set<number>();
   readonly #flushedTurnIds = new Set<number>();
   readonly #pendingClientLatency = new Map<
@@ -146,6 +150,11 @@ export class DbTurnStore implements TurnStore {
 
   get sessionEnd(): StoredSessionEnd | null {
     return this.#memory.sessionEnd;
+  }
+
+  /** The usage totals of the call, the same as the in-memory store. */
+  get usage(): readonly TurnUsageRow[] {
+    return this.#memory.usage;
   }
 
   createSession(params: {
@@ -302,6 +311,7 @@ export class DbTurnStore implements TurnStore {
         e.turnId === null ||
         !this.#openTurnIds.has(e.turnId),
     );
+    const turnUsage = this.#pendingUsage.takeTurn(turnId);
 
     if (!this.#sessionCreated) {
       return;
@@ -316,6 +326,7 @@ export class DbTurnStore implements TurnStore {
         ...(turnToolCalls.length > 0 ? { toolCalls: turnToolCalls } : {}),
         metrics: mergedMetrics,
         ...(turnErrors.length > 0 ? { errors: turnErrors } : {}),
+        ...(turnUsage.length > 0 ? { usage: turnUsage } : {}),
       });
       const durationMs = this.#clock.now() - startMs;
       this.#log.debug(
@@ -426,6 +437,7 @@ export class DbTurnStore implements TurnStore {
     }
 
     const remainingErrors = this.#pendingErrors.splice(0);
+    const remainingUsage = this.#pendingUsage.takeAll();
     if (!this.#sessionCreated) {
       return;
     }
@@ -438,6 +450,7 @@ export class DbTurnStore implements TurnStore {
         endReason: reason,
         ...(openTurns.length > 0 ? { openTurns } : {}),
         ...(remainingErrors.length > 0 ? { errors: remainingErrors } : {}),
+        ...(remainingUsage.length > 0 ? { usage: remainingUsage } : {}),
       });
       const durationMs = this.#clock.now() - startMs;
       this.#log.debug(
@@ -459,6 +472,15 @@ export class DbTurnStore implements TurnStore {
 
   getLlmHistory(maxTokens?: number): readonly LlmMessage[] {
     return this.#memory.getLlmHistory(maxTokens);
+  }
+
+  /**
+   * Changes memory only. The counts go to SQLite in the turn flush of their turn, or at the
+   * session end, so no database write happens on the audio and streaming hot path.
+   */
+  addUsage(delta: UsageDelta): void {
+    this.#memory.addUsage(delta);
+    this.#pendingUsage.add(delta);
   }
 
   private drainErrors(predicate: (err: StoredError) => boolean): StoredError[] {

@@ -91,6 +91,7 @@ function runTurns(turns: readonly Turn[]): TurnSummary[] {
     user: turn.user,
     reply: "",
     toolCalls: [],
+    toolResults: [],
     checks: turn.checks.map((check) => ({ check, type: check.type, pass: true, detail: "" })),
   }));
 }
