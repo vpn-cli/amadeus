@@ -8,14 +8,14 @@ description: Run the typecheck, the lint, the unit tests and the recorded-audio 
 Run these commands from the repo root, in this sequence:
 
 1. `pnpm typecheck`. The root script runs `pnpm -r typecheck` in each package.
-2. `pnpm lint`. The root script runs `eslint .` with the ESLint rule for the adapter import boundary.
-3. `pnpm test`. The root script runs `pnpm -r test`. Each package runs its Vitest tests with `vitest run`. No test uses an API key.
+2. `pnpm lint`. The root script runs ESLint on the repo with the ESLint rule for the adapter import boundary.
+3. `pnpm test`. The root script runs `pnpm -r test`, and each package runs its Vitest tests. This step also runs the recorded-audio integration tests in `apps/server/src/runtime/recorded-audio.int.test.ts`. No test uses an API key.
 
 ## Recorded-audio integration tests
 
 The recorded-audio integration tests are in `apps/server/src/runtime/recorded-audio.int.test.ts`. They use no API key.
 
-Step 3 runs these tests. The `test` script of `apps/server` is `vitest run`. The default include pattern of Vitest matches each file that ends in `.test.ts`, and this file ends in `.test.ts`.
+Step 3 runs these tests. The `test` script of `apps/server` runs Vitest with its default include pattern. That pattern matches each file that ends in `.test.ts`, and this file ends in `.test.ts`.
 
 In CI, the `Test` step of `.github/workflows/ci.yml` runs these tests with `pnpm -r test`. The `Server coverage` step runs them again.
 
