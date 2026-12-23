@@ -113,3 +113,9 @@ export const errors = sqliteTable(
   },
   (table) => [index("errors_session_idx").on(table.sessionId)],
 );
+
+export const dailyCallCounts = sqliteTable("daily_call_counts", {
+  /** UTC day, "YYYY-MM-DD". */
+  day: text("day").primaryKey(),
+  count: integer("count").notNull(),
+});
