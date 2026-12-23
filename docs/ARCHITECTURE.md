@@ -185,7 +185,7 @@ See [`DESIGN.md` §6](DESIGN.md#6-error-matrix--timeouts) for the full 18-row fa
 ## 9. Testing Strategy
 
 - **Unit (`pnpm test`):** Pure reducer table tests, chunker, pure segmenter (synthetic probability arrays), `played_ms` truncation, tool timeouts/errors, Zod protocol round trips, adapters vs local mock WS/fetch. Zero API keys.
-- **Integration (`pnpm test:int`):** Stream fixture WAVs through real Silero VAD + fake adapters (`FakeStt`, scripted `FakeLlm` with tool calls, `FakeTts` timed silence), asserting event order, state transitions, DB rows, and barge-in. Zero API keys.
+- **Integration (`pnpm test`):** Stream fixture WAVs through real Silero VAD + fake adapters (`FakeStt`, scripted `FakeLlm` with tool calls, `FakeTts` timed silence), asserting event order, state transitions, DB rows, and barge-in. Zero API keys.
 - **Bench (`pnpm bench`):** Real keys, 20 fixture WAVs (`ffmpeg -i in.m4a -ac 1 -ar 16000 -sample_fmt s16 out.wav`), writes `docs/latency-report.md` with median and p90 per stage + end-to-end.
 
 ---

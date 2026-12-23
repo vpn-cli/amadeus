@@ -5,7 +5,7 @@ Full design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Read the section for 
 
 ## Commands
 
-`pnpm dev` · `pnpm test` · `pnpm test:int` · `pnpm typecheck` · `pnpm lint` · `pnpm bench`
+`pnpm dev` · `pnpm test` · `pnpm typecheck` · `pnpm lint` · `pnpm bench`
 
 ## Non-negotiables
 
