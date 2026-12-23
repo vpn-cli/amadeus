@@ -49,4 +49,4 @@ Bad:
 - `docs/latency-report.md`, lines 28–29: `total_ms` median 1227.4 ms, p90 2019.1 ms (n = 60 turns). `total_client_ms` median 1301.8 ms, p90 2046.6 ms (n = 60 turns).
 - `docs/latency-report.md`, line 10: `total_client_ms` includes `AudioContext.outputLatency`.
 - `apps/web/e2e/bench.e2e.ts`, line 205, and `apps/web/e2e/bargein.e2e.ts`, line 621: the server URL is `http://127.0.0.1:<port>`.
-- `docs/ROADMAP.md`, line 141 (§10) and line 163 (§13).
+- `docs/ROADMAP.md`, line 143 (§10) and line 165 (§13).

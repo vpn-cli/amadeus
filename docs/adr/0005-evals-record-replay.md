@@ -42,11 +42,11 @@ Bad:
 
 ## Evidence
 
-- `docs/ROADMAP.md` §5.1, lines 53–59: package, scenario files, real `SessionRuntime`, record and replay, deterministic graders first, live runs by hand.
-- `docs/ROADMAP.md` §5.4, line 92: limits measured on 2026-12-21 (n = 1 request for each model).
-- Same section, line 94: 100 requests each day and 8000 tokens each minute for each of 3 Groq models.
-- Same section, lines 95–98: one shared limit for keys of one organization. A plain turn costs 1 request, and a tool turn costs 2. A live run plans 90 requests or fewer each day for each model.
-- Same section, lines 99–100: the 3 seed scenarios cost 9 or 10 requests. About 40 scenarios cost about 170 requests (estimate: 120 turns, 40% with a tool call), so 2 days.
+- `docs/ROADMAP.md` §5.1, lines 55–61: package, scenario files, real `SessionRuntime`, record and replay, deterministic graders first, live runs by hand.
+- `docs/ROADMAP.md` §5.4, line 94: limits measured on 2026-12-21 (n = 1 request for each model).
+- Same section, line 96: 100 requests each day and 8000 tokens each minute for each of 3 Groq models.
+- Same section, lines 97–100: one shared limit for keys of one organization. A plain turn costs 1 request, and a tool turn costs 2. A live run plans 90 requests or fewer each day for each model.
+- Same section, lines 101–102: the 3 seed scenarios cost 9 or 10 requests. About 40 scenarios cost about 170 requests (estimate: 120 turns, 40% with a tool call), so 2 days.
 - `packages/evals/src/runner/run-scenario.ts`, lines 173–182: fake VAD, STT and TTS; real tool executor and audio sink; virtual timers; fixed wall time.
 - `packages/evals/src/replay/request-key.ts`, lines 65–70: SHA-256 key (64 hexadecimal characters) of the normalized request.
 - `packages/evals/src/replay/replay-llm.ts`, lines 38–44 and 187–194: the recorder keeps complete streams; a miss throws `ReplayMissError`.

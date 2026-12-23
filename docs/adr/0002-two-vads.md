@@ -51,6 +51,6 @@ Bad:
 - `docs/bargein-report.md`, line 33 (4 runs of 10 trials on 2026-12-07, n = 40): `onset_to_stop_ms` median 104.3 ms, p90 123.8 ms, max 134.2 ms. 0 misfires. `onset_to_stop_acoustic_ms` median 144.3 ms. `detect_to_stop_ms` median 0.2 ms.
 - `docs/bargein-report.md`, line 21: acceptance is a median of 300 ms or less over n ≥ 10. Line 5: the harness uses fake server adapters.
 - `docs/latency-report.md`, line 31: `vad_end_ms` median 589.8 ms, p90 591.2 ms (n = 60 turns).
-- `docs/ROADMAP.md`, line 11: `vad_end_ms` median 590 ms is 48% of the median response time (n = 60 turns).
+- `docs/ROADMAP.md`, line 13: `vad_end_ms` median 590 ms is 48% of the median response time (n = 60 turns).
 - `spikes/deepgram-stt/README.md`, line 66: with the pre-roll burst, the first caption came at 403.2 ms median. With real-time pace, it came at 776.8 ms median (n = 20 turns each).
 - `docs/DESIGN.md` §10, line 1227: worker thread at about 100 concurrent sessions.
