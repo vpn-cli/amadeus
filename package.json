@@ -11,6 +11,7 @@
     "test": "pnpm -r test",
     "lint": "eslint .",
     "bench": "pnpm --filter @amadeus/web test:e2e:bench",
+    "bench:gate": "pnpm --dir apps/server bench:gate",
     "bench:pool": "pnpm --filter @amadeus/web test:e2e:bench:pool",
     "eval": "pnpm --filter @amadeus/evals eval"
   },
