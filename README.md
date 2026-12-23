@@ -98,6 +98,7 @@ VOICE_ADAPTERS=real VOICE_MODE=agent pnpm dev
 | `HOST` | `127.0.0.1` | Server bind address |
 | `LOG_LEVEL` | `info` | Pino log level (`fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent`) |
 | `SESSION_CONNECT_TTL_MS` | `60000` | TTL in ms before an unconnected `POST /sessions` ID expires |
+| `SHUTDOWN_DRAIN_MS` | `0` | Maximum wait in ms for open calls after `SIGTERM` or `SIGINT` (`0` to `600000`). Then the server closes each call with code `1001` |
 | `VOICE_MODE` | `echo` | Default server session mode (`echo` or `agent`) when `POST /sessions` omits `mode` |
 | `VOICE_ADAPTERS` | `fake` | Global adapter mode (`fake` or `real`) |
 | `VAD_PROVIDER` | Follows `VOICE_ADAPTERS` (`fake` / `silero`) | Server VAD stage override (`fake` or `silero`) |

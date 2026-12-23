@@ -9,6 +9,7 @@ export default defineConfig({
         "src/runtime/**/*.ts",
         "src/db/**/*.ts",
         "src/adapters/**/*.ts",
+        "src/lifecycle/**/*.ts",
       ],
       exclude: [
         "src/**/*.test.ts",
@@ -82,6 +83,13 @@ export default defineConfig({
           branches: 78,
           functions: 91,
           lines: 86,
+        },
+        // Lifecycle thresholds: measured value (2026-12-22), rounded down, minus 1 point.
+        "src/lifecycle/**/*.ts": {
+          statements: 96,
+          branches: 94,
+          functions: 99,
+          lines: 96,
         },
       },
     },
