@@ -1,4 +1,5 @@
 import { toSpokenForm } from "../../pipeline/spoken-form.js";
+import { countTtsChars } from "../../usage/measure.js";
 import {
   emitStageError,
   getOrCreateAbortController,
@@ -8,6 +9,24 @@ import {
 } from "./context.js";
 
 const PCM_BYTES_PER_MS = 48;
+
+/**
+ * Adds the characters of one text that went to a TtsTurn to the turn store.
+ * Changes memory only. The ack, fallback and goodbye clips do not come here.
+ */
+function addTtsCharsUsage(
+  ctx: RuntimeExecutorContext,
+  turnId: number,
+  text: string,
+): void {
+  ctx.turnStore.addUsage({
+    turnId,
+    stage: "tts",
+    adapter: ctx.ttsAdapter.name,
+    model: "",
+    ttsChars: countTtsChars(text),
+  });
+}
 
 function pushSentenceToTts(
   ctx: RuntimeExecutorContext,
@@ -35,6 +54,7 @@ function pushSentenceToTts(
   const knownIds = Array.from(ctx.knownIdsByTurn.get(turnId) ?? []);
   const spoken = toSpokenForm(sentenceText, knownIds).spoken;
   stream.ttsTurn.push(spoken);
+  addTtsCharsUsage(ctx, turnId, spoken);
 }
 
 /**
@@ -216,6 +236,7 @@ export function runAckTts(
   try {
     ttsTurn = tts.startTurn(turnId, ac.signal);
     ttsTurn.push(spokenText);
+    addTtsCharsUsage(ctx, turnId, spokenText);
     ttsTurn.end();
   } catch (err) {
     emitStageError(ctx, "tts", err, { turnId, reqGen });

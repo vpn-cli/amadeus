@@ -114,6 +114,42 @@ export const errors = sqliteTable(
   (table) => [index("errors_session_idx").on(table.sessionId)],
 );
 
+/**
+ * Usage of each turn, stage, adapter and model. The repository adds the counters.
+ * `model` is "" (not NULL) for stt and tts, because SQLite treats NULL values
+ * as different in a unique index.
+ */
+export const turnUsage = sqliteTable(
+  "turn_usage",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    turnId: integer("turn_id").notNull(),
+    stage: text("stage", { enum: ["stt", "llm", "tts"] }).notNull(),
+    adapter: text("adapter").notNull(),
+    model: text("model").notNull(),
+    sttAudioMs: integer("stt_audio_ms").notNull().default(0),
+    llmPromptTokens: integer("llm_prompt_tokens").notNull().default(0),
+    llmCompletionTokens: integer("llm_completion_tokens").notNull().default(0),
+    llmRequests: integer("llm_requests").notNull().default(0),
+    llmRequestsWithoutUsage: integer("llm_requests_without_usage")
+      .notNull()
+      .default(0),
+    ttsChars: integer("tts_chars").notNull().default(0),
+  },
+  (table) => [
+    uniqueIndex("turn_usage_key_idx").on(
+      table.sessionId,
+      table.turnId,
+      table.stage,
+      table.adapter,
+      table.model,
+    ),
+  ],
+);
+
 export const dailyCallCounts = sqliteTable("daily_call_counts", {
   /** UTC day, "YYYY-MM-DD". */
   day: text("day").primaryKey(),
