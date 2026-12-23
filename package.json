@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.9"
+    "node": ">=22.15"
   },
   "scripts": {
     "dev": "pnpm --parallel --filter @amadeus/server --filter @amadeus/web dev",
@@ -11,8 +11,10 @@
     "test": "pnpm -r test",
     "lint": "eslint .",
     "bench": "pnpm --filter @amadeus/web test:e2e:bench",
+    "bench:gate": "pnpm --dir apps/server bench:gate",
     "bench:pool": "pnpm --filter @amadeus/web test:e2e:bench:pool",
-    "eval": "node packages/evals/scripts/run-cli.mjs"
+    "eval": "node packages/evals/scripts/run-cli.mjs",
+    "eval:turn-taking": "pnpm -C packages/evals eval:turn-taking"
   },
   "devDependencies": {
     "@eslint/js": "^9.25.0",

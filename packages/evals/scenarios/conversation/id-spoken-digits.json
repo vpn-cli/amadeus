@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "id-spoken-digits",
+  "title": "An order ID in spoken digits, with oh for zero, gets the digit form in the tool call",
+  "tags": ["id-form"],
+  "turns": [
+    {
+      "user": "Hi, can you check order one oh four two?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "includes", "anyOf": ["tomorrow"] }
+      ]
+    }
+  ]
+}

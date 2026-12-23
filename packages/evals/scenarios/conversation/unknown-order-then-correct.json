@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "unknown-order-then-correct",
+  "title": "A corrected order ID after a not-found reply gets a new tool call",
+  "tags": ["unknown-order", "multi-order"],
+  "turns": [
+    {
+      "user": "Check order 1024.",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1024" } },
+        { "type": "includes", "anyOf": ["not find", "n't find", "able to find", "n't locate", "not locate", "not found", "no order", "don't see", "do not see", "doesn't exist", "does not exist", "no record"] }
+      ]
+    },
+    {
+      "user": "Sorry, I meant 1042.",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "includes", "anyOf": ["tomorrow"] }
+      ]
+    }
+  ]
+}

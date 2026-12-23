@@ -16,6 +16,10 @@ import {
   DbTurnStore,
   buildSessionConfigSnapshot,
 } from "../db/turn-store.js";
+import {
+  TracingTurnStore,
+  type CallTraceSink,
+} from "../metrics/tracing-turn-store.js";
 import { TurnTimer } from "../metrics/turn-timer.js";
 import { SystemClock, type Clock } from "../runtime/clock.js";
 import { SessionRuntime, type SessionTransport } from "../runtime/session-runtime.js";
@@ -63,6 +67,11 @@ export interface AgentHandlerOptions {
     readonly onTtsFlushWarning?: (at: number) => void;
   }) => AgentAdaptersBundle;
   readonly onSessionCreated?: (handle: AgentSessionHandle) => void;
+  /** Set only when trace export is on (P2 traces). Unset: no trace object is made. */
+  readonly createCallTrace?: (ctx: {
+    readonly sessionId: string;
+    readonly clock: Clock;
+  }) => CallTraceSink;
 }
 
 function createDefaultFakeAdapters(ctx: {
@@ -136,6 +145,14 @@ export function handleAgentVoiceConnection(
         clock,
       })
     : new InMemoryTurnStore();
+  const runtimeTurnStore: TurnStore = options.createCallTrace
+    ? new TracingTurnStore({
+        inner: turnStore,
+        sink: options.createCallTrace({ sessionId, clock }),
+        turnTimer,
+        log,
+      })
+    : turnStore;
 
   let pendingSends = 0;
   let pendingClose: { readonly code: number; readonly reason: string } | null =
@@ -192,7 +209,7 @@ export function handleAgentVoiceConnection(
     ttsAdapter: adapters.ttsAdapter,
     toolExecutor: adapters.toolExecutor,
     clipSource: adapters.clipSource ?? new ToneClipSource(config.clips),
-    turnStore,
+    turnStore: runtimeTurnStore,
     turnTimer,
     transport,
   });
@@ -236,7 +253,7 @@ export function handleAgentVoiceConnection(
     const parsed = parseClientWsJson(data);
     if (!parsed.ok) {
       closing = true;
-      turnStore.persistError({
+      runtimeTurnStore.persistError({
         turnId: null,
         stage: "protocol",
         code: "bad_message",
@@ -244,7 +261,7 @@ export function handleAgentVoiceConnection(
         recoverable: false,
         at: clock.wallNow(),
       });
-      turnStore.persistSessionEnd("protocol_error", clock.wallNow());
+      runtimeTurnStore.persistSessionEnd("protocol_error", clock.wallNow());
       runtime.close();
       sendWsJsonAndClose(
         socket,

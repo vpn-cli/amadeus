@@ -46,7 +46,7 @@ The browser captures microphone audio in `apps/web/src/audio/capture.worklet.ts`
 
 ### Prerequisites
 
-- Node.js `>=22.9` (`.nvmrc` pins `v24.15.0`)
+- Node.js `>=22.9` (`.nvmrc` pins `v24.24.0`)
 - pnpm `12.23.0` (from `.github/workflows/ci.yml`)
 - Chrome
 
@@ -98,6 +98,7 @@ VOICE_ADAPTERS=real VOICE_MODE=agent pnpm dev
 | `HOST` | `127.0.0.1` | Server bind address |
 | `LOG_LEVEL` | `info` | Pino log level (`fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent`) |
 | `SESSION_CONNECT_TTL_MS` | `60000` | TTL in ms before an unconnected `POST /sessions` ID expires |
+| `SHUTDOWN_DRAIN_MS` | `0` | Maximum wait in ms for open calls after `SIGTERM` or `SIGINT` (`0` to `600000`). Then the server closes each call with code `1001` |
 | `VOICE_MODE` | `echo` | Default server session mode (`echo` or `agent`) when `POST /sessions` omits `mode` |
 | `VOICE_ADAPTERS` | `fake` | Global adapter mode (`fake` or `real`) |
 | `VAD_PROVIDER` | Follows `VOICE_ADAPTERS` (`fake` / `silero`) | Server VAD stage override (`fake` or `silero`) |
@@ -231,6 +232,7 @@ VOICE_ADAPTERS=real STT_PROVIDER=groq-whisper pnpm --filter @amadeus/server exec
 | Web agent E2E | `pnpm --filter @amadeus/web test:e2e:agent` | `1` Playwright flow (`4` turns) | Streams `speech-normal.wav` in Chromium through real Silero server VAD (`VAD_PROVIDER=silero`) and fake STT/LLM/TTS, and asserts captions, `playback_done`, states, and `GET /sessions/:id` |
 | Web barge-in E2E | `pnpm --filter @amadeus/web test:e2e:bargein` | `n = 10` Chromium trials | Proves `@ricky0123/vad-web` stops playback in Chromium with median `onset_to_stop_ms <= 300 ms` and persists interrupted metrics |
 | Live 20-turn bench | `pnpm --filter @amadeus/server gen:bench` then `pnpm bench` (3 runs) then `pnpm bench:pool` | `20` turns per run (`16` plain, `4` tool) | Measures real end-to-end server and client latency in Chromium against Silero VAD, Deepgram STT/TTS, and Groq LLM and writes `docs/latency-report.md` |
+| Latency gate | `pnpm bench:gate` | `13` checks on the pooled last `3` runs | Compares the bench runs with `docs/latency-baseline.json` and exits `1` on a regression (see [docs/latency-gate.md](docs/latency-gate.md)) |
 
 ## Acceptance criteria
 

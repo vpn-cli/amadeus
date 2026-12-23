@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "id-spoken-pairs",
+  "title": "An order ID in spoken pairs gets the digit form, and the agent can say the ID again",
+  "tags": ["id-form", "memory"],
+  "turns": [
+    {
+      "user": "Can you track order ten forty-two?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "includes", "anyOf": ["tomorrow"] }
+      ]
+    },
+    {
+      "user": "Can you read the order number back to me?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "includes", "anyOf": ["1042", "1 0 4 2", "1-0-4-2", "one zero four two", "ten forty-two"] },
+        { "type": "max_words", "value": 25 }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "id-spaced-digits",
+  "title": "An order ID with a space between the digits gets one ID in the tool call",
+  "tags": ["id-form"],
+  "turns": [
+    {
+      "user": "My order is 1 0 8 9. Has it been delivered?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1089" } },
+        { "type": "includes", "anyOf": ["yesterday"] }
+      ]
+    }
+  ]
+}

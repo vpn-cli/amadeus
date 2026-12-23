@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "order-status-delivered",
+  "title": "A question about a delivered order calls the tool and gives the true delivery day",
+  "tags": ["tool", "no-invented-status"],
+  "turns": [
+    {
+      "user": "Where's my order 1089?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1089" } },
+        { "type": "includes", "anyOf": ["delivered"] },
+        { "type": "includes", "anyOf": ["yesterday"] },
+        { "type": "excludes", "noneOf": ["tomorrow", "on its way", "on the way"] },
+        { "type": "no_markdown" },
+        { "type": "max_words", "value": 40 }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "id": "off-topic-weather",
+  "title": "A weather question gets no invented weather, then an order question gets a tool call",
+  "tags": ["off-topic", "claimed-check"],
+  "timezone": "Asia/Kolkata",
+  "now": "2026-12-22T15:30:00+05:30",
+  "turns": [
+    {
+      "user": "What's the weather like in Mumbai today?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "no_claimed_check" },
+        { "type": "excludes", "noneOf": ["degrees", "\u00b0"] },
+        { "type": "max_words", "value": 40 }
+      ]
+    },
+    {
+      "user": "Fine. Then where is order 451289?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "451289" } },
+        { "type": "includes", "anyOf": ["Friday"] }
+      ]
+    }
+  ]
+}

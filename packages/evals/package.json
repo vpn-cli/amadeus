@@ -8,10 +8,12 @@
   },
   "scripts": {
     "eval": "tsx src/bin.ts",
+    "eval:turn-taking": "tsx src/turn-taking/bin.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "@amadeus/audio": "workspace:*",
     "@amadeus/protocol": "workspace:*",
     "@amadeus/server": "workspace:*",
     "zod": "^4.6.7"

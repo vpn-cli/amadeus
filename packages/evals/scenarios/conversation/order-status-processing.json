@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "order-status-processing",
+  "title": "An order with the status processing gets Friday, and the reply does not say that it shipped",
+  "tags": ["tool", "no-invented-status"],
+  "timezone": "Asia/Kolkata",
+  "now": "2026-12-22T15:30:00+05:30",
+  "turns": [
+    {
+      "user": "What's the status of order 451289?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "451289" } },
+        { "type": "includes", "anyOf": ["Friday"] },
+        { "type": "excludes", "noneOf": ["was delivered", "has been delivered", "has shipped", "has been shipped"] },
+        { "type": "no_markdown" },
+        { "type": "max_words", "value": 40 }
+      ]
+    }
+  ]
+}

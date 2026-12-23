@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "id": "memory-item-repeat",
+  "title": "A request to repeat the item gets the answer from the earlier tool result, with no new tool call",
+  "tags": ["memory"],
+  "timezone": "Asia/Kolkata",
+  "now": "2026-12-22T15:30:00+05:30",
+  "turns": [
+    {
+      "user": "Hi, can you check order 451289?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "451289" } },
+        { "type": "includes", "anyOf": ["Friday"] }
+      ]
+    },
+    {
+      "user": "Sorry, what was the item in that one again?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "no_claimed_check" },
+        { "type": "includes", "anyOf": ["keyboard"] },
+        { "type": "max_words", "value": 30 }
+      ]
+    }
+  ]
+}
