@@ -290,6 +290,7 @@ export class PacedAudioSink implements AudioSinkPort {
       payload,
     );
     this.#transport.sendBinary(encoded);
+    this.#callbacks.onFrameSent?.(turnId, kind, payload);
 
     this.#nextSeqByTurn.set(turnId, seq + 1);
     this.#sentBytesByTurn.set(
