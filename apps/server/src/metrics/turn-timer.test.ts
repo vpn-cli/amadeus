@@ -99,4 +99,75 @@ describe("TurnTimer", () => {
     expect(metrics.llm_first_token_ms).toBe(100);
     expect(metrics.tool_ms).toBe(140);
   });
+
+  it("keeps the end mark of each stage for a plain turn and a tool turn (P2 traces)", () => {
+    const timer = new TurnTimer();
+    timer.recordMicFrame(10, 200);
+    timer.recordVadEnd(1, 10, 776, 576);
+    timer.recordSttFinal(1, 856);
+    timer.recordLlmFirstToken(1, 956, false);
+    timer.recordFirstSentenceToTts(1, 960);
+    timer.recordFirstFlushSent(1, 962);
+    timer.recordFirstReplySent(1, 1062);
+
+    const plain = timer.getMarks(1)!;
+    const plainMetrics = timer.buildMetrics(1, "ok", false);
+    expect(plain).toMatchObject({
+      t0Server: 200,
+      tVadEnd: 776,
+      tSttFinal: 856,
+      tLlmFirstContentOrTool: 956,
+      tFollowUpFirst: null,
+      tFirstSentence: 960,
+      tFirstAckSent: null,
+      tFirstReplySent: 1062,
+    });
+    // End mark minus the metric value gives the start of the stage.
+    expect(plain.tFirstReplySent! - plainMetrics.total_ms!).toBe(200);
+    expect(plain.tFirstReplySent! - plainMetrics.tts_first_audio_ms!).toBe(962);
+    expect(plain.tFirstSentence! - plainMetrics.first_sentence_ms!).toBe(956);
+
+    timer.recordMicFrame(20, 1000);
+    timer.recordVadEnd(2, 20, 1576, 576);
+    timer.recordSttFinal(2, 1656);
+    timer.recordLlmToolCall(2, 1756, false);
+    timer.recordFirstAckSent(2, 1760);
+    timer.recordToolComplete(2, 1776);
+    timer.recordLlmFirstToken(2, 1876, true);
+    timer.recordFirstSentenceToTts(2, 1880);
+    timer.recordFirstFlushSent(2, 1882);
+    timer.recordFirstReplySent(2, 1982);
+
+    const tool = timer.getMarks(2)!;
+    const toolMetrics = timer.buildMetrics(2, "ok", false);
+    expect(tool).toMatchObject({
+      tLlmFirstContentOrTool: 1756,
+      tFollowUpFirst: 1876,
+      tFirstSentence: 1880,
+      tFirstAckSent: 1760,
+      tFirstReplySent: 1982,
+    });
+    expect(tool.tFollowUpFirst! - toolMetrics.tool_ms!).toBe(1776);
+    expect(tool.tFirstAckSent! - toolMetrics.ack_audio_ms!).toBe(1000);
+    expect(tool.tFirstReplySent! - toolMetrics.total_ms!).toBe(1000);
+
+    // A second reply frame does not move the end mark.
+    timer.recordFirstReplySent(2, 2500);
+    expect(timer.getMarks(2)!.tFirstReplySent).toBe(1982);
+  });
+
+  it("getMarks returns undefined for an unknown turn and returns a copy", () => {
+    const timer = new TurnTimer();
+    expect(timer.getMarks(7)).toBeUndefined();
+
+    timer.recordMicFrame(10, 200);
+    timer.recordVadEnd(7, 10, 776, 576);
+    const snapshot = timer.getMarks(7)!;
+    expect(snapshot.tSttFinal).toBeNull();
+
+    timer.recordSttFinal(7, 856);
+    expect(snapshot.tSttFinal).toBeNull();
+    expect(timer.getMarks(7)!.tSttFinal).toBe(856);
+    expect(timer.getMarks(7)).not.toBe(timer.getMarks(7));
+  });
 });
