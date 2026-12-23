@@ -197,6 +197,7 @@ describe("runCli run", () => {
         "",
         "Scenarios: 3. pass: 3, fail: 0, problem: 0, bad recording: 0, not recorded: 0.",
         "Checks: 18 of 18 (100.0%) pass.",
+        "Faithfulness: the judge was not run.",
         "Baseline: 18 of 18 (100.0%) passed.",
         "Gate: pass.",
       ].join("\n"),
