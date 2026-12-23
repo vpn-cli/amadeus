@@ -15,6 +15,7 @@
     "bench:gate": "pnpm --dir apps/server bench:gate",
     "bench:pool": "pnpm --filter @amadeus/web test:e2e:bench:pool",
     "eval": "node packages/evals/scripts/run-cli.mjs",
+    "eval:speech": "pnpm -C packages/evals eval:speech",
     "eval:turn-taking": "pnpm -C packages/evals eval:turn-taking"
   },
   "devDependencies": {
