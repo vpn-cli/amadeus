@@ -28,7 +28,7 @@ The repo measures speed, but it does not measure if the answers are correct (`do
 
 Good:
 
-- CI runs the eval unit tests in `pnpm -r test`, with no API key (`.github/workflows/ci.yml`, line 39).
+- CI runs the eval unit tests in `pnpm -r test`, with no API key (`.github/workflows/ci.yml`, line 40).
 - A test gives the real reply of practice call turn 8 to the `claimed-check-first-order` scenario. The last turn fails on 3 checks: `no_claimed_check`, `reply_class` and `includes`.
 - A changed system prompt or a changed user text gives a miss, not a false pass.
 - Two replay runs of one cache file give equal results.
@@ -38,7 +38,7 @@ Bad:
 - A text-level run does not test VAD, STT, TTS or audio time. A pass does not prove a good live call.
 - Each change to the prompt or the tools makes misses. A new record run then uses quota.
 - The first record of about 40 scenarios takes 2 days in one organization (estimate).
-- Work that is not done: only 3 seed scenarios exist, and the CLI has only a `list` command. No cache file, `docs/eval-report.md`, baseline or CI gate is in the repo (tasks E6 to E8).
+- Work that is not done: the repo has 40 scenarios (task E7). The CLI `run` command writes a report, updates a baseline and fails on a regression (task E6). But the live record run of E7 is not done. Thus the repo has no recording cache, no `docs/eval-report.md` and no `packages/evals/baseline.json`. The CI gate (task E8) is not started.
 
 ## Evidence
 
@@ -55,3 +55,5 @@ Bad:
 - `packages/evals/src/runner/run-scenario.test.ts`, line 313 (3 seed scenarios pass) and line 346 (practice call turn 8 fails).
 - `packages/evals/src/runner/record-replay.test.ts`, lines 93, 109 and 132: equal replay results; a miss after a prompt change; a miss after a user text change.
 - `git log` on `main`: merge commits for pull requests #7 (E2), #8 (E1), #9 (E3), #10 (E4) and #11 (E5), all on 2026-12-22.
+- `pnpm eval list` on the tree of `main` at `a145873`: "Scenarios: 40. Turns: 77. Checks: 221."
+- `packages/evals/src/cli.ts`, line 30: exit code 3 when the gate fails. Lines 48–52: the default paths of the recordings, the baseline and the report, and the `--update-baseline` option.
