@@ -2,6 +2,8 @@
 
 Date: 2026-12-21. Status: approved by Vipin on 2026-12-21.
 
+The state of each task on 2026-12-23 is in [section 15](#15-status-on-2026-12-23).
+
 This document replaces Phase 2 and Phase 3 of [ARCHITECTURE.md](ARCHITECTURE.md) section 10. Phase 0 (spikes) and Phase 1 (spec MVP) of that section are complete.
 
 ## 1. Baseline
@@ -168,3 +170,65 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 - A fully local mode with no API keys.
 - Tools from MCP servers.
 - An early LLM request before the end of turn is confirmed. This doubles the request count, so the Groq limit is a problem.
+
+## 15. Status on 2026-12-23
+
+### 15.1 State of each task
+
+| Phase | Task | State |
+| --- | --- | --- |
+| 0 | Barge-in comparison of `main` and `feat/ui-redesign` | Done. No difference: Mann-Whitney p = 0.510, permutation test p = 0.282 (`main` n = 30 trials, branch n = 40 trials). |
+| 0 | U22 STOP on pull request #5 | Open. It waits for a ruling from Vipin. |
+| 0 | `/unslop` audit of `apps/web` | Not done. |
+| 0 | Practice call with real adapters | Done on 2026-12-17. It is the source of the scenario `practice-call-full`. |
+| 0 | Demo video, README link, tag `v1.0-spec` | Not done. They need Vipin. |
+| 1 | E1 to E5 | Merged (pull requests #7 to #11). |
+| 1 | E6 report, baseline and strict gate | Merged (pull request #19). |
+| 1 | E7 conversation set (40 scenarios) | Merged (pull request #13). The live record run is not done. |
+| 1 | E8 CI gate | Not started. It needs the cache of the E7 record run. |
+| 1 | E9 judge and simulated caller | Not started. |
+| 1 | E10 speech set, pure part | Merged (pull request #16). No live STT run. |
+| 1 | E11 turn-taking set | Merged (pull request #17). The set is too small: 6 turns and 1 labeled pause. |
+| 1 | E12 latency gate | Merged (pull request #14). The baseline uses an older prompt. |
+| 2 | Traces | Merged (pull request #12). |
+| 2 | Live waterfall, call inspector, cost for each call | Not started. |
+| 3 | Semantic end of turn, barge-in in two stages | Not started. |
+| 4 | Help search, action tool, call summary | Not started. |
+| 5 | Graceful shutdown and `/readyz` (P5a) | Merged (pull request #15). |
+| 5 | Container, abuse protection, load test, public demo | Not started. |
+| 6 | README, demo video v2, article | Not started. |
+| Other | Deterministic agent e2e test | Merged (pull request #18). |
+| Other | Node v24.24.0 (fix of a Windows crash in libuv) | Merged (pull request #20). |
+
+### 15.2 Critical path
+
+Pull request #5 is the only open pull request with app code. The app fixes of section 15.3 change files that pull request #5 also changes.
+
+1. **Merge the open pull requests.** Done on 2026-12-23, with approval from Vipin. The sequence was #20, #18, #15, #12, #14, #16, #17, #13, #19. Branches #12 and #19 had conflicts. For each, `main` was merged into the branch, and CI passed before the merge. CI on `main` passed after each of the 9 merges. The last merge commit is `a145873`.
+2. **Close Phase 0.** Get the U22 ruling. Do the `/unslop` audit. Merge #5. Tag `v1.0-spec`.
+3. **Complete the eval suite.** Do the live record run of E7 (2 days of the Groq limit, key alias 2 or 3). Then do E8 and E9. Result: a scorecard in the README, and a CI job that fails on a regression.
+4. **Show the observability.** Do the live waterfall, the call inspector and the cost for each call. Result: the cost for each minute of a call, and screenshots for the README.
+5. **Improve the turn-taking.** Vipin records about 30 labeled clips with pauses, acknowledgements and coughs. A spike compares Pipecat Smart Turn (ONNX) with the text rule. Result: the median `total_ms` before and after, at an equal or lower false-cutoff rate.
+6. **Run as a product.** Do the container, the abuse protection, the load test and the public demo. Result: the maximum number of concurrent calls on one core, and a live URL.
+7. **Present the project.** See section 15.4.
+8. **Agent depth (Phase 4)**, if time is available.
+
+### 15.3 Follow-up work from pull request #18
+
+- Load the Silero runner when the server starts. Today the first session pays the load inside the `session_ready` budget.
+- `apps/web/src/call/controller.ts` closes the socket 300 ms after `end_call`. If `call_ended` arrives later, the client loses it. On a close after a user end, set the end reason locally.
+- Add a test that sends only room noise through the Chromium audio filters in agent mode. The expected result is 0 turns.
+
+### 15.4 Additions for the presentation
+
+- Architecture decision records in `docs/adr/`: WebSocket against WebRTC, server VAD with client VAD, the pure reducer, TTS for each sentence, and evals with record and replay.
+- README badges: CI status, the eval score and the test count.
+- A fallback for the public demo: when the daily call limit is used, the page shows a recorded call and tells the visitor why.
+
+### 15.5 Decisions for Vipin
+
+1. Give the U22 ruling for pull request #5.
+2. Approve the live record run of E7 (about 170 requests in 2 days).
+3. Record the labeled clips for E11 and Phase 3. The rules are in `fixtures/audio/README.md`.
+4. Select the host and the key policy of the public demo. The zero-cost rule applies.
+5. Record the demo video.
