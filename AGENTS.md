@@ -29,3 +29,4 @@ Read DESIGN.md before any change under apps/web. One design skill per pass. Run 
 At the end of every task, append your final report to handoff/antigravity-log.md: date, task, commit hash, key verification output (test counts, tables, measured numbers), and open issues or skipped items. Never rewrite earlier entries.
 
 - Write all plans, STOP lists, reports, handoffs and log entries in ASD-STE100. See .agents/rules/ste.md.
+- Before a task, read handoff/lessons.md if it exists. It holds rules from the mistakes of earlier agent runs.
