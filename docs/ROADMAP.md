@@ -183,28 +183,28 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | 0 | Practice call with real adapters | Done on 2026-12-17. It is the source of the scenario `practice-call-full`. |
 | 0 | Demo video, README link, tag `v1.0-spec` | Not done. They need Vipin. |
 | 1 | E1 to E5 | Merged (pull requests #7 to #11). |
-| 1 | E6 report, baseline and strict gate | Pull request #19, CI pass. |
-| 1 | E7 conversation set (40 scenarios) | Pull request #13, CI pass. The live record run is not done. |
+| 1 | E6 report, baseline and strict gate | Merged (pull request #19). |
+| 1 | E7 conversation set (40 scenarios) | Merged (pull request #13). The live record run is not done. |
 | 1 | E8 CI gate | Not started. It needs the cache of the E7 record run. |
 | 1 | E9 judge and simulated caller | Not started. |
-| 1 | E10 speech set, pure part | Pull request #16, CI pass. No live STT run. |
-| 1 | E11 turn-taking set | Pull request #17, CI pass. The set is too small: 6 turns and 1 labeled pause. |
-| 1 | E12 latency gate | Pull request #14, CI pass. The baseline uses an older prompt. |
-| 2 | Traces | Pull request #12, CI pass. |
+| 1 | E10 speech set, pure part | Merged (pull request #16). No live STT run. |
+| 1 | E11 turn-taking set | Merged (pull request #17). The set is too small: 6 turns and 1 labeled pause. |
+| 1 | E12 latency gate | Merged (pull request #14). The baseline uses an older prompt. |
+| 2 | Traces | Merged (pull request #12). |
 | 2 | Live waterfall, call inspector, cost for each call | Not started. |
 | 3 | Semantic end of turn, barge-in in two stages | Not started. |
 | 4 | Help search, action tool, call summary | Not started. |
-| 5 | Graceful shutdown and `/readyz` (P5a) | Pull request #15, CI pass. |
+| 5 | Graceful shutdown and `/readyz` (P5a) | Merged (pull request #15). |
 | 5 | Container, abuse protection, load test, public demo | Not started. |
 | 6 | README, demo video v2, article | Not started. |
-| Other | Deterministic agent e2e test | Pull request #18. |
-| Other | Node v24.24.0 (fix of a Windows crash in libuv) | Pull request #20, CI pass. |
+| Other | Deterministic agent e2e test | Merged (pull request #18). |
+| Other | Node v24.24.0 (fix of a Windows crash in libuv) | Merged (pull request #20). |
 
 ### 15.2 Critical path
 
-The 10 open pull requests block most of the next work. The app fixes of section 15.3 change files that pull requests #5, #12 and #15 also change.
+Pull request #5 is the only open pull request with app code. The app fixes of section 15.3 change files that pull request #5 also changes.
 
-1. **Merge the open pull requests** (each merge needs approval from Vipin). Use this sequence: #20, #18, #15, #12, #14, #16, #17, #13, #19. If a branch has a conflict, merge `main` into the branch, run CI, then merge. Do not use a force push.
+1. **Merge the open pull requests.** Done on 2026-12-23, with approval from Vipin. The sequence was #20, #18, #15, #12, #14, #16, #17, #13, #19. Branches #12 and #19 had conflicts. For each, `main` was merged into the branch, and CI passed before the merge. CI on `main` passed after each of the 9 merges. The last merge commit is `a145873`.
 2. **Close Phase 0.** Get the U22 ruling. Do the `/unslop` audit. Merge #5. Tag `v1.0-spec`.
 3. **Complete the eval suite.** Do the live record run of E7 (2 days of the Groq limit, key alias 2 or 3). Then do E8 and E9. Result: a scorecard in the README, and a CI job that fails on a regression.
 4. **Show the observability.** Do the live waterfall, the call inspector and the cost for each call. Result: the cost for each minute of a call, and screenshots for the README.
@@ -227,9 +227,8 @@ The 10 open pull requests block most of the next work. The app fixes of section 
 
 ### 15.5 Decisions for Vipin
 
-1. Approve the merge sequence of section 15.2, step 1.
-2. Give the U22 ruling for pull request #5.
-3. Approve the live record run of E7 (about 170 requests in 2 days).
-4. Record the labeled clips for E11 and Phase 3. The rules are in `fixtures/audio/README.md`.
-5. Select the host and the key policy of the public demo. The zero-cost rule applies.
-6. Record the demo video.
+1. Give the U22 ruling for pull request #5.
+2. Approve the live record run of E7 (about 170 requests in 2 days).
+3. Record the labeled clips for E11 and Phase 3. The rules are in `fixtures/audio/README.md`.
+4. Select the host and the key policy of the public demo. The zero-cost rule applies.
+5. Record the demo video.
