@@ -39,6 +39,10 @@ jobs:
       - name: Test
         run: pnpm -r test
 
+      # Fake agents only. No model call and no key.
+      - name: Workflow script tests
+        run: pnpm test:workflow
+
       - name: Server coverage
         run: pnpm --filter @amadeus/server exec vitest run --coverage
 
