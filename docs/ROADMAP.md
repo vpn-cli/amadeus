@@ -186,17 +186,18 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | 1 | E6 report, baseline and strict gate | Merged (pull request #19). |
 | 1 | E7 conversation set (40 scenarios) | Merged (pull request #13). The live record run is not done. |
 | 1 | E8 CI gate | Not started. It needs the cache of the E7 record run. |
-| 1 | E9 judge and simulated caller | Not started. |
+| 1 | E9 judge and simulated caller | Part 1, the faithfulness judge, is done (branch `feat/evals-judge`): the grader, the judge recordings, the request plan, the report and the gate. Not done: the live judge run, which needs the cache of the E7 record run, and part 2, the simulated caller. |
 | 1 | E10 speech set, pure part | Merged (pull request #16). No live STT run. |
 | 1 | E11 turn-taking set | Merged (pull request #17). The set is too small: 6 turns and 1 labeled pause. |
 | 1 | E12 latency gate | Merged (pull request #14). The baseline uses an older prompt. |
 | 2 | Traces | Merged (pull request #12). |
-| 2 | Live waterfall, call inspector, cost for each call | Not started. |
+| 2 | Live waterfall, call inspector, cost for each call | Cost for each call: done on the server, on branch `feat/call-cost`. The server stores the usage of each turn in SQLite. The `cost` script of `apps/server` prints the cost of a call (see [call-cost.md](call-cost.md)). Not done: the live waterfall and the call inspector, which are in `apps/web`. Not done: the real cost for each minute. It needs one live call. |
 | 2 | Call inspector: audio record (server part) | Done: the config values `CALL_RECORD` and `CALL_RECORD_DIR`, and the WAV files and JSON file of each agent call. Also done: the write queue with a bound of 4 MiB for each call, and the read-only routes. See [call-record.md](call-record.md). Not done: the inspector page in `apps/web`, an automatic rule that deletes old records, and a test where a person listens to a real call. |
 | 3 | Semantic end of turn, barge-in in two stages | Not started. |
 | 4 | Help search, action tool, call summary | Not started. |
 | 5 | Graceful shutdown and `/readyz` (P5a) | Merged (pull request #15). |
 | 5 | Container, abuse protection, load test, public demo | Not started. |
+| 5 | Abuse protection | Done: the origin check, the rate limit for each IP address, the maximum of concurrent sessions and the daily call limit. Each limit is off by default. See [abuse-protection.md](abuse-protection.md). Not done: the signed session token, the fallback page of `apps/web` and the limit values of the public demo. The token needs a change to `packages/protocol`. |
 | 6 | README, demo video v2, article | Not started. |
 | 6 | Architecture decision records | Merged (pull request #22). 5 records in `docs/adr/`. |
 | Other | Deterministic agent e2e test | Merged (pull request #18). |

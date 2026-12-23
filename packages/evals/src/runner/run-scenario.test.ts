@@ -3,6 +3,7 @@ import { AdapterError, type LlmAdapter, type LlmStreamEvent } from "@amadeus/ser
 import { buildSystemPromptWithTime } from "@amadeus/server/src/pipeline/prompt.js";
 import { DEFAULT_SYSTEM_PROMPT } from "@amadeus/server/src/runtime/session-runtime.js";
 import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
+import { SEEDED_ORDERS } from "@amadeus/server/src/tools/order-status.js";
 import { describe, expect, it } from "vitest";
 import { loadScenarios } from "../loader.js";
 import type { Scenario } from "../scenario.js";
@@ -365,5 +366,42 @@ describe("runScenario", () => {
       "reply_class",
       "includes",
     ]);
+  });
+
+  it("gives the tool results of each turn, as the LLM got them", async () => {
+    const llm = scriptedLlm([
+      toolCall("1042"),
+      reply("Your wireless headphones arrive tomorrow by 6 PM."),
+      reply("You are welcome."),
+    ]);
+    const scenario = scenarioOf([
+      { user: "Where is my order 1042?", checks: [{ type: "no_markdown" }] },
+      { user: "Thank you.", checks: [{ type: "no_markdown" }] },
+    ]);
+
+    const run = await runScenario(scenario, { llmAdapters: [llm], config: SINGLE_MODEL_CONFIG });
+
+    const results = run.turns[0]?.toolResults ?? [];
+    expect(results).toHaveLength(1);
+    expect(results[0]?.name).toBe("get_order_status");
+    expect(results[0]?.args).toEqual({ order_id: "1042" });
+    expect(results[0]?.ok).toBe(true);
+    expect(JSON.parse(results[0]?.resultJson ?? "null")).toEqual(SEEDED_ORDERS["1042"]);
+    const toolMessage = llm.recordedCalls[1]?.messages.find((message) => message.role === "tool");
+    expect(toolMessage?.content).toBe(results[0]?.resultJson);
+    expect(run.turns[1]?.toolResults).toEqual([]);
+  });
+
+  it("gives the not-found result of an unknown order as a tool result", async () => {
+    const llm = scriptedLlm([toolCall("7777"), reply("I cannot find order 7777.")]);
+    const scenario = scenarioOf([{ user: "Where is my order 7777?", checks: [{ type: "no_markdown" }] }]);
+
+    const run = await runScenario(scenario, { llmAdapters: [llm], config: SINGLE_MODEL_CONFIG });
+
+    const results = run.turns[0]?.toolResults ?? [];
+    expect(results).toHaveLength(1);
+    expect(results[0]?.name).toBe("get_order_status");
+    expect(results[0]?.args).toEqual({ order_id: "7777" });
+    expect((JSON.parse(results[0]?.resultJson ?? "null") as { found?: unknown }).found).toBe(false);
   });
 });
