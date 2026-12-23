@@ -192,6 +192,7 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | 1 | E12 latency gate | Merged (pull request #14). The baseline uses an older prompt. |
 | 2 | Traces | Merged (pull request #12). |
 | 2 | Live waterfall, call inspector, cost for each call | Not started. |
+| 2 | Call inspector: audio record (server part) | Done: the config values `CALL_RECORD` and `CALL_RECORD_DIR`, and the WAV files and JSON file of each agent call. Also done: the write queue with a bound of 4 MiB for each call, and the read-only routes. See [call-record.md](call-record.md). Not done: the inspector page in `apps/web`, an automatic rule that deletes old records, and a test where a person listens to a real call. |
 | 3 | Semantic end of turn, barge-in in two stages | Not started. |
 | 4 | Help search, action tool, call summary | Not started. |
 | 5 | Graceful shutdown and `/readyz` (P5a) | Merged (pull request #15). |
