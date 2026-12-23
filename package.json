@@ -13,7 +13,7 @@
     "bench": "pnpm --filter @amadeus/web test:e2e:bench",
     "bench:gate": "pnpm --dir apps/server bench:gate",
     "bench:pool": "pnpm --filter @amadeus/web test:e2e:bench:pool",
-    "eval": "pnpm --filter @amadeus/evals eval",
+    "eval": "node packages/evals/scripts/run-cli.mjs",
     "eval:turn-taking": "pnpm -C packages/evals eval:turn-taking"
   },
   "devDependencies": {

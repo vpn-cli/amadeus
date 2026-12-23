@@ -12,4 +12,7 @@ export * from "./runner/eval-clock.js";
 export * from "./runner/llm-tap.js";
 export * from "./runner/run-scenario.js";
 export * from "./runner/record-replay.js";
+export * from "./report/run-suite.js";
+export * from "./report/baseline.js";
+export * from "./report/format-report.js";
 export * from "./speech/index.js";
