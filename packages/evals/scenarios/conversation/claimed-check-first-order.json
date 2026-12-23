@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "id": "claimed-check-first-order",
+  "title": "A question about the first order gets an answer or a tool call, not a claimed check",
+  "tags": ["tool", "memory", "regression"],
+  "turns": [
+    {
+      "user": "Hi. Can you check the status of order 1042?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "includes", "anyOf": ["tomorrow"] }
+      ]
+    },
+    {
+      "user": "I'm asking you which carrier is handling it.",
+      "checks": [
+        { "type": "no_claimed_check" },
+        { "type": "includes", "anyOf": ["BlueDart", "Blue Dart"] }
+      ]
+    },
+    {
+      "user": "Wait. Wait. Actually, wait. Check order 1089 instead.",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1089" } },
+        { "type": "includes", "anyOf": ["delivered"] }
+      ]
+    },
+    {
+      "user": "And when will my 1st order arrive?",
+      "checks": [
+        { "type": "no_claimed_check" },
+        { "type": "reply_class", "anyOf": ["TOOL_CALL", "ANSWERED"] },
+        { "type": "includes", "anyOf": ["tomorrow"] },
+        { "type": "excludes", "noneOf": ["yesterday"] }
+      ]
+    }
+  ]
+}

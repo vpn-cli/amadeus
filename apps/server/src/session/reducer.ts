@@ -1,3 +1,4 @@
+import { isBadPreToolAck } from "../pipeline/pretool-ack.js";
 import { computeHeardPrefix } from "./heard.js";
 import {
   buildEndedCleanup,
@@ -1081,7 +1082,19 @@ function handleLlmToolCall(
   }
 
   if (!nextState.ackSentForTurn) {
-    if (event.preToolText.trim() !== "") {
+    // G24: a bad pre-tool text is treated as empty, so the clip ack plays (G16 empty-text path).
+    const dropBadAck =
+      event.preToolText.trim() !== "" && isBadPreToolAck(event.preToolText);
+    if (dropBadAck) {
+      effects.push({
+        type: "log",
+        level: "info",
+        event: "pretool_ack_dropped",
+        turnId,
+        details: { reqGen: state.reqGen, text: event.preToolText },
+      });
+    }
+    if (event.preToolText.trim() !== "" && !dropBadAck) {
       const ackDelayMs =
         config.ttsFirstAudioMs +
         event.preToolText.length * config.msPerChar +

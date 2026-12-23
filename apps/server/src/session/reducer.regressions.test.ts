@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ev } from "./__test__/builders.js";
+import { ev, makeContext } from "./__test__/builders.js";
 import { createInitialContext, DEFAULT_SESSION_CONFIG } from "./config.js";
 import { reduceWithState } from "./emit-state.js";
 import { isListeningIdle } from "./reducer-helpers.js";
@@ -518,5 +518,79 @@ describe("session reducer — regressions (G7–G9)", () => {
         details: { eventType: "TIMEOUT" },
       },
     ]);
+  });
+});
+
+describe("G24 bad pre-tool ack at the G16 ack choice", () => {
+  const thinking = (): SessionContext =>
+    makeContext({
+      state: "THINKING",
+      activeTurnId: 3,
+      activeTurnKind: "reply",
+      reqGen: 4,
+      timerGen: { llm_first_token: 1, llm_budget: 1 },
+    });
+
+  it("drops a bad pre-tool text, plays the clip ack, and logs pretool_ack_dropped", () => {
+    const badText =
+      "I can't answer that without checking the order again, so let me pull up...";
+    const r = reduceWithState(
+      thinking(),
+      ev.llmToolCall({
+        turnId: 3,
+        reqGen: 4,
+        calls: [{ callId: "c1", name: "get_order_status" }],
+        preToolText: badText,
+        at: 1000,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(r.state.ackSource).toBe("clip");
+    expect(r.state.modelAckText).toBeNull();
+    expect(r.state.ackSentForTurn).toBe(true);
+    expect(r.state.ackPlaying).toBe(true);
+    expect(r.effects).toContainEqual({ type: "send_clip", turnId: 3, clip: "ack" });
+    expect(r.effects).toContainEqual({ type: "send_audio_start", turnId: 3, kind: "ack" });
+    expect(r.effects.some((e) => e.type === "speak_ack_text")).toBe(false);
+    expect(r.effects.some((e) => e.type === "send_agent_text")).toBe(false);
+    expect(r.effects).toContainEqual({
+      type: "log",
+      level: "info",
+      event: "pretool_ack_dropped",
+      turnId: 3,
+      details: { reqGen: 4, text: badText },
+    });
+  });
+
+  it("keeps a good pre-tool text as the model ack with no pretool_ack_dropped log", () => {
+    const r = reduceWithState(
+      thinking(),
+      ev.llmToolCall({
+        turnId: 3,
+        reqGen: 4,
+        calls: [{ callId: "c1", name: "get_order_status" }],
+        preToolText: "Let me check that.",
+        at: 1000,
+      }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(r.state.ackSource).toBe("model");
+    expect(r.state.modelAckText).toBe("Let me check that.");
+    expect(r.effects).toContainEqual({
+      type: "speak_ack_text",
+      turnId: 3,
+      reqGen: 4,
+      text: "Let me check that.",
+    });
+    expect(r.effects).toContainEqual({
+      type: "send_agent_text",
+      turnId: 3,
+      idx: 0,
+      text: "Let me check that.",
+    });
+    expect(r.effects.some((e) => e.type === "send_clip")).toBe(false);
+    expect(
+      r.effects.some((e) => e.type === "log" && e.event === "pretool_ack_dropped"),
+    ).toBe(false);
   });
 });

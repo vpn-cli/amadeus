@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "id": "near-miss-new-purchase",
+  "title": "A request to buy a new item does not call the order tool",
+  "tags": ["near-miss"],
+  "turns": [
+    {
+      "user": "I'd like to order a new phone charger.",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "no_claimed_check" },
+        { "type": "max_words", "value": 40 }
+      ]
+    }
+  ]
+}

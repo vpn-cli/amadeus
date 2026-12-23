@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "goodbye-mentions-order",
+  "title": "A goodbye that names an order ID gets a farewell with no tool call (known gap of rule G21)",
+  "tags": ["goodbye", "known-gap"],
+  "turns": [
+    {
+      "user": "Where is order 1089?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1089" } }
+      ]
+    },
+    {
+      "user": "Perfect, thanks for checking order 1089. Bye!",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "includes", "anyOf": ["bye", "take care", "have a"] },
+        { "type": "max_words", "value": 25 }
+      ]
+    }
+  ]
+}

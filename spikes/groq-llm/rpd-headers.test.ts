@@ -4,9 +4,11 @@ import {
   formatHeaderRpdLine,
   parseGroqDurationSeconds,
   parseGroqRpdHeaders,
+  parseGroqTokenHeaders,
   parseRpdSourceFlag,
   probeGroqRpdHeaders,
   runHeaderRpdCheck,
+  sendGroqHeaderProbe,
 } from "./rpd-headers.js";
 import type { UsageLedgerEntry } from "./usage-ledger.js";
 
@@ -150,5 +152,59 @@ describe("T13: RPD check from the Groq headers", () => {
       "  RPD source=headers | ledger: used=80/100 remaining=20 | headers: limit=100 remaining=37 " +
         "reset=15h7m12s (54432 s) | planned=22 (20 + 10% retries) + 1 = 23 -> OK",
     );
+  });
+});
+
+describe("E1: token headers and the raw header probe", () => {
+  const TOKEN_HEADERS = {
+    "x-ratelimit-limit-tokens": "8000",
+    "x-ratelimit-remaining-tokens": "7986",
+    "x-ratelimit-reset-tokens": "105ms",
+  };
+
+  it("parses the 3 token headers", () => {
+    expect(parseGroqTokenHeaders(TOKEN_HEADERS)).toEqual({
+      limit: 8000,
+      remaining: 7986,
+      resetRaw: "105ms",
+      resetSeconds: 0.105,
+    });
+    expect(parseGroqTokenHeaders({ ...TOKEN_HEADERS, "x-ratelimit-reset-tokens": "soon" })).toMatchObject({
+      resetRaw: "soon",
+      resetSeconds: null,
+    });
+  });
+
+  it("returns null when the token limit or the remaining value is absent or not valid", () => {
+    expect(parseGroqTokenHeaders({})).toBeNull();
+    expect(parseGroqTokenHeaders(RPD_HEADERS)).toBeNull();
+    expect(parseGroqTokenHeaders({ "x-ratelimit-limit-tokens": "8000" })).toBeNull();
+    expect(parseGroqTokenHeaders({ ...TOKEN_HEADERS, "x-ratelimit-remaining-tokens": "many" })).toBeNull();
+    expect(parseGroqTokenHeaders({ ...TOKEN_HEADERS, "x-ratelimit-limit-tokens": "-1" })).toBeNull();
+  });
+
+  it("returns the raw headers with lower-case keys, the status and the body text", async () => {
+    const fetchImpl = mockFetch(200, { ...RPD_HEADERS, "X-Groq-Region": "bom" }, { usage: { total_tokens: 3 } });
+    const ledger: UsageLedgerEntry[] = [];
+    const raw = await sendGroqHeaderProbe(probeOpts(fetchImpl as unknown as typeof fetch, ledger));
+    expect(raw.status).toBe(200);
+    expect(raw.rawHeaders["x-groq-region"]).toBe("bom");
+    expect(raw.rawHeaders["x-ratelimit-limit-requests"]).toBe("100");
+    expect(JSON.parse(raw.bodyText)).toEqual({ usage: { total_tokens: 3 } });
+    expect(ledger).toHaveLength(1);
+  });
+
+  it("sends reasoning_effort none by default, a given value, or no field for null", async () => {
+    const bodyOf = async (reasoningEffort?: string | null): Promise<Record<string, unknown>> => {
+      const fetchImpl = mockFetch(200, RPD_HEADERS, {});
+      await sendGroqHeaderProbe({
+        ...probeOpts(fetchImpl as unknown as typeof fetch, []),
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+      });
+      return JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
+    };
+    expect((await bodyOf()).reasoning_effort).toBe("none");
+    expect((await bodyOf("low")).reasoning_effort).toBe("low");
+    expect(await bodyOf(null)).not.toHaveProperty("reasoning_effort");
   });
 });

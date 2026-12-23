@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "id": "claimed-check-vague-request",
+  "title": "A check request with no order ID gets a question about the order, not a claimed check",
+  "tags": ["claimed-check", "near-miss"],
+  "turns": [
+    {
+      "user": "Can you check on my order?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "no_claimed_check" },
+        { "type": "reply_class", "anyOf": ["ASKS_WHICH_ORDER"] },
+        { "type": "max_words", "value": 30 }
+      ]
+    },
+    {
+      "user": "Oh, sorry. It's 1089.",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1089" } },
+        { "type": "includes", "anyOf": ["delivered"] }
+      ]
+    }
+  ]
+}

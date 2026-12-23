@@ -11,6 +11,7 @@ on:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -38,5 +39,58 @@ jobs:
       - name: Test
         run: pnpm -r test
 
+      # Fake agents only. No model call and no key.
+      - name: Workflow script tests
+        run: pnpm test:workflow
+
       - name: Server coverage
         run: pnpm --filter @amadeus/server exec vitest run --coverage
+
+  e2e:
+    runs-on: ubuntu-latest
+    # The e2e scripts start servers and a browser. A hung run stops here,
+    # not at the 6 h default.
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 12.23.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Read Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('./apps/web/node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Playwright Chromium and system dependencies
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm --filter @amadeus/web exec playwright install --with-deps chromium
+
+      - name: Install Playwright system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: pnpm --filter @amadeus/web exec playwright install-deps chromium
+
+      # The e2e scripts start the server with fake adapters. No secret or key is used.
+      - name: E2E (echo mode)
+        run: pnpm --filter @amadeus/web test:e2e
+
+      - name: E2E (agent mode, fake adapters)
+        run: pnpm --filter @amadeus/web test:e2e:agent

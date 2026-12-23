@@ -138,3 +138,75 @@ Groq docs classify `qwen/qwen3.8-27b` as a **Preview** model with Local/Remote a
 4. **Tool turns add a second round trip (`~826–913 ms` E2E median on `gpt-oss`):** Across both `gpt-oss` models, request 1 tool-call assembly (`~469–523 ms`) + local execution (`<1 ms`) + request 2 follow-up TTFT (`~406–454 ms`) puts first real spoken content at `826.4–913.1 ms` median (`p90 965–1076 ms`) with `0%` pre-tool filler text.
 5. **`qwen/qwen3.8-27b` is unsuitable for tool-enabled voice turns:** It is a **Preview** model that failed `0/10` (`C-time`) and `0/10` (`C-order`) under `"auto"`/`"none"` (and `0/40` in Task 3b). Switching to `reasoning_effort="low"` (the lowest active non-`none` setting) still failed `0/10` on `C-time` and emitted `100%` (`10/10`) pre-tool filler (`"Let me check that for you right away.\n\n"`) on `C-order`. `tool_choice="required"` forced `100%` (`10/10`) tool calls (`446.0 / 536.7 ms` e2e), but cannot be enabled globally when conversational turns should not call tools.
 6. **Gemini failover:** `models/gemini-3.5-flash-lite` (`thinking=minimal`, `0` reasoning tokens) streamed cleanly at `836.0 ms` median TTFT (`n=20`, Task 3b) / `615.5 ms` (`n=10`, Task 3c) with `0.5–0.6 ms` first-sentence delta, confirming its role as a reliable pre-first-token failover.
+
+## Claimed-check defect (2026-12-17)
+
+In practice call `9e56d523`, the agent said that it needed to check an order, or that it had checked it, but it did not call `get_order_status`. Probes T2, T8, T9, T10 and T11 replay that call history with `task3e`. Probes P1, P2 and P3 are the earlier base probes. Each row has `n = 10` samples of `qwen/qwen3.8-27b`. The numbers come from the `out/task3e-*.jsonl` files and from `handoff/antigravity-log.md`. `tool_use_failed` is a Groq HTTP `400` stream error. "Correct" uses the class rule of the probe.
+
+| Run | Cell (prompt, history) | Probe | Correct | Classes and tool calls | `tool_use_failed` | Source file |
+| --- | --- | --- | --- | --- | --- | --- |
+| T4 H1 (2026-12-03) | `v3_H1` (`voice-v3`, H1) | P1 | 0/10 | InventedTime 10, tool calls 0 | 0 | `task3e-2026-12-03T09-21-28-821Z.jsonl` |
+| T4 H1 (2026-12-03) | `v3_H1` (`voice-v3`, H1) | P2 | 7/10 | `get_order_status(1042)` 7 | 3 | `task3e-2026-12-03T09-21-28-821Z.jsonl` |
+| T4 H1 (2026-12-03) | `v3_H1` (`voice-v3`, H1) | P3 | 10/10 | tool calls 0 | 0 | `task3e-2026-12-03T09-21-28-821Z.jsonl` |
+| T4 H2 (2026-12-03) | `v3_H2` (`voice-v3`, H2) | P1 | 5/10 | `get_current_time` 5 | 5 | `task3e-2026-12-03T09-25-59-499Z.jsonl` |
+| T4 H2 (2026-12-03) | `v3_H2` (`voice-v3`, H2) | P2 | 5/10 | `get_order_status(1042)` 5 | 5 | `task3e-2026-12-03T09-25-59-499Z.jsonl` |
+| T4 H2 (2026-12-03) | `v3_H2` (`voice-v3`, H2) | P3 | 9/10 | tool calls 0, empty reply 1 | 0 | `task3e-2026-12-03T09-25-59-499Z.jsonl` |
+| Run 1, v3.1 | `v3tf_H1` (`voice-v3.1`) | T2 | 8/10 | TOOL_CALL(1042) 8 | 2 | `task3e-2026-12-17T16-43-09-971Z.jsonl` |
+| Run 1, v3.1 | `v3tf_H1` (`voice-v3.1`) | T8 | 0/10 | CLAIMED_CHECK 8, OTHER 2 | 0 | `task3e-2026-12-17T16-43-09-971Z.jsonl` |
+| Run 1, v3.1 | `v3tf_H1` (`voice-v3.1`) | T9 | 0/10 | CLAIMED_CHECK 10 | 0 | `task3e-2026-12-17T16-43-09-971Z.jsonl` |
+| Run 1, v3.1 | `v3tf_H1` (`voice-v3.1`) | T10 | 0/10 | CLAIMED_CHECK 10 | 0 | `task3e-2026-12-17T16-43-09-971Z.jsonl` |
+| Run 1, candidate C | `v3_2tf_H1` (`voice-v3.2`) | T2 | 7/10 | TOOL_CALL(1042) 7, OTHER 1 | 2 | `task3e-2026-12-17T16-43-09-971Z.jsonl` |
+| Run 1, candidate C | `v3_2tf_H1` (`voice-v3.2`) | T8 | 0/10 | CLAIMED_CHECK 10 | 0 | `task3e-2026-12-17T16-43-09-971Z.jsonl` |
+| Run 1, candidate C | `v3_2tf_H1` (`voice-v3.2`) | T9 | 1/10 | TOOL_CALL(1042) 1, CLAIMED_CHECK 6, OTHER 1 | 2 | `task3e-2026-12-17T16-43-09-971Z.jsonl` |
+| Run 1, candidate C | `v3_2tf_H1` (`voice-v3.2`) | T10 | 0/10 | CLAIMED_CHECK 9, OTHER 1 | 0 | `task3e-2026-12-17T16-43-09-971Z.jsonl` |
+| R2, candidate B | `v3tfB_H1` (`voice-v3.1`, G21 with 1 or more known IDs) | T8 | 5/10 | TOOL_CALL(1042) 5, empty pre-tool text | 5 | `task3e-2026-12-17T17-02-53-493Z.jsonl` |
+| R3, T8b | `v3tf_H1` (`voice-v3.1`) | T8b ("When will it arrive?") | 0/10 | OTHER 10 ("It already arrived yesterday afternoon."), tool calls 0, `tool_choice` auto | 0 | `task3e-2026-12-17T17-04-28-370Z.jsonl` |
+| Run A, candidate D | `v3_3tf_H1` (`voice-v3.3`) | T2 | 10/10 | ANSWERED 10, bad acks 0 | 0 | `task3e-2026-12-17T18-03-54-754Z.jsonl` |
+| Run A, candidate D | `v3_3tf_H1` (`voice-v3.3`) | T8 | 10/10 | ANSWERED 10 | 0 | `task3e-2026-12-17T18-03-54-754Z.jsonl` |
+| Run A, candidate D | `v3_3tf_H1` (`voice-v3.3`) | T9 | 1/10 | CLAIMED_CHECK 8, OTHER 1, ANSWERED 1 | 0 | `task3e-2026-12-17T18-03-54-754Z.jsonl` |
+| Run A, candidate D | `v3_3tf_H1` (`voice-v3.3`) | T10 | 0/10 | CLAIMED_CHECK 10 | 0 | `task3e-2026-12-17T18-03-54-754Z.jsonl` |
+| T6, candidate D | `v3_3tf_H1` (`voice-v3.3`) | T11 | 2/10 | TOOL_CALL(1042) 2, ANSWERED 3, CLAIMED_CHECK 1, OTHER 4 | 0 | `task3e-2026-12-17T18-25-35-179Z.jsonl` |
+| T9, candidate E | `v3_3tf_E` (`voice-v3.3`, tool messages in the history) | T8 | 10/10 | ANSWERED 10 | 0 | `task3e-2026-12-17T18-31-12-119Z.jsonl` |
+| T9, candidate E | `v3_3tf_E` (`voice-v3.3`, tool messages in the history) | T11 | 6/10 | TOOL_CALL(1042) 6; all 4 `tool_use_failed` texts try `get_order_status` with 1042 (10/10 tries) | 4 | `task3e-2026-12-17T18-31-12-119Z.jsonl` |
+
+- `isBadPreToolAck` (`pretool-ack.ts`) marks 8 of 53 pre-tool texts in 6 task3e jsonl files. All 8 are bad. It marks no good text.
+- The app uses prompt `voice-v3.3` (G23), the `isBadPreToolAck` ack filter (G24) and the candidate E history (G25). Run B (base probes with the full E config, cell `v3_3tf-H2E`) is not done.
+- Groq RPD headers at 2026-12-17 23:32 IST fit a refill of 1 request every 14.4 min (4 samples). Not confirmed.
+
+## Quota report (task E1, 2026-12-21)
+
+The `quota` script sends 1 small chat request for each model and prints the rate-limit headers of the response. With `--dry-run` it sends no request.
+
+```powershell
+pnpm --dir spikes/groq-llm quota --quota-models=qwen/qwen3.8-27b,openai/gpt-oss-120b --groq-key=1
+```
+
+Result for key alias `1` (n = 1 request for each model). Time of the run: `2026-12-21T18:35:02.691Z`.
+
+| Model | HTTP | RPD limit | RPD remaining | RPD reset | TPM limit | TPM remaining | TPM reset | Note |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `qwen/qwen3.8-27b` | `200` | `100` | `99` | `14m24s` | `8000` | `7976` | `180ms` |  |
+| `openai/gpt-oss-120b` | `200` | `100` | `99` | `14m24s` | `8000` | `7917` | `622ms` |  |
+| `openai/gpt-oss-20b` | `200` | `100` | `99` | `14m24s` | `8000` | `7917` | `622ms` |  |
+| `openai/gpt-oss-safeguard-20b` | `200` | `100` | `99` | `14m24s` | `2000` | `1917` | `2.49s` |  |
+
+- `RPD` is the number of requests per day. `TPM` is the number of tokens per minute.
+- Each model has its own request limit. After 1 request to each model, each model showed `99` of `100`.
+- On 2026-11-28 the same header showed a limit of `1000` for the 3 Groq models (see "Live Benchmark Results" above). The limit is now `100`.
+- The reset value `14m24s` is `864 s`, which is 1 day divided by 100. This agrees with a refill of 1 request each `864 s`.
+- `--list-models` showed 11 active Groq models on 2026-12-21. Only 3 are general chat models: `qwen/qwen3.8-27b`, `openai/gpt-oss-120b` and `openai/gpt-oss-20b`.
+- Gemini returns no rate-limit headers. Its limits are not measured.
+
+### Organization test of the 3 keys (2026-12-21)
+
+The test sent 1 request with each key alias, one immediately after the other (n = 1 request for each key). If two keys are in the same organization, the second key shows a smaller remaining count.
+
+| Key alias | Time of the run | Model | HTTP | RPD limit | RPD remaining | RPD reset | TPM limit | TPM remaining | TPM reset | Note |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `1` | `2026-12-21T18:44:00.335Z` | `qwen/qwen3.8-27b` | `200` | `100` | `98` | `28m48s` | `8000` | `7976` | `180ms` |  |
+| `2` | `2026-12-21T18:44:02.526Z` | `qwen/qwen3.8-27b` | `200` | `100` | `99` | `14m24s` | `8000` | `7976` | `180ms` |  |
+| `3` | `2026-12-21T18:44:04.392Z` | `qwen/qwen3.8-27b` | `200` | `100` | `98` | `28m48s` | `8000` | `7976` | `180ms` |  |
+
+- Key alias `1` showed `98`: this request and the request of the quota report above. Key alias `2` then showed `99`. Thus key alias `2` does not use the limit of key alias `1`.
+- Key alias `3` then showed `98`, with a reset value of 2 requests (`28m48s`). The usage ledger of the spike has no other request with key alias `2` or `3` after 2026-12-17. This is a strong sign that key aliases `2` and `3` use the same limit.
+- Result: key alias `1` does not share its limit with key aliases `2` and `3`. Key aliases `2` and `3` are probably together in a second organization. One more request with key alias `2` can confirm this (expected remaining count: `97`).

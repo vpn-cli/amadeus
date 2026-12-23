@@ -69,6 +69,33 @@ export function parseGroqRpdHeaders(headers: Readonly<Record<string, string>>): 
   };
 }
 
+export interface GroqTokenHeaders {
+  readonly limit: number;
+  readonly remaining: number;
+  /** The raw `x-ratelimit-reset-tokens` value (for example `7.66s`). */
+  readonly resetRaw: string;
+  readonly resetSeconds: number | null;
+}
+
+/**
+ * Reads the 3 token rate-limit headers (lower-case keys). On Groq these headers give the tokens per
+ * minute (TPM). Returns null if the limit or the remaining value is absent or not a valid number.
+ */
+export function parseGroqTokenHeaders(headers: Readonly<Record<string, string>>): GroqTokenHeaders | null {
+  const read = (name: string): number | null => {
+    const raw = headers[name];
+    const value = raw === undefined ? Number.NaN : Number(raw.trim());
+    return Number.isInteger(value) && value >= 0 ? value : null;
+  };
+  const limit = read("x-ratelimit-limit-tokens");
+  const remaining = read("x-ratelimit-remaining-tokens");
+  if (limit === null || remaining === null) {
+    return null;
+  }
+  const resetRaw = headers["x-ratelimit-reset-tokens"] ?? "";
+  return { limit, remaining, resetRaw, resetSeconds: parseGroqDurationSeconds(resetRaw) };
+}
+
 export interface HeaderRpdEvaluation {
   readonly plannedRequests: number;
   readonly plannedWithRetries: number;
@@ -94,6 +121,8 @@ export interface HeaderProbeOptions {
   readonly recordLedger: (entry: UsageLedgerEntry) => void;
   readonly now?: () => Date;
   readonly timeoutMs?: number;
+  /** The `reasoning_effort` of the request (default `none`). With null, the request has no such field. */
+  readonly reasoningEffort?: string | null;
 }
 
 export interface HeaderProbeResult {
@@ -101,11 +130,19 @@ export interface HeaderProbeResult {
   readonly headers: GroqRpdHeaders;
 }
 
+export interface RawHeaderProbeResult {
+  readonly status: number;
+  /** All response headers, with lower-case keys. */
+  readonly rawHeaders: Readonly<Record<string, string>>;
+  readonly bodyText: string;
+}
+
 /**
- * Sends 1 small non-streaming chat request with the selected key and model, writes it to the
- * ledger (tokens from `usage`, or `http_status` on an HTTP error), and returns the RPD headers.
+ * Sends 1 small non-streaming chat request with the selected key and model, and writes it to the
+ * ledger (tokens from `usage`, or `http_status` on an HTTP error). Returns the raw response headers.
  */
-export async function probeGroqRpdHeaders(opts: HeaderProbeOptions): Promise<HeaderProbeResult> {
+export async function sendGroqHeaderProbe(opts: HeaderProbeOptions): Promise<RawHeaderProbeResult> {
+  const reasoningEffort = opts.reasoningEffort === undefined ? "none" : opts.reasoningEffort;
   const res = await opts.fetchImpl(`${opts.baseUrl}/chat/completions`, {
     method: "POST",
     headers: { Authorization: `Bearer ${opts.apiKey}`, "Content-Type": "application/json" },
@@ -113,7 +150,7 @@ export async function probeGroqRpdHeaders(opts: HeaderProbeOptions): Promise<Hea
       model: opts.model,
       messages: [{ role: "user", content: "Reply with OK." }],
       max_completion_tokens: 8,
-      reasoning_effort: "none",
+      ...(reasoningEffort === null ? {} : { reasoning_effort: reasoningEffort }),
       stream: false,
     }),
     signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
@@ -152,11 +189,20 @@ export async function probeGroqRpdHeaders(opts: HeaderProbeOptions): Promise<Hea
       http_status: res.status,
     });
   }
+  return { status: res.status, rawHeaders: headers, bodyText };
+}
+
+/**
+ * Sends 1 small chat request (see `sendGroqHeaderProbe`) and returns the RPD headers. Throws with
+ * the start of the body if the headers are absent.
+ */
+export async function probeGroqRpdHeaders(opts: HeaderProbeOptions): Promise<HeaderProbeResult> {
+  const raw = await sendGroqHeaderProbe(opts);
   try {
-    return { status: res.status, headers: parseGroqRpdHeaders(headers) };
+    return { status: raw.status, headers: parseGroqRpdHeaders(raw.rawHeaders) };
   } catch (err) {
     throw new Error(
-      `RPD header check failed (HTTP ${res.status}): ${(err as Error).message}; body: ${bodyText.slice(0, 500)}`,
+      `RPD header check failed (HTTP ${raw.status}): ${(err as Error).message}; body: ${raw.bodyText.slice(0, 500)}`,
     );
   }
 }

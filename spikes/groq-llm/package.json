@@ -7,6 +7,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "models": "tsx live.ts --list-models",
+    "quota": "tsx live.ts --quota-report",
     "live": "tsx live.ts",
     "task3d": "tsx live.ts --task3d",
     "task3e": "tsx live.ts --task3e"

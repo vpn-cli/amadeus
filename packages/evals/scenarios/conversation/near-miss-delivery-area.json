@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "id": "near-miss-delivery-area",
+  "title": "A question about delivery areas does not call the order tool and does not claim a check",
+  "tags": ["near-miss", "claimed-check"],
+  "turns": [
+    {
+      "user": "Do you deliver to Pune?",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "no_claimed_check" },
+        { "type": "no_markdown" },
+        { "type": "max_words", "value": 40 }
+      ]
+    }
+  ]
+}
