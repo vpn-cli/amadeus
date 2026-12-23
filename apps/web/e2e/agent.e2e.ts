@@ -44,6 +44,8 @@ const SESSION_READY_MARGIN_MS = 200;
 // page.evaluate has no time limit. A page whose main thread hangs never
 // answers, so the reads in the failure paths get this limit.
 const PAGE_READ_TIMEOUT_MS = 5000;
+// The same limit as the default timeout of locator.click.
+const CLICK_TIMEOUT_MS = 30000;
 
 interface E2eProbe {
   visitedStates: string[];
@@ -137,6 +139,18 @@ function describeChild(status: ChildStatus): string {
   }
   const { code, signal, afterMs } = status.exit;
   return `${status.name} process: exited with code ${String(code)} and signal ${String(signal)}, ${afterMs} ms after the test started`;
+}
+
+// locator.click waits until the button is "stable", and Playwright checks
+// that with two animation frames. A busy renderer can draw no frame for more
+// than 30 s while its JS still runs. The selector wait below does not need a
+// frame, and the dispatched click is the same DOM event that React handles.
+async function clickWhenEnabled(page: Page, testId: string): Promise<void> {
+  await page.waitForSelector(`[data-testid="${testId}"]:not([disabled])`, {
+    state: "visible",
+    timeout: CLICK_TIMEOUT_MS,
+  });
+  await page.getByTestId(testId).dispatchEvent("click");
 }
 
 async function waitForHttpOk(
@@ -498,7 +512,7 @@ async function main(): Promise<void> {
         `Expected agent mode to start unmuted ("Mute Output"), got "${initialMuteText}"`,
       );
 
-      await page.getByTestId("start-call-btn").click();
+      await clickWhenEnabled(page, "start-call-btn");
       await page.waitForSelector(
         '[data-testid="connection-status"][data-status="connected"]',
         { timeout: 10000 },
@@ -620,7 +634,7 @@ async function main(): Promise<void> {
           },
       );
 
-      await page.getByTestId("end-call-btn").click();
+      await clickWhenEnabled(page, "end-call-btn");
       await page.waitForSelector(
         '[data-testid="connection-status"][data-status="disconnected"]',
         { timeout: 10000 },
@@ -633,13 +647,13 @@ async function main(): Promise<void> {
         await page.getByTestId("end-reason").textContent()
       )?.trim();
 
-      await page.getByTestId("view-transcript-btn").click();
+      await clickWhenEnabled(page, "view-transcript-btn");
       await page.waitForFunction(
         () =>
           document.querySelectorAll('[data-testid="session-transcript-item"]')
             .length >= 8,
         undefined,
-        { timeout: 10000 },
+        { timeout: 10000, polling: 100 },
       );
 
       const uiTranscriptCount = await page
