@@ -11,16 +11,16 @@ import {
   type SessionTransport,
 } from "@amadeus/server/src/runtime/session-runtime.js";
 import { VirtualTimerScheduler } from "@amadeus/server/src/runtime/timers.js";
-import { InMemoryTurnStore } from "@amadeus/server/src/runtime/turn-store.js";
+import { InMemoryTurnStore, type StoredToolCall } from "@amadeus/server/src/runtime/turn-store.js";
 import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
 import type { SessionConfig } from "@amadeus/server/src/session/types.js";
 import type { SeededOrderRecord } from "@amadeus/server/src/tools/order-status.js";
 import { AppToolExecutor } from "@amadeus/server/src/tools/registry.js";
 import { type CheckOutcome, gradeTurn } from "../graders/grade.js";
 import type { Scenario } from "../scenario.js";
-import type { TurnResult } from "../turn-result.js";
+import type { ToolResultRecord, TurnResult } from "../turn-result.js";
 import { EvalClock } from "./eval-clock.js";
-import { LlmTap, type TappedLlmRequest } from "./llm-tap.js";
+import { LlmTap, parseToolArguments, type TappedLlmRequest } from "./llm-tap.js";
 
 /** The time zone of a scenario that gives none. */
 export const DEFAULT_EVAL_TIMEZONE = "Asia/Kolkata";
@@ -79,6 +79,12 @@ export interface TurnRun {
   /** The text of the `agent_text` events: the reply as the caller gets it, after the runtime removed markdown. */
   readonly agentText: string;
   readonly llmRequests: readonly TappedLlmRequest[];
+  /**
+   * The tool results that the LLM got in this turn, in the sequence in which the runtime stored
+   * them (the sequence of the tool messages). `[]` for a turn with no tool call and for a turn
+   * that did not run. The graders do not use this field. The faithfulness judge uses it.
+   */
+  readonly toolResults: readonly ToolResultRecord[];
   readonly outcomes: readonly CheckOutcome[];
   /** Each line is a reason why the turn did not run correctly. A turn with a problem fails. */
   readonly problems: readonly string[];
@@ -150,12 +156,17 @@ function toTurnResult(requests: readonly TappedLlmRequest[]): TurnResult {
   };
 }
 
+function toToolResult(row: StoredToolCall): ToolResultRecord {
+  return { name: row.name, args: parseToolArguments(row.argsJson), resultJson: row.resultJson, ok: row.ok };
+}
+
 function gradedTurn(
   user: string,
   checks: Scenario["turns"][number]["checks"],
   requests: readonly TappedLlmRequest[],
   agentText: string,
   problems: readonly string[],
+  toolResults: readonly ToolResultRecord[],
 ): TurnRun {
   const result = toTurnResult(requests);
   const outcomes = gradeTurn(checks, result);
@@ -164,6 +175,7 @@ function gradedTurn(
     result,
     agentText,
     llmRequests: requests,
+    toolResults,
     outcomes,
     problems,
     pass: problems.length === 0 && outcomes.every((outcome) => outcome.pass),
@@ -189,6 +201,8 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
   const clock = new EvalClock(wallStartMs);
   const scheduler = new VirtualTimerScheduler(clock);
   const tap = new LlmTap();
+  // The tool-call rows that the runtime stores in one turn are the tool results that the LLM got in that turn.
+  const turnStore = new InMemoryTurnStore();
   const events: ServerJsonEvent[] = [];
   let transportClosed = false;
   const transport: SessionTransport = {
@@ -228,7 +242,7 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
       scenario.orders !== undefined ? { orders: toOrderRecords(scenario.orders) } : {},
     ),
     clipSource: new ToneClipSource(config.clips),
-    turnStore: new InMemoryTurnStore(),
+    turnStore,
     turnTimer: new TurnTimer(),
     transport,
     ...(options.systemPrompt !== undefined ? { systemPrompt: options.systemPrompt } : {}),
@@ -278,7 +292,9 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
 
     for (const [index, turn] of scenario.turns.entries()) {
       if (startProblem !== null || sessionEnded()) {
-        turns.push(gradedTurn(turn.user, turn.checks, [], "", [startProblem ?? "The call ended before this turn."]));
+        turns.push(
+          gradedTurn(turn.user, turn.checks, [], "", [startProblem ?? "The call ended before this turn."], []),
+        );
         continue;
       }
 
@@ -286,6 +302,7 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
       const firstEvent = events.length;
       let scanned = firstEvent;
       let playbackDone = false;
+      const firstToolCall = turnStore.toolCalls.length;
       tap.takeRequests();
 
       await sendMicFrames(SPEECH_FRAMES);
@@ -321,7 +338,8 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
         .flatMap((event) => (event.type === "agent_text" ? [event.text.trim()] : []))
         .filter((text) => text !== "")
         .join(" ");
-      turns.push(gradedTurn(turn.user, turn.checks, requests, agentText, problems));
+      const toolResults = turnStore.toolCalls.slice(firstToolCall).map(toToolResult);
+      turns.push(gradedTurn(turn.user, turn.checks, requests, agentText, problems, toolResults));
     }
   } finally {
     runtime.close();

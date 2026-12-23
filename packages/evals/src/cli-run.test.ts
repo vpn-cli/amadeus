@@ -15,6 +15,7 @@ import {
   resolveRunPaths,
   runCli,
 } from "./cli.js";
+import { DEFAULT_JUDGE_RECORDINGS_DIR } from "./judge/judge-suite.js";
 import { DEFAULT_SCENARIOS_DIR } from "./loader.js";
 import { DEFAULT_RECORDINGS_DIR } from "./replay/recording-store.js";
 import {
@@ -74,6 +75,8 @@ describe("parseCliArgs and resolveRunPaths", () => {
       baseline: null,
       report: null,
       updateBaseline: false,
+      judgeRecordings: null,
+      judgeModel: null,
       help: false,
       problem: null,
     });
@@ -82,6 +85,7 @@ describe("parseCliArgs and resolveRunPaths", () => {
       recordingsDir: DEFAULT_RECORDINGS_DIR,
       baselineFile: DEFAULT_BASELINE_FILE,
       reportFile: null,
+      judgeRecordingsDir: DEFAULT_JUDGE_RECORDINGS_DIR,
     });
   });
 
@@ -106,6 +110,7 @@ describe("parseCliArgs and resolveRunPaths", () => {
       recordingsDir: path.join(cwd, "rec"),
       baselineFile: path.join(cwd, "base", "baseline.json"),
       reportFile: path.join(cwd, "out", "report.md"),
+      judgeRecordingsDir: path.join(cwd, "judge-recordings"),
     });
   });
 
@@ -197,6 +202,7 @@ describe("runCli run", () => {
         "",
         "Scenarios: 3. pass: 3, fail: 0, problem: 0, bad recording: 0, not recorded: 0.",
         "Checks: 18 of 18 (100.0%) pass.",
+        "Faithfulness: the judge was not run.",
         "Baseline: 18 of 18 (100.0%) passed.",
         "Gate: pass.",
       ].join("\n"),
