@@ -18,6 +18,8 @@ import { ConnectionDrainer } from "./lifecycle/drain.js";
 import { SystemClock } from "./runtime/clock.js";
 import { NodeTimerScheduler } from "./runtime/timers.js";
 import { SessionStore } from "./session-store.js";
+import { loadCallRecordConfig, type CallRecordConfig } from "./record/config.js";
+import { registerCallRecordRoutes } from "./record/routes.js";
 
 const MAX_WS_PAYLOAD_BYTES = 64 * 1024; // 64 KiB
 const SessionIdParamsSchema = z.object({
@@ -27,6 +29,8 @@ const SessionIdParamsSchema = z.object({
 export interface BuildAppOptions {
   readonly config?: Partial<ServerConfig>;
   readonly databasePath?: string;
+  /** The optional local audio record of a call. Default: CALL_RECORD and CALL_RECORD_DIR. */
+  readonly callRecord?: CallRecordConfig;
   readonly voiceMode?: SessionMode;
   readonly agentOptions?: AgentHandlerOptions;
   readonly logger?: FastifyServerOptions["logger"];
@@ -45,6 +49,7 @@ export async function buildApp(
     ...baseConfig,
     ...options.config,
   };
+  const callRecord = options.callRecord ?? loadCallRecordConfig();
   const databasePath =
     options.databasePath ??
     (process.env.DATABASE_PATH !== undefined &&
@@ -189,6 +194,10 @@ export async function buildApp(
       return reply.code(200).send(record);
     },
   );
+
+  if (callRecord.enabled) {
+    registerCallRecordRoutes(app, { dir: callRecord.dir });
+  }
 
   app.get<{ Querystring: { session_id?: string } }>(
     "/ws/voice",
