@@ -191,7 +191,7 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | 1 | E11 turn-taking set | Merged (pull request #17). The set is too small: 6 turns and 1 labeled pause. |
 | 1 | E12 latency gate | Merged (pull request #14). The baseline uses an older prompt. |
 | 2 | Traces | Merged (pull request #12). |
-| 2 | Live waterfall, call inspector, cost for each call | Not started. |
+| 2 | Live waterfall, call inspector, cost for each call | Cost for each call: done on the server, on branch `feat/call-cost`. The server stores the usage of each turn in SQLite. The `cost` script of `apps/server` prints the cost of a call (see [call-cost.md](call-cost.md)). Not done: the live waterfall and the call inspector, which are in `apps/web`. Not done: the real cost for each minute. It needs one live call. |
 | 3 | Semantic end of turn, barge-in in two stages | Not started. |
 | 4 | Help search, action tool, call summary | Not started. |
 | 5 | Graceful shutdown and `/readyz` (P5a) | Merged (pull request #15). |
