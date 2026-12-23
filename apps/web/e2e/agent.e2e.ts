@@ -108,10 +108,48 @@ async function withTimeout<T>(
   }
 }
 
-async function waitForHttpOk(url: string, timeoutMs: number): Promise<void> {
+// The exit of a child process, recorded when it happens. A crash of the
+// server or the preview otherwise shows only as a timeout.
+interface ChildStatus {
+  readonly name: string;
+  exit: {
+    readonly code: number | null;
+    readonly signal: NodeJS.Signals | null;
+    readonly afterMs: number;
+  } | null;
+}
+
+function watchChild(
+  name: string,
+  proc: ChildProcess,
+  startedAtMs: number,
+): ChildStatus {
+  const status: ChildStatus = { name, exit: null };
+  proc.once("exit", (code, signal) => {
+    status.exit = { code, signal, afterMs: Date.now() - startedAtMs };
+  });
+  return status;
+}
+
+function describeChild(status: ChildStatus): string {
+  if (!status.exit) {
+    return `${status.name} process: running`;
+  }
+  const { code, signal, afterMs } = status.exit;
+  return `${status.name} process: exited with code ${String(code)} and signal ${String(signal)}, ${afterMs} ms after the test started`;
+}
+
+async function waitForHttpOk(
+  url: string,
+  timeoutMs: number,
+  child: ChildStatus,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let lastErr: unknown;
   while (Date.now() < deadline) {
+    if (child.exit) {
+      throw new Error(`${describeChild(child)}, before ${url} answered`);
+    }
     try {
       const res = await fetch(url);
       if (res.ok) {
@@ -270,9 +308,14 @@ async function stopProcess(proc: ChildProcess | null): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  const startedAtMs = Date.now();
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "amadeus-agent-e2e-"));
   let serverProc: ChildProcess | null = null;
   let previewProc: ChildProcess | null = null;
+  let serverStatus: ChildStatus | null = null;
+  let previewStatus: ChildStatus | null = null;
+  let serverStderr = "";
+  let previewStderr = "";
 
   try {
     const fakeMic = await prepareFakeMicWav(tempDir);
@@ -298,12 +341,12 @@ async function main(): Promise<void> {
       stdio: ["ignore", "pipe", "pipe"],
     });
 
-    let serverStderr = "";
+    serverStatus = watchChild("server", serverProc, startedAtMs);
     serverProc.stderr?.on("data", (chunk: Buffer) => {
       serverStderr += chunk.toString();
     });
 
-    await waitForHttpOk(`${serverUrl}/healthz`, 15000);
+    await waitForHttpOk(`${serverUrl}/healthz`, 15000, serverStatus);
 
     const viteBin = path.join(WEB_ROOT, "node_modules/vite/bin/vite.js");
     previewProc = spawn(
@@ -327,12 +370,12 @@ async function main(): Promise<void> {
       },
     );
 
-    let previewStderr = "";
+    previewStatus = watchChild("preview", previewProc, startedAtMs);
     previewProc.stderr?.on("data", (chunk: Buffer) => {
       previewStderr += chunk.toString();
     });
 
-    await waitForHttpOk(`${previewUrl}/`, 15000);
+    await waitForHttpOk(`${previewUrl}/`, 15000, previewStatus);
 
     const browser = await chromium.launch({
       headless: true,
@@ -697,13 +740,23 @@ async function main(): Promise<void> {
       if (pageForDiagnostics) {
         await printFailureTimeline(pageForDiagnostics, fakeMic.clipWindowsMs);
       }
-      if (serverStderr.trim().length > 0) {
-        console.error("Server stderr:", serverStderr.trim());
-      }
       throw err;
     } finally {
       await browser.close();
     }
+  } catch (err) {
+    for (const status of [serverStatus, previewStatus]) {
+      if (status) {
+        console.error(describeChild(status));
+      }
+    }
+    if (serverStderr.trim().length > 0) {
+      console.error("Server stderr:", serverStderr.trim());
+    }
+    if (previewStderr.trim().length > 0) {
+      console.error("Preview stderr:", previewStderr.trim());
+    }
+    throw err;
   } finally {
     await Promise.all([stopProcess(previewProc), stopProcess(serverProc)]);
     await rm(tempDir, {
