@@ -37,7 +37,7 @@ The script fixes this sequence. No agent can skip the verifier, the judge or the
    ```
    If Vipin gives an existing branch, make the work tree from that branch.
 5. Make the run folder `handoff/runs/<runId>/` in the main tree. If `handoff/lessons.md` does not exist in the main tree, create it with the title line `# Lessons from agent runs`.
-6. Start the workflow with the Workflow tool, name `orchestrate`. If the tool does not find that name, use `scriptPath: D:/wt/<tag>/.claude/workflows/orchestrate.js`.
+6. Start the workflow with the Workflow tool, name `orchestrate`. The tool finds that name only when the branch of the main tree has the script. If the tool does not find the name, copy `D:/wt/<tag>/.claude/workflows/orchestrate.js` to `<runDir>/orchestrate.js` and use that copy as `scriptPath`. The tool accepts a script path only inside the working directory.
    ```
    args: {
      task: "<the task text of Vipin, complete>",
