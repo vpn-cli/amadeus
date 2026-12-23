@@ -149,3 +149,9 @@ export const turnUsage = sqliteTable(
     ),
   ],
 );
+
+export const dailyCallCounts = sqliteTable("daily_call_counts", {
+  /** UTC day, "YYYY-MM-DD". */
+  day: text("day").primaryKey(),
+  count: integer("count").notNull(),
+});

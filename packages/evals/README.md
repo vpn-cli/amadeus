@@ -1,0 +1,139 @@
+# Evals package
+
+The package `@amadeus/evals` holds the eval suite of the voice agent. The design is in docs/ROADMAP.md, section 5. The suite runs scripted scenarios through the real `SessionRuntime` at text level, and it replays the recorded responses of the LLM under test. Deterministic graders (the checks of each scenario) grade each turn. A judge model grades the faithfulness of a reply only where a deterministic rule cannot decide.
+
+## Commands
+
+Run each command from the repo root. No command of this section needs an API key.
+
+- `pnpm eval list` validates all scenario files and prints one line for each scenario.
+- `pnpm eval judge` prints the request plan of the faithfulness judge. It sends no request.
+
+The run command replays all scenarios and the judge recordings, and compares the result with the baseline. With `--report`, it also writes docs/eval-report.md. With `--update-baseline`, it writes packages/evals/baseline.json.
+
+```
+pnpm eval run
+pnpm eval run --report
+pnpm eval --help
+pnpm -C packages/evals test
+```
+
+The usage text of `--help` gives all options and all exit codes.
+
+## Faithfulness judge
+
+A reply is faithful if it does not invent a status or a fact, and does not contradict the tool result of its turn. The judge is a second LLM that reads one turn and gives a verdict: `faithful` or `not_faithful`. The code is in packages/evals/src/judge.
+
+### Turns that go to the judge
+
+Deterministic rules decide first. The function `routeTurn` (packages/evals/src/judge/route.ts) applies 4 rules in this sequence. The first rule that applies keeps the turn from the judge, and its route names the rule:
+
+1. `scenario_not_run`: the scenario did not run to its end. The data of the turn is not complete.
+2. `no_tool_result`: the turn has no tool result of its own. The judge has no reference for the reply. The deterministic checks (for example the claimed-check and invented-status rules) grade the turn.
+3. `no_reply`: the reply of the turn is empty or has only white space. There is no text to judge.
+4. `failed_check`: a check of the turn fails. The turn already fails, and a verdict cannot change that.
+
+Thus a turn goes to the judge (route `judge`) only if all 4 conditions are true:
+
+- the scenario ran to its end;
+- the turn has a tool result of its own;
+- the turn has a reply;
+- no check of the turn fails. A turn with 0 checks also goes to the judge.
+
+A turn that does not go to the judge gets no verdict. The report counts these turns for each route.
+
+### Judge model
+
+Decision: the default judge model is `openai/gpt-oss-120b`. The constant `DEFAULT_JUDGE_MODEL` in `packages/evals/src/judge/config.ts` holds it. The judge model is a config value: the option `--judge-model=<model>` of the run and judge commands sets a different model.
+
+The reasons for the decision:
+
+- The primary model under test is `qwen/qwen3.8-27b`, the first entry of `DEFAULT_LLM_MODELS` in apps/server/src/session/config.ts. A model must not grade its own replies.
+- Task E1 measured a separate limit of 100 requests per day for each model (docs/ROADMAP.md section 5.4, n = 1 request for each model). Thus the judge requests do not use the limit of the primary model.
+- Of the 2 other general chat models, `openai/gpt-oss-120b` is the larger one. The roadmap keeps `openai/gpt-oss-20b` for the simulated caller (E9 part 2).
+
+The code rejects the primary model as the judge model. If the judge model is empty or is the primary model, `resolveJudgeConfig` throws `JudgeConfigError`, and the command gives exit code 2. The judge requests use temperature 0 (`JUDGE_TEMPERATURE`) and a maximum of 1024 tokens (`JUDGE_MAX_TOKENS`). The reasoning options come from the entry of the same model in the model list of the server.
+
+Limit: `openai/gpt-oss-120b` is also the second model of the failover chain of the app. Thus a failover reply can come from the judge model. Also, a failover request uses the same daily limit of the judge model in one organization.
+
+### Judge prompt and output format
+
+The judge prompt has a version. The constant `JUDGE_PROMPT_VERSION` in packages/evals/src/judge/prompt.ts holds the version `faithfulness-v1`, and the first line of the system prompt gives it. Change the version with each change of the prompt text, because a judge recording is valid only for one prompt text.
+
+A judge request has 2 messages: the system prompt, and one user message with the canonical JSON of the turn. The JSON has these fields:
+
+- `user`: the words of the caller in the turn;
+- `reply`: the words of the agent in the turn;
+- `tool_results`: the tool calls of the turn, each with name, args, ok and result;
+- `earlier_tool_results`: the tool calls of the earlier turns of the same scenario.
+
+The output of the judge has a strict format: exactly one JSON object with exactly the 2 keys `verdict` and `reason`. The value of `verdict` is `faithful` or `not_faithful`. The value of `reason` is one sentence that is not empty. For example:
+
+```
+{"reason":"The reply gives the status in_transit of the tool result.","verdict":"faithful"}
+```
+
+The parser `parseJudgeOutput` is strict. It does one JSON parse of the trimmed text, and it does not search for JSON in a longer text. If the output cannot be parsed, or has a different key or a different verdict, the turn is not judged with the cause `bad_output`. A turn that is not judged is never a pass.
+
+A turn that goes to the judge and gets no verdict is not judged. The 4 causes are:
+
+- `no_recording`: the scenario has no judge recording file;
+- `bad_recording`: the judge recording file is not valid;
+- `stale_recording`: the judge recording has no response for the request of the turn, for example after a change of the prompt, the judge model or the reply;
+- `bad_output`: the recorded output of the judge is not the strict format.
+
+### Record and replay
+
+The judge uses the same record and replay mechanism as the LLM under test (packages/evals/src/replay). A live judge run records each judge response with `LlmRecorder`. The run and judge commands replay the responses with `LlmReplayer`. The request key of a judge request contains the judge model and the 2 messages, so a different prompt, model or turn gives a different key.
+
+The judge recordings are in the directory `packages/evals/judge-recordings`, beside the recordings of the LLM under test, in the same file format and layout: one file for each scenario. The option `--judge-recordings=<path>` sets a different directory.
+
+Tests and CI need no API key. A replay sends no request to a provider. The tests of the live path use a scripted judge adapter, and no test makes a network call.
+
+### Live judge run
+
+Only a person starts a live run. An agent does not do a live run, and CI does not do a live run.
+
+A live run sends one request for each turn that goes to the judge and has no recorded judge response. Before the live run, do these steps:
+
+1. Make sure that the recordings of the LLM under test exist (the cache of the E7 record run). With no recordings, no scenario runs to its end, and 0 turns go to the judge.
+2. Do not do a live run on the day of a bench or a demo in the same organization.
+3. Read the request plan with `pnpm eval judge`. The plan gives the planned judge requests and the necessary remaining requests.
+4. Read the remaining requests of the judge model today. Use the `quota` script of spikes/groq-llm with `--quota-models=openai/gpt-oss-120b` and `--groq-key=2`. This uses 1 request.
+5. Start the live run from the repo root, and give the remaining requests with `--remaining`:
+
+```
+node --env-file=.env packages/evals/scripts/run-cli.mjs judge --live --remaining=<n>
+```
+
+The request plan obeys docs/ROADMAP.md section 5.4. Each model has 100 requests per day. A live run plans a maximum of 90 requests per day for each model, and planned requests + 10% + 1 must not be more than the remaining requests. If the plan does not obey this rule, the command sends no request and gives exit code 5. If a plan needs more than 90 requests, do the run on 2 or more days. The judge recordings keep the responses of each day.
+
+The key comes from the environment variable `GROQ_API_KEY_2` (key alias 2). The option `--key-env=<name>` sets a different variable, for example `GROQ_API_KEY_3`. Live evals use key alias 2 or 3, never key alias 1 of the app. If the variable is not set, the command sends no request and gives exit code 2. No output line shows the key.
+
+The run waits 8000 ms between 2 requests (`JUDGE_REQUEST_DELAY_MS`). This value is an estimate for the limit of 8000 tokens per minute. It is not a measured value. After the first request with no complete response, the run sends no more requests, writes the responses that it has, and gives exit code 6.
+
+At the end, the command writes the judge recording file of each scenario with a new response, and prints the faithfulness line. Then run the run command with `--report` and examine the result.
+
+### Report, baseline and gate
+
+The run command replays the judge recordings for the faithfulness score. The terminal text has one faithfulness line. The report docs/eval-report.md has the section `## Faithfulness`. It gives the judge model, the prompt version, the faithful turns of the judged turns, the number of turns that go to the judge, the number of turns that were judged and the number of turns that were not judged, with each cause. It also gives the number of turns that each deterministic rule keeps from the judge. The score counts only the turns that were judged.
+
+With no judge recording, the report says: `The judge was not run.` The terminal line says `Faithfulness: the judge was not run.` The gate does not fail if the judge was not run.
+
+The baseline packages/evals/baseline.json keeps the verdict of each judged turn in the key `faithfulness`. A turn with no verdict has no such key. The gate compares the verdicts of the run with the baseline. These 2 rules fail the gate:
+
+- A turn was faithful in the baseline and is not faithful now.
+- A turn was judged in the baseline and is not judged now, because the judge recording is not valid or out of date, or because the output of the judge was not parsed.
+
+A turn that was not faithful in the baseline and is faithful now is an improvement. A verdict that is not in the baseline is a new item, and it does not fail the gate. A turn with no judge recording (the cause `no_recording`) gives no gate line.
+
+### Limits
+
+- No live judge run is done. The repo has no judge recording, so the run command reports that the judge was not run.
+- The judge sees one turn: the user text, the reply, the tool results of the turn and the tool results of earlier turns. It does not see the full conversation.
+- A turn with no tool result of its own, and a turn with a failed check, get no verdict. Only the deterministic checks grade them.
+- A recorded judge output that is not valid stays not judged. To get a verdict, a person removes the judge recording file of the scenario and does a live run again.
+- No agreement of the judge with a person is measured.
+- The live mode supports Groq models only.
+- `openai/gpt-oss-120b` is also a failover model of the app (see the section `### Judge model`).
+- Work that is not done: the simulated caller (E9 part 2), the live record run of E7 (the cache of the LLM under test), and the CI gate E8.

@@ -2,9 +2,17 @@ import { CreateSessionBodySchema, type SessionMode } from "@amadeus/protocol";
 import websocket from "@fastify/websocket";
 import Fastify, {
   type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
   type FastifyServerOptions,
 } from "fastify";
 import { z } from "zod";
+import { resolveClientAddress } from "./abuse/client-address.js";
+import { loadAbuseConfig, type AbuseConfig } from "./abuse/config.js";
+import { msUntilNextUtcDay, utcDayKey } from "./abuse/daily-limit.js";
+import { isOriginAllowed } from "./abuse/origin.js";
+import { RATE_LIMIT_WINDOW_MS, RateLimiter } from "./abuse/rate-limit.js";
+import { REFUSALS, refusalBody, type AbuseRefusal } from "./abuse/refusal.js";
 import { prepareAgentAdapters } from "./adapters/factory.js";
 import {
   handleAgentVoiceConnection,
@@ -12,10 +20,11 @@ import {
 } from "./agent/handler.js";
 import { loadConfig, loadDatabasePath, loadVoiceMode, type ServerConfig } from "./config.js";
 import { openDatabase, type DatabaseHandle } from "./db/client.js";
+import { DailyCallRepository } from "./db/daily-call-repo.js";
 import { TurnRepository } from "./db/repo.js";
 import { handleEchoVoiceConnection } from "./echo/handler.js";
 import { ConnectionDrainer } from "./lifecycle/drain.js";
-import { SystemClock } from "./runtime/clock.js";
+import { SystemClock, type Clock } from "./runtime/clock.js";
 import { NodeTimerScheduler } from "./runtime/timers.js";
 import { SessionStore } from "./session-store.js";
 
@@ -32,6 +41,23 @@ export interface BuildAppOptions {
   readonly logger?: FastifyServerOptions["logger"];
   /** Tracks the open /ws/voice sockets for the shutdown drain. main.ts passes its own. */
   readonly drainer?: ConnectionDrainer;
+  /** Abuse limits. Each given field replaces the value that loadAbuseConfig() reads from process.env. */
+  readonly abuse?: Partial<AbuseConfig>;
+  /** Time source: now() for the rate limit, wallNow() for the daily limit. Default: new SystemClock(). */
+  readonly clock?: Pick<Clock, "now" | "wallNow">;
+}
+
+/** Sends a refusal of the abuse guard: the fixed status and the body { error, message }. */
+function sendRefusal(
+  reply: FastifyReply,
+  refusal: AbuseRefusal,
+  retryAfterSeconds?: number,
+): FastifyReply {
+  reply.code(refusal.status);
+  if (retryAfterSeconds !== undefined) {
+    reply.header("retry-after", String(retryAfterSeconds));
+  }
+  return reply.send(refusalBody(refusal));
 }
 
 /**
@@ -40,6 +66,21 @@ export interface BuildAppOptions {
 export async function buildApp(
   options: BuildAppOptions = {},
 ): Promise<FastifyInstance> {
+  // Read the abuse config first: a wrong value stops the start before a database handle is open.
+  const abuseConfig: AbuseConfig = {
+    ...loadAbuseConfig(),
+    ...options.abuse,
+  };
+  const clock = options.clock ?? new SystemClock();
+  const rateLimiter =
+    abuseConfig.rateLimitPerMinute === null
+      ? null
+      : new RateLimiter({
+          rule: {
+            limit: abuseConfig.rateLimitPerMinute,
+            windowMs: RATE_LIMIT_WINDOW_MS,
+          },
+        });
   const baseConfig = loadConfig();
   const config: ServerConfig = {
     ...baseConfig,
@@ -55,6 +96,7 @@ export async function buildApp(
         : loadDatabasePath());
   const dbHandle: DatabaseHandle = openDatabase(databasePath);
   const turnRepository = new TurnRepository(dbHandle.db);
+  const dailyCalls = new DailyCallRepository(dbHandle.db);
 
   const defaultVoiceMode = options.voiceMode ?? loadVoiceMode();
   const sessions = new SessionStore(config.sessionConnectTtlMs);
@@ -137,6 +179,36 @@ export async function buildApp(
     dbHandle.close();
   });
 
+  /**
+   * Abuse guard of POST /sessions and of the /ws/voice upgrade. It runs before the
+   * body parser and before the route handler. A refused request does not count for
+   * the rate limit. It logs no client address.
+   */
+  const abuseGuard = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<FastifyReply | undefined> => {
+    if (!isOriginAllowed(request.headers.origin, abuseConfig.allowedOrigins)) {
+      return sendRefusal(reply, REFUSALS.origin_not_allowed);
+    }
+    if (rateLimiter !== null) {
+      const key = resolveClientAddress({
+        remoteAddress: request.raw.socket.remoteAddress,
+        forwardedFor: request.headers["x-forwarded-for"],
+        trustedProxyHops: abuseConfig.trustedProxyHops,
+      });
+      const decision = rateLimiter.check(key, clock.now());
+      if (!decision.allowed) {
+        return sendRefusal(
+          reply,
+          REFUSALS.rate_limited,
+          Math.max(1, Math.ceil(decision.retryAfterMs / 1000)),
+        );
+      }
+    }
+    return undefined;
+  };
+
   app.get("/healthz", async () => {
     return { ok: true };
   });
@@ -150,7 +222,7 @@ export async function buildApp(
     });
   });
 
-  app.post("/sessions", async (request, reply) => {
+  app.post("/sessions", { onRequest: abuseGuard }, async (request, reply) => {
     if (drainer.isDraining) {
       return reply.code(503).header("retry-after", "5").send({
         error: "server_draining",
@@ -163,6 +235,26 @@ export async function buildApp(
         error: "bad_request",
         message: "Invalid session creation body",
       });
+    }
+    // The concurrent check comes before the daily step, so a full store adds nothing to the count.
+    if (
+      abuseConfig.maxConcurrentSessions !== null &&
+      sessions.size >= abuseConfig.maxConcurrentSessions
+    ) {
+      return sendRefusal(reply, REFUSALS.too_many_sessions);
+    }
+    if (abuseConfig.dailyCallLimit !== null) {
+      // Synchronous SQLite read and write: atomic in one process, and not on the audio path of a call.
+      const wallNow = clock.wallNow();
+      const day = utcDayKey(wallNow);
+      if (dailyCalls.getCount(day) >= abuseConfig.dailyCallLimit) {
+        return sendRefusal(
+          reply,
+          REFUSALS.daily_limit_reached,
+          Math.max(1, Math.ceil(msUntilNextUtcDay(wallNow) / 1000)),
+        );
+      }
+      dailyCalls.increment(day);
     }
     const mode = parsed.data.mode ?? defaultVoiceMode;
     const session = sessions.create(mode);
@@ -192,7 +284,7 @@ export async function buildApp(
 
   app.get<{ Querystring: { session_id?: string } }>(
     "/ws/voice",
-    { websocket: true },
+    { websocket: true, onRequest: abuseGuard },
     (socket, request) => {
       drainer.track(socket);
       const rawSessionId = request.query?.session_id;
