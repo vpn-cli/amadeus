@@ -6,8 +6,8 @@ export const meta = {
     'Invoked by /orchestrate. Requires args {task, cwd, branch, runDir, lessonsPath}. Optional args: heavyLock, push, planOnly, approved, maxSubtasks, maxRetries, maxFixRounds, roles. Returns the run record. The calling session writes the handoff entry and opens the pull request.',
   phases: [
     { title: 'Plan', detail: 'the orchestrator divides the task into small subtasks', model: 'opus' },
-    { title: 'Verifier', detail: 'the verifier writes the checks of each subtask before code exists', model: 'opus' },
     { title: 'Evals', detail: 'the orchestrator writes the evals of the full task before code exists', model: 'opus' },
+    { title: 'Verifier', detail: 'the verifier writes the checks of each subtask from the plan and the evals, before code exists', model: 'opus' },
     { title: 'Work', detail: 'one worker for each subtask, then the verifier; a failure starts a retry', model: 'opus' },
     { title: 'Judge', detail: 'the judge runs the evals on the final solution; a failure starts a fix round', model: 'opus' },
     { title: 'Lessons', detail: 'the lessons agent records the cause of each failure in the lessons file', model: 'opus' },
@@ -15,7 +15,9 @@ export const meta = {
 }
 
 // One run:
-//   Plan -> Verifier (build) -> Evals -> [Work: worker -> verifier, retry] -> Judge (-> fix round) -> Lessons
+//   Plan -> Evals -> Verifier (build) -> [Work: worker -> verifier, retry] -> Judge (-> fix round) -> Lessons
+// The evals come before the verifier, because the verifier turns each eval that one subtask can prove
+// into a check. A worker sees the checks, not the evals.
 // The script fixes this sequence. No agent can skip the verifier, the judge or the lessons agent.
 // The script has no file access and no clock. Agents do all file and git work.
 
@@ -313,7 +315,7 @@ RULES THAT ALWAYS APPLY.
 - Never remove, skip or weaken a test, an assertion, a check or an eval to get a pass.
 - Never use 'git push --force', 'git push -f', 'git add -A', 'git add .' or 'git add -f'. Never merge. Never rebase. Never push to main.
 - Do not write to handoff/antigravity-log.md. The session that started the workflow writes it.
-HUMAN STEPS. A human step is a step that only a human can do: listen to a voice or to audio quality, a live call that needs keys, a decision about a human-owned contract, an approval of a visual design, a merge into main. Do not do a human step and do not guess its result. Report it as a human step. Do all other work without a stop.`
+HUMAN STEPS. A human step is a step that only a human can do: listen to a voice or to audio quality, a live call that needs keys, a decision about a human-owned contract, an approval of a visual design, a merge into main. Do not do a human step and do not guess its result. Report it as a human step. Do all other work without a stop. Do not list the merge of this branch into main as a human step: the session that started the run reports it for each run.`
 
 const parkCommand = (id, attempt) =>
   `git -C ${cwd} stash push -u -m "orchestrate ${runId} ${id} attempt ${attempt}"`
@@ -338,7 +340,7 @@ ${TASK_BLOCK}
 7. If the task needs a change to a human-owned contract, do not plan the change. List it as a human step, with the exact change that you propose.
 8. outOfScope: name what the task does not ask for, so that no worker adds it.`
 
-const buildPrompt = subtasks => `${common('verifier')}
+const buildPrompt = (subtasks, evalSet) => `${common('verifier')}
 
 YOUR JOB NOW: BUILD THE VERIFIER. No product code exists yet for these subtasks. You write the checks now, so that the checks come from the plan and not from the code. Later, a different verifier agent runs your checks after each worker. It knows only what you write here.
 
@@ -346,6 +348,9 @@ ${TASK_BLOCK}
 
 SUBTASKS:
 ${fence('SUBTASKS', subtasks)}
+
+THE EVALS OF THE FULL TASK (the orchestrator wrote them from the task text; a judge runs them on the final solution):
+${fence('EVALS', evalSet)}
 
 For each subtask:
 1. Write at least one check for each acceptance criterion. Put the text of the criterion in "covers".
@@ -355,6 +360,7 @@ For each subtask:
 5. A check tests the behaviour in the acceptance criteria. Do not test how the code is written. Do not add a criterion that the plan does not have.
 6. Do not repeat the standard gates as checks (typecheck, lint, the tests of changed packages, the scope of the diff). The verifier always runs them.
 7. Make sure that each command exists: read the package.json scripts before you name a script.
+8. Read each "must" eval. If one subtask alone can make the eval pass or fail, write a check in that subtask for the same requirement, with the same exact form. The worker sees your checks and does not see the evals, so a requirement that is only in an eval does not get to the worker. Do not copy an eval that needs all subtasks together: the judge runs it.
 Write nothing into the work tree. Write only below ${runDir}.`
 
 const evalsPrompt = plan => `${common('orchestrator')}
@@ -377,6 +383,7 @@ Write 3 to 10 evals:
 3. kind "command": an exact command and its exact expected result. kind "inspect": the files and what must be true. kind "behavior": a procedure of several steps with a result that the judge can see (you can write a script for it below ${runDir}/evals/ now). kind "human": only a human can judge it (voice or audio quality, visual taste). The judge does not judge a "human" eval. It goes to Vipin.
 4. must: true when the task is not solved if this eval fails.
 5. "pass" is a criterion that two different judges apply in the same way. Do not write "looks good".
+6. The verifier reads your evals and turns each eval that one subtask can prove into a check for the worker. Write each requirement exactly and in full: the form, the position, the exact command.
 Write nothing into the work tree. Write only below ${runDir}.`
 
 const workerPrompt = (st, ck, outOfScope, attempt, failureReport) => `${common('worker')}
@@ -577,18 +584,15 @@ if (!Array.isArray(plan.outOfScope)) plan.outOfScope = []
 
 if (!ARGS.approved) {
   log(`Plan: ${plan.subtasks.length} subtasks, ${plan.humanSteps.length} human steps.`)
-  // The verifier and the evals come before the first worker. They need only the plan, so they run together.
-  phase('Verifier')
-  const built = await parallel([
-    () => call('verifier', 'verifier:build', 'Verifier', buildPrompt(plan.subtasks), CHECKS_SCHEMA),
-    () => call('orchestrator', 'orchestrator:evals', 'Evals', evalsPrompt(plan), EVALS_SCHEMA),
-  ])
-  checks = built[0]
-  evals = built[1]
-  if (!checks) throw new Error('The verifier returned no checks. No code was written.')
+  // The evals and the verifier come before the first worker. The verifier reads the evals.
+  phase('Evals')
+  evals = await call('orchestrator', 'orchestrator:evals', 'Evals', evalsPrompt(plan), EVALS_SCHEMA)
   if (!evals || !Array.isArray(evals.evals) || evals.evals.length === 0) {
     throw new Error('The orchestrator returned no evals. No code was written.')
   }
+  phase('Verifier')
+  checks = await call('verifier', 'verifier:build', 'Verifier', buildPrompt(plan.subtasks, evals), CHECKS_SCHEMA)
+  if (!checks) throw new Error('The verifier returned no checks. No code was written.')
 }
 const checksById = indexChecks(checks, plan.subtasks, ARGS.approved ? 'Approved checks' : 'Verifier')
 
@@ -719,7 +723,7 @@ if (record.some(e => e.status === 'done')) {
       checkSubtasks(fix.subtasks, Object.keys(state), `Fix round ${round}`, 3)
       // The verifier comes first in a fix round also.
       const fixChecks = await safe(
-        'verifier', `verifier:build-fix#${round}`, 'Judge', buildPrompt(fix.subtasks), CHECKS_SCHEMA,
+        'verifier', `verifier:build-fix#${round}`, 'Judge', buildPrompt(fix.subtasks, evals), CHECKS_SCHEMA,
       )
       fixChecksById = indexChecks(fixChecks, fix.subtasks, `Fix round ${round}`)
     } catch (e) {

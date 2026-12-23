@@ -112,7 +112,7 @@ test("the script starts with a literal meta block, and each agent uses a phase o
   assert.ok(source.startsWith("export const meta = {"));
   const metaBlock = source.slice(0, source.indexOf("\n}\n"));
   const titles = [...metaBlock.matchAll(/title: '([^']+)'/g)].map((m) => m[1]);
-  assert.deepEqual(titles, ["Plan", "Verifier", "Evals", "Work", "Judge", "Lessons"]);
+  assert.deepEqual(titles, ["Plan", "Evals", "Verifier", "Work", "Judge", "Lessons"]);
   const h = await finish(BASE, twoSubtasks());
   for (const c of h.calls) assert.ok(titles.includes(c.phase), `${c.label} uses phase ${c.phase}`);
 });
@@ -146,7 +146,7 @@ test("args can arrive as a JSON string", async () => {
 test("a clean run calls the agents in the fixed sequence", async () => {
   const h = await finish(BASE, twoSubtasks());
   assert.deepEqual(h.labels(), [
-    "orchestrator:plan", "verifier:build", "orchestrator:evals",
+    "orchestrator:plan", "orchestrator:evals", "verifier:build",
     "worker:S1#1", "verifier:S1#1", "worker:S2#1", "verifier:S2#1",
     "judge#1", "lessons",
   ]);
@@ -159,7 +159,7 @@ test("a clean run calls the agents in the fixed sequence", async () => {
 
 test("plan only: the verifier and the evals are built, and no worker starts", async () => {
   const h = await finish({ ...BASE, planOnly: true }, twoSubtasks());
-  assert.deepEqual(h.labels(), ["orchestrator:plan", "verifier:build", "orchestrator:evals"]);
+  assert.deepEqual(h.labels(), ["orchestrator:plan", "orchestrator:evals", "verifier:build"]);
   assert.equal(h.result.status, "plan-only");
   assert.equal(h.result.plan.subtasks.length, 2);
   assert.ok(h.result.checks && h.result.evals);
@@ -187,10 +187,25 @@ test("no worker starts when a subtask has no checks", async () => {
   assert.ok(!h.labels().some((l) => l.startsWith("worker:")));
 });
 
-test("no worker starts when the orchestrator returns no evals", async () => {
+test("no verifier and no worker starts when the orchestrator returns no evals", async () => {
   const h = start(BASE, { ...twoSubtasks(), evals: null });
   await assert.rejects(h.result, /returned no evals/);
-  assert.ok(!h.labels().some((l) => l.startsWith("worker:")));
+  assert.deepEqual(h.labels(), ["orchestrator:plan", "orchestrator:evals"]);
+});
+
+test("the verifier gets the evals when it builds the checks, also in a fix round", async () => {
+  const evals = { evals: [{ id: "E1", must: true, kind: "command", description: "d", how: "EVAL-HOW-MARKER", pass: "p" }] };
+  const h = await finish(BASE, {
+    ...twoSubtasks(),
+    evals,
+    judge: (n) => judged(n === 2, "x"),
+    fix: () => ({ rootCause: "c", subtasks: [subtask("F1.1")], humanSteps: [] }),
+    buildFix: () => checksOf("F1.1"),
+  });
+  assert.match(h.call("verifier:build").prompt, /EVAL-HOW-MARKER/);
+  assert.match(h.call("verifier:build-fix#1").prompt, /EVAL-HOW-MARKER/);
+  // A worker sees the checks, not the evals.
+  assert.doesNotMatch(h.call("worker:S1#1").prompt, /EVAL-HOW-MARKER/);
 });
 
 test("a malformed plan stops the run with an error", async () => {
@@ -422,6 +437,7 @@ test("each agent gets the work tree, the run folder and the lessons file", async
       assert.ok(c.prompt.includes(text), `${c.label} does not name ${text}`);
     }
     assert.ok(c.schema && c.schema.type === "object", `${c.label} has no schema`);
+    assert.ok(c.prompt.includes("Do not list the merge of this branch into main as a human step"), c.label);
   }
 });
 

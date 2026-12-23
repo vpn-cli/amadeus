@@ -13,8 +13,8 @@ You are the session that starts the run. The workflow does the work. You prepare
 | # | Stage | Agent | Result |
 |---|---|---|---|
 | 1 | Plan | orchestrator (Opus, xhigh) | Small subtasks. Each has files, interfaces, acceptance criteria. |
-| 2 | Verifier | verifier | Checks for each subtask, written before code exists. Test files of the verifier are locked. |
-| 3 | Evals | orchestrator | Evals for the full task, written before code exists. |
+| 2 | Evals | orchestrator | Evals for the full task, written from the task text before code exists. |
+| 3 | Verifier | verifier | Checks for each subtask, written from the plan and the evals before code exists. Test files of the verifier are locked. A worker sees the checks, not the evals. |
 | 4 | Work | worker, then verifier | One subtask at a time. The verifier commits and pushes a subtask that passes. A failure goes to a new worker. |
 | 5 | Judge | judge | Each eval and the `/check` gates on the final solution. A failure starts a fix round. |
 | 6 | Lessons | lessons agent | The cause of each failure becomes a rule in `handoff/lessons.md`. |
