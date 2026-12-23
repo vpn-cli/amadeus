@@ -86,6 +86,19 @@ export async function buildApp(
         logger: app.log,
       });
 
+  if (preparedAgent !== null) {
+    // Load the models of a call now. Then the first call does not wait for the
+    // load before session_ready. A failed load stops the start of the server.
+    const loadStartedAt = performance.now();
+    const models = await preparedAgent.preloadModels();
+    if (models.length > 0) {
+      app.log.info(
+        { models, load_ms: Math.round(performance.now() - loadStartedAt) },
+        "models_preloaded",
+      );
+    }
+  }
+
   const resolvedAgentOptions: AgentHandlerOptions = preparedAgent
     ? {
         ...options.agentOptions,

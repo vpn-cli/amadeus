@@ -17,7 +17,11 @@ import { DEFAULT_TTS_MODEL, DeepgramTtsAdapter } from "./tts/deepgram.js";
 import { FakeToolExecutor } from "./fakes/fake-tools.js";
 import { FakeTtsAdapter } from "./fakes/fake-tts.js";
 import { FakeVadAdapter } from "./fakes/fake-vad.js";
-import { SileroVadSegmenterAdapter } from "./vad/silero.js";
+import {
+  preloadSileroModel,
+  SileroVadSegmenterAdapter,
+  type SileroModelCache,
+} from "./vad/silero.js";
 import type {
   ClipSource,
   LlmAdapter,
@@ -80,6 +84,11 @@ export interface PreparedAgentAdapters {
   readonly ttsVoice: string;
   readonly sessionConfig: SessionConfig;
   readonly createAdapters: (ctx: AdapterFactoryContext) => AgentAdaptersBundle;
+  /**
+   * Loads the models that each call needs, before the first call. For Silero VAD,
+   * it loads the ONNX model. It gives the names of the loaded models.
+   */
+  readonly preloadModels: () => Promise<readonly string[]>;
 }
 
 function emptyToUndefined(value: string | undefined): string | undefined {
@@ -156,6 +165,8 @@ export function prepareAgentAdapters(options: {
   readonly env?: Record<string, string | undefined>;
   readonly baseConfig?: Partial<SessionConfig>;
   readonly logger?: FastifyBaseLogger;
+  /** The Silero model cache. Default: the cache of the process. */
+  readonly sileroModelCache?: SileroModelCache;
 } = {}): PreparedAgentAdapters {
   const env = options.env ?? process.env;
   const selection = resolveAdapterSelection(env);
@@ -210,6 +221,10 @@ export function prepareAgentAdapters(options: {
       : undefined;
   const fileClipSource =
     selection.tts === "deepgram" ? new FileClipSource() : undefined;
+  const sileroOptions =
+    options.sileroModelCache !== undefined
+      ? { modelCache: options.sileroModelCache }
+      : {};
 
   return {
     selection,
@@ -219,7 +234,7 @@ export function prepareAgentAdapters(options: {
       const vadAdapter: VadSegmenterAdapter =
         selection.vad === "fake"
           ? new FakeVadAdapter({ labels: [] })
-          : new SileroVadSegmenterAdapter();
+          : new SileroVadSegmenterAdapter(sileroOptions);
 
       const sttAdapter: SttAdapter =
         selection.stt === "fake"
@@ -281,6 +296,13 @@ export function prepareAgentAdapters(options: {
             : new AppToolExecutor(),
         clipSource: fileClipSource ?? new ToneClipSource(ctx.config.clips),
       };
+    },
+    preloadModels: async (): Promise<readonly string[]> => {
+      if (selection.vad !== "silero") {
+        return [];
+      }
+      await preloadSileroModel(sileroOptions);
+      return ["silero-vad"];
     },
   };
 }
