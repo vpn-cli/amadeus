@@ -11,6 +11,7 @@ on:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -43,6 +44,9 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
+    # The e2e scripts start servers and a browser. A hung run stops here,
+    # not at the 6 h default.
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v7

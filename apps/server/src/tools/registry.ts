@@ -8,6 +8,7 @@ import type {
 import {
   OrderStatusArgsSchema,
   createOrderStatusTool,
+  type SeededOrderRecord,
 } from "./order-status.js";
 
 export const TOOL_SCHEMA_VERSION = "tools-v4" as const;
@@ -36,6 +37,11 @@ interface RegisteredTool {
   readonly schema: z.ZodType<unknown>;
 }
 
+export interface AppToolExecutorOptions {
+  /** Orders for `get_order_status`, keyed by order ID. Defaults to the 3 seeded orders. */
+  readonly orders?: Readonly<Record<string, SeededOrderRecord>>;
+}
+
 /**
  * Real tools-v4 executor backing `get_order_status`.
  */
@@ -43,8 +49,8 @@ export class AppToolExecutor implements ToolExecutor {
   readonly definitions: readonly ToolDefinition[] = TOOLS_V4_DEFINITIONS;
   readonly #tools = new Map<string, RegisteredTool>();
 
-  constructor() {
-    const orderStatusTool = createOrderStatusTool();
+  constructor(options: AppToolExecutorOptions = {}) {
+    const orderStatusTool = createOrderStatusTool(options.orders);
 
     this.#tools.set(orderStatusTool.name, {
       tool: orderStatusTool as Tool<unknown>,

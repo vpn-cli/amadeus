@@ -14,6 +14,9 @@ import { loadConfig, loadDatabasePath, loadVoiceMode, type ServerConfig } from "
 import { openDatabase, type DatabaseHandle } from "./db/client.js";
 import { TurnRepository } from "./db/repo.js";
 import { handleEchoVoiceConnection } from "./echo/handler.js";
+import { ConnectionDrainer } from "./lifecycle/drain.js";
+import { SystemClock } from "./runtime/clock.js";
+import { NodeTimerScheduler } from "./runtime/timers.js";
 import { SessionStore } from "./session-store.js";
 
 const MAX_WS_PAYLOAD_BYTES = 64 * 1024; // 64 KiB
@@ -27,6 +30,8 @@ export interface BuildAppOptions {
   readonly voiceMode?: SessionMode;
   readonly agentOptions?: AgentHandlerOptions;
   readonly logger?: FastifyServerOptions["logger"];
+  /** Tracks the open /ws/voice sockets for the shutdown drain. main.ts passes its own. */
+  readonly drainer?: ConnectionDrainer;
 }
 
 /**
@@ -53,6 +58,12 @@ export async function buildApp(
 
   const defaultVoiceMode = options.voiceMode ?? loadVoiceMode();
   const sessions = new SessionStore(config.sessionConnectTtlMs);
+  const drainer =
+    options.drainer ??
+    new ConnectionDrainer({
+      scheduler: new NodeTimerScheduler(),
+      clock: new SystemClock(),
+    });
 
   const app = Fastify({
     logger:
@@ -117,7 +128,22 @@ export async function buildApp(
     return { ok: true };
   });
 
+  app.get("/readyz", async (_request, reply) => {
+    const draining = drainer.isDraining;
+    return reply.code(draining ? 503 : 200).send({
+      ready: !draining,
+      draining,
+      open_calls: drainer.openCount,
+    });
+  });
+
   app.post("/sessions", async (request, reply) => {
+    if (drainer.isDraining) {
+      return reply.code(503).header("retry-after", "5").send({
+        error: "server_draining",
+        message: "The server is restarting. Try again.",
+      });
+    }
     const parsed = CreateSessionBodySchema.safeParse(request.body ?? {});
     if (!parsed.success) {
       return reply.code(400).send({
@@ -155,6 +181,7 @@ export async function buildApp(
     "/ws/voice",
     { websocket: true },
     (socket, request) => {
+      drainer.track(socket);
       const rawSessionId = request.query?.session_id;
       const sessionId =
         typeof rawSessionId === "string" && rawSessionId.length > 0
