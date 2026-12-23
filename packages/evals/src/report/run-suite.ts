@@ -9,7 +9,7 @@ import {
 } from "../replay/recording-store.js";
 import { replayScenario, type ReplayScenarioResult } from "../runner/record-replay.js";
 import type { ScenarioCheck, ScenarioCheckType } from "../scenario.js";
-import type { ToolCallRecord } from "../turn-result.js";
+import type { ToolCallRecord, ToolResultRecord } from "../turn-result.js";
 
 /**
  * The status of one scenario in a suite run.
@@ -54,6 +54,8 @@ export interface TurnSummary {
   /** The raw text of the LLM for this turn. Empty if the scenario did not run. */
   readonly reply: string;
   readonly toolCalls: readonly ToolCallRecord[];
+  /** The tool results that the LLM got in this turn. The reference of the faithfulness judge. Empty if the scenario did not run. */
+  readonly toolResults: readonly ToolResultRecord[];
   readonly checks: readonly CheckSummary[];
 }
 
@@ -126,6 +128,7 @@ export function summarizeScenarioNotRun(
       user: turn.user,
       reply: "",
       toolCalls: [],
+      toolResults: [],
       checks: turn.checks.map((check) => ({ check, type: check.type, pass: false, detail: NOT_RUN_DETAIL })),
     })),
     problems,
@@ -174,6 +177,7 @@ export function summarizeReplay(
     user: turn.user,
     reply: turn.result.reply,
     toolCalls: turn.result.toolCalls,
+    toolResults: turn.toolResults,
     checks: turn.outcomes.map((outcome) => ({
       check: outcome.check,
       type: outcome.check.type,
