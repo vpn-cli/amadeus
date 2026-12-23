@@ -41,6 +41,9 @@ const TRAILING_SILENCE_MS = 3000;
 const TURNS_TIMEOUT_MS = 45000;
 // session_ready must arrive at least this long before the first clip starts.
 const SESSION_READY_MARGIN_MS = 200;
+// page.evaluate has no time limit. A page whose main thread hangs never
+// answers, so the reads in the failure paths get this limit.
+const PAGE_READ_TIMEOUT_MS = 5000;
 
 interface E2eProbe {
   visitedStates: string[];
@@ -83,6 +86,26 @@ async function getFreePort(): Promise<number> {
       });
     });
   });
+}
+
+async function withTimeout<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  what: string,
+): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`${what} timed out after ${timeoutMs} ms`)),
+      timeoutMs,
+    );
+    timer.unref();
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function waitForHttpOk(url: string, timeoutMs: number): Promise<void> {
@@ -206,8 +229,12 @@ async function printFailureTimeline(
     `Fake mic clips (ms after the mic opened): ${clipWindowsMs.map(([start, end]) => `${start}-${end}`).join(", ")}`,
   );
   try {
-    const probe = await page.evaluate(
-      () => (window as unknown as { __amadeusE2e?: E2eProbe }).__amadeusE2e,
+    const probe = await withTimeout(
+      page.evaluate(
+        () => (window as unknown as { __amadeusE2e?: E2eProbe }).__amadeusE2e,
+      ),
+      PAGE_READ_TIMEOUT_MS,
+      "Timeline read",
     );
     if (!probe) {
       console.error("Turn timeline: the page has no probe data");
@@ -489,27 +516,38 @@ async function main(): Promise<void> {
           { timeout: TURNS_TIMEOUT_MS, polling: 100 },
         );
       } catch (err) {
-        const diag = await page.evaluate(() => ({
-          userFinals: document.querySelectorAll(
-            '[data-testid="caption-user-final"]',
-          ).length,
-          agentTexts: document.querySelectorAll(
-            '[data-testid="caption-agent-text"]',
-          ).length,
-          serverState: document
-            .querySelector('[data-testid="server-state"]')
-            ?.getAttribute("data-state"),
-          connectionStatus: document
-            .querySelector('[data-testid="connection-status"]')
-            ?.getAttribute("data-status"),
-          errorBanner:
-            document.querySelector('[data-testid="error-banner"]')
-              ?.textContent ?? null,
-          visitedStates:
-            (window as unknown as { __amadeusE2e?: E2eProbe }).__amadeusE2e
-              ?.visitedStates ?? [],
-        }));
-        console.error("E2E timeout diagnostics:", JSON.stringify(diag, null, 2));
+        try {
+          const diag = await withTimeout(
+            page.evaluate(() => ({
+              userFinals: document.querySelectorAll(
+                '[data-testid="caption-user-final"]',
+              ).length,
+              agentTexts: document.querySelectorAll(
+                '[data-testid="caption-agent-text"]',
+              ).length,
+              serverState: document
+                .querySelector('[data-testid="server-state"]')
+                ?.getAttribute("data-state"),
+              connectionStatus: document
+                .querySelector('[data-testid="connection-status"]')
+                ?.getAttribute("data-status"),
+              errorBanner:
+                document.querySelector('[data-testid="error-banner"]')
+                  ?.textContent ?? null,
+              visitedStates:
+                (window as unknown as { __amadeusE2e?: E2eProbe }).__amadeusE2e
+                  ?.visitedStates ?? [],
+            })),
+            PAGE_READ_TIMEOUT_MS,
+            "Diagnostics read",
+          );
+          console.error(
+            "E2E timeout diagnostics:",
+            JSON.stringify(diag, null, 2),
+          );
+        } catch (diagErr) {
+          console.error("E2E timeout diagnostics: not available:", diagErr);
+        }
         if (browserErrors.length > 0) {
           console.error("Browser errors:", browserErrors);
         }
