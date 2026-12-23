@@ -98,9 +98,15 @@ Call duration: 74.500 s
 STT fake-stt: 5.400 s of audio, cost unknown (no price entry)
 LLM fake-llm fake-qwen: 1717 prompt tokens, 84 completion tokens, 4 requests, 1 requests with no usage, cost unknown (no price entry)
 TTS fake-tts: 228 characters, cost unknown (no price entry)
+Total usage: 5.400 s of STT audio, 1717 LLM prompt tokens, 84 LLM completion tokens, 228 TTS characters
 Total cost: unknown
 Cost for each minute: unknown
 ```
+
+The report has one line for each stage, adapter and model. A call that used 2 LLM models has 2 `LLM` lines.
+The line `Total usage:` gives the sums for the call: the STT audio, the LLM prompt tokens, the LLM completion tokens and the TTS characters.
+If no usage is stored for the call, the report does not have the line `Total usage:`.
+With `--json`, the field `usageTotals` of the report has the same sums and the 2 counts of the LLM requests.
 
 If the price table has a number price for a line, the line gives a cost in USD. The value `unknown` means that the price table has no number price for a line.
 
