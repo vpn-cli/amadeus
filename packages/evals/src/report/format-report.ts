@@ -2,6 +2,14 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalJson } from "../canonical-json.js";
+import {
+  countFaithfulness,
+  type FaithfulnessSummary,
+  type JudgeRoute,
+  type NotJudgedCause,
+  notJudgedCauseText,
+  notSentText,
+} from "../judge/summary.js";
 import type { ToolCallRecord } from "../turn-result.js";
 import { type GateResult, statusText, updateBaselineHint } from "./baseline.js";
 import {
@@ -78,11 +86,32 @@ function gateSections(gate: GateResult): readonly { readonly title: string; read
 }
 
 /**
- * The text of a suite run for the terminal: one line for each scenario, each failed check with its
- * reason, the totals, and the result of the gate. The text has no hint to update the baseline,
- * because that hint depends on the command: the command line adds it.
+ * The summary of a run that used the judge, or `null` if the judge was not run: there is no
+ * summary, or `judgeRan` is false. The two cases give equal text.
  */
-export function formatRunText(suite: SuiteSummary, gate: GateResult): string {
+function judgeResult(faithfulness: FaithfulnessSummary | undefined): FaithfulnessSummary | null {
+  return faithfulness === undefined || !faithfulness.judgeRan ? null : faithfulness;
+}
+
+/**
+ * The faithfulness line of the terminal text: the faithful turns of the judged turns, and the number
+ * of turns that went to the judge and were not judged. A turn that was not judged is not a pass.
+ */
+export function formatFaithfulnessLine(faithfulness?: FaithfulnessSummary): string {
+  const summary = judgeResult(faithfulness);
+  if (summary === null) {
+    return "Faithfulness: the judge was not run.";
+  }
+  const counts = countFaithfulness(summary);
+  return `Faithfulness: ${formatCounts({ total: counts.judged, passed: counts.faithful })} judged turns are faithful. Not judged: ${counts.notJudged}.`;
+}
+
+/**
+ * The text of a suite run for the terminal: one line for each scenario, each failed check with its
+ * reason, the totals, the faithfulness line, and the result of the gate. The text has no hint to
+ * update the baseline, because that hint depends on the command: the command line adds it.
+ */
+export function formatRunText(suite: SuiteSummary, gate: GateResult, faithfulness?: FaithfulnessSummary): string {
   const statusWidth = Math.max(...STATUSES.map((status) => statusText(status).length));
   const idWidth = Math.max(0, ...suite.scenarios.map((scenario) => scenario.id.length));
   const lines: string[] = [];
@@ -116,6 +145,7 @@ export function formatRunText(suite: SuiteSummary, gate: GateResult): string {
     `Scenarios: ${suite.scenarios.length}. ${STATUSES.map((status) => `${statusText(status)}: ${statuses[status]}`).join(", ")}.`,
   );
   lines.push(`Checks: ${formatCounts(gate.runCounts)} pass.`);
+  lines.push(formatFaithfulnessLine(faithfulness));
   lines.push(
     gate.baselineCounts === null ? "Baseline: none." : `Baseline: ${formatCounts(gate.baselineCounts)} passed.`,
   );
@@ -275,6 +305,76 @@ function scenarioSection(suite: SuiteSummary): string[] {
   ];
 }
 
+const NOT_JUDGED_CAUSES: readonly NotJudgedCause[] = ["no_recording", "bad_recording", "stale_recording", "bad_output"];
+
+const NOT_SENT_ROUTES: readonly Exclude<JudgeRoute, "judge">[] = [
+  "scenario_not_run",
+  "no_tool_result",
+  "no_reply",
+  "failed_check",
+];
+
+/**
+ * The faithfulness section: the score of the judge with the number of turns that were judged and
+ * not judged, or the text that the judge was not run. The section holds no clock time.
+ */
+function faithfulnessSection(faithfulness: FaithfulnessSummary | undefined): string[] {
+  const lines: string[] = ["## Faithfulness", ""];
+  const summary = judgeResult(faithfulness);
+  if (summary === null) {
+    lines.push("The judge was not run. No scenario has a judge recording.");
+    lines.push("The report has no faithfulness score, and the gate does not compare faithfulness.");
+    return lines;
+  }
+  const counts = countFaithfulness(summary);
+  lines.push(
+    "A reply is faithful if it does not invent a status or a fact, and does not contradict the tool result of its turn.",
+    "A turn goes to the judge only if no rule decides it: the scenario ran to its end, the turn has a tool result and a reply, and no check of the turn fails.",
+    "A turn that was not judged is not a pass. The score counts only the turns that were judged.",
+    "",
+    ...table(
+      ["Item", "Result"],
+      ["left", "left"],
+      [
+        ["Judge model", codeSpan(summary.model)],
+        ["Judge prompt version", codeSpan(summary.promptVersion)],
+        ["Faithful turns", formatCounts({ total: counts.judged, passed: counts.faithful })],
+        ["Turns that go to the judge", String(counts.sent)],
+        ["Turns that were judged", String(counts.judged)],
+        ["Turns that were not judged", String(counts.notJudged)],
+        ...NOT_JUDGED_CAUSES.map((cause) => [
+          `Not judged: ${notJudgedCauseText(cause)}`,
+          String(counts.notJudgedByCause[cause]),
+        ]),
+        ...NOT_SENT_ROUTES.map((route) => [`Not sent: ${notSentText(route)}`, String(counts.notSent[route])]),
+      ],
+    ),
+    "",
+    "The gate fails if a turn that was faithful in the baseline is not faithful now, or if a turn that was judged in the baseline is not judged now. The gate does not fail for a turn with no judge recording.",
+  );
+
+  const judgeTurns = summary.turns.filter((turn) => turn.route === "judge");
+  const notFaithful = judgeTurns.filter((turn) => turn.verdict === "not_faithful");
+  if (notFaithful.length > 0) {
+    lines.push("", "### Turns that are not faithful", "");
+    for (const turn of notFaithful) {
+      lines.push(`- ${codeSpan(turn.scenarioId)}, turn ${turn.turnIndex + 1}: ${escapeMarkdown(turn.detail)}`);
+    }
+  }
+  const notJudged = judgeTurns.flatMap((turn) =>
+    turn.verdict === null && turn.notJudged !== null ? [{ turn, cause: turn.notJudged }] : [],
+  );
+  if (notJudged.length > 0) {
+    lines.push("", "### Turns that were not judged", "");
+    for (const { turn, cause } of notJudged) {
+      lines.push(
+        `- ${codeSpan(turn.scenarioId)}, turn ${turn.turnIndex + 1} (${notJudgedCauseText(cause)}): ${escapeMarkdown(turn.detail)}`,
+      );
+    }
+  }
+  return lines;
+}
+
 function failedCheckSection(suite: SuiteSummary): string[] {
   const lines: string[] = ["## Failed checks", ""];
   let found = false;
@@ -360,8 +460,12 @@ function gateSection(suite: SuiteSummary, gate: GateResult): string[] {
   return lines;
 }
 
-/** The Markdown report of a suite run. Equal input gives equal text. */
-export function formatReport(suite: SuiteSummary, gate: GateResult): string {
+/**
+ * The Markdown report of a suite run. Equal input gives equal text. With no faithfulness summary, or
+ * with a summary of a run that did not use the judge, the faithfulness section tells that the judge
+ * was not run.
+ */
+export function formatReport(suite: SuiteSummary, gate: GateResult, faithfulness?: FaithfulnessSummary): string {
   const sections: string[][] = [
     [
       "# Eval report",
@@ -375,6 +479,7 @@ export function formatReport(suite: SuiteSummary, gate: GateResult): string {
     tagSection(suite),
     checkTypeSection(suite),
     scenarioSection(suite),
+    faithfulnessSection(faithfulness),
     failedCheckSection(suite),
     problemSection(suite),
     gateSection(suite, gate),

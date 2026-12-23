@@ -6,7 +6,7 @@ import { DEFAULT_SCENARIOS_DIR, loadScenarios } from "../loader.js";
 import { type Recording, recordingFileFor, writeRecording } from "../replay/recording-store.js";
 import { recordScenario } from "../runner/record-replay.js";
 import type { ScenarioCheck, ScenarioCheckType } from "../scenario.js";
-import type { ToolCallRecord } from "../turn-result.js";
+import type { ToolCallRecord, ToolResultRecord } from "../turn-result.js";
 import type { ScenarioStatus, ScenarioSummary, SuiteSummary } from "./run-suite.js";
 
 /**
@@ -142,6 +142,8 @@ export interface SummaryExtras {
   readonly users?: readonly string[];
   readonly replies?: readonly string[];
   readonly toolCalls?: readonly (readonly ToolCallRecord[])[];
+  /** The tool results of each turn. Default: `[]`. */
+  readonly toolResults?: readonly (readonly ToolResultRecord[])[];
   readonly models?: readonly string[];
   readonly recordedAt?: string | null;
 }
@@ -168,6 +170,7 @@ export function scenarioSummary(
       user: extras.users?.[index] ?? `User text ${index + 1}`,
       reply: extras.replies?.[index] ?? `Reply ${index + 1}`,
       toolCalls: extras.toolCalls?.[index] ?? [],
+      toolResults: extras.toolResults?.[index] ?? [],
       checks: turn.map(([spec, pass]) => {
         const check = checkOf(spec);
         return { check, type: check.type, pass, detail: pass ? `Detail of ${check.type}.` : `Reason of ${check.type}.` };

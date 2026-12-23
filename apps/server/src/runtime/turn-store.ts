@@ -4,6 +4,8 @@ import type {
   TurnMetricsEvent,
 } from "@amadeus/protocol";
 import type { LlmMessage } from "../adapters/types.js";
+import { UsageAccumulator } from "../usage/accumulator.js";
+import type { TurnUsageRow, UsageDelta } from "../usage/types.js";
 
 export interface StoredTurn {
   readonly turnId: number;
@@ -91,6 +93,11 @@ export interface TurnStore {
   persistError(error: StoredError): void;
   persistSessionEnd(reason: EndReason, at: number): void;
   getLlmHistory(maxTokens?: number): readonly LlmMessage[];
+  /**
+   * Adds usage counts of one turn, stage, adapter and model. Changes memory only: no database
+   * write, so it is safe on the audio and streaming hot path.
+   */
+  addUsage(delta: UsageDelta): void;
 }
 
 const DEFAULT_HISTORY_TOKEN_CAP = 1500;
@@ -167,6 +174,7 @@ export class InMemoryTurnStore implements TurnStore {
   readonly errors: StoredError[] = [];
   sessionEnd: StoredSessionEnd | null = null;
 
+  readonly #usage = new UsageAccumulator();
   readonly #historyPairs: HistoryPair[] = [];
   readonly #excludedTurnIds = new Set<number>();
   readonly #pendingClientLatency = new Map<
@@ -344,6 +352,15 @@ export class InMemoryTurnStore implements TurnStore {
 
   persistSessionEnd(reason: EndReason, at: number): void {
     this.sessionEnd = { reason, at };
+  }
+
+  addUsage(delta: UsageDelta): void {
+    this.#usage.add(delta);
+  }
+
+  /** The usage totals of the call, sorted with compareUsageKeys. Rows are never removed. */
+  get usage(): readonly TurnUsageRow[] {
+    return this.#usage.rows();
   }
 
   /**

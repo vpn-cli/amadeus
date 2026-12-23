@@ -3,12 +3,39 @@ import type {
   SttSession,
   VadSegmentEvent,
 } from "../../adapters/types.js";
-import { computePrerollStartSeq } from "../../vad/preroll.js";
+import { computePrerollStartSeq, MIC_FRAME_MS } from "../../vad/preroll.js";
 import {
   emitStageError,
   toStageErrorDetails,
   type RuntimeExecutorContext,
 } from "./context.js";
+
+/**
+ * The turn id of the last `runBurstSttPreroll` call of each runtime context.
+ * `runFeedStt` adds its STT audio to this turn. A WeakMap keeps the context
+ * type unchanged and frees the entry with the context.
+ */
+const sttUsageTurnByContext = new WeakMap<RuntimeExecutorContext, number>();
+
+/**
+ * Adds STT audio of one turn to the turn store. Changes memory only.
+ */
+function addSttAudioUsage(
+  ctx: RuntimeExecutorContext,
+  turnId: number,
+  frameCount: number,
+): void {
+  if (frameCount <= 0) {
+    return;
+  }
+  ctx.turnStore.addUsage({
+    turnId,
+    stage: "stt",
+    adapter: ctx.sttAdapter.name,
+    model: "",
+    sttAudioMs: frameCount * MIC_FRAME_MS,
+  });
+}
 
 /**
  * Consumes events from the active STT session until stream end or runtime close.
@@ -179,6 +206,7 @@ export function runBurstSttPreroll(
   ctx: RuntimeExecutorContext,
   turnId: number,
 ): void {
+  sttUsageTurnByContext.set(ctx, turnId);
   const stt = ctx.getSttSession();
   if (!stt) {
     return;
@@ -186,14 +214,17 @@ export function runBurstSttPreroll(
   const startSeq = ctx.getLastSpeechStartSeq();
   const fromSeq = computePrerollStartSeq(startSeq);
   const frames = ctx.burstPrerollFrom(fromSeq);
+  let pushedFrames = 0;
   try {
     stt.startTurn(turnId);
     for (const entry of frames) {
       stt.push(entry.frame);
+      pushedFrames += 1;
     }
   } catch (err) {
     emitStageError(ctx, "stt", err, { turnId });
   }
+  addSttAudioUsage(ctx, turnId, pushedFrames);
 }
 
 /**
@@ -212,6 +243,12 @@ export function runFeedStt(
       emitStageError(ctx, "stt", err, {
         turnId: ctx.getState().captureTurnId ?? undefined,
       });
+      return;
+    }
+    const usageTurnId =
+      sttUsageTurnByContext.get(ctx) ?? ctx.getState().captureTurnId;
+    if (usageTurnId !== null) {
+      addSttAudioUsage(ctx, usageTurnId, 1);
     }
   }
 }
