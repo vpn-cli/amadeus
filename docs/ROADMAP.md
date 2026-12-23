@@ -197,14 +197,17 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | 5 | Graceful shutdown and `/readyz` (P5a) | Merged (pull request #15). |
 | 5 | Container, abuse protection, load test, public demo | Not started. |
 | 6 | README, demo video v2, article | Not started. |
+| 6 | Architecture decision records | Merged (pull request #22). 5 records in `docs/adr/`. |
 | Other | Deterministic agent e2e test | Merged (pull request #18). |
 | Other | Node v24.24.0 (fix of a Windows crash in libuv) | Merged (pull request #20). |
+| Other | Silero model load at server start | Merged (pull request #23). |
+| Other | Room-noise agent e2e test | Draft pull request #24. STOP: the test finds a false turn. It waits for a raw clip from Vipin. |
 
 ### 15.2 Critical path
 
-Pull request #5 is the only open pull request with app code. The app fixes of section 15.3 change files that pull request #5 also changes.
+Pull request #5 is the only open pull request with app code. The open app fix of section 15.3 changes a file that pull request #5 also changes.
 
-1. **Merge the open pull requests.** Done on 2026-12-23, with approval from Vipin. The sequence was #20, #18, #15, #12, #14, #16, #17, #13, #19. Branches #12 and #19 had conflicts. For each, `main` was merged into the branch, and CI passed before the merge. CI on `main` passed after each of the 9 merges. The last merge commit is `a145873`.
+1. **Merge the open pull requests.** Done on 2026-12-23, with approval from Vipin. The sequence was #20, #18, #15, #12, #14, #16, #17, #13, #19. Branches #12 and #19 had conflicts. For each, `main` was merged into the branch, and CI passed before the merge. CI on `main` passed after each of the 9 merges. The last merge commit is `a145873`. Later on 2026-12-23, #21, #22 and #23 were merged. CI on `main` passed after each merge. The last merge commit is `f4a52db`.
 2. **Close Phase 0.** Get the U22 ruling. Do the `/unslop` audit. Merge #5. Tag `v1.0-spec`.
 3. **Complete the eval suite.** Do the live record run of E7 (2 days of the Groq limit, key alias 2 or 3). Then do E8 and E9. Result: a scorecard in the README, and a CI job that fails on a regression.
 4. **Show the observability.** Do the live waterfall, the call inspector and the cost for each call. Result: the cost for each minute of a call, and screenshots for the README.
@@ -215,20 +218,24 @@ Pull request #5 is the only open pull request with app code. The app fixes of se
 
 ### 15.3 Follow-up work from pull request #18
 
-- Load the Silero runner when the server starts. Today the first session pays the load inside the `session_ready` budget.
-- `apps/web/src/call/controller.ts` closes the socket 300 ms after `end_call`. If `call_ended` arrives later, the client loses it. On a close after a user end, set the end reason locally.
-- Add a test that sends only room noise through the Chromium audio filters in agent mode. The expected result is 0 turns.
+- Load the Silero runner when the server starts. Done (pull request #23). The server loads the model before it listens. In the agent e2e test, the median time from the mic open to `session_ready` went from 727.5 ms to 549.5 ms (n = 10 runs each, exact Mann-Whitney p = 0.00013).
+- `apps/web/src/call/controller.ts` closes the socket 300 ms after `end_call`. If `call_ended` arrives later, the client loses it. On a close after a user end, set the end reason locally. Not done. Do it after the merge of #5, because #5 also changes this file.
+- Add a test that sends only room noise through the Chromium audio filters in agent mode. The expected result is 0 turns. Draft pull request #24, with a STOP:
+  - In most runs, one false turn starts when louder noise follows a quiet period.
+  - The fixtures were recorded with the Chromium processing on. Thus the test processes the noise two times, and a real mic does it one time.
+  - Decision of Vipin: the test stays strict and is not in CI. Vipin records a raw clip with `?processing=off`. The steps are in pull request #24.
 
 ### 15.4 Additions for the presentation
 
-- Architecture decision records in `docs/adr/`: WebSocket against WebRTC, server VAD with client VAD, the pure reducer, TTS for each sentence, and evals with record and replay.
+- Architecture decision records in `docs/adr/`: WebSocket against WebRTC, server VAD with client VAD, the pure reducer, TTS for each sentence, and evals with record and replay. Done (pull request #22).
 - README badges: CI status, the eval score and the test count.
 - A fallback for the public demo: when the daily call limit is used, the page shows a recorded call and tells the visitor why.
 
 ### 15.5 Decisions for Vipin
 
 1. Give the U22 ruling for pull request #5.
-2. Approve the live record run of E7 (about 170 requests in 2 days).
-3. Record the labeled clips for E11 and Phase 3. The rules are in `fixtures/audio/README.md`.
-4. Select the host and the key policy of the public demo. The zero-cost rule applies.
-5. Record the demo video.
+2. Record the raw room-noise clip for pull request #24 (`?processing=off`, a quiet room, then typing).
+3. Approve the live record run of E7 (about 170 requests in 2 days).
+4. Record the labeled clips for E11 and Phase 3. The rules are in `fixtures/audio/README.md`.
+5. Select the host and the key policy of the public demo. The zero-cost rule applies.
+6. Record the demo video.
