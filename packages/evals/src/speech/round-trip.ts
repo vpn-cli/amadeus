@@ -2,7 +2,7 @@ import { createResampler, float32ToInt16, int16ToFloat32 } from "@amadeus/audio"
 import { toSpokenForm } from "@amadeus/server/src/pipeline/spoken-form.js";
 
 /**
- * A live STT for one clip. A later live task wraps an `SttAdapter` in this type.
+ * A live STT for one clip. `SttClipTranscriber` in adapter-clients.ts wraps an `SttAdapter` in this type.
  * `samples16k` is mono PCM16 at 16 kHz. The result is the final transcript text.
  */
 export interface ClipTranscriber {
@@ -11,7 +11,7 @@ export interface ClipTranscriber {
 }
 
 /**
- * A live TTS for one text. A later live task wraps a `TtsAdapter` in this type.
+ * A live TTS for one text. `TtsTextSynthesizer` in adapter-clients.ts wraps a `TtsAdapter` in this type.
  * The result is mono PCM16 at 24 kHz, the TTS output format of the app.
  */
 export interface TextSynthesizer {
