@@ -1,7 +1,11 @@
 import type { TurnRepository } from "../db/repo.js";
 import { computeCallCost, type CallCost, type CostLine } from "./cost.js";
 import type { PriceTable } from "./price-table.js";
-import type { TurnUsageRow } from "./types.js";
+import {
+  ZERO_USAGE_COUNTERS,
+  type TurnUsageRow,
+  type UsageCounters,
+} from "./types.js";
 
 /**
  * The cost report of one call: the stored usage and the cost from the price table.
@@ -11,7 +15,28 @@ export interface CallCostReport {
   readonly startedAt: number;
   readonly endedAt: number | null;
   readonly usage: readonly TurnUsageRow[];
+  /** The sum of each usage counter over all rows of `usage`. Each counter is 0 if there is no row. */
+  readonly usageTotals: UsageCounters;
   readonly cost: CallCost;
+}
+
+/**
+ * Adds each usage counter over all rows. Pure.
+ */
+export function sumUsageCounters(rows: readonly UsageCounters[]): UsageCounters {
+  let totals: UsageCounters = { ...ZERO_USAGE_COUNTERS };
+  for (const row of rows) {
+    totals = {
+      sttAudioMs: totals.sttAudioMs + row.sttAudioMs,
+      llmPromptTokens: totals.llmPromptTokens + row.llmPromptTokens,
+      llmCompletionTokens: totals.llmCompletionTokens + row.llmCompletionTokens,
+      llmRequests: totals.llmRequests + row.llmRequests,
+      llmRequestsWithoutUsage:
+        totals.llmRequestsWithoutUsage + row.llmRequestsWithoutUsage,
+      ttsChars: totals.ttsChars + row.ttsChars,
+    };
+  }
+  return totals;
 }
 
 /**
@@ -35,7 +60,8 @@ export function buildCallCostReport(
     table,
     endedAt === null ? null : endedAt - startedAt,
   );
-  return { sessionId, startedAt, endedAt, usage, cost };
+  const usageTotals = sumUsageCounters(usage);
+  return { sessionId, startedAt, endedAt, usage, usageTotals, cost };
 }
 
 function formatCost(line: CostLine): string {
@@ -79,6 +105,15 @@ export function renderCallCostText(report: CallCostReport): string {
   }
   for (const line of cost.lines) {
     lines.push(formatLine(line));
+  }
+  if (report.usage.length > 0) {
+    const totals = report.usageTotals;
+    lines.push(
+      `Total usage: ${(totals.sttAudioMs / 1000).toFixed(3)} s of STT audio, ` +
+        `${totals.llmPromptTokens} LLM prompt tokens, ` +
+        `${totals.llmCompletionTokens} LLM completion tokens, ` +
+        `${totals.ttsChars} TTS characters`,
+    );
   }
   lines.push(
     cost.totalUsd === null

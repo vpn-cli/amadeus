@@ -316,6 +316,24 @@ describe("cost of one call", () => {
     expect(report.cost.usdPerMinute).toBeCloseTo(0.002229 / (5750 / 60000), 9);
     expect(report.cost.usdPerMinute).toBeCloseTo(0.02325913043478261, 9);
 
+    // The sums over all usage rows of the call (hand calculation from the rows above).
+    expect(report.usageTotals).toEqual({
+      sttAudioMs: 55 * 20 + 65 * 20,
+      llmPromptTokens: 20 + 25 + 20,
+      llmCompletionTokens: 10 + 12 + 10,
+      llmRequests: 1 + 2,
+      llmRequestsWithoutUsage: 0,
+      ttsChars: 6 + 25 + 31,
+    });
+    expect(report.usageTotals).toEqual({
+      sttAudioMs: 2400,
+      llmPromptTokens: 65,
+      llmCompletionTokens: 32,
+      llmRequests: 3,
+      llmRequestsWithoutUsage: 0,
+      ttsChars: 62,
+    });
+
     expect(renderCallCostText(report)).toBe(
       [
         `Session: ${SESSION_ID}`,
@@ -323,6 +341,7 @@ describe("cost of one call", () => {
         "STT fake-stt: 2.400 s of audio, cost 0.000240 USD",
         "LLM fake-llm fake-qwen: 65 prompt tokens, 32 completion tokens, 3 requests, 0 requests with no usage, cost 0.000129 USD",
         "TTS fake-tts: 62 characters, cost 0.001860 USD",
+        "Total usage: 2.400 s of STT audio, 65 LLM prompt tokens, 32 LLM completion tokens, 62 TTS characters",
         "Total cost: 0.002229 USD",
         "Cost for each minute: 0.023259 USD",
       ].join("\n"),
@@ -340,6 +359,11 @@ describe("cost of one call", () => {
     expect(defaultLines).toContain(
       "STT fake-stt: 2.400 s of audio, cost unknown (no price entry)",
     );
+    const defaultTotalUsage = defaultLines.indexOf(
+      "Total usage: 2.400 s of STT audio, 65 LLM prompt tokens, 32 LLM completion tokens, 62 TTS characters",
+    );
+    expect(defaultTotalUsage).toBeGreaterThan(-1);
+    expect(defaultLines[defaultTotalUsage + 1]).toBe("Total cost: unknown");
   });
 
   it("gives null for a session that is not in the database", () => {
