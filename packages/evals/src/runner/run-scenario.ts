@@ -168,43 +168,73 @@ function toToolResult(row: StoredToolCall): ToolResultRecord {
   return { name: row.name, args: parseToolArguments(row.argsJson), resultJson: row.resultJson, ok: row.ok };
 }
 
-function gradedTurn(
-  user: string,
-  checks: Scenario["turns"][number]["checks"],
-  requests: readonly TappedLlmRequest[],
-  agentText: string,
-  problems: readonly string[],
-  toolResults: readonly ToolResultRecord[],
-): TurnRun {
-  const result = toTurnResult(requests);
-  const outcomes = gradeTurn(checks, result);
-  return {
-    user,
-    result,
-    agentText,
-    llmRequests: requests,
-    toolResults,
-    outcomes,
-    problems,
-    pass: problems.length === 0 && outcomes.every((outcome) => outcome.pass),
-  };
+/** The result of one turn of a session that ran. It has the fields of `TurnRun` without `outcomes` and `pass`. */
+export interface SessionTurnRun {
+  readonly user: string;
+  readonly result: TurnResult;
+  readonly agentText: string;
+  readonly llmRequests: readonly TappedLlmRequest[];
+  readonly toolResults: readonly ToolResultRecord[];
+  readonly problems: readonly string[];
 }
 
 /**
- * Runs one scenario as text through the real `SessionRuntime` of the server, and grades each turn.
+ * Why a session run stopped.
+ * - `user_end`: `nextUserText` gave `null`.
+ * - `turn_maximum`: `maxTurns` turns ran.
+ * - `session_not_started`: the session did not start. No turn ran.
+ * - `session_ended`: the session ended before the next turn.
+ */
+export type SessionRunEnd = "user_end" | "turn_maximum" | "session_not_started" | "session_ended";
+
+/** A session that gets the user text of each turn from a function, one turn at a time. */
+export interface SessionRunSpec {
+  /** The session id is `eval-<id>`. */
+  readonly id: string;
+  /** Default: `DEFAULT_EVAL_TIMEZONE`. */
+  readonly timezone?: string;
+  /** The wall time at the start of the session. Default: `DEFAULT_EVAL_NOW`. */
+  readonly now?: string;
+  /** The tool data, as in the `orders` field of a scenario. Default: the seeded orders of the server. */
+  readonly orders?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** The maximum number of turns: a whole number of 1 or more. */
+  readonly maxTurns: number;
+  /**
+   * Gives the user text of turn `turnIndex` (0-based), after the earlier turns ran. `null` ends the
+   * run. A text that is empty after trim makes the run reject. Virtual time does not move in this wait.
+   */
+  readonly nextUserText: (turnIndex: number, earlier: readonly SessionTurnRun[]) => Promise<string | null>;
+}
+
+/** The result of one session run. It has one `SessionTurnRun` for each turn that ran, in sequence. */
+export interface SessionRun {
+  readonly turns: readonly SessionTurnRun[];
+  readonly end: SessionRunEnd;
+}
+
+/**
+ * Runs one session as text through the real `SessionRuntime` of the server. The user text of each
+ * turn comes from `spec.nextUserText`, which gets the earlier turns. Thus a caller model can write
+ * a user turn after it got the earlier reply.
  *
  * The session has a fake VAD, a fake STT that gives the user text of each turn, a fake TTS, the
  * real tool executor, the real audio sink and the given LLM adapters. The runner is the client:
  * it sends the mic frames, and it sends `playback_done` when the audio of a turn ends.
  *
- * The run uses virtual timers and a fixed wall time for each turn. Thus two runs with equal LLM
- * responses send equal LLM requests.
+ * The run uses virtual timers and a fixed wall time for each turn. Thus two runs with equal user
+ * texts and equal LLM responses send equal LLM requests.
+ *
+ * If `nextUserText` or `options.beforeTurn` rejects, the run closes the session and rejects with
+ * the same error.
  */
-export async function runScenario(scenario: Scenario, options: RunScenarioOptions): Promise<ScenarioRun> {
+export async function runSession(spec: SessionRunSpec, options: RunScenarioOptions): Promise<SessionRun> {
+  if (!Number.isInteger(spec.maxTurns) || spec.maxTurns < 1) {
+    throw new RangeError(`maxTurns must be a whole number of 1 or more, not ${String(spec.maxTurns)}.`);
+  }
   const config = options.config ?? DEFAULT_SESSION_CONFIG;
   const pacing = options.pacing ?? "virtual";
   const maxTurnMs = options.maxTurnMs ?? DEFAULT_MAX_TURN_MS;
-  const wallStartMs = Date.parse(scenario.now ?? DEFAULT_EVAL_NOW);
+  const wallStartMs = Date.parse(spec.now ?? DEFAULT_EVAL_NOW);
 
   const clock = new EvalClock(wallStartMs);
   const scheduler = new VirtualTimerScheduler(clock);
@@ -224,8 +254,15 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
     getBufferedAmount: () => 0,
   };
 
+  // The fake STT keeps these objects and reads `text` only when it finalizes a turn. The runner sets
+  // the text of a turn after `nextUserText` gave it, before the first mic frame of the turn.
+  const sttTurns: { text: string; latencyMs: number }[] = Array.from({ length: spec.maxTurns }, () => ({
+    text: "",
+    latencyMs: STT_LATENCY_MS,
+  }));
+
   const runtime = new SessionRuntime({
-    sessionId: `eval-${scenario.id}`,
+    sessionId: `eval-${spec.id}`,
     config,
     clock,
     scheduler,
@@ -233,22 +270,17 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
     vadAdapter: new FakeVadAdapter({
       onsetConfirmMs: VAD_ONSET_CONFIRM_MS,
       vadEndMs: VAD_END_MS,
-      labels: scenario.turns.map((_turn, index) => ({
+      labels: sttTurns.map((_turn, index) => ({
         index: index + 1,
         startMs: index * SLOT_MS + SPEECH_START_MS,
         endMs: index * SLOT_MS + SPEECH_END_MS,
         text: `turn-${index + 1}`,
       })),
     }),
-    sttAdapter: new FakeSttAdapter({
-      scheduler,
-      turns: scenario.turns.map((turn) => ({ text: turn.user, latencyMs: STT_LATENCY_MS })),
-    }),
+    sttAdapter: new FakeSttAdapter({ scheduler, turns: sttTurns }),
     llmAdapters: options.llmAdapters.map((adapter) => tap.wrap(adapter)),
     ttsAdapter: new FakeTtsAdapter({ scheduler }),
-    toolExecutor: new AppToolExecutor(
-      scenario.orders !== undefined ? { orders: toOrderRecords(scenario.orders) } : {},
-    ),
+    toolExecutor: new AppToolExecutor(spec.orders !== undefined ? { orders: toOrderRecords(spec.orders) } : {}),
     clipSource: new ToneClipSource(config.clips),
     turnStore,
     turnTimer: new TurnTimer(),
@@ -292,24 +324,35 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
     }
   };
 
-  const turns: TurnRun[] = [];
+  const turns: SessionTurnRun[] = [];
   try {
-    runtime.startSession(scenario.timezone ?? DEFAULT_EVAL_TIMEZONE, PROTOCOL_VERSION);
+    runtime.startSession(spec.timezone ?? DEFAULT_EVAL_TIMEZONE, PROTOCOL_VERSION);
     const started = await waitUntil(() => runtime.state.state === "LISTENING" || sessionEnded(), START_MAX_MS);
-    const startProblem = !started || sessionEnded() ? "The session did not start." : null;
+    if (!started || sessionEnded()) {
+      return { turns: [], end: "session_not_started" };
+    }
 
-    for (const [index, turn] of scenario.turns.entries()) {
-      if (startProblem !== null || sessionEnded()) {
-        turns.push(
-          gradedTurn(turn.user, turn.checks, [], "", [startProblem ?? "The call ended before this turn."], []),
-        );
-        continue;
+    for (let index = 0; index < spec.maxTurns; index += 1) {
+      if (sessionEnded()) {
+        return { turns, end: "session_ended" };
+      }
+
+      const user = await spec.nextUserText(index, [...turns]);
+      if (user === null) {
+        return { turns, end: "user_end" };
+      }
+      if (user.trim() === "") {
+        throw new Error(`nextUserText gave an empty user text for turn ${index + 1}.`);
       }
 
       if (options.beforeTurn !== undefined) {
         await options.beforeTurn(index);
       }
 
+      const sttTurn = sttTurns[index];
+      if (sttTurn !== undefined) {
+        sttTurn.text = user;
+      }
       clock.setWallNow(wallStartMs + index * TURN_WALL_STEP_MS);
       const firstEvent = events.length;
       let scanned = firstEvent;
@@ -351,11 +394,66 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
         .filter((text) => text !== "")
         .join(" ");
       const toolResults = turnStore.toolCalls.slice(firstToolCall).map(toToolResult);
-      turns.push(gradedTurn(turn.user, turn.checks, requests, agentText, problems, toolResults));
+      turns.push({ user, result: toTurnResult(requests), agentText, llmRequests: requests, toolResults, problems });
     }
+    return { turns, end: "turn_maximum" };
   } finally {
     runtime.close();
   }
+}
+
+function gradedTurn(turn: SessionTurnRun, checks: Scenario["turns"][number]["checks"]): TurnRun {
+  const outcomes = gradeTurn(checks, turn.result);
+  return {
+    user: turn.user,
+    result: turn.result,
+    agentText: turn.agentText,
+    llmRequests: turn.llmRequests,
+    toolResults: turn.toolResults,
+    outcomes,
+    problems: turn.problems,
+    pass: turn.problems.length === 0 && outcomes.every((outcome) => outcome.pass),
+  };
+}
+
+/**
+ * Runs one scenario as text through the real `SessionRuntime` of the server, and grades each turn.
+ * It calls `runSession` with the user texts of the scenario. A turn that did not run has the
+ * problem `The session did not start.` or `The call ended before this turn.`, and it fails.
+ *
+ * The run uses virtual timers and a fixed wall time for each turn. Thus two runs with equal LLM
+ * responses send equal LLM requests.
+ */
+export async function runScenario(scenario: Scenario, options: RunScenarioOptions): Promise<ScenarioRun> {
+  const session = await runSession(
+    {
+      id: scenario.id,
+      ...(scenario.timezone !== undefined ? { timezone: scenario.timezone } : {}),
+      ...(scenario.now !== undefined ? { now: scenario.now } : {}),
+      ...(scenario.orders !== undefined ? { orders: scenario.orders } : {}),
+      maxTurns: scenario.turns.length,
+      nextUserText: (turnIndex) => Promise.resolve(scenario.turns[turnIndex]?.user ?? null),
+    },
+    options,
+  );
+
+  const notRunProblem =
+    session.end === "session_not_started" ? "The session did not start." : "The call ended before this turn.";
+  const turns = scenario.turns.map((turn, index): TurnRun => {
+    const ran = session.turns[index];
+    if (ran !== undefined) {
+      return gradedTurn(ran, turn.checks);
+    }
+    const notRun: SessionTurnRun = {
+      user: turn.user,
+      result: toTurnResult([]),
+      agentText: "",
+      llmRequests: [],
+      toolResults: [],
+      problems: [notRunProblem],
+    };
+    return gradedTurn(notRun, turn.checks);
+  });
 
   return { scenarioId: scenario.id, turns, pass: turns.every((turn) => turn.pass) };
 }
