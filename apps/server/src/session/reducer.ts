@@ -1632,7 +1632,7 @@ function handleInterrupt(
         text: heard.text,
         ackText: heard.ackText,
         replyText: heard.replyText,
-        playedMs: isModelAck ? event.playedMs : 0,
+        playedMs: event.playedMs,
         interrupted: true,
         heardEstimated: heard.heardEstimated,
       },

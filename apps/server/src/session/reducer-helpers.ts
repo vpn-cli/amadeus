@@ -673,7 +673,7 @@ export function buildSpeakingInterruptEffects(
       text: heard.text,
       ackText: heard.ackText,
       replyText: heard.replyText,
-      playedMs: state.ackSource === "model" ? playedMs : heard.replyPlayedMs,
+      playedMs,
       interrupted: true,
       heardEstimated: heard.heardEstimated,
     },
