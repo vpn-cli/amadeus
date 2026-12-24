@@ -19,7 +19,13 @@ import {
   handleAgentVoiceConnection,
   type AgentHandlerOptions,
 } from "./agent/handler.js";
-import { loadConfig, loadDatabasePath, loadVoiceMode, type ServerConfig } from "./config.js";
+import {
+  loadConfig,
+  loadDatabasePath,
+  loadVoiceMode,
+  loadWebClientDir,
+  type ServerConfig,
+} from "./config.js";
 import { openDatabase, type DatabaseHandle } from "./db/client.js";
 import { DailyCallRepository } from "./db/daily-call-repo.js";
 import { TurnRepository } from "./db/repo.js";
@@ -35,6 +41,7 @@ import { CallRecordRegistry, type CallRecordAppOptions } from "./record/registry
 import { loadSummaryConfig, type SummaryConfig } from "./summary/config.js";
 import { SUMMARY_PROMPT_VERSION } from "./summary/prompt.js";
 import { CallSummarizer } from "./summary/summarizer.js";
+import { indexWebClientDir, registerWebClient } from "./static/web-client.js";
 
 const MAX_WS_PAYLOAD_BYTES = 64 * 1024; // 64 KiB
 const SessionIdParamsSchema = z.object({
@@ -67,6 +74,8 @@ export interface BuildAppOptions {
   readonly summary?: Partial<SummaryConfig>;
   /** Replaces the adapter of createSummaryLlmAdapter. The app uses it only when the summary is on. */
   readonly summaryLlm?: LlmAdapter;
+  /** Folder of the built web client. null: no static file. Not given: loadWebClientDir(). */
+  readonly webClientDir?: string | null;
 }
 
 /** Sends a refusal of the abuse guard: the fixed status and the body { error, message }. */
@@ -121,6 +130,11 @@ export async function buildApp(
       : process.env.VITEST
         ? ":memory:"
         : loadDatabasePath());
+  // Read the folder of the web client before the database opens: a wrong folder stops the start.
+  const webClientDir =
+    options.webClientDir !== undefined ? options.webClientDir : loadWebClientDir();
+  const webClientFiles =
+    webClientDir === null ? null : indexWebClientDir(webClientDir);
   const dbHandle: DatabaseHandle = openDatabase(databasePath);
   const turnRepository = new TurnRepository(dbHandle.db);
   const dailyCalls = new DailyCallRepository(dbHandle.db);
@@ -455,6 +469,11 @@ export async function buildApp(
       handleEchoVoiceConnection(socket, sessionId, sessions, app.log);
     },
   );
+
+  // The built web client, on the same origin as the API. The routes above win over "/*".
+  if (webClientFiles !== null) {
+    registerWebClient(app, webClientFiles);
+  }
 
   return app;
 }
