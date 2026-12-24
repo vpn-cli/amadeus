@@ -43,6 +43,11 @@ jobs:
       - name: Workflow script tests
         run: pnpm test:workflow
 
+      # Replay only: no secret, no key and no live call. With no recording and no baseline,
+      # the script prints "eval gate: not run" and gives exit code 0.
+      - name: Eval gate (replay)
+        run: node packages/evals/scripts/ci-gate.mjs
+
       - name: Server coverage
         run: pnpm --filter @amadeus/server exec vitest run --coverage
 
