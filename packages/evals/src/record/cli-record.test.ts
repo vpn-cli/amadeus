@@ -24,6 +24,8 @@ import { runSuite } from "../report/run-suite.js";
 import { copySeedScenarios, GOOD_RESPONSES, recordToDir, TEST_MODEL } from "../report/testing.js";
 import { parseRecordArgs } from "./cli-record.js";
 import { createRecordLive } from "./live.js";
+import { RECORD_TURN_DELAY_MS } from "./record-suite.js";
+import { RECORD_MIN_REQUEST_INTERVAL_MS } from "./request-pacing.js";
 
 /**
  * Tests of the record command (`pnpm eval record`). Each live test gives `io.recordLive` with
@@ -575,6 +577,92 @@ describe("the command line of the record command", () => {
       expect(blockLines.some((line) => line.trimStart().startsWith(option))).toBe(true);
     }
   });
+});
+
+describe("record --live request pacing and HTTP 429 retries", () => {
+  /** An HTTP 429 error as the Groq adapter gives it, with the time text of day 1 of the E7 live run. */
+  const HTTP_429: ScriptedLlmResponse = {
+    kind: "error",
+    error: new AdapterError({
+      stage: "llm",
+      code: "llm_rate_limit",
+      message: "Rate limit reached on requests per minute (RPM): Limit 10, Used 10, Requested 1. Please try again in 6s.",
+      retryable: true,
+      statusCode: 429,
+    }),
+  };
+
+  async function runWithSleeps(live: RecordLive): Promise<Run & { readonly sleeps: readonly number[] }> {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const sleeps: number[] = [];
+    const io: CliIo = {
+      stdout: (text) => stdout.push(...text.split("\n")),
+      stderr: (text) => stderr.push(...text.split("\n")),
+      cwd: dir,
+      env: { [DEFAULT_LIVE_KEY_ENV]: TEST_KEY },
+      now: () => new Date(NOW),
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      recordLive: live,
+    };
+    const code = await runCli(options("--live"), io);
+    return { code, stdout, stderr, sleeps };
+  }
+
+  it("waits before each request but the first, and keeps the wait of 8000 ms before a turn", async () => {
+    const live = scripted(remains(14));
+
+    const result = await runWithSleeps(live.live);
+
+    expect(result.code).toBe(CLI_EXIT_OK);
+    expect(live.requests()).toBe(9);
+    expect(result.sleeps.filter((ms) => ms === RECORD_TURN_DELAY_MS)).toHaveLength(5);
+    // The fake sleep does not move the real clock of the command, so each request but the first waits.
+    const requestWaits = result.sleeps.filter((ms) => ms !== RECORD_TURN_DELAY_MS);
+    expect(requestWaits).toHaveLength(8);
+    expect(requestWaits.every((ms) => ms > 0 && ms <= RECORD_MIN_REQUEST_INTERVAL_MS)).toBe(true);
+  }, TIMEOUT_MS);
+
+  it("sends a request again after HTTP 429, prints the wait and counts the retry in the total", async () => {
+    const live = scripted(remains(14), {
+      ...GOOD_RESPONSES,
+      "near-miss-shipping-time": [HTTP_429, ...(GOOD_RESPONSES["near-miss-shipping-time"] ?? [])],
+    });
+
+    const result = await runWithSleeps(live.live);
+
+    expect(result.code).toBe(CLI_EXIT_OK);
+    expect(result.stderr).toEqual([
+      `Scenario near-miss-shipping-time: ${TEST_MODEL} gave HTTP 429. The run waits 7000 ms and sends the request again (retry 1 of 2).`,
+    ]);
+    expect(result.stdout).toContain(`Record requests sent to ${TEST_MODEL}: 10. Scenarios recorded: 3 of 3.`);
+    expect(live.requests()).toBe(10);
+    expect(result.sleeps).toContain(7000);
+    expect(await filesOf()).toEqual(IDS.map(file));
+    expect(await statusOf()).toEqual(Object.fromEntries(IDS.map((id) => [id, "pass"])));
+  }, TIMEOUT_MS);
+
+  it("gives exit code 8 after 3 HTTP 429 errors for one request, and counts the 2 retries", async () => {
+    const live = scripted(remains(14), {
+      ...GOOD_RESPONSES,
+      "near-miss-shipping-time": [HTTP_429, HTTP_429, HTTP_429],
+    });
+
+    const result = await runWithSleeps(live.live);
+
+    expect(result.code).toBe(CLI_EXIT_RECORD_INCOMPLETE);
+    expect(result.stderr.filter((line) => line.includes("gave HTTP 429"))).toEqual([
+      `Scenario near-miss-shipping-time: ${TEST_MODEL} gave HTTP 429. The run waits 7000 ms and sends the request again (retry 1 of 2).`,
+      `Scenario near-miss-shipping-time: ${TEST_MODEL} gave HTTP 429. The run waits 7000 ms and sends the request again (retry 2 of 2).`,
+    ]);
+    expect(result.stderr.some((line) => line.startsWith("Scenario near-miss-shipping-time: no recording was written."))).toBe(
+      true,
+    );
+    expect(result.stdout).toContain(`Record requests sent to ${TEST_MODEL}: 11. Scenarios recorded: 2 of 3.`);
+    expect(await filesOf()).toEqual([file("claimed-check-first-order"), file("order-status-basic")]);
+  }, TIMEOUT_MS);
 });
 
 const PACKAGE_DIR = fileURLToPath(new URL("../..", import.meta.url));
