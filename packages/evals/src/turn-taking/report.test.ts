@@ -1,6 +1,7 @@
 import type { VadLabel } from "@amadeus/server/src/adapters/fakes/fake-vad.js";
 import { describe, expect, it } from "vitest";
 import { buildClipTruth } from "./manifest.js";
+import { sweepTurnPolicy, textRulePoints } from "./policy-sweep.js";
 import { formatCount, formatPerMinute, formatRate, renderTurnTakingReport, type TurnTakingReportInput } from "./report.js";
 import { WINDOW_MS } from "./score.js";
 import { clipSummary, sweepBargeIn, sweepEndOfTurn, type ClipInput, type ClipSummary } from "./sweep.js";
@@ -38,6 +39,8 @@ function inputOf(clips: readonly ClipInput[]): TurnTakingReportInput {
     clips: clips.map(clipSummary),
     endOfTurn: sweepEndOfTurn(clips),
     bargeIn: sweepBargeIn(clips),
+    turnPolicy: sweepTurnPolicy(clips),
+    textRulePoints: textRulePoints(clips),
   };
 }
 
@@ -134,6 +137,52 @@ describe("renderTurnTakingReport", () => {
     expect(REPORT.endsWith("\n")).toBe(true);
     expect(REPORT.endsWith("\n\n")).toBe(false);
     expect(REPORT).toMatch(/^[\x20-\x7e\n]*$/);
+  });
+});
+
+describe("renderTurnTakingReport: the section of the policy with the text rule", () => {
+  const heading = "## End of turn: policy with the text rule";
+
+  it("puts the section after the labeled pauses and before the barge-in rule", () => {
+    expect(LINES).toContain(heading);
+    expect(LINES.indexOf(heading)).toBeGreaterThan(LINES.indexOf("## Labeled pauses"));
+    expect(LINES.indexOf(heading)).toBeLessThan(LINES.indexOf("## Barge-in: client rule"));
+  });
+
+  it("has the 2 subheadings and the 2 table headers", () => {
+    expect(LINES).toContain("### Text rule at each labeled pause and each turn end");
+    expect(LINES).toContain("### Policy sweep");
+    expect(LINES).toContain("| Clip | Point | Transcript | Rule | Score |");
+    expect(LINES).toContain(
+      "| Detector | completeSilenceMs | incompleteSilenceMs | Pauses cut | Turns cut | In-label cutoffs | Wait median (ms) | Wait p90 (ms) | Wait n | Median change (ms) | Missed ends |",
+    );
+  });
+
+  it("gives the text rule at the labeled pause and at the turn end", () => {
+    expect(LINES).toContain("| pause | pause 1 to 2 | label_1 | no_rule | 0.5 |");
+    expect(LINES).toContain("| pause | end of turn 1 | label_1 label_2 | no_rule | 0.5 |");
+  });
+
+  it("gives the fixed wait in row 0, then 12 rows of the text rule", () => {
+    expect(LINES).toContain(
+      "| none (fixed wait) | 550 | 550 | 1/1 (100.0%, 95% CI 20.7% to 100.0%) | 1/1 (100.0%, 95% CI 20.7% to 100.0%) | 0 | 576 | 576 | 1 | 0 | 0 |",
+    );
+    expect(LINES.filter((line) => line.startsWith("| text rule | "))).toHaveLength(12);
+  });
+
+  it("gives the sample size of the policy sweep and selects no production value", () => {
+    expect(LINES).toContain("- Policy sweep: labeled pauses (pauses cut): Warning: n = 1. Do not use this rate for a decision.");
+    expect(LINES).toContain("- Policy sweep: turns (turns cut, wait): Warning: n = 1. Do not use this rate for a decision.");
+    expect(LINES).toContain("- This sweep selects no production value.");
+  });
+
+  it("adds the 3 limits of the policy sweep at the end of the section Limits", () => {
+    expect(LINES.slice(-4)).toEqual([
+      "- The policy sweep uses the label text as the transcript. A live STT gives a partial transcript later, and its words and punctuation can be different.",
+      "- A person typed the punctuation of the labels, and the text rule reads it.",
+      "- The policy is not in the server runtime. The server uses the fixed wait.",
+      "",
+    ]);
   });
 });
 

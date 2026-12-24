@@ -12,6 +12,7 @@
     "gen:bench": "tsx --env-file-if-exists=../../.env scripts/gen-bench-fixture.ts",
     "bench:gate": "tsx scripts/latency-gate.ts",
     "cost": "tsx scripts/call-cost.ts",
+    "load-test": "tsx scripts/load-test.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
