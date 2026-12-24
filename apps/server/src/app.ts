@@ -516,7 +516,7 @@ export async function buildApp(
     return reply.code(201).send(body);
   });
 
-  app.get<{ Params: { id: string } }>(
+  app.get<{ Params: { id: string }; Querystring: { token?: unknown } }>(
     "/sessions/:id",
     async (request, reply) => {
       const parsed = SessionIdParamsSchema.safeParse(request.params);
@@ -525,6 +525,10 @@ export async function buildApp(
           error: "bad_request",
           message: "Malformed session id",
         });
+      }
+      // The token check comes before the database read, so a 401 does not show if the session exists.
+      if (!isSessionTokenValid(parsed.data.id, request.query.token)) {
+        return sendRefusal(reply, REFUSALS.invalid_session_token);
       }
       const record = turnRepository.getSession(parsed.data.id);
       if (!record) {
@@ -538,9 +542,12 @@ export async function buildApp(
   );
 
   if (callRecord.enabled) {
-    registerCallRecordRoutes(app, { dir: callRecord.dir });
+    registerCallRecordRoutes(app, {
+      dir: callRecord.dir,
+      isTokenValid: isSessionTokenValid,
+    });
   }
-  app.get<{ Params: { id: string } }>(
+  app.get<{ Params: { id: string }; Querystring: { token?: unknown } }>(
     "/sessions/:id/summary",
     async (request, reply) => {
       const parsed = SessionIdParamsSchema.safeParse(request.params);
@@ -549,6 +556,10 @@ export async function buildApp(
           error: "bad_request",
           message: "Malformed session id",
         });
+      }
+      // The token check comes before each read of turnRepository and callSummaries.
+      if (!isSessionTokenValid(parsed.data.id, request.query.token)) {
+        return sendRefusal(reply, REFUSALS.invalid_session_token);
       }
       if (!turnRepository.getSession(parsed.data.id)) {
         return reply.code(404).send({
