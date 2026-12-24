@@ -385,6 +385,46 @@ pnpm --dir spikes/groq-llm task3d -- --models=qwen_low --n=30 --groq-key=1
 
 Alias `1` reads `GROQ_API_KEY`. Alias `N` reads `GROQ_API_KEY_N`.
 
+## Transport: WebSocket and WebRTC
+
+Each call uses one WebSocket at `/ws/voice` for binary audio and JSON events in the two directions ([ADR 0001](docs/adr/0001-websocket-pcm-transport.md)).
+
+- The client sends raw `PCM16LE` mono 16 kHz frames of 640 B (20 ms), and only after `session_ready`.
+- The server sends `PCM16LE` mono 24 kHz audio after a 10 B header with `turn_id` and `seq`.
+
+Good consequences:
+
+- One protocol package (`packages/protocol`) serves the server, the web client and the bench.
+- TCP delivers the frames in sequence, so the client does not reorder frames.
+- The `turn_id` of each frame lets the client drop stale audio at once after a barge-in.
+
+Bad consequences:
+
+- TCP has head-of-line blocking: if one packet is lost, all later audio waits for the retransmission. WebRTC over UDP does not have this problem (judgement, not measured).
+- The transport has no jitter buffer and no echo cancellation. A playback ring buffer of 2,000 ms and the `getUserMedia` constraints of the browser do this work.
+- The repo has no WebRTC spike and no WebRTC measurement. All bench and barge-in runs used a browser and a server on `127.0.0.1`, so no run measured loss or jitter on a real network.
+
+## Decision records
+
+The [index of the decision records](docs/adr/README.md) gives the context, the decision, the options not chosen and the consequences of each main design decision.
+
+- [0001: WebSocket transport with raw PCM16 frames](docs/adr/0001-websocket-pcm-transport.md)
+- [0002: Two VADs: Silero on the server for turns, vad-web in the browser for barge-in](docs/adr/0002-two-vads.md)
+- [0003: Functional core and imperative shell for the session](docs/adr/0003-pure-session-reducer.md)
+- [0004: Sentence chunks into a pre-warmed TTS socket, with provider hosts in India](docs/adr/0004-sentence-tts-prewarm.md)
+- [0005: Text-level evals through the real runtime, with record and replay of LLM responses](docs/adr/0005-evals-record-replay.md)
+
+## Repo rules
+
+[AGENTS.md](AGENTS.md) gives the full list of rules for a change. The list below gives some of its rules:
+
+- Vendor SDKs and vendor URLs are only in `apps/server/src/adapters/<kind>/<vendor>.ts`.
+- `session/reducer.ts`, `vad/segmenter.ts` and `pipeline/chunker.ts` are pure: they have no I/O, no timers and no clock.
+- Each async operation of a turn takes the `AbortSignal` of the turn and stops promptly on abort.
+- Each pipeline stage records a mark in `metrics/turn-timer.ts`.
+
+`eslint.config.mjs` blocks vendor SDK imports and provider URLs outside the adapter folders. It also blocks I/O, timers and clocks in the pure files of `apps/server/src/session/`.
+
 ## Why TypeScript
 
 The spec names no language. One language from browser to server lets both sides share `packages/protocol` Zod schemas, so a schema change breaks the build on both sides. The server work is network I/O streams, which suits Node. Silero VAD runs from its ONNX model (`onnxruntime-node` on the server and `@ricky0123/vad-web` on the client), so no Python ML runtime is needed.
