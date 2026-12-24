@@ -115,25 +115,25 @@ export function formatFaithfulnessLine(faithfulness?: FaithfulnessSummary): stri
   return `Faithfulness: ${formatCounts({ total: counts.judged, passed: counts.faithful })} judged turns are faithful. Not judged: ${counts.notJudged}.`;
 }
 
-/** The summary of the simulated caller if it has one or more calls, else `null`. */
-function callerResult(caller: CallerSummary | undefined): CallerSummary | null {
-  return caller === undefined || caller.calls.length === 0 ? null : caller;
+/** `false` if no persona has a caller recording file, or if the summary has no call (there is no persona). */
+function callerWasRun(summary: CallerSummary): boolean {
+  return summary.callerRan && summary.calls.length > 0;
 }
 
 /**
  * The line of the simulated caller in the terminal text: the graded calls that completed the goal,
  * and the number of calls that were not graded. A call that was not graded is not a pass.
- * `null` if there is no summary or the summary has no call (there is no persona).
+ * The not-run line if the simulated caller was not run: no persona has a caller recording file, or
+ * there is no persona. `null` only if there is no summary.
  */
 export function formatCallerLine(caller?: CallerSummary): string | null {
-  const summary = callerResult(caller);
-  if (summary === null) {
+  if (caller === undefined) {
     return null;
   }
-  if (!summary.callerRan) {
+  if (!callerWasRun(caller)) {
     return "Simulated caller: the simulated caller was not run.";
   }
-  const counts = countCaller(summary);
+  const counts = countCaller(caller);
   return `Simulated caller: ${formatCounts({ total: counts.graded, passed: counts.completed })} graded calls completed the goal. Not graded: ${counts.notGraded}.`;
 }
 
@@ -447,7 +447,7 @@ function escapeCell(text: string): string {
  */
 function callerSection(summary: CallerSummary): string[] {
   const lines: string[] = ["## Simulated caller", ""];
-  if (!summary.callerRan) {
+  if (!callerWasRun(summary)) {
     lines.push("The simulated caller was not run. No persona has a caller recording.");
     lines.push("The report has no goal completion, and the gate does not use the simulated caller.");
     return lines;
@@ -595,8 +595,8 @@ function gateSection(suite: SuiteSummary, gate: GateResult): string[] {
 /**
  * The Markdown report of a suite run. Equal input gives equal text. With no faithfulness summary, or
  * with a summary of a run that did not use the judge, the faithfulness section tells that the judge
- * was not run. The section of the simulated caller is in the report only if the caller summary has
- * one or more calls. The gate does not use the simulated caller.
+ * was not run. The section of the simulated caller is in the report only if there is a caller
+ * summary. A summary with no call gives the not-run text. The gate does not use the simulated caller.
  */
 export function formatReport(
   suite: SuiteSummary,
@@ -604,7 +604,6 @@ export function formatReport(
   faithfulness?: FaithfulnessSummary,
   caller?: CallerSummary,
 ): string {
-  const callerSummary = callerResult(caller);
   const sections: string[][] = [
     [
       "# Eval report",
@@ -619,7 +618,7 @@ export function formatReport(
     checkTypeSection(suite),
     scenarioSection(suite),
     faithfulnessSection(faithfulness),
-    ...(callerSummary === null ? [] : [callerSection(callerSummary)]),
+    ...(caller === undefined ? [] : [callerSection(caller)]),
     failedCheckSection(suite),
     problemSection(suite),
     gateSection(suite, gate),

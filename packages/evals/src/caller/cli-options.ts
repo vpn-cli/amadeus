@@ -50,17 +50,12 @@ export function takeCallerOptions(argv: readonly string[]): CallerArgs {
 /**
  * The persona directory, as an absolute path. A relative path starts from `cwd`.
  * - `personas` is given: that directory.
- * - Else `dir` (the scenario directory) is given: the directory `personas` beside it.
- * - Else: `DEFAULT_PERSONAS_DIR`.
+ * - Else: `DEFAULT_PERSONAS_DIR`, the persona directory of this package.
+ *
+ * The scenario directory (`--dir`) does not change the persona directory.
  */
-export function resolvePersonasDir(personas: string | null, dir: string | null, cwd: string): string {
-  if (personas !== null) {
-    return path.resolve(cwd, personas);
-  }
-  if (dir !== null) {
-    return path.join(path.dirname(path.resolve(cwd, dir)), "personas");
-  }
-  return DEFAULT_PERSONAS_DIR;
+export function resolvePersonasDir(personas: string | null, cwd: string): string {
+  return personas === null ? DEFAULT_PERSONAS_DIR : path.resolve(cwd, personas);
 }
 
 /**

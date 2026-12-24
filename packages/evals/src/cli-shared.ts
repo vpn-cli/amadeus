@@ -123,7 +123,7 @@ export const CLI_USAGE = [
   "",
   "Options of the simulated caller:",
   "  --personas=<path>          The persona directory of the run and record commands (default:",
-  "                             the directory personas beside the scenario directory).",
+  "                             packages/evals/personas). The --dir option does not change it.",
   "  --caller-recordings=<path> The caller recording directory of the run and record commands",
   "                             (default: the directory caller-recordings beside the recording",
   "                             directory).",

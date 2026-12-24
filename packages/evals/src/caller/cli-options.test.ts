@@ -65,15 +65,17 @@ describe("takeCallerOptions", () => {
 
 describe("resolvePersonasDir", () => {
   it("gives the --personas directory if it is given", () => {
-    expect(resolvePersonasDir("p", "d/scenarios", CWD)).toBe(path.resolve(CWD, "p"));
+    expect(resolvePersonasDir("p", CWD)).toBe(path.resolve(CWD, "p"));
   });
 
-  it("gives the directory personas beside the scenario directory if only --dir is given", () => {
-    expect(resolvePersonasDir(null, "d/scenarios", CWD)).toBe(path.resolve(CWD, "d", "personas"));
+  it("gives an absolute --personas path with no change", () => {
+    const absolute = path.resolve(CWD, "other", "personas");
+
+    expect(resolvePersonasDir(absolute, path.resolve(CWD, "elsewhere"))).toBe(absolute);
   });
 
-  it("gives DEFAULT_PERSONAS_DIR if neither is given", () => {
-    expect(resolvePersonasDir(null, null, CWD)).toBe(DEFAULT_PERSONAS_DIR);
+  it("gives DEFAULT_PERSONAS_DIR if --personas is not given", () => {
+    expect(resolvePersonasDir(null, CWD)).toBe(DEFAULT_PERSONAS_DIR);
   });
 });
 

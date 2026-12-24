@@ -244,6 +244,20 @@ describe("record --caller without --live", () => {
     expect(existsSync(callerDir)).toBe(false);
   });
 
+  it("uses the personas of the package with --dir and without --personas", async () => {
+    const root = await tempDir();
+    const callerDir = path.join(root, "caller");
+
+    const run = await cli(
+      ["record", "--caller", `--dir=${path.join(root, "scenarios")}`, `--caller-recordings=${callerDir}`],
+      root,
+    );
+
+    expect(run.code).toBe(CLI_EXIT_OK);
+    expect(run.stdout).toEqual(PLAN_LINES);
+    expect(existsSync(callerDir)).toBe(false);
+  });
+
   it("refuses the primary model as the caller model, and an unknown option", async () => {
     const root = await tempDir();
 

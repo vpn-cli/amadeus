@@ -166,7 +166,7 @@ export async function runCallerRecordCommand(argv: readonly string[], io: CliIo)
     return CLI_EXIT_USAGE;
   }
 
-  const personasDir = resolvePersonasDir(args.personas, args.dir, io.cwd);
+  const personasDir = resolvePersonasDir(args.personas, io.cwd);
   const callerRecordingsDir = resolveCallerRecordingsDir(args.callerRecordings, args.recordings, io.cwd);
 
   let config: CallerConfig;

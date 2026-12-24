@@ -185,12 +185,74 @@ describe("the run command with the simulated caller", () => {
   });
 
   it(
-    "(i) prints no line of the simulated caller without the caller options and with --dir of the copy",
+    "(i) says that the simulated caller was not run without the caller options and with --dir of the copy",
     async () => {
       const result = await run(["run", ...common], root);
 
       expect(result.code).toBe(CLI_EXIT_OK);
-      expect(callerLines(result.stdout)).toEqual([]);
+      expect(callerLines(result.stdout)).toEqual([NOT_RUN_LINE]);
+      expect(result.stdout.split("\n")).toContain("Gate: pass.");
+    },
+    MANY_CALLS_MS,
+  );
+
+  it(
+    "(j) uses the personas of the package without --personas: 5 of 5 with --dir and --caller-recordings",
+    async () => {
+      const reportA = path.join(root, "report-j-1.md");
+      const reportB = path.join(root, "report-j-2.md");
+      const first = await run(["run", ...common, `--caller-recordings=${goodCallerDir}`, `--report=${reportA}`], root);
+      const second = await run(["run", ...common, `--caller-recordings=${goodCallerDir}`, `--report=${reportB}`], root);
+
+      expect(first.code).toBe(CLI_EXIT_OK);
+      expect(callerLines(first.stdout)).toEqual([
+        "Simulated caller: 5 of 5 (100.0%) graded calls completed the goal. Not graded: 0.",
+      ]);
+      expect(first.stdout.split("\n")).toContain("Gate: pass.");
+      const report = await readFile(reportA, "utf8");
+      expect(report).toContain("| prompt injection | 2 | 2 | 0 | 2 of 2 (100.0%) |");
+      expect(await readFile(reportB, "utf8")).toBe(report);
+      expect(callerLines(second.stdout)).toEqual(callerLines(first.stdout));
+    },
+    MANY_CALLS_MS,
+  );
+
+  it(
+    "(k) says not run, in the terminal text and in the report, for a caller recording directory that is absent or empty",
+    async () => {
+      const emptyDir = path.join(root, "empty-caller-recordings");
+      await mkdir(emptyDir, { recursive: true });
+      for (const [name, callerDir] of [["absent", path.join(root, "absent-caller-recordings")], ["empty", emptyDir]] as const) {
+        const reportFile = path.join(root, `report-k-${name}.md`);
+        const result = await run(["run", ...common, `--caller-recordings=${callerDir}`, `--report=${reportFile}`], root);
+        const report = await readFile(reportFile, "utf8");
+
+        expect(result.code).toBe(CLI_EXIT_OK);
+        expect(callerLines(result.stdout)).toEqual([NOT_RUN_LINE]);
+        expect(result.stdout.split("\n")).toContain("Gate: pass.");
+        expect(report.split("\n").filter((line) => line === "## Simulated caller")).toHaveLength(1);
+        expect(report).toContain("## Simulated caller\n\nThe simulated caller was not run.");
+      }
+    },
+    MANY_CALLS_MS,
+  );
+
+  it(
+    "(l) says not run for a persona directory with no persona file, also if it does not exist",
+    async () => {
+      const emptyPersonas = path.join(root, "empty-personas");
+      await mkdir(emptyPersonas, { recursive: true });
+      for (const personasDir of [emptyPersonas, path.join(root, "absent-personas")]) {
+        const reportFile = path.join(root, "report-l.md");
+        const result = await run(
+          ["run", ...common, `--personas=${personasDir}`, `--caller-recordings=${goodCallerDir}`, `--report=${reportFile}`],
+          root,
+        );
+
+        expect(result.code).toBe(CLI_EXIT_OK);
+        expect(callerLines(result.stdout)).toEqual([NOT_RUN_LINE]);
+        expect(await readFile(reportFile, "utf8")).toContain("## Simulated caller\n\nThe simulated caller was not run.");
+      }
     },
     MANY_CALLS_MS,
   );

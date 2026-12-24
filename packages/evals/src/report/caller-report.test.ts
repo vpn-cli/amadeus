@@ -109,10 +109,10 @@ function rowsBelow(section: readonly string[], header: string): string[] {
 }
 
 describe("formatCallerLine", () => {
-  it("gives null for no summary and for a summary with 0 calls", () => {
+  it("gives null for no summary, and the not-run line for a summary with 0 calls", () => {
     expect(formatCallerLine(undefined)).toBeNull();
-    expect(formatCallerLine(summaryOf([]))).toBeNull();
-    expect(formatCallerLine(summaryOf([], false))).toBeNull();
+    expect(formatCallerLine(summaryOf([]))).toBe(NOT_RUN_LINE);
+    expect(formatCallerLine(summaryOf([], false))).toBe(NOT_RUN_LINE);
   });
 
   it("gives the not-run line if no persona has a caller recording", () => {
@@ -126,12 +126,16 @@ describe("formatCallerLine", () => {
 });
 
 describe("formatRunText with the simulated caller", () => {
-  it("gives the text of 3 arguments for no summary and for a summary with 0 calls", () => {
+  it("gives the text of 3 arguments for no summary, and adds the not-run line for a summary with 0 calls", () => {
     const text = formatRunText(SUITE, GATE, undefined);
 
     expect(formatRunText(SUITE, GATE, undefined, undefined)).toBe(text);
-    expect(formatRunText(SUITE, GATE, undefined, summaryOf([]))).toBe(text);
     expect(text).not.toContain("Simulated caller");
+    for (const empty of [summaryOf([]), summaryOf([], false)]) {
+      const withEmpty = lines(formatRunText(SUITE, GATE, undefined, empty));
+      expect(withEmpty.filter((line) => line.startsWith("Simulated caller:"))).toEqual([NOT_RUN_LINE]);
+      expect(withEmpty.filter((line) => line !== NOT_RUN_LINE).join("\n")).toBe(text);
+    }
   });
 
   it("puts the line directly after the Faithfulness line and directly before the Baseline line", () => {
@@ -160,12 +164,14 @@ describe("formatRunText with the simulated caller", () => {
 });
 
 describe("formatReport with the simulated caller", () => {
-  it("gives the report of 3 arguments for no summary and for a summary with 0 calls", () => {
+  it("gives the report of 3 arguments for no summary, and the not-run section for a summary with 0 calls", () => {
     const report = formatReport(SUITE, GATE, undefined);
 
     expect(formatReport(SUITE, GATE, undefined, undefined)).toBe(report);
-    expect(formatReport(SUITE, GATE, undefined, summaryOf([]))).toBe(report);
     expect(report).not.toContain("## Simulated caller");
+    for (const empty of [summaryOf([]), summaryOf([], false)]) {
+      expect(formatReport(SUITE, GATE, undefined, empty)).toBe(formatReport(SUITE, GATE, undefined, NOT_RUN));
+    }
   });
 
   it("puts the section directly after the section Faithfulness and before the section Failed checks", () => {

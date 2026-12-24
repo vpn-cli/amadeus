@@ -245,7 +245,7 @@ async function runRunCommand(args: ParsedArgs, callerArgs: CallerArgs, io: CliIo
   const suite = await runSuite({ scenariosDir: paths.scenariosDir, recordingsDir: paths.recordingsDir });
   const faithfulness = await judgeSuite(suite, { judgeRecordingsDir: paths.judgeRecordingsDir, config });
   const caller = await callerSuite({
-    personasDir: resolvePersonasDir(callerArgs.personas, args.dir, io.cwd),
+    personasDir: resolvePersonasDir(callerArgs.personas, io.cwd),
     callerRecordingsDir: resolveCallerRecordingsDir(callerArgs.callerRecordings, args.recordings, io.cwd),
     config: callerConfig,
   });
