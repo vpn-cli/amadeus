@@ -42,8 +42,25 @@ export interface UsageKey {
   readonly model: string;
 }
 
-export type TurnUsageRow = UsageKey & UsageCounters;
-export type UsageDelta = UsageKey & Partial<UsageCounters>;
+/**
+ * The source of an STT or TTS quantity.
+ * - adapter: the adapter reported the quantity that its provider bills.
+ * - pipeline: the runtime counted the quantity (audio sent to STT, text sent to TTS).
+ */
+export type UsageSource = "adapter" | "pipeline";
+
+/**
+ * A mark says that the adapter reported the quantity of that stage.
+ * No mark: the source is "pipeline". A row never has a mark with the value
+ * undefined or "pipeline": the property is absent.
+ */
+export interface UsageSourceMarks {
+  readonly sttSource?: "adapter";
+  readonly ttsSource?: "adapter";
+}
+
+export type TurnUsageRow = UsageKey & UsageCounters & UsageSourceMarks;
+export type UsageDelta = UsageKey & Partial<UsageCounters> & UsageSourceMarks;
 
 function compareStrings(a: string, b: string): number {
   if (a < b) return -1;

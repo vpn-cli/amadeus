@@ -77,7 +77,7 @@ function formatLine(line: CostLine): string {
   const cost = formatCost(line);
   switch (line.stage) {
     case "stt":
-      return `STT ${line.adapter}: ${(line.sttAudioMs / 1000).toFixed(3)} s of audio, cost ${cost}`;
+      return `STT ${line.adapter}: ${(line.sttAudioMs / 1000).toFixed(3)} s of audio (source: ${line.source ?? "pipeline"}), cost ${cost}`;
     case "llm":
       return (
         `LLM ${line.adapter} ${line.model}: ${line.llmPromptTokens} prompt tokens, ` +
@@ -85,7 +85,7 @@ function formatLine(line: CostLine): string {
         `${line.llmRequestsWithoutUsage} requests with no usage, cost ${cost}`
       );
     case "tts":
-      return `TTS ${line.adapter}: ${line.ttsChars} characters, cost ${cost}`;
+      return `TTS ${line.adapter}: ${line.ttsChars} characters (source: ${line.source ?? "pipeline"}), cost ${cost}`;
   }
 }
 

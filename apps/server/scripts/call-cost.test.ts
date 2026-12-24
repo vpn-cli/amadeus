@@ -195,9 +195,9 @@ describe("pnpm -C apps/server cost", () => {
       [
         `Session: ${NEW_ID}`,
         "Call duration: 30.000 s",
-        "STT fake-stt: 30.000 s of audio, cost 0.003000 USD",
+        "STT fake-stt: 30.000 s of audio (source: pipeline), cost 0.003000 USD",
         "LLM fake-llm fake-qwen: 1000 prompt tokens, 500 completion tokens, 2 requests, 0 requests with no usage, cost 0.002000 USD",
-        "TTS fake-tts: 100 characters, cost 0.003000 USD",
+        "TTS fake-tts: 100 characters (source: pipeline), cost 0.003000 USD",
         "Total usage: 30.000 s of STT audio, 1000 LLM prompt tokens, 500 LLM completion tokens, 100 TTS characters",
         "Total cost: 0.008000 USD",
         "Cost for each minute: 0.016000 USD",
@@ -213,7 +213,7 @@ describe("pnpm -C apps/server cost", () => {
     expect(io.out.join("\n").split("\n")).toEqual([
       `Session: ${OLD_ID}`,
       "Call duration: 60.000 s",
-      "STT fake-stt: 1.000 s of audio, cost 0.000100 USD",
+      "STT fake-stt: 1.000 s of audio (source: pipeline), cost 0.000100 USD",
       "Total usage: 1.000 s of STT audio, 0 LLM prompt tokens, 0 LLM completion tokens, 0 TTS characters",
       "Total cost: 0.000100 USD",
       "Cost for each minute: 0.000100 USD",
@@ -258,7 +258,7 @@ describe("pnpm -C apps/server cost", () => {
     const defaultIo = createIo();
     expect(runCallCostCli(["--last", `--db=${dbFile}`], defaultIo)).toBe(CALL_COST_EXIT_OK);
     const defaultLines = defaultIo.out.join("\n").split("\n");
-    expect(defaultLines).toContain("STT fake-stt: 30.000 s of audio, cost unknown (no price entry)");
+    expect(defaultLines).toContain("STT fake-stt: 30.000 s of audio (source: pipeline), cost unknown (no price entry)");
     expect(defaultLines).toContain("Total cost: unknown");
     expect(defaultLines).toContain("Cost for each minute: unknown");
 
@@ -271,7 +271,7 @@ describe("pnpm -C apps/server cost", () => {
       CALL_COST_EXIT_OK,
     );
     expect(unconfirmedIo.out.join("\n").split("\n")).toContain(
-      "STT fake-stt: 1.000 s of audio, cost unknown (price not confirmed)",
+      "STT fake-stt: 1.000 s of audio (source: pipeline), cost unknown (price not confirmed)",
     );
 
     const handle = openDatabase(dbFile);
@@ -397,10 +397,10 @@ describe("pnpm -C apps/server cost", () => {
       [
         "Session: dddddddd-0000-4000-8000-000000000004",
         "Call duration: 60.000 s",
-        "STT fake-stt: 2.500 s of audio, cost 0.000250 USD",
+        "STT fake-stt: 2.500 s of audio (source: pipeline), cost 0.000250 USD",
         "LLM fake-llm fake-gpt: 20 prompt tokens, 10 completion tokens, 1 requests, 0 requests with no usage, cost 0.000100 USD",
         "LLM fake-llm fake-qwen: 45 prompt tokens, 22 completion tokens, 3 requests, 1 requests with no usage, cost 0.000089 USD",
-        "TTS fake-tts: 68 characters, cost 0.002040 USD",
+        "TTS fake-tts: 68 characters (source: pipeline), cost 0.002040 USD",
         "Total usage: 2.500 s of STT audio, 65 LLM prompt tokens, 32 LLM completion tokens, 68 TTS characters",
         "Total cost: 0.002479 USD",
         "Cost for each minute: 0.002479 USD",
@@ -486,5 +486,90 @@ describe("pnpm -C apps/server cost", () => {
       llmRequestsWithoutUsage: 0,
       ttsChars: 0,
     });
+  });
+
+  it("prints the usage source on each STT line and TTS line, also with --json", () => {
+    const SOURCE_ID = "eeeeeeee-0000-4000-8000-000000000005";
+    const handle = openDatabase(dbFile);
+    try {
+      const repo = new TurnRepository(handle.db);
+      repo.createSession({
+        id: SOURCE_ID,
+        startedAt: 1_700_000_400_000,
+        timezone: "UTC",
+        config: { mode: "agent" },
+      });
+      repo.endSession({
+        sessionId: SOURCE_ID,
+        endedAt: 1_700_000_460_000,
+        endReason: "user_end_call",
+        usage: [
+          { turnId: 1, stage: "stt", adapter: "fake-stt", model: "", ...ZERO_USAGE_COUNTERS, sttAudioMs: 10_000, sttSource: "adapter" },
+          {
+            turnId: 1,
+            stage: "llm",
+            adapter: "fake-llm",
+            model: "fake-qwen",
+            ...ZERO_USAGE_COUNTERS,
+            llmPromptTokens: 20,
+            llmCompletionTokens: 10,
+            llmRequests: 1,
+          },
+          { turnId: 1, stage: "tts", adapter: "fake-tts", model: "", ...ZERO_USAGE_COUNTERS, ttsChars: 33, ttsSource: "adapter" },
+          { turnId: 2, stage: "stt", adapter: "fake-stt", model: "", ...ZERO_USAGE_COUNTERS, sttAudioMs: 1300 },
+          { turnId: 2, stage: "tts", adapter: "fake-tts", model: "", ...ZERO_USAGE_COUNTERS, ttsChars: 31 },
+        ],
+      });
+    } finally {
+      handle.close();
+    }
+
+    const io = createIo();
+    expect(runCallCostCli(["--last", `--db=${dbFile}`, `--prices=${pricesFile}`], io)).toBe(
+      CALL_COST_EXIT_OK,
+    );
+    expect(io.err).toEqual([]);
+    // Hand calculation for the 60 s call:
+    // STT adapter 10000 / 60000 * 0.006 = 0.001 USD. STT pipeline 1300 / 60000 * 0.006 = 0.00013 USD.
+    // LLM 20 / 1e6 * 1 + 10 / 1e6 * 2 = 0.00004 USD.
+    // TTS adapter 33 / 1000 * 0.03 = 0.00099 USD. TTS pipeline 31 / 1000 * 0.03 = 0.00093 USD.
+    // Total 0.00309 USD. For each minute: 0.00309 USD.
+    expect(io.out.join("\n").split("\n")).toEqual([
+      `Session: ${SOURCE_ID}`,
+      "Call duration: 60.000 s",
+      "STT fake-stt: 10.000 s of audio (source: adapter), cost 0.001000 USD",
+      "STT fake-stt: 1.300 s of audio (source: pipeline), cost 0.000130 USD",
+      "LLM fake-llm fake-qwen: 20 prompt tokens, 10 completion tokens, 1 requests, 0 requests with no usage, cost 0.000040 USD",
+      "TTS fake-tts: 33 characters (source: adapter), cost 0.000990 USD",
+      "TTS fake-tts: 31 characters (source: pipeline), cost 0.000930 USD",
+      "Total usage: 11.300 s of STT audio, 20 LLM prompt tokens, 10 LLM completion tokens, 64 TTS characters",
+      "Total cost: 0.003090 USD",
+      "Cost for each minute: 0.003090 USD",
+    ]);
+
+    const jsonIo = createIo();
+    expect(
+      runCallCostCli(["--last", `--db=${dbFile}`, `--prices=${pricesFile}`, "--json"], jsonIo),
+    ).toBe(CALL_COST_EXIT_OK);
+    const parsed = JSON.parse(jsonIo.out.join("\n")) as {
+      sessionId: string;
+      cost: { lines: { stage: string; adapter: string; source: string | null; sttAudioMs: number; ttsChars: number }[] };
+    };
+    expect(parsed.sessionId).toBe(SOURCE_ID);
+    expect(parsed.cost.lines.map((l) => [l.stage, l.adapter, l.source])).toEqual([
+      ["stt", "fake-stt", "adapter"],
+      ["stt", "fake-stt", "pipeline"],
+      ["llm", "fake-llm", null],
+      ["tts", "fake-tts", "adapter"],
+      ["tts", "fake-tts", "pipeline"],
+    ]);
+    expect(
+      parsed.cost.lines.filter((l) => l.stage !== "llm").map((l) => [l.stage, l.source, l.sttAudioMs, l.ttsChars]),
+    ).toEqual([
+      ["stt", "adapter", 10_000, 0],
+      ["stt", "pipeline", 1300, 0],
+      ["tts", "adapter", 0, 33],
+      ["tts", "pipeline", 0, 31],
+    ]);
   });
 });
