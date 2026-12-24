@@ -1,6 +1,7 @@
 import { CreateSessionBodySchema, type SessionMode } from "@amadeus/protocol";
 import websocket from "@fastify/websocket";
 import Fastify, {
+  LogController,
   type FastifyInstance,
   type FastifyReply,
   type FastifyRequest,
@@ -10,6 +11,7 @@ import { z } from "zod";
 import { resolveClientAddress } from "./abuse/client-address.js";
 import { loadAbuseConfig, type AbuseConfig } from "./abuse/config.js";
 import { msUntilNextUtcDay, utcDayKey } from "./abuse/daily-limit.js";
+import { redactTokenInUrl } from "./abuse/log-redaction.js";
 import { isOriginAllowed } from "./abuse/origin.js";
 import { RATE_LIMIT_WINDOW_MS, RateLimiter } from "./abuse/rate-limit.js";
 import { REFUSALS, refusalBody, type AbuseRefusal } from "./abuse/refusal.js";
@@ -76,6 +78,65 @@ export interface BuildAppOptions {
   readonly summaryLlm?: LlmAdapter;
   /** Folder of the built web client. null: no static file. Not given: loadWebClientDir(). */
   readonly webClientDir?: string | null;
+}
+
+type LoggerOption = Exclude<FastifyServerOptions["logger"], undefined>;
+
+/**
+ * The `req` serializer of Fastify, with the value of each query parameter `token`
+ * replaced in `url`. The other fields are the same as the default serializer of Fastify.
+ * A field with no value is not in the object: the JSON log line also omits it.
+ */
+function serializeRequestForLog(req: FastifyRequest): {
+  method: string;
+  url: string;
+  version?: string;
+  host: string;
+  remoteAddress: string;
+  remotePort?: number;
+} {
+  const version = req.headers["accept-version"];
+  const remotePort = req.socket ? req.socket.remotePort : undefined;
+  return {
+    method: req.method,
+    url: redactTokenInUrl(req.url),
+    // Node joins repeated headers of this kind into one string.
+    ...(typeof version === "string" ? { version } : {}),
+    host: req.host,
+    remoteAddress: req.ip,
+    ...(remotePort !== undefined ? { remotePort } : {}),
+  };
+}
+
+/** The `path` serializer: @fastify/websocket logs the raw upgrade URL with the key `path`. */
+function serializePathForLog(value: unknown): unknown {
+  return typeof value === "string" ? redactTokenInUrl(value) : value;
+}
+
+/** The log controller of Fastify, with the URL of the line "Route <METHOD>:<url> not found" redacted. */
+class RedactingLogController extends LogController {
+  override routeNotFound(request: FastifyRequest): void {
+    if (this.isLogDisabled(request)) return;
+    const { url, method } = request.raw;
+    request.log.info(`Route ${method}:${redactTokenInUrl(url ?? "")} not found`);
+  }
+}
+
+/**
+ * Adds the token redaction to a logger value of Fastify. false stays false (no logger).
+ * true and an object get the `req` and `path` serializers. The redaction is always on.
+ */
+function withLogRedaction(logger: LoggerOption): LoggerOption {
+  if (logger === false) return false;
+  const base = logger === true ? {} : logger;
+  return {
+    ...base,
+    serializers: {
+      ...base.serializers,
+      req: serializeRequestForLog,
+      path: serializePathForLog,
+    },
+  };
 }
 
 /** Sends a refusal of the abuse guard: the fixed status and the body { error, message }. */
@@ -149,13 +210,16 @@ export async function buildApp(
       clock: new SystemClock(),
     });
 
+  // The URL in a log line never shows the value of a query parameter token.
   const app = Fastify({
-    logger:
+    logger: withLogRedaction(
       options.logger === undefined
         ? {
             level: config.logLevel,
           }
         : options.logger,
+    ),
+    logController: new RedactingLogController(),
   });
 
   let summarizer: CallSummarizer | null = null;
