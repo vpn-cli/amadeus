@@ -134,7 +134,7 @@ VOICE_ADAPTERS=real VOICE_MODE=agent pnpm dev
 | `CALL_SUMMARY` | `off` | After each agent call, one LLM request writes a summary to SQLite (`on` or `off`). A wrong value of a summary variable stops the server start |
 | `CALL_SUMMARY_MODEL` | `openai/gpt-oss-20b` | Model of the summary request |
 | `CALL_SUMMARY_TIMEOUT_MS` | `15000` | Timeout of the summary request in ms (`1000` to `120000`) |
-| `WEB_CLIENT_DIR` | None | Folder of the built web client, for example `apps/web/dist`. With no value, the server gives no static file |
+| `WEB_CLIENT_DIR` | None | Folder of the built web client. With no value, the server gives no static file |
 | `OTEL_TRACES_EXPORTER` | `none` | Trace export (`none`, `otlp`, or `console`). With `none`, the server loads no OpenTelemetry module |
 | `OTEL_SERVICE_NAME` | `amadeus-server` | Service name of the exported traces |
 
@@ -465,7 +465,7 @@ The spec names no language. One language from browser to server lets both sides 
 - [Speech report](docs/speech-report.md): a generated report of the speech set. The speech set was not run.
 - [Container](docs/container.md): the build, the run, the variables and the volume of the container image.
 - [Capacity report](docs/capacity-report.md): a generated report of the measurement runs of the load test script `apps/server/scripts/load-test.ts`.
-- [Contract proposals](docs/contract-proposals.md): the exact text of each proposed change to a human-owned contract. Each proposal waits for a decision.
+- [Contract proposals](docs/contract-proposals.md): the exact text of each proposed change to a human-owned contract. The doc changes no contract file.
 - [Decision records](docs/adr/README.md): the index of the architecture decision records (ADRs).
 - ADRs: [0001 WebSocket transport](docs/adr/0001-websocket-pcm-transport.md), [0002 two VADs](docs/adr/0002-two-vads.md), [0003 pure session reducer](docs/adr/0003-pure-session-reducer.md), [0004 sentence TTS and pre-warm](docs/adr/0004-sentence-tts-prewarm.md), [0005 evals with record and replay](docs/adr/0005-evals-record-replay.md).
 
