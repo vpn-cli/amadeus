@@ -112,6 +112,8 @@ type DbExecutor = Pick<AppDb, "insert" | "update">;
 /**
  * Adds the counters of each usage row to the stored row with the same
  * (session, turn, stage, adapter, model) key. Inserts the row if no stored row exists.
+ * A new row gets the source "pipeline" for each stage with no mark. A stored source
+ * becomes "adapter" when the row has the mark, and never goes back to "pipeline".
  */
 function writeUsageRows(
   tx: DbExecutor,
@@ -135,6 +137,8 @@ function writeUsageRows(
         llmRequests: row.llmRequests,
         llmRequestsWithoutUsage: row.llmRequestsWithoutUsage,
         ttsChars: row.ttsChars,
+        sttSource: row.sttSource ?? "pipeline",
+        ttsSource: row.ttsSource ?? "pipeline",
       })
       .onConflictDoUpdate({
         target: [
@@ -151,6 +155,9 @@ function writeUsageRows(
           llmRequests: sql`${turnUsage.llmRequests} + ${row.llmRequests}`,
           llmRequestsWithoutUsage: sql`${turnUsage.llmRequestsWithoutUsage} + ${row.llmRequestsWithoutUsage}`,
           ttsChars: sql`${turnUsage.ttsChars} + ${row.ttsChars}`,
+          // A source becomes "adapter" only with a mark. It never goes back to "pipeline".
+          ...(row.sttSource === "adapter" ? { sttSource: "adapter" as const } : {}),
+          ...(row.ttsSource === "adapter" ? { ttsSource: "adapter" as const } : {}),
         },
       })
       .run();
@@ -448,6 +455,7 @@ export class TurnRepository {
   /**
    * Gives the usage rows of a session, sorted with compareUsageKeys.
    * Gives [] for a session with no usage and for an unknown session.
+   * A row has sttSource or ttsSource ("adapter") only if its column is "adapter".
    */
   getTurnUsage(sessionId: string): TurnUsageRow[] {
     const rows = this.#db
@@ -468,6 +476,8 @@ export class TurnRepository {
           llmRequests: r.llmRequests,
           llmRequestsWithoutUsage: r.llmRequestsWithoutUsage,
           ttsChars: r.ttsChars,
+          ...(r.sttSource === "adapter" ? { sttSource: "adapter" as const } : {}),
+          ...(r.ttsSource === "adapter" ? { ttsSource: "adapter" as const } : {}),
         }),
       )
       .sort(compareUsageKeys);

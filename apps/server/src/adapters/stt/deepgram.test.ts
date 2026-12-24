@@ -158,9 +158,9 @@ describe("DeepgramSttAdapter", () => {
 
     expect(received).toEqual([
       { type: "partial", turnId: 1, text: "What is" },
-      { type: "final", turnId: 1, text: "What is my", fromFinalize: false },
-      { type: "final", turnId: 1, text: "order 1042?", fromFinalize: true },
-      { type: "final", turnId: 2, text: "", fromFinalize: true },
+      { type: "final", turnId: 1, text: "What is my", fromFinalize: false, usage: { audioMs: 20 } },
+      { type: "final", turnId: 1, text: "order 1042?", fromFinalize: true, usage: { audioMs: 20 } },
+      { type: "final", turnId: 2, text: "", fromFinalize: true, usage: { audioMs: 0 } },
     ]);
     expect(receivedFrames.some((f) => f.isBinary && f.byteLength === 640)).toBe(true);
     expect(receivedFrames.some((f) => f.text === '{"type":"Finalize"}')).toBe(true);
@@ -274,5 +274,96 @@ describe("DeepgramSttAdapter", () => {
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }
+  });
+
+  it("reports usage.audioMs on each final event as the total audio that push sent for the turn", async () => {
+    const srv = await startMockDeepgramServer();
+    servers.push(srv);
+
+    const adapter = new DeepgramSttAdapter({
+      apiKey: "dg-test-key",
+      baseUrl: srv.url,
+      keepAliveMs: 0,
+    });
+    const session = await adapter.open({
+      sampleRate: 16000,
+      channels: 1,
+      encoding: "linear16",
+    });
+
+    const received: SttEvent[] = [];
+    const reader = (async () => {
+      for await (const ev of session.events) {
+        received.push(ev);
+      }
+    })();
+
+    const serverWs = srv.sockets[0]!;
+    let binaryFrames = 0;
+    serverWs.on("message", (_data, isBinary) => {
+      if (isBinary) {
+        binaryFrames += 1;
+      }
+    });
+    const sendFinal = (transcript: string, fromFinalize: boolean): void => {
+      serverWs.send(
+        JSON.stringify({
+          type: "Results",
+          is_final: true,
+          from_finalize: fromFinalize,
+          channel: { alternatives: [{ transcript }] },
+        }),
+      );
+    };
+
+    // Turn 1: 3 frames of 640 B (60 ms), then a segment final.
+    session.startTurn(1);
+    for (let i = 0; i < 3; i += 1) {
+      session.push(new Uint8Array(640));
+    }
+    await vi.waitFor(() => expect(binaryFrames).toBe(3), { timeout: 2000 });
+    sendFinal("What is my", false);
+    await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 2000 });
+    expect(received[0]).toEqual({
+      type: "final",
+      turnId: 1,
+      text: "What is my",
+      fromFinalize: false,
+      usage: { audioMs: 60 },
+    });
+
+    // Turn 1: 2 more frames (100 ms in total), then the finalize final.
+    session.push(new Uint8Array(640));
+    session.push(new Uint8Array(640));
+    await session.finalize(1);
+    await vi.waitFor(() => expect(binaryFrames).toBe(5), { timeout: 2000 });
+    sendFinal("order 1042?", true);
+    await vi.waitFor(() => expect(received).toHaveLength(2), { timeout: 2000 });
+    expect(received[1]).toEqual({
+      type: "final",
+      turnId: 1,
+      text: "order 1042?",
+      fromFinalize: true,
+      usage: { audioMs: 100 },
+    });
+
+    // Turn 2 starts at 0: 1 frame (20 ms).
+    session.startTurn(2);
+    session.push(new Uint8Array(640));
+    await session.finalize(2);
+    await vi.waitFor(() => expect(binaryFrames).toBe(6), { timeout: 2000 });
+    sendFinal("Thanks", true);
+    await vi.waitFor(() => expect(received).toHaveLength(3), { timeout: 2000 });
+    expect(received[2]).toEqual({
+      type: "final",
+      turnId: 2,
+      text: "Thanks",
+      fromFinalize: true,
+      usage: { audioMs: 20 },
+    });
+
+    await session.close();
+    await reader;
+    expect(received).toHaveLength(3);
   });
 });

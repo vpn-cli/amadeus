@@ -3,6 +3,7 @@ import type {
   SttSession,
   VadSegmentEvent,
 } from "../../adapters/types.js";
+import { isUsageQuantity, UnitUsage } from "../../usage/unit-usage.js";
 import { computePrerollStartSeq, MIC_FRAME_MS } from "../../vad/preroll.js";
 import {
   emitStageError,
@@ -18,7 +19,34 @@ import {
 const sttUsageTurnByContext = new WeakMap<RuntimeExecutorContext, number>();
 
 /**
+ * The STT usage unit of each turn id of each runtime context. A WeakMap keeps
+ * the context type unchanged and frees the units with the context.
+ */
+const sttUsageUnitsByContext = new WeakMap<
+  RuntimeExecutorContext,
+  Map<number, UnitUsage>
+>();
+
+function getSttUsageUnit(
+  ctx: RuntimeExecutorContext,
+  turnId: number,
+): UnitUsage {
+  let units = sttUsageUnitsByContext.get(ctx);
+  if (!units) {
+    units = new Map();
+    sttUsageUnitsByContext.set(ctx, units);
+  }
+  let unit = units.get(turnId);
+  if (!unit) {
+    unit = new UnitUsage();
+    units.set(turnId, unit);
+  }
+  return unit;
+}
+
+/**
  * Adds STT audio of one turn to the turn store. Changes memory only.
+ * After the first adapter report of the turn, the pipeline count adds nothing.
  */
 function addSttAudioUsage(
   ctx: RuntimeExecutorContext,
@@ -28,12 +56,40 @@ function addSttAudioUsage(
   if (frameCount <= 0) {
     return;
   }
+  const unit = getSttUsageUnit(ctx, turnId);
+  if (unit.source === "adapter") {
+    return;
+  }
   ctx.turnStore.addUsage({
     turnId,
     stage: "stt",
     adapter: ctx.sttAdapter.name,
     model: "",
-    sttAudioMs: frameCount * MIC_FRAME_MS,
+    sttAudioMs: unit.addPipelineCount(frameCount * MIC_FRAME_MS),
+  });
+}
+
+/**
+ * Stores the STT audio that the adapter reported for one turn. The last
+ * report is the value of the turn: it replaces the pipeline count and each
+ * earlier report. A value that is not a usage quantity is ignored.
+ * Changes memory only.
+ */
+function addSttReportedUsage(
+  ctx: RuntimeExecutorContext,
+  turnId: number,
+  audioMs: unknown,
+): void {
+  if (!isUsageQuantity(audioMs)) {
+    return;
+  }
+  ctx.turnStore.addUsage({
+    turnId,
+    stage: "stt",
+    adapter: ctx.sttAdapter.name,
+    model: "",
+    sttAudioMs: getSttUsageUnit(ctx, turnId).addReport(audioMs),
+    sttSource: "adapter",
   });
 }
 
@@ -85,6 +141,9 @@ export function handleSttEvent(
       });
       return;
     case "final":
+      if (ev.usage !== undefined) {
+        addSttReportedUsage(ctx, ev.turnId, ev.usage.audioMs);
+      }
       if (ev.fromFinalize) {
         ctx.turnTimer.recordSttFinal(ev.turnId, at);
       }

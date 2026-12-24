@@ -1,6 +1,7 @@
 import { DEFAULT_SEGMENTER_CONFIG } from "@amadeus/server/src/vad/segmenter.js";
 import { DEFAULT_TURN_POLICY_CONFIG } from "@amadeus/server/src/vad/turn-policy.js";
 import { DEFAULT_CLIENT_BARGE_IN_CONFIG } from "./barge-in-rule.js";
+import type { DetectorScores } from "./detector-scores.js";
 import { BACKGROUND_KINDS, EVENT_KINDS } from "./manifest.js";
 import type { TextRulePoint, TurnPolicyRow } from "./policy-sweep.js";
 import { LABEL_TOLERANCE_MS, TAIL_PAD_MS, TAIL_PAD_WINDOWS, WINDOW_MS } from "./score.js";
@@ -22,10 +23,16 @@ export interface TurnTakingReportInput {
   readonly clips: readonly ClipSummary[];
   readonly endOfTurn: readonly EndOfTurnRow[];
   readonly bargeIn: readonly BargeInRow[];
-  /** `sweepTurnPolicy(clips)`. Row 0 is the fixed wait. */
+  /** `sweepTurnPolicy(clips)`, or `sweepTurnPolicy(clips, undefined, scores)` with `detectorScores`. Row 0 is the fixed wait. */
   readonly turnPolicy: readonly TurnPolicyRow[];
   /** `textRulePoints(clips)`. */
   readonly textRulePoints: readonly TextRulePoint[];
+  /**
+   * The scores of an external detector, read from a file. With this field, `turnPolicy` is
+   * `sweepTurnPolicy(clips, undefined, scores)`, and the policy section gets the detector part and rows.
+   * Without it, the report has no detector text.
+   */
+  readonly detectorScores?: { readonly file: string; readonly scores: DetectorScores };
 }
 
 function formatNumber(value: number | null): string {
@@ -259,10 +266,58 @@ function pointName(point: TextRulePoint): string {
 }
 
 function detectorName(detector: TurnPolicyRow["detector"]): string {
-  return detector === "none" ? "none (fixed wait)" : "text rule";
+  if (detector === "none") {
+    return "none (fixed wait)";
+  }
+  return detector === "text_rule" ? "text rule" : `${detector} (scores file)`;
 }
 
-function turnPolicySection(rows: readonly TurnPolicyRow[], points: readonly TextRulePoint[]): string[] {
+/** The file score of the point of the set, or `null` for a null score or no equal point. */
+function fileScore(scores: DetectorScores, point: TextRulePoint): number | null {
+  const equal = scores.points.find(
+    (item) =>
+      item.clipId === point.clipId && item.turn === point.turn && item.kind === point.kind && item.atMs === point.atMs,
+  );
+  return equal?.score ?? null;
+}
+
+/** The lines of the detector before the line "This sweep selects no production value.". */
+function detectorLines(detector: TurnTakingReportInput["detectorScores"]): string[] {
+  if (detector === undefined) {
+    return [];
+  }
+  return [
+    `- Detector \`${detector.scores.detector}\`: the scores come from the file \`${detector.file}\`. This command does not run the detector.`,
+    `- The detector score at the time \`t\` is the score of the last point of the turn at or before \`t + ${LABEL_TOLERANCE_MS}\` ms. Before the first point of a turn, there is no score.`,
+  ];
+}
+
+/** The table of the detector score at each point of the set, with the empty line before it. */
+function detectorPart(detector: TurnTakingReportInput["detectorScores"], points: readonly TextRulePoint[]): string[] {
+  if (detector === undefined) {
+    return [];
+  }
+  const { scores } = detector;
+  return [
+    "",
+    `### Detector ${scores.detector} at each labeled pause and each turn end`,
+    "",
+    ...table(
+      ["Clip", "Point", "Score"],
+      ["l", "l", "r"],
+      points.map((point) => {
+        const score = fileScore(scores, point);
+        return [point.clipId, pointName(point), score === null ? "n/a" : score.toFixed(3)];
+      }),
+    ),
+  ];
+}
+
+function turnPolicySection(
+  rows: readonly TurnPolicyRow[],
+  points: readonly TextRulePoint[],
+  detector: TurnTakingReportInput["detectorScores"],
+): string[] {
   const policy = DEFAULT_TURN_POLICY_CONFIG;
   const fixed = rows[0];
   return [
@@ -277,6 +332,7 @@ function turnPolicySection(rows: readonly TurnPolicyRow[], points: readonly Text
     '- The terms of the section "Terms" apply. The median change is the wait median minus the wait median of the row "none (fixed wait)".',
     sampleLine("Policy sweep: labeled pauses (pauses cut)", fixed?.pauses ?? 0),
     sampleLine("Policy sweep: turns (turns cut, wait)", fixed?.turns ?? 0),
+    ...detectorLines(detector),
     "- This sweep selects no production value.",
     "",
     "### Text rule at each labeled pause and each turn end",
@@ -292,6 +348,7 @@ function turnPolicySection(rows: readonly TurnPolicyRow[], points: readonly Text
         formatNumber(point.score),
       ]),
     ),
+    ...detectorPart(detector, points),
     "",
     "### Policy sweep",
     "",
@@ -381,7 +438,7 @@ export function renderTurnTakingReport(input: TurnTakingReportInput): string {
     termsSection(),
     endOfTurnSection(input.endOfTurn),
     pauseSection(input.endOfTurn),
-    turnPolicySection(input.turnPolicy, input.textRulePoints),
+    turnPolicySection(input.turnPolicy, input.textRulePoints, input.detectorScores),
     bargeInSection(input.bargeIn),
     limitsSection(),
   ];

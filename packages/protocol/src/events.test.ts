@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ClientJsonEventSchema,
   CreateSessionBodySchema,
+  CreateSessionResponseSchema,
   EndReasonSchema,
   GetSessionResponseSchema,
   ProtocolVersionSchema,
@@ -10,12 +11,16 @@ import {
   SessionReadyEventSchema,
   SessionStartEventSchema,
   SessionStateSchema,
+  SessionTokenSchema,
   TranscriptItemSchema,
   TurnOutcomeSchema,
+  VoiceWsQuerySchema,
   type ClientJsonEvent,
+  type CreateSessionResponse,
   type GetSessionResponse,
   type ServerJsonEvent,
   type TranscriptItem,
+  type VoiceWsQuery,
 } from "./index.js";
 
 function jsonRoundTrip(value: unknown): unknown {
@@ -600,6 +605,77 @@ describe("protocol JSON event schemas", () => {
     ).toBe(false);
     expect(
       CreateSessionBodySchema.safeParse({ mode: "agent", extra: 1 }).success,
+    ).toBe(false);
+  });
+});
+
+describe("session token schemas", () => {
+  const token = "a".repeat(64);
+
+  it("SessionTokenSchema accepts 1 and 512 characters and rejects 0 and 513 characters", () => {
+    expect(SessionTokenSchema.parse("a")).toBe("a");
+    expect(SessionTokenSchema.parse("a".repeat(512))).toBe("a".repeat(512));
+    expect(SessionTokenSchema.safeParse("").success).toBe(false);
+    expect(SessionTokenSchema.safeParse("a".repeat(513)).success).toBe(false);
+  });
+
+  it("round-trips CreateSessionResponseSchema with a token and with no token", () => {
+    const withToken: CreateSessionResponse = {
+      session_id: "s-1",
+      token,
+      token_expires_at: 1700000060000,
+    };
+    const withNoToken: CreateSessionResponse = { session_id: "s-1" };
+    expect(CreateSessionResponseSchema.parse(jsonRoundTrip(withToken))).toEqual(
+      withToken,
+    );
+    expect(
+      CreateSessionResponseSchema.parse(jsonRoundTrip(withNoToken)),
+    ).toEqual(withNoToken);
+  });
+
+  it("rejects CreateSessionResponseSchema with an empty token, a token of 513 characters and a negative token_expires_at", () => {
+    expect(
+      CreateSessionResponseSchema.safeParse({
+        session_id: "s-1",
+        token: "",
+        token_expires_at: 1700000060000,
+      }).success,
+    ).toBe(false);
+    expect(
+      CreateSessionResponseSchema.safeParse({
+        session_id: "s-1",
+        token: "a".repeat(513),
+        token_expires_at: 1700000060000,
+      }).success,
+    ).toBe(false);
+    expect(
+      CreateSessionResponseSchema.safeParse({
+        session_id: "s-1",
+        token,
+        token_expires_at: -1,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("round-trips VoiceWsQuerySchema with a token and with no token", () => {
+    const withToken: VoiceWsQuery = { session_id: "s-1", token };
+    const withNoToken: VoiceWsQuery = { session_id: "s-1" };
+    expect(VoiceWsQuerySchema.parse(jsonRoundTrip(withToken))).toEqual(
+      withToken,
+    );
+    expect(VoiceWsQuerySchema.parse(jsonRoundTrip(withNoToken))).toEqual(
+      withNoToken,
+    );
+  });
+
+  it("rejects VoiceWsQuerySchema with an empty token and a token of 513 characters", () => {
+    expect(
+      VoiceWsQuerySchema.safeParse({ session_id: "s-1", token: "" }).success,
+    ).toBe(false);
+    expect(
+      VoiceWsQuerySchema.safeParse({ session_id: "s-1", token: "a".repeat(513) })
+        .success,
     ).toBe(false);
   });
 });

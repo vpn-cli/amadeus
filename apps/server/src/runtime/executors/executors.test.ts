@@ -621,3 +621,128 @@ describe("runtime/executors branch coverage", () => {
     ).toBe(true);
   });
 });
+
+describe("runtime/executors usage reports", () => {
+  it("after an STT report of a turn, later mic frames of the turn add nothing", async () => {
+    const h = createExecutorHarness({ state: { captureTurnId: 1 } });
+    const stt = await new FakeSttAdapter({ scheduler: h.scheduler }).open({
+      sampleRate: 16000,
+      channels: 1,
+      encoding: "linear16",
+    });
+    const dummyTts: TtsSession = {
+      startTurn: () => ({ push: () => {}, end: () => {}, audio: emptyAsyncIterable() }),
+      close: async () => {},
+    };
+    h.ctx.setSessions(new FakeVadAdapter({ labels: [] }) as unknown as VadSegmenter, stt, dummyTts);
+    for (let seq = 0; seq < 6; seq += 1) {
+      h.micFrames.set(seq, new Uint8Array(640));
+    }
+
+    // Before the report: the pipeline count (3 frames * 20 ms = 60 ms).
+    runBurstSttPreroll(h.ctx, 1);
+    runFeedStt(h.ctx, 0);
+    runFeedStt(h.ctx, 1);
+    runFeedStt(h.ctx, 2);
+    expect(h.turnStore.usage).toEqual([
+      expect.objectContaining({ turnId: 1, stage: "stt", sttAudioMs: 60 }),
+    ]);
+    expect(h.turnStore.usage[0]).not.toHaveProperty("sttSource");
+
+    // The report replaces the pipeline count.
+    startSttReader(h.ctx, stt);
+    stt.injectEvent({
+      type: "final",
+      turnId: 1,
+      text: "hello",
+      fromFinalize: true,
+      usage: { audioMs: 200 },
+    });
+    await flushMicrotasks();
+    expect(h.enqueued).toContainEqual({
+      type: "STT_FINAL",
+      at: 1000,
+      turnId: 1,
+      text: "hello",
+      fromFinalize: true,
+    });
+
+    // Later mic frames of turn 1 add nothing.
+    runFeedStt(h.ctx, 3);
+    runFeedStt(h.ctx, 4);
+    runFeedStt(h.ctx, 5);
+    expect(stt.pushedFrames).toBe(6);
+    expect(h.turnStore.usage).toEqual([
+      {
+        turnId: 1,
+        stage: "stt",
+        adapter: "fake-stt",
+        model: "",
+        sttAudioMs: 200,
+        llmPromptTokens: 0,
+        llmCompletionTokens: 0,
+        llmRequests: 0,
+        llmRequestsWithoutUsage: 0,
+        ttsChars: 0,
+        sttSource: "adapter",
+      },
+    ]);
+    await stt.close();
+  });
+
+  it("after a TTS report of a TtsTurn, a later push of text to the same TtsTurn adds nothing", async () => {
+    const h = createExecutorHarness();
+    const pushed: string[] = [];
+    const tts: TtsSession = {
+      startTurn: () => ({
+        push: (text) => {
+          pushed.push(text);
+        },
+        end: () => {},
+        audio: {
+          async *[Symbol.asyncIterator]() {
+            yield { type: "audio", pcm24k: new Uint8Array(480) };
+            yield { type: "flushed", flushedChars: 12, usage: { chars: 5 } };
+          },
+        },
+      }),
+      close: async () => {},
+    };
+    h.ctx.setSessions(
+      new FakeVadAdapter({ labels: [] }) as unknown as VadSegmenter,
+      new FakeSttAdapter({ scheduler: h.scheduler }) as unknown as SttSession,
+      tts,
+    );
+
+    // Before the report: the pipeline count of "Hello there." (12 characters).
+    h.ctx.pendingReplyTexts.set("1:1", "Hello there.");
+    runStreamLlmTokens(h.ctx, 1, 1);
+    expect(h.turnStore.usage).toEqual([
+      expect.objectContaining({ turnId: 1, stage: "tts", ttsChars: 12 }),
+    ]);
+    await flushMicrotasks();
+    expect(
+      h.enqueued.filter((e) => e.type === "TTS_FLUSHED").map((e) => e.type),
+    ).toEqual(["TTS_FLUSHED"]);
+
+    // A later push of text to the same TtsTurn adds nothing.
+    h.ctx.replyStreams.get("1:1")!.bufferedSentences.push("More text.");
+    runFlushChunker(h.ctx, 1, 1);
+    expect(pushed).toEqual(["Hello there.", "More text."]);
+    expect(h.turnStore.usage).toEqual([
+      {
+        turnId: 1,
+        stage: "tts",
+        adapter: "fake-tts",
+        model: "",
+        sttAudioMs: 0,
+        llmPromptTokens: 0,
+        llmCompletionTokens: 0,
+        llmRequests: 0,
+        llmRequestsWithoutUsage: 0,
+        ttsChars: 5,
+        ttsSource: "adapter",
+      },
+    ]);
+  });
+});

@@ -284,3 +284,21 @@ export type ServerJsonEvent = z.infer<typeof ServerJsonEventSchema>;
 export type TranscriptToolCall = z.infer<typeof TranscriptToolCallSchema>;
 export type TranscriptItem = z.infer<typeof TranscriptItemSchema>;
 export type GetSessionResponse = z.infer<typeof GetSessionResponseSchema>;
+
+// --- HTTP POST /sessions response ---
+export const SessionTokenSchema = z.string().min(1).max(512);
+
+export const CreateSessionResponseSchema = z.object({
+  session_id: z.string().min(1),
+  token: SessionTokenSchema.optional(),
+  token_expires_at: z.number().int().nonnegative().optional(),
+});
+
+// --- Query of GET /ws/voice ---
+export const VoiceWsQuerySchema = z.object({
+  session_id: z.string().min(1),
+  token: SessionTokenSchema.optional(),
+});
+
+export type CreateSessionResponse = z.infer<typeof CreateSessionResponseSchema>;
+export type VoiceWsQuery = z.infer<typeof VoiceWsQuerySchema>;

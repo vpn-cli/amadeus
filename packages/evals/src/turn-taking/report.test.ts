@@ -1,5 +1,6 @@
 import type { VadLabel } from "@amadeus/server/src/adapters/fakes/fake-vad.js";
 import { describe, expect, it } from "vitest";
+import type { DetectorScores } from "./detector-scores.js";
 import { buildClipTruth } from "./manifest.js";
 import { sweepTurnPolicy, textRulePoints } from "./policy-sweep.js";
 import { formatCount, formatPerMinute, formatRate, renderTurnTakingReport, type TurnTakingReportInput } from "./report.js";
@@ -200,5 +201,94 @@ describe("cell formats", () => {
   it("formats the triggers per minute, and n/a for no background time", () => {
     expect(formatPerMinute(1, 30_000)).toBe("2.00");
     expect(formatPerMinute(0, 0)).toBe("n/a");
+  });
+});
+
+// ---- Detector scores (locked tests of subtask S5, run 20261224-1855-smturn; the verifier wrote them before the code) ----
+
+describe("renderTurnTakingReport: the detector of a scores file", () => {
+  const scores: DetectorScores = {
+    detector: "hand",
+    points: [
+      { clipId: "pause", turn: 1, kind: "pause", atMs: 2016, score: 0.25 },
+      { clipId: "pause", turn: 1, kind: "turn_end", atMs: 3808, score: 0.75 },
+    ],
+  };
+
+  function reportWith(detectorScores: DetectorScores, file = "scores/hand.json"): string[] {
+    return renderTurnTakingReport({
+      ...inputOf([PAUSE_CLIP]),
+      turnPolicy: sweepTurnPolicy([PAUSE_CLIP], undefined, detectorScores),
+      detectorScores: { file, scores: detectorScores },
+    }).split("\n");
+  }
+
+  const heading = "### Detector hand at each labeled pause and each turn end";
+
+  it("adds the detector part and the detector rows", () => {
+    const lines = reportWith(scores);
+
+    const at = lines.indexOf("- Detector `hand`: the scores come from the file `scores/hand.json`. This command does not run the detector.");
+    expect(at).toBeGreaterThan(lines.indexOf("## End of turn: policy with the text rule"));
+    expect(lines.slice(at + 1, at + 3)).toEqual([
+      "- The detector score at the time `t` is the score of the last point of the turn at or before `t + 100` ms. Before the first point of a turn, there is no score.",
+      "- This sweep selects no production value.",
+    ]);
+
+    const part = lines.indexOf(heading);
+    expect(part).toBeGreaterThan(lines.indexOf("### Text rule at each labeled pause and each turn end"));
+    expect(lines.slice(part, lines.indexOf("### Policy sweep"))).toEqual([
+      heading,
+      "",
+      "| Clip | Point | Score |",
+      "|---|---|---:|",
+      "| pause | pause 1 to 2 | 0.250 |",
+      "| pause | end of turn 1 | 0.750 |",
+      "",
+    ]);
+
+    const rows = lines.filter((line) => line.startsWith("| hand (scores file) | "));
+    expect(rows).toHaveLength(12);
+    expect(rows.map((line) => line.split(" | ").slice(1, 3).join(" "))).toEqual(
+      [256, 384, 448].flatMap((complete) => [768, 1024, 1536, 2048].map((incomplete) => `${complete} ${incomplete}`)),
+    );
+    const firstDetectorRow = lines.findIndex((line) => line.startsWith("| hand (scores file) | "));
+    expect(lines[firstDetectorRow - 1]).toMatch(/^\| text rule \| 448 \| 2048 \| /);
+    expect(lines.filter((line) => line.startsWith("| text rule | "))).toHaveLength(12);
+    expect(lines.filter((line) => line.startsWith("| none (fixed wait) | "))).toHaveLength(1);
+
+    // The old subheadings and table headers occur one time, and the text is ASCII.
+    for (const line of ["### Text rule at each labeled pause and each turn end", "### Policy sweep", "| Clip | Point | Transcript | Rule | Score |"]) {
+      expect(lines.filter((item) => item === line)).toHaveLength(1);
+    }
+    expect(/^[\x20-\x7e\n]*$/.test(lines.join("\n"))).toBe(true);
+  });
+
+  it("writes n/a for a null score", () => {
+    const lines = reportWith({ detector: "hand", points: [{ clipId: "pause", turn: 1, kind: "turn_end", atMs: 3808, score: null }] });
+    const part = lines.indexOf(heading);
+
+    expect(lines.slice(part + 4, part + 6)).toEqual(["| pause | pause 1 to 2 | n/a |", "| pause | end of turn 1 | n/a |"]);
+  });
+
+  it("is equal to the report with no detector when the field is absent", () => {
+    const input = inputOf([PAUSE_CLIP]);
+
+    expect(renderTurnTakingReport({ ...input, turnPolicy: sweepTurnPolicy([PAUSE_CLIP], undefined, null) })).toBe(REPORT);
+    expect(REPORT).not.toContain("scores file");
+    expect(LINES.filter((line) => line.startsWith("### Detector") || line.startsWith("- Detector "))).toEqual([]);
+
+    // With the field, the report only adds lines.
+    const lines = reportWith(scores);
+    const part = lines.indexOf(heading);
+    const sweep = lines.indexOf("### Policy sweep");
+    const kept = lines.filter(
+      (line, i) =>
+        !(i >= part && i < sweep) &&
+        !line.startsWith("- Detector `hand`: ") &&
+        !line.startsWith("- The detector score at the time ") &&
+        !line.startsWith("| hand (scores file) | "),
+    );
+    expect(kept).toEqual(LINES);
   });
 });

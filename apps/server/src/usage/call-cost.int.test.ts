@@ -338,9 +338,9 @@ describe("cost of one call", () => {
       [
         `Session: ${SESSION_ID}`,
         "Call duration: 5.750 s",
-        "STT fake-stt: 2.400 s of audio, cost 0.000240 USD",
+        "STT fake-stt: 2.400 s of audio (source: pipeline), cost 0.000240 USD",
         "LLM fake-llm fake-qwen: 65 prompt tokens, 32 completion tokens, 3 requests, 0 requests with no usage, cost 0.000129 USD",
-        "TTS fake-tts: 62 characters, cost 0.001860 USD",
+        "TTS fake-tts: 62 characters (source: pipeline), cost 0.001860 USD",
         "Total usage: 2.400 s of STT audio, 65 LLM prompt tokens, 32 LLM completion tokens, 62 TTS characters",
         "Total cost: 0.002229 USD",
         "Cost for each minute: 0.023259 USD",
@@ -357,7 +357,7 @@ describe("cost of one call", () => {
     expect(defaultLines).toContain("Total cost: unknown");
     expect(defaultLines).toContain("Cost for each minute: unknown");
     expect(defaultLines).toContain(
-      "STT fake-stt: 2.400 s of audio, cost unknown (no price entry)",
+      "STT fake-stt: 2.400 s of audio (source: pipeline), cost unknown (no price entry)",
     );
     const defaultTotalUsage = defaultLines.indexOf(
       "Total usage: 2.400 s of STT audio, 65 LLM prompt tokens, 32 LLM completion tokens, 62 TTS characters",

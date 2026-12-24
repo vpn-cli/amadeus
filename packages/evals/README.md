@@ -58,6 +58,16 @@ The key comes from the environment variable `GROQ_API_KEY_2` (key alias 2). The 
 
 Before a turn, the run waits 8000 ms (`RECORD_TURN_DELAY_MS`) if a request went to the provider after the last wait. This value is an estimate for the limit of 8000 tokens per minute. It is not a measured value.
 
+The model `qwen/qwen3.8-27b` has a limit of 10 requests per minute. This limit is a measured value. It comes from the HTTP 429 message of day 1 of the live record run on 2026-12-24: "requests per minute (RPM): Limit 10".
+
+Thus the run also waits before each request. It waits until 6500 ms (`RECORD_MIN_REQUEST_INTERVAL_MS`) passed since the start of the previous request. The value is 60000 ms / 10 requests = 6000 ms, plus a margin of 500 ms. This rule also applies to the 2 requests of a turn with a tool call.
+
+If a request gets an HTTP 429 response, the run waits, and then it sends the same request again. The wait is the time in the message of the provider, for example "Please try again in 6s.", plus 1000 ms. The maximum wait is 65000 ms. If the message gives no time, the run waits 65000 ms. The error of the Groq adapter does not give the `retry-after` header, so the run reads the time from the message.
+
+The run sends one request again a maximum of 2 times (`RECORD_RATE_LIMIT_MAX_RETRIES`). Each retry is a sent request in the request total that the command prints. For each retry, the command prints a line with the wait. After the third HTTP 429 for one request, the scenario is incomplete. After a different error, the run does not send the request again.
+
+While the run waits, the virtual time of the session does not move. Thus the timeouts of the session, for example 2000 ms to the first token, do not include a wait.
+
 Do these steps on each day of the record run:
 
 1. Read the request plan:
@@ -114,11 +124,13 @@ The run stops after 2 incomplete scenarios in sequence (`RECORD_MAX_CONSECUTIVE_
 
 ### Limits of the record run
 
-- No live record run is done. The repo has no recordings of the LLM under test and no baseline file.
+- Day 1 of the live record run was on 2026-12-24. That run had no wait between the 2 requests of a turn, and no retry after an HTTP 429. It recorded 7 of 30 scenarios with 28 requests. Then 2 scenarios in sequence got HTTP 429, and the run stopped with exit code 8.
+- The repo has no recordings of the LLM under test and no baseline file.
 - The planned requests are an estimate. Retries, failovers and a second tool call in a follow-up request can use more requests. The margin of 10% + 1 is for these requests.
 - The record run supports Groq only, and it records only the first model of the session config.
-- The wait of 8000 ms is an estimate and not a measured value. The command does not read the token headers of the provider.
-- The run does not try an incomplete scenario again in the same run. The next run records it.
+- The wait of 8000 ms before a turn is an estimate and not a measured value. The command does not read the token headers of the provider.
+- The limit of 10 requests per minute is a measured value for `qwen/qwen3.8-27b` only. Another model or another service tier can have a different limit.
+- The run sends a request again only after an HTTP 429, a maximum of 2 times. It does not try an incomplete scenario again in the same run. The next run records it.
 
 ## Faithfulness judge
 

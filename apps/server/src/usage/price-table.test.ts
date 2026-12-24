@@ -56,7 +56,7 @@ const EXPECTED_DEFAULT_ENTRIES: readonly Projection[] = [
     model: "nova-3",
     adapter: "deepgram-nova-3",
     unit: "usd_per_audio_minute",
-    price: 0.0048,
+    price: 0.0077,
     checkedOn: "2026-12-24",
   },
   {

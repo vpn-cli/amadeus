@@ -7,11 +7,19 @@ import {
   type SttEvent,
   type SttSession,
   type SttSessionConfig,
+  type SttUsage,
 } from "../types.js";
 
 const DEFAULT_DEEPGRAM_WS_BASE = "wss://api.in.deepgram.com";
 const DEFAULT_KEEPALIVE_MS = 5_000;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
+/** PCM16 bytes for each ms at 16 kHz mono: 16_000 * 1 * 2 / 1000. */
+const DEFAULT_BYTES_PER_MS = 32;
+
+/** Gives the PCM16 bytes for each ms of audio of the session config. */
+function pcm16BytesPerMs(cfg: SttSessionConfig): number {
+  return (cfg.sampleRate * cfg.channels * 2) / 1000;
+}
 
 export interface DeepgramSttOptions {
   readonly apiKey: string;
@@ -78,6 +86,9 @@ export class DeepgramSttSession implements SttSession {
   readonly #events = new AsyncEventQueue<SttEvent>();
   readonly #pendingFinalizeTurnIds: number[] = [];
   readonly #keepAliveMs: number;
+  readonly #bytesPerMs: number;
+  /** The bytes that `push` sent to the WebSocket for each turn id. */
+  readonly #sentBytesByTurn = new Map<number, number>();
   #keepAliveTimer: ReturnType<typeof setInterval> | null = null;
   #activeTurnId = 0;
   #speechActive = false;
@@ -85,9 +96,14 @@ export class DeepgramSttSession implements SttSession {
   #closing = false;
   #closed = false;
 
-  constructor(ws: WebSocket, keepAliveMs = DEFAULT_KEEPALIVE_MS) {
+  constructor(
+    ws: WebSocket,
+    keepAliveMs = DEFAULT_KEEPALIVE_MS,
+    bytesPerMs = DEFAULT_BYTES_PER_MS,
+  ) {
     this.#ws = ws;
     this.#keepAliveMs = keepAliveMs;
+    this.#bytesPerMs = bytesPerMs;
 
     ws.on("message", (data: RawData, isBinary: boolean) => {
       if (isBinary || this.#closed) {
@@ -156,6 +172,11 @@ export class DeepgramSttSession implements SttSession {
     }
     this.#lastPushAt = Date.now();
     this.#ws.send(pcm16Frame640B, { binary: true });
+    const turnId = this.#activeTurnId;
+    this.#sentBytesByTurn.set(
+      turnId,
+      (this.#sentBytesByTurn.get(turnId) ?? 0) + pcm16Frame640B.byteLength,
+    );
   }
 
   keepAlive(): void {
@@ -289,6 +310,7 @@ export class DeepgramSttSession implements SttSession {
           turnId,
           text: transcript,
           fromFinalize: true,
+          usage: this.usageOf(turnId),
         });
       }
       return;
@@ -300,8 +322,15 @@ export class DeepgramSttSession implements SttSession {
         turnId,
         text: transcript,
         fromFinalize: false,
+        usage: this.usageOf(turnId),
       });
     }
+  }
+
+  /** Gives the audio that the adapter sent for `turnId` to this time, in ms. */
+  private usageOf(turnId: number): SttUsage {
+    const bytes = this.#sentBytesByTurn.get(turnId) ?? 0;
+    return { audioMs: Math.round(bytes / this.#bytesPerMs) };
   }
 
   private startKeepAlive(): void {
@@ -364,7 +393,7 @@ export class DeepgramSttAdapter implements SttAdapter {
           return;
         }
         settled = true;
-        resolve(new DeepgramSttSession(ws, keepAliveMs));
+        resolve(new DeepgramSttSession(ws, keepAliveMs, pcm16BytesPerMs(cfg)));
       });
 
       ws.once("unexpected-response", (_req, res) => {

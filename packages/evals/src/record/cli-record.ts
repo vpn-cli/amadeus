@@ -18,6 +18,7 @@ import { DEFAULT_RECORDINGS_DIR } from "../replay/recording-store.js";
 import { runSuite, type ScenarioStatus } from "../report/run-suite.js";
 import { formatRecordPlan, formatRecordSelection, planRecord, selectRecordScenarios } from "./plan.js";
 import { type RecordedScenario, recordSuite } from "./record-suite.js";
+import { RECORD_MIN_REQUEST_INTERVAL_MS, RECORD_RATE_LIMIT_MAX_RETRIES } from "./request-pacing.js";
 
 /**
  * The record command of the eval command line: `pnpm eval record`. It prints the request plan of
@@ -219,6 +220,13 @@ export async function runRecordCommand(argv: readonly string[], io: CliIo): Prom
       recordedAt: () => (io.now ?? realNow)().toISOString(),
       pacing: live.pacing,
       ...(io.sleep === undefined ? {} : { sleep: io.sleep }),
+      minRequestIntervalMs: RECORD_MIN_REQUEST_INTERVAL_MS,
+      maxRateLimitRetries: RECORD_RATE_LIMIT_MAX_RETRIES,
+      onRateLimitRetry: ({ scenarioId, waitMs, retry }) => {
+        stderr(
+          `Scenario ${scenarioId}: ${model} gave HTTP 429. The run waits ${waitMs} ms and sends the request again (retry ${retry} of ${RECORD_RATE_LIMIT_MAX_RETRIES}).`,
+        );
+      },
       onScenario: (scenarioResult) => {
         const output = scenarioOutput(scenarioResult);
         if (output.stream === "stdout") {

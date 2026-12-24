@@ -155,8 +155,11 @@ The log line `call_summary_done` gives `duration_ms`, the status, the reason, th
 | --- | --- |
 | 200 | The stored row. See the fields below. |
 | 400 | `bad_request`: the session ID has a wrong form. |
+| 401 | `invalid_session_token`: the server has a token secret, and the request has no valid token. |
 | 404 | `not_found`: the session is not known. |
 | 404 | `summary_not_found`: no summary is stored for the session. |
+
+With a value in `SESSION_TOKEN_SECRET`, the request needs the session token in the query: `?token=<token>`. The token check comes after the 400 check and before each read of the database. See [abuse-protection.md](abuse-protection.md).
 
 The server gives `summary_not_found` when the summary is off, when the request is open, or when the call has no row.
 

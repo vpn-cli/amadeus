@@ -1,6 +1,7 @@
 import { scoreTurnText, type TurnTextRule } from "@amadeus/server/src/pipeline/turn-text-rule.js";
 import { DEFAULT_SEGMENTER_CONFIG, VadHysteresisSegmenter } from "@amadeus/server/src/vad/segmenter.js";
 import { decideEndOfTurn, DEFAULT_TURN_POLICY_CONFIG, type TurnPolicyConfig } from "@amadeus/server/src/vad/turn-policy.js";
+import { detectorScoreAt, type DetectorScores } from "./detector-scores.js";
 import type { ClipTruth } from "./manifest.js";
 import { LABEL_TOLERANCE_MS, scoreEndOfTurnDecisions, WINDOW_MS, type EndOfTurnScore, type TurnSlice } from "./score.js";
 import { median, percentileNearestRank } from "./stats.js";
@@ -13,6 +14,12 @@ import type { ClipInput, PauseOutcome } from "./sweep.js";
 
 /** Gives the probability, from 0 to 1, that the transcript is a complete turn. `null` means no score. */
 export type TranscriptScorer = (transcript: string) => number | null;
+
+/**
+ * Gives the probability, from 0 to 1, that turn `turn` (1-based) is complete at the clip time `atMs`.
+ * `null` means no score.
+ */
+export type TurnScorer = (turn: number, atMs: number) => number | null;
 
 /** The `completeSilenceMs` values of the policy sweep. Each is less than the fixed wait (550 ms). */
 export const POLICY_COMPLETE_SILENCE_GRID_MS: readonly number[] = [256, 384, 448];
@@ -49,13 +56,12 @@ export function transcriptAt(truth: ClipTruth, turn: number, atMs: number): stri
     .join(" ");
 }
 
-/** The decisions of one slice under the policy. See `scoreEndOfTurnWithPolicy`. */
+/** The decisions of one slice under the policy. See `scoreEndOfTurnWithScorer`. */
 function policyDecisions(
-  truth: ClipTruth,
   windows: readonly number[],
   slice: TurnSlice,
   policy: TurnPolicyConfig,
-  scorer: TranscriptScorer | null,
+  scorer: TurnScorer | null,
 ): number[] {
   const { offsetThreshold } = DEFAULT_SEGMENTER_CONFIG;
   const segmenter = new VadHysteresisSegmenter({ ...DEFAULT_SEGMENTER_CONFIG, endSilenceMs: NO_SILENCE_END_MS });
@@ -83,7 +89,7 @@ function policyDecisions(
     }
     const silenceMs = windowEndMs - lastVoicedEndMs;
     const atMs = slice.offsetMs + windowEndMs;
-    const score = scorer === null ? null : scorer(transcriptAt(truth, slice.turn, atMs));
+    const score = scorer === null ? null : scorer(slice.turn, atMs);
     if (decideEndOfTurn(silenceMs, score, policy) === "end") {
       decisions.push(atMs);
       segmenter.flush();
@@ -97,9 +103,22 @@ function policyDecisions(
  *
  * In each slice, a segmenter (the default config, with no end for silence) finds the speech. At each
  * window of silence in speech, the policy gets the silence since the last voiced window and the score
- * of the transcript at that time. An "end" is a decision, and the segmenter goes back to idle.
- * A `max_duration` end of the segmenter is also a decision. With a `null` scorer and all three waits
- * equal to E, the result is equal to `scoreEndOfTurn` with `endSilenceMs` E.
+ * of the scorer for the turn of the slice at that clip time. An "end" is a decision, and the segmenter
+ * goes back to idle. A `max_duration` end of the segmenter is also a decision. With a `null` scorer
+ * and all three waits equal to E, the result is equal to `scoreEndOfTurn` with `endSilenceMs` E.
+ */
+export function scoreEndOfTurnWithScorer(
+  truth: ClipTruth,
+  probabilities: readonly number[],
+  policy: TurnPolicyConfig,
+  scorer: TurnScorer | null,
+): EndOfTurnScore {
+  return scoreEndOfTurnDecisions(truth, probabilities, (windows, slice) => policyDecisions(windows, slice, policy, scorer));
+}
+
+/**
+ * Scores the end of turn under the policy, with the score of the transcript (`transcriptAt`) at the
+ * time of each window of silence in speech. See `scoreEndOfTurnWithScorer`.
  */
 export function scoreEndOfTurnWithPolicy(
   truth: ClipTruth,
@@ -107,9 +126,8 @@ export function scoreEndOfTurnWithPolicy(
   policy: TurnPolicyConfig,
   scorer: TranscriptScorer | null,
 ): EndOfTurnScore {
-  return scoreEndOfTurnDecisions(truth, probabilities, (windows, slice) =>
-    policyDecisions(truth, windows, slice, policy, scorer),
-  );
+  const turnScorer: TurnScorer | null = scorer === null ? null : (turn, atMs) => scorer(transcriptAt(truth, turn, atMs));
+  return scoreEndOfTurnWithScorer(truth, probabilities, policy, turnScorer);
 }
 
 /** The text rule at one labeled pause or at one turn end. */
@@ -158,7 +176,8 @@ export function textRulePoints(clips: readonly ClipInput[]): TextRulePoint[] {
 
 /** One policy config of the policy sweep, with the results of all clips. */
 export interface TurnPolicyRow {
-  readonly detector: "none" | "text_rule";
+  /** `none` (the fixed wait), `text_rule`, or the detector name of the detector scores. */
+  readonly detector: string;
   readonly endSilenceMs: number;
   readonly completeSilenceMs: number;
   readonly incompleteSilenceMs: number;
@@ -177,11 +196,14 @@ export interface TurnPolicyRow {
   readonly pauseOutcomes: readonly PauseOutcome[];
 }
 
+/** Gives the scorer of one clip. `null` means no score. */
+type ClipScorer = (clip: ClipInput) => TurnScorer | null;
+
 function policyRow(
   clips: readonly ClipInput[],
-  detector: TurnPolicyRow["detector"],
+  detector: string,
   policy: TurnPolicyConfig,
-  scorer: TranscriptScorer | null,
+  scorerOf: ClipScorer,
 ): TurnPolicyRow {
   const waits: number[] = [];
   const pauseOutcomes: PauseOutcome[] = [];
@@ -191,7 +213,7 @@ function policyRow(
   let missedEnds = 0;
 
   for (const clip of clips) {
-    const score = scoreEndOfTurnWithPolicy(clip.truth, clip.probabilities, policy, scorer);
+    const score = scoreEndOfTurnWithScorer(clip.truth, clip.probabilities, policy, scorerOf(clip));
     for (const turn of score.turns) {
       turns += 1;
       if (turn.falseCutoffsMs.length > 0) {
@@ -237,20 +259,29 @@ function policyRow(
 /**
  * Runs the policy on all clips for each config. Row 0 is the fixed wait (no detector,
  * `DEFAULT_TURN_POLICY_CONFIG`). Then one row with the text rule for each `completeSilenceMs`
- * (outer loop) and each `incompleteSilenceMs` (inner loop) of the grid.
+ * (outer loop) and each `incompleteSilenceMs` (inner loop) of the grid. With detector scores, then
+ * one row with the detector for each config of the grid, in the same sequence.
  */
 export function sweepTurnPolicy(
   clips: readonly ClipInput[],
   grid: TurnPolicyGrid = DEFAULT_TURN_POLICY_GRID,
+  detectorScores: DetectorScores | null = null,
 ): TurnPolicyRow[] {
-  const textRule: TranscriptScorer = (transcript) => scoreTurnText(transcript).score;
-  const rows = [
-    policyRow(clips, "none", DEFAULT_TURN_POLICY_CONFIG, null),
-    ...grid.completeSilenceMs.flatMap((completeSilenceMs) =>
+  const textRule: ClipScorer = (clip) => (turn, atMs) => scoreTurnText(transcriptAt(clip.truth, turn, atMs)).score;
+  const gridRows = (detector: string, scorerOf: ClipScorer): TurnPolicyRow[] =>
+    grid.completeSilenceMs.flatMap((completeSilenceMs) =>
       grid.incompleteSilenceMs.map((incompleteSilenceMs) =>
-        policyRow(clips, "text_rule", { ...DEFAULT_TURN_POLICY_CONFIG, completeSilenceMs, incompleteSilenceMs }, textRule),
+        policyRow(clips, detector, { ...DEFAULT_TURN_POLICY_CONFIG, completeSilenceMs, incompleteSilenceMs }, scorerOf),
       ),
-    ),
+    );
+  const detectorRows =
+    detectorScores === null
+      ? []
+      : gridRows(detectorScores.detector, (clip) => (turn, atMs) => detectorScoreAt(detectorScores, clip.id, turn, atMs));
+  const rows = [
+    policyRow(clips, "none", DEFAULT_TURN_POLICY_CONFIG, () => null),
+    ...gridRows("text_rule", textRule),
+    ...detectorRows,
   ];
   const baseline = rows[0]?.waitMedianMs ?? null;
   return rows.map((row) => ({

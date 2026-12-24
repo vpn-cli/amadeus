@@ -4,6 +4,7 @@ import {
   ZERO_USAGE_COUNTERS,
   type TurnUsageRow,
   type UsageCounters,
+  type UsageSource,
   type UsageStage,
 } from "./types.js";
 
@@ -17,6 +18,11 @@ export interface CostLine extends UsageCounters {
   readonly stage: UsageStage;
   readonly adapter: string;
   readonly model: string;
+  /**
+   * The source of the quantity: "adapter" or "pipeline" for stages "stt" and
+   * "tts", and null for stage "llm".
+   */
+  readonly source: UsageSource | null;
   readonly price: PriceEntry | null;
   readonly costUsd: number | null;
   readonly unknownReason: UnknownCostReason | null;
@@ -51,7 +57,30 @@ export function findPriceEntry(table: PriceTable, key: PriceKey): PriceEntry | n
 type MutableCounters = { -readonly [K in keyof UsageCounters]: UsageCounters[K] };
 
 interface Group extends PriceKey {
+  readonly source: UsageSource | null;
   readonly counters: MutableCounters;
+}
+
+/**
+ * The source of the quantity of a row. A row with no mark has the source
+ * "pipeline". An llm row has no source.
+ */
+function sourceOf(row: TurnUsageRow): UsageSource | null {
+  switch (row.stage) {
+    case "stt":
+      return row.sttSource ?? "pipeline";
+    case "tts":
+      return row.ttsSource ?? "pipeline";
+    case "llm":
+      return null;
+  }
+}
+
+/** Sequence of the sources in the report: "adapter" before "pipeline". */
+function sourceRank(source: UsageSource | null): number {
+  if (source === "adapter") return 0;
+  if (source === "pipeline") return 1;
+  return 2;
 }
 
 function addCounters(target: MutableCounters, row: UsageCounters): void {
@@ -97,7 +126,7 @@ function costOf(
 }
 
 /**
- * Groups the usage rows by (stage, adapter, model), adds the counters, and
+ * Groups the usage rows by (stage, adapter, model, source), adds the counters, and
  * gives the cost of each group, the total and the cost for each minute.
  * A missing entry or a null price gives a null cost ("unknown").
  */
@@ -108,13 +137,15 @@ export function computeCallCost(
 ): CallCost {
   const groups = new Map<string, Group>();
   for (const row of rows) {
-    const id = JSON.stringify([row.stage, row.adapter, row.model]);
+    const source = sourceOf(row);
+    const id = JSON.stringify([row.stage, row.adapter, row.model, source]);
     let group = groups.get(id);
     if (group === undefined) {
       group = {
         stage: row.stage,
         adapter: row.adapter,
         model: row.model,
+        source,
         counters: { ...ZERO_USAGE_COUNTERS },
       };
       groups.set(id, group);
@@ -122,8 +153,10 @@ export function computeCallCost(
     addCounters(group.counters, row);
   }
 
-  const sorted = [...groups.values()].sort((a, b) =>
-    compareUsageKeys({ ...a, turnId: 0 }, { ...b, turnId: 0 }),
+  const sorted = [...groups.values()].sort(
+    (a, b) =>
+      compareUsageKeys({ ...a, turnId: 0 }, { ...b, turnId: 0 }) ||
+      sourceRank(a.source) - sourceRank(b.source),
   );
 
   const lines: CostLine[] = sorted.map((group) => {
@@ -136,6 +169,7 @@ export function computeCallCost(
       stage: group.stage,
       adapter: group.adapter,
       model: group.model,
+      source: group.source,
       ...group.counters,
       price,
       costUsd,
