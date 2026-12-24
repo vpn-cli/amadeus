@@ -87,6 +87,59 @@ The tests of the policy and the text rule:
 - `pnpm -C apps/server exec vitest run src/vad/turn-policy.test.ts src/vad/turn-policy.property.test.ts src/pipeline/turn-text-rule.test.ts`
 - `pnpm -C packages/evals exec vitest run src/turn-taking/policy-sweep.test.ts`
 
+## Detector scores file
+
+The turn-taking command can add an external end-of-turn detector to the policy sweep. The detector scores come from a JSON file. The command does not run a detector. It reads only the JSON file.
+
+The option has 2 forms:
+
+- `--detector-scores spikes/smart-turn/out/scores-pre0-tail0.json`
+- `--detector-scores=spikes/smart-turn/out/scores-pre0-tail0.json`
+
+A relative path starts at the repo root, not at the current folder. An absolute path stays as it is.
+
+The program `spikes/smart-turn` makes such a file. Run `pnpm -C spikes/smart-turn start` first. Then run `pnpm eval:turn-taking --detector-scores spikes/smart-turn/out/scores-pre0-tail0.json`.
+
+The file format (`packages/evals/src/turn-taking/detector-scores.ts`):
+
+```json
+{
+  "version": 1,
+  "detector": "smart_turn",
+  "points": [
+    { "clipId": "talk", "turn": 1, "kind": "pause", "atMs": 2016, "score": 0.1 },
+    { "clipId": "talk", "turn": 1, "kind": "turn_end", "atMs": 3808, "score": null }
+  ]
+}
+```
+
+The rules of the file:
+
+- `"version"` must be 1.
+- `"detector"` is the name of the detector in the report. It must match `^[a-z][a-z0-9_]{0,39}$`.
+- The names `none` and `text_rule` are reserved, because the rows of the fixed wait and of the text rule use them.
+- `"kind"` is `pause` or `turn_end`. For a pause, `"atMs"` is the start of the labeled pause. For a turn end, `"atMs"` is the end of the turn.
+- `"score"` is the probability, from 0 to 1, that the turn is complete. The value `null` means no score.
+- Each labeled pause and each turn end of the set needs exactly one point with the same `clipId`, `turn`, `kind` and `atMs`.
+- A point that is not a point of the set is a problem. A point that is in the file two times is also a problem.
+- The command ignores other keys of the file.
+
+The detector score at the time `t` is the score of the last point of the turn at or before `t + 100` ms. Before the first point of a turn, there is no score. With no score, the policy uses the fixed wait `endSilenceMs`.
+
+The report gets these changes:
+
+- The section `End of turn: policy with the text rule` gets 2 lines about the detector and the file.
+- A new table gives the file score at each labeled pause and each turn end.
+- The policy sweep gets 12 rows of the detector after the 12 rows of the text rule. The Detector cell is the name with `(scores file)`.
+
+If the file cannot be read, is not valid or does not match the set, the command gives exit code 3. It prints each problem with the path of the file and writes no report.
+
+The option does not work with `--write`, because the committed report has no detector rows. The command then gives exit code 2. Thus `docs/turn-taking-report.md` does not need a model file.
+
+The tests of the option:
+
+- `pnpm -C packages/evals exec vitest run src/turn-taking/detector-scores.test.ts src/turn-taking/command.test.ts`
+
 ## Limits
 
 - The label text replaces the partial transcript of a live STT.
