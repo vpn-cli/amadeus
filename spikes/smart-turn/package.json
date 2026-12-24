@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "model": "tsx download-model.ts",
+    "reference": "uv run --no-project --python 3.14 --with numpy==2.5.5 python reference/make-reference.py",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
