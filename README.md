@@ -233,16 +233,19 @@ VOICE_ADAPTERS=real STT_PROVIDER=groq-whisper pnpm --filter @amadeus/server exec
 
 ## Tests
 
+The counts are from a test run on 2026-12-24 with no API key and no live call. The run used the code of `main` at commit `e229be4`, plus changes to README.md only.
+
 | Suite | Command | Current count | What it proves |
 | --- | --- | --- | --- |
-| Full workspace unit and integration | `pnpm -r test` | `657` tests across `53` files (`packages/protocol`: `75`, `packages/audio`: `8`, `apps/web`: `56`, `apps/server`: `518`) | Pure reducer rows and `2,000`-run property invariants, chunker, spoken-form rules, protocol codecs, resampler, mocked adapters, SQLite persistence, and web hooks/UI with zero API keys |
-| Server coverage | `pnpm --filter @amadeus/server exec vitest run --coverage` | `518` tests across `41` files | Enforces `apps/server/vitest.config.ts` V8 coverage gates on `session/`, `runtime/`, `runtime/executors/`, and `db/` |
+| Full workspace unit and integration | `pnpm -r test` | `2088` tests across `146` files (`packages/protocol`: `75`, `packages/audio`: `38`, `packages/evals`: `899`, `apps/web`: `56`, `apps/server`: `1020`) | Pure reducer rows and `2,000`-run property invariants, chunker, spoken-form rules, protocol codecs, resampler, mocked adapters, SQLite persistence, and web hooks and UI. The `packages/evals` tests cover the scenario loader, graders, judge, LLM replay, reports, speech set, turn-taking eval and eval CLI. No test needs an API key. |
+| Server coverage | `pnpm --filter @amadeus/server exec vitest run --coverage` | `1020` tests across `79` files | Fails if the V8 coverage of `session/`, `runtime/`, `runtime/executors/`, `db/`, `adapters/` or `lifecycle/` is below its threshold in `apps/server/vitest.config.ts`. |
 | Recorded-audio integration (fake VAD) | `pnpm --filter @amadeus/server exec vitest run src/runtime/recorded-audio.int.test.ts` | `1` of `2` tests (`4` turns in `speech-normal.wav`) | Streams `speech-normal.wav` through `SessionRuntime` with `FakeVadAdapter`, `FakeSttAdapter`, `FakeLlmAdapter`, `FakeTtsAdapter`, and `FakeToolExecutor`, and asserts turn order, H4 margins, and DB rows |
 | Recorded-audio integration (real Silero VAD) | `pnpm --filter @amadeus/server exec vitest run src/runtime/recorded-audio.int.test.ts` | `2` of `2` tests (`4` turns in `speech-normal.wav`) | Streams `speech-normal.wav` through `SessionRuntime` with `SileroVadSegmenterAdapter` and fake STT/LLM/TTS/tools, and asserts turn order, H4 margins, and DB rows with zero API keys |
+| Orchestrate workflow script | `pnpm test:workflow` | `34` tests | Runs `.claude/workflows/orchestrate.js` with fake agents, so the tests make no model call and need no API key. |
 | Web agent E2E | `pnpm --filter @amadeus/web test:e2e:agent` | `1` Playwright flow (`4` turns) | Streams `speech-normal.wav` in Chromium through real Silero server VAD (`VAD_PROVIDER=silero`) and fake STT/LLM/TTS, and asserts captions, `playback_done`, states, and `GET /sessions/:id` |
 | Web barge-in E2E | `pnpm --filter @amadeus/web test:e2e:bargein` | `n = 10` Chromium trials | Proves `@ricky0123/vad-web` stops playback in Chromium with median `onset_to_stop_ms <= 300 ms` and persists interrupted metrics |
 | Live 20-turn bench | `pnpm --filter @amadeus/server gen:bench` then `pnpm bench` (3 runs) then `pnpm bench:pool` | `20` turns per run (`16` plain, `4` tool) | Measures real end-to-end server and client latency in Chromium against Silero VAD, Deepgram STT/TTS, and Groq LLM and writes `docs/latency-report.md` |
-| Latency gate | `pnpm bench:gate` | `13` checks on the pooled last `3` runs | Compares the bench runs with `docs/latency-baseline.json` and exits `1` on a regression (see [docs/latency-gate.md](docs/latency-gate.md)) |
+| Latency gate | `pnpm bench:gate --snapshot=docs/latency-snapshot.json` | `13` checks on the committed snapshot of the pooled `3` bench runs | Compares `docs/latency-snapshot.json` with `docs/latency-baseline.json` and exits `1` on a regression. After a new bench, `pnpm bench:gate` compares the last `3` runs (see [docs/latency-gate.md](docs/latency-gate.md)). |
 
 ## Acceptance criteria
 
