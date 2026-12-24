@@ -194,6 +194,63 @@ Run B (regression with the full fix): pending.
 
 The full table is in [spikes/groq-llm/README.md](spikes/groq-llm/README.md#claimed-check-defect-2026-12-17). The rulings are in [`DESIGN.md` §3.2 (G24), §7.4 (G25) and §9.3 (G23)](docs/DESIGN.md).
 
+## Eval suite
+
+The eval suite of [packages/evals](packages/evals/README.md) runs scripted scenarios through the real `SessionRuntime` at text level. It replays recorded LLM responses, so it needs no API key.
+
+Main has these parts:
+
+- **Conversation set:** `pnpm eval list` validates `40` scenarios, `77` turns and `221` checks. Deterministic graders grade each turn.
+- **Faithfulness judge:** the grader, the judge prompt and the request plan, which `pnpm eval judge` prints. No live judge run is done.
+- **Speech functions:** a label file and pure functions for the word error rate and the order-ID accuracy. No live STT run is done.
+- **Turn-taking set:** `pnpm eval:turn-taking` prints the [turn-taking report](docs/turn-taking-report.md) of labeled fixture clips. The sample is small: 6 turns and 1 labeled pause.
+- **Latency gate:** `pnpm bench:gate --snapshot=docs/latency-snapshot.json` compares the committed bench stats with a committed baseline. See [Latency gate](docs/latency-gate.md).
+
+Open work:
+
+- The live record run is not done. Thus main has no recording, no baseline and no eval report, and `pnpm eval run` gives exit code `4`: a recording is absent.
+- The CI gate of the evals and the simulated caller are not done. See "Work that is not done" in [ADR 0005](docs/adr/0005-evals-record-replay.md).
+
+## Traces
+
+The server can export OpenTelemetry traces of each call. The code is in [apps/server/src/metrics](apps/server/src/metrics).
+
+- `OTEL_TRACES_EXPORTER` sets the export: `none`, `otlp` or `console`. The default is `none`, and then the server loads no OpenTelemetry module.
+- `OTEL_SERVICE_NAME` sets the service name of the traces. The default is `amadeus-server`.
+- A call has a root `call` span. Each turn has a `turn` span below it, with one span for each stage and a `tool_call` span for each tool call.
+- The OTLP exporter reads the endpoint from the standard variables `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`.
+- Not done: the live waterfall and the call inspector in `apps/web`.
+
+## Graceful shutdown and readiness
+
+The code is in [apps/server/src/lifecycle](apps/server/src/lifecycle).
+
+- `SIGTERM` or `SIGINT` starts a drain. The server waits for the open calls for a maximum of `SHUTDOWN_DRAIN_MS` ms.
+- The default of `SHUTDOWN_DRAIN_MS` is `0`: the server closes the open calls at once.
+- `GET /readyz` gives `200` when no drain runs, and `503` in a drain. The body has `ready`, `draining` and `open_calls`.
+- In a drain, `POST /sessions` gives `503` with the error `server_draining` and the header `retry-after: 5`.
+- At the drain limit, the server sends the error `server_shutdown` and closes each open call with WebSocket code `1001`.
+- A second signal in the drain stops the wait at once. Then the server closes the app and exits.
+
+## Abuse protection
+
+The server has 4 limits against abuse of a public deployment. Each limit is off when its variable has no value. See [docs/abuse-protection.md](docs/abuse-protection.md).
+
+- `ALLOWED_ORIGINS`: an origin check for `POST /sessions` and `/ws/voice`. A refusal gives `403`.
+- `RATE_LIMIT_PER_MINUTE`: a rate limit for each client address, in a window of 60 s. A refusal gives `429`.
+- `MAX_CONCURRENT_SESSIONS`: a maximum of sessions at the same time. A refusal gives `503`.
+- `DAILY_CALL_LIMIT`: a maximum of new sessions in one UTC day. A refusal gives `503`.
+- Not done: the signed session token. It needs a change to `packages/protocol`, a human-owned contract.
+
+## Cost for each call
+
+The server measures the usage of each call on the pipeline side: STT audio in ms, LLM tokens and TTS characters. See [docs/call-cost.md](docs/call-cost.md).
+
+- The server stores the usage of each turn in the SQLite table `turn_usage`. It writes at the end of each turn and at the end of the session.
+- The `cost` script of `apps/server` prints the usage and the cost of one call at list prices. `pnpm -C apps/server cost --help` prints its options.
+- The list prices are in `apps/server/config/price-table.json`. The accounts of the project use free plans, so the real bill is 0.
+- The real cost for each minute of a call is not measured. The measurement needs one live call by a person.
+
 ## Swapping a provider
 
 - **Interfaces:** `apps/server/src/adapters/types.ts` defines `VadSegmenterAdapter`, `SttAdapter`, `LlmAdapter`, `TtsAdapter`, `ToolExecutor`, and `ClipSource`.
