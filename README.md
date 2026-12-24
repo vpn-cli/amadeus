@@ -1,8 +1,18 @@
 # Amadeus Voice Agent MVP
 
-Amadeus is a real-time voice agent that connects a browser microphone to Silero VAD, Deepgram Nova-3 STT, Groq LLM, and Deepgram Aura-2 TTS. It supports client-side barge-in, tool calls, model failover, and SQLite persistence for transcripts and latency metrics.
+[![CI](https://github.com/vpn-cli/amadeus/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/vpn-cli/amadeus/actions/workflows/ci.yml)
 
-Demo video: added after recording
+Amadeus is a real-time voice agent that connects a browser microphone to Silero VAD, Deepgram Nova-3 STT, Groq LLM, and Deepgram Aura-2 TTS.
+
+| Measured number | Median | p90 | Spec limit | Sample size | Source |
+| --- | --- | --- | --- | --- | --- |
+| `total_ms`: server time from the end of user speech to the first audio of the real reply | `1227.4 ms` | `2019.1 ms` | Median of 1500 ms or less | n = 60 turns | [Latency report](docs/latency-report.md#pooled-stage-summary-n60) |
+| `total_client_ms`: the same time on the client clock, with the output latency of the audio device | `1301.8 ms` | `2046.6 ms` | Median of 1500 ms or less | n = 60 turns | [Latency report](docs/latency-report.md#pooled-stage-summary-n60) |
+| `onset_to_stop_ms`: barge-in time from the onset of user speech to the stop of agent audio | `104.3 ms` | `123.8 ms` | Median of 300 ms or less | n = 40 trials | [Barge-in report](docs/bargein-report.md#complete-e2e-runs) |
+
+The latency numbers come from 3 bench runs of 20 synthesized user turns in headless Chromium, with real providers. The barge-in numbers come from 4 runs of 10 trials in headless Chromium, with fake server adapters.
+
+Proof: [Results](#results), [Tests](#tests) and [Acceptance criteria](#acceptance-criteria).
 
 ## Architecture
 
