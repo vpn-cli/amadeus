@@ -131,7 +131,7 @@ The price table is the file `apps/server/config/price-table.json`. It is data, n
 - `checkedOn`: the date of the check, in the form YYYY-MM-DD.
 - `note`: optional text, for example a promo price or a minimum billed length.
 
-The prices are Pay As You Go list prices from the price pages, checked on 2026-12-24. The Deepgram page marks the STT price of Nova-3 as a promo price. Read the prices in the JSON file, not in this document.
+The prices are Pay As You Go list prices from the price pages, checked on 2026-12-24. For the STT of Nova-3, the table uses the standard price, 0.0077 USD for each audio minute. The Deepgram page also gives a promo price, but the table does not use it. Read the prices in the JSON file, not in this document.
 
 The table is a JSON file because ESLint permits provider URLs in `.ts` files only below `apps/server/src/adapters`.
 
