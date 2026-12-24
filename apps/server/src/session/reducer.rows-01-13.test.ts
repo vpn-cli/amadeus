@@ -904,9 +904,9 @@ describe("session reducer — rows 1–13", () => {
     expect(res.effects).toEqual([
       { type: "record_vad_end", turnId: 1, t0Seq: 15, vadEndMs: 576 },
       { type: "flush_turn_metrics", turnId: 1, outcome: "failed", interrupted: false },
-      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback", fallbackCause: "not_heard" },
       { type: "send_audio_start", turnId: 2, kind: "clip" },
-      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_clip", turnId: 2, clip: "fallback", fallbackCause: "not_heard" },
       { type: "send_agent_audio_end", turnId: 2 },
       { type: "send_state", state: "SPEAKING" },
     ]);

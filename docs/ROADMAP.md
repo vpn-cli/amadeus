@@ -211,6 +211,7 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | Other | Silero model load at server start | Merged (pull request #23). |
 | Other | Room-noise agent e2e test | Draft pull request #24. STOP: the test finds a false turn. It waits for a raw clip from Vipin. |
 | Other | Contract proposals (section 11) | Done: [contract-proposals.md](contract-proposals.md) gives the exact text of the 4 changes of section 11. Not done: the decisions of Vipin, the changes to the contract files, and the code of each change. The `TurnDetector` text is from pull request #35, which is not merged. |
+| Other | Live call 1 findings | Done: the cause, a keyless test and a fix for the TTS timeout after a pause in a sentence, and one rule for `played_ms`. Also done: the selection of the fallback clip by the stage of the error. See [live-call-1.md](live-call-1.md). Not done: the audio file of the new clip, which needs a live TTS request, and a second live call. They need Vipin. |
 
 ### 15.2 Critical path
 

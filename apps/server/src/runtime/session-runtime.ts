@@ -60,6 +60,7 @@ import {
   runStreamLlmTokens,
 } from "./executors/tts.js";
 import { executeWsEffect } from "./executors/ws.js";
+import { selectFallbackClipVariant } from "./fallback-clip.js";
 import type { TimerScheduler } from "./timers.js";
 
 export {
@@ -213,6 +214,9 @@ export class SessionRuntime {
       transport: options.transport,
       audioSink: this.#audioSink,
       systemPrompt: options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
+      ...(options.agentErrorClip !== undefined
+        ? { agentErrorClip: options.agentErrorClip }
+        : {}),
       abortControllers: this.#abortControllers,
       pendingReplyTexts: this.#pendingReplyTexts,
       replyStreams: this.#replyStreams,
@@ -541,7 +545,14 @@ export class SessionRuntime {
         return;
 
       case "send_clip": {
-        const pcm = this.#ctx.clipSource.getClip(effect.clip);
+        const agentErrorClip = this.#ctx.agentErrorClip;
+        const pcm =
+          effect.clip === "fallback" &&
+          agentErrorClip !== undefined &&
+          selectFallbackClipVariant(effect.fallbackCause, agentErrorClip) ===
+            "agent_error"
+            ? agentErrorClip
+            : this.#ctx.clipSource.getClip(effect.clip);
         const kind = effect.clip === "ack" ? "ack" : "clip";
         this.#audioSink.enqueuePcm(effect.turnId, kind, pcm);
         return;
@@ -568,6 +579,8 @@ export class SessionRuntime {
           makeRequestKey(effect.turnId, effect.reqGen),
           new AbortController(),
         );
+        // A merged turn starts again with the same id after abort_turn.
+        this.#audioSink.openTurn?.(effect.turnId);
         return;
 
       case "abort_turn":

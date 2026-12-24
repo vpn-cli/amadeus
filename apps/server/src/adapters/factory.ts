@@ -6,7 +6,7 @@ import type { TimerScheduler } from "../runtime/timers.js";
 import { DEFAULT_LLM_MODELS, DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import type { SessionConfig } from "../session/types.js";
 import { AppToolExecutor } from "../tools/registry.js";
-import { FileClipSource } from "./clips/file.js";
+import { FileClipSource, loadAgentErrorClip } from "./clips/file.js";
 import { ToneClipSource } from "./fakes/clip-source.js";
 import { FakeLlmAdapter } from "./fakes/fake-llm.js";
 import { FakeSttAdapter } from "./fakes/fake-stt.js";
@@ -70,6 +70,11 @@ export interface AgentAdaptersBundle {
   readonly ttsAdapter: TtsAdapter;
   readonly toolExecutor: ToolExecutor;
   readonly clipSource?: ClipSource;
+  /**
+   * The audio of the agent error clip (24 kHz mono PCM16LE). It is set only
+   * when the TTS provider is Deepgram and the clip file is in the repo.
+   */
+  readonly agentErrorClip?: Uint8Array;
 }
 
 export interface AdapterFactoryContext {
@@ -222,6 +227,8 @@ export function prepareAgentAdapters(options: {
       : undefined;
   const fileClipSource =
     selection.tts === "deepgram" ? new FileClipSource() : undefined;
+  const agentErrorClip =
+    selection.tts === "deepgram" ? loadAgentErrorClip() : undefined;
   const sileroOptions =
     options.sileroModelCache !== undefined
       ? { modelCache: options.sileroModelCache }
@@ -296,6 +303,7 @@ export function prepareAgentAdapters(options: {
             ? new FakeToolExecutor({ scheduler: ctx.scheduler })
             : new AppToolExecutor(),
         clipSource: fileClipSource ?? new ToneClipSource(ctx.config.clips),
+        ...(agentErrorClip !== undefined ? { agentErrorClip } : {}),
       };
     },
     preloadModels: async (): Promise<readonly string[]> => {
