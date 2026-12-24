@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeLlmAdapter, type ScriptedLlmResponse } from "../adapters/fakes/fake-llm.js";
-import { AdapterError, type LlmAdapter, type LlmStreamEvent } from "../adapters/types.js";
+import { AdapterError, type LlmAdapter } from "../adapters/types.js";
 import { openDatabase, type DatabaseHandle } from "../db/client.js";
 import { TurnRepository } from "../db/repo.js";
 import { CallSummaryRepository } from "../db/summary-repo.js";
@@ -292,15 +292,18 @@ describe("CallSummarizer: outcomes", () => {
   it("a stream that throws synchronously gives failed / llm_error, and schedule does not throw", () => {
     const env = makeEnv();
     storeCall(env, S1, true);
-    const stub: LlmAdapter = {
-      name: "stub-llm",
+    // FakeLlmAdapter calls the handler before it returns the events, so the request throws
+    // an Error that is not an AdapterError, in the same synchronous step.
+    const llm = new FakeLlmAdapter({
+      scheduler: env.scheduler,
       model: "stub-model",
-      stream(): AsyncIterable<LlmStreamEvent> {
+      handler: () => {
         throw new Error("no connection");
       },
-    };
-    const summarizer = makeSummarizer(env, stub);
+    });
+    const summarizer = makeSummarizer(env, llm);
     expect(() => summarizer.schedule(S1)).not.toThrow();
+    expect(llm.recordedCalls).toHaveLength(1);
     expect(env.summaries.get(S1)).toMatchObject({
       status: "failed",
       reason: "llm_error",
@@ -309,7 +312,7 @@ describe("CallSummarizer: outcomes", () => {
     expect(summarizer.openCount).toBe(0);
     expect(env.scheduler.liveCount).toBe(0);
     expect(summaryRows(env, S1)).toEqual([
-      expect.objectContaining({ adapter: "stub-llm", llmRequests: 1, llmRequestsWithoutUsage: 1 }),
+      expect.objectContaining({ adapter: "fake-llm", llmRequests: 1, llmRequestsWithoutUsage: 1 }),
     ]);
   });
 });
