@@ -1,0 +1,22 @@
+{
+  "name": "@amadeus/spike-smart-turn",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "model": "tsx download-model.ts",
+    "start": "tsx run.ts",
+    "reference": "uv run --no-project --python 3.14 --with numpy==2.5.5 python reference/make-reference.py",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "onnxruntime-node": "1.31.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.8.2",
+    "vitest": "3.2.7"
+  }
+}
