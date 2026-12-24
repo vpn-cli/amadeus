@@ -7,7 +7,9 @@ import {
   CLI_EXIT_USAGE,
   CLI_USAGE,
   type CliIo,
+  DEFAULT_LIVE_KEY_ENV,
   resolveJudgeRecordingsDir,
+  withoutKey,
 } from "../cli-shared.js";
 import { DEFAULT_SCENARIOS_DIR, ScenarioLoadError } from "../loader.js";
 import { DEFAULT_RECORDINGS_DIR } from "../replay/recording-store.js";
@@ -26,7 +28,7 @@ import { JUDGE_PROMPT_VERSION } from "./prompt.js";
  */
 
 /** The environment variable with the API key of a live judge run (ROADMAP section 5.4: the second Groq key). */
-export const DEFAULT_JUDGE_KEY_ENV = "GROQ_API_KEY_2";
+export const DEFAULT_JUDGE_KEY_ENV = DEFAULT_LIVE_KEY_ENV;
 
 /** The command line of the judge command. A path option is `null` if the command line does not give it. */
 export interface JudgeArgs {
@@ -123,11 +125,6 @@ export function formatJudgePlan(plan: JudgePlan): string {
     `Planned judge requests: ${plan.planned}`,
     `Necessary remaining requests (planned + 10% + 1): ${plan.required}`,
   ].join("\n");
-}
-
-/** Replaces each occurrence of the key in a text, so that no output line holds the key. */
-function withoutKey(text: string, apiKey: string): string {
-  return apiKey === "" ? text : text.split(apiKey).join("[key]");
 }
 
 function realNow(): Date {

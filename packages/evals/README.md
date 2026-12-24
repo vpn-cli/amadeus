@@ -8,6 +8,7 @@ Run each command from the repo root. No command of this section needs an API key
 
 - `pnpm eval list` validates all scenario files and prints one line for each scenario.
 - `pnpm eval judge` prints the request plan of the faithfulness judge. It sends no request.
+- `pnpm eval record` prints the request plan of the record run. It sends no request.
 
 The run command replays all scenarios and the judge recordings, and compares the result with the baseline. With `--report`, it also writes docs/eval-report.md. With `--update-baseline`, it writes packages/evals/baseline.json.
 
@@ -19,6 +20,104 @@ pnpm -C packages/evals test
 ```
 
 The usage text of `--help` gives all options and all exit codes.
+
+## Record run
+
+The record command records the LLM responses of the scenarios with no valid recording. The run command replays these recordings. The code is in packages/evals/src/record.
+
+### Request plan of the record run
+
+Run the record command from the repo root. Without the option `--live`, the command sends no request. It prints the request plan and gives exit code 0.
+
+```
+pnpm eval record
+```
+
+The plan gives the scenarios with no valid recording, and the planned requests of each scenario. A recording is not valid if it is absent, not valid or out of date. A turn with no tool call is 1 planned request. A turn with a tool call or a possible tool call is 2 planned requests. Retries, failovers and a second tool call in a follow-up request are not in the plan.
+
+Only the first model of the session config gets requests. Today this model is `qwen/qwen3.8-27b`. No failover model gets a request. In a record run, the adapter of each failover model gives an error and sends no request.
+
+The request plan obeys docs/ROADMAP.md section 5.4. Each model has a limit of 100 requests per day. The plan of one day has a maximum of 90 requests for each model. Also, planned requests + 10% + 1 must not be more than the remaining requests.
+
+The repo has no recordings of the LLM under test. Thus the plan has 40 scenarios with 132 planned requests. The necessary remaining requests are 147. Thus the record run of the full set needs 2 days.
+
+An example of the selection rule: with 99 remaining requests, day 1 records 30 scenarios (89 planned requests). Day 2 records the other 10 scenarios (43 planned requests). These numbers come from the selection rule for the 40 scenarios. They do not come from a live run.
+
+### Live record run
+
+Only a person starts a live run. An agent does not do a live run, and CI does not do a live run. Do not do a live run on the day of a bench or a demo in the same organization. These runs use the same limits.
+
+With `--live`, the command does these tasks:
+
+- First, it reads the remaining requests of the model today. The function `readGroqRequestLimits` in apps/server/src/adapters/llm/groq.ts sends 1 short request. It reads the header `x-ratelimit-remaining-requests` of the response. Thus the read of the remaining requests uses 1 request of the day. The value of the header already counts this request.
+- Then it selects the scenarios that fit in the remaining requests, in the sequence of the plan. A scenario that does not fit stays for the next day. A smaller scenario after it can still fit.
+- Then it records the scenarios that fit, one at a time. At the end, it prints the scenarios that stay for the next day.
+
+The key comes from the environment variable `GROQ_API_KEY_2` (key alias 2). The option `--key-env=<name>` sets a different variable, for example `GROQ_API_KEY_3`. Live evals use key alias 2 or 3, never key alias 1 of the app. No output line shows the key.
+
+Before a turn, the run waits 8000 ms (`RECORD_TURN_DELAY_MS`) if a request went to the provider after the last wait. This value is an estimate for the limit of 8000 tokens per minute. It is not a measured value.
+
+Do these steps on each day of the record run:
+
+1. Read the request plan:
+
+   ```
+   pnpm eval record
+   ```
+
+2. Start the live run from the repo root:
+
+   ```
+   node --env-file=.env packages/evals/scripts/run-cli.mjs record --live
+   ```
+
+   To use key alias 3, use this command:
+
+   ```
+   node --env-file=.env packages/evals/scripts/run-cli.mjs record --live --key-env=GROQ_API_KEY_3
+   ```
+
+3. Replay the recordings, and examine the result:
+
+   ```
+   pnpm eval run
+   ```
+
+4. If scenarios stay for the next day, do steps 1 to 3 again on the next day. Do this until no scenario stays.
+5. When no scenario stays, update the baseline and the report:
+
+   ```
+   pnpm eval run --update-baseline --report
+   ```
+
+   Then commit packages/evals/recordings, packages/evals/baseline.json and docs/eval-report.md.
+
+Before the last day, some scenarios have no recording. Thus the run command of step 3 gives exit code 4 on those days.
+
+The exit codes of a live record run:
+
+- The command gives exit code 0 if each scenario of the run is recorded. This is also true when scenarios stay for the next day.
+- The command gives exit code 2 if the key variable is not set. Then the command sends no request.
+- The command gives exit code 7 if the remaining requests are not known, or if no scenario fits. Then no scenario was recorded.
+- The command gives exit code 8 if one or more scenarios of the run have no complete recording.
+
+If each scenario has a valid recording, a live run sends no request and gives exit code 0.
+
+### Complete and incomplete recordings
+
+The run records the scenarios one at a time. It writes the recording file of each complete scenario directly after that scenario, in packages/evals/recordings.
+
+A scenario with a stream that is not complete gets no file. A file of an earlier run for that scenario stays, and the run does not change it. After the first stream that is not complete, the scenario sends no more requests.
+
+The run stops after 2 incomplete scenarios in sequence (`RECORD_MAX_CONSECUTIVE_INCOMPLETE`). The scenarios after them do not start. A run that stops early keeps the complete recordings. The next run plans only the scenarios with no valid recording.
+
+### Limits of the record run
+
+- No live record run is done. The repo has no recordings of the LLM under test and no baseline file.
+- The planned requests are an estimate. Retries, failovers and a second tool call in a follow-up request can use more requests. The margin of 10% + 1 is for these requests.
+- The record run supports Groq only, and it records only the first model of the session config.
+- The wait of 8000 ms is an estimate and not a measured value. The command does not read the token headers of the provider.
+- The run does not try an incomplete scenario again in the same run. The next run records it.
 
 ## Faithfulness judge
 
