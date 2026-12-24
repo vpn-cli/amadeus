@@ -2,7 +2,12 @@ import type { GroqFetch } from "@amadeus/server/src/adapters/llm/groq.js";
 import { GroqLlmAdapter } from "@amadeus/server/src/adapters/llm/groq.js";
 import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
 import { describe, expect, it } from "vitest";
-import { createRecordLive, RECORD_NO_FAILOVER_MESSAGE, RECORD_NO_FAILOVER_NAME } from "./live.js";
+import {
+  createRecordLive,
+  RECORD_LIMIT_READ_TIMEOUT_MS,
+  RECORD_NO_FAILOVER_MESSAGE,
+  RECORD_NO_FAILOVER_NAME,
+} from "./live.js";
 
 /**
  * Tests of the live parts of a record run. No test calls the `stream` of the Groq adapter, and each
@@ -114,5 +119,84 @@ describe("createRecordLive", () => {
     const live = createRecordLive({ fetchImpl: mockedFetch({}).fetchImpl });
 
     await expect(live.close?.()).resolves.toBeUndefined();
+  });
+});
+
+interface SignalCall {
+  readonly signal: AbortSignal | undefined;
+  readonly abortedAtCall: boolean | undefined;
+}
+
+const SIGNAL_TEST_HEADERS: Readonly<Record<string, string>> = {
+  "x-ratelimit-limit-requests": "1000",
+  "x-ratelimit-remaining-requests": "37",
+};
+
+/** A mocked fetch that keeps `init.signal` and answers at once with status 200 and the request-limit headers. */
+function signalFetch(): { fetchImpl: GroqFetch; calls: SignalCall[] } {
+  const calls: SignalCall[] = [];
+  const fetchImpl: GroqFetch = async (_url, init) => {
+    calls.push({ signal: init.signal, abortedAtCall: init.signal?.aborted });
+    return {
+      status: 200,
+      headers: { get: (name) => SIGNAL_TEST_HEADERS[name.toLowerCase()] ?? null },
+      text: async () => "{}",
+    };
+  };
+  return { fetchImpl, calls };
+}
+
+/** A mocked fetch that gives no response. It rejects with `init.signal.reason` when `init.signal` aborts. */
+function noResponseFetch(): { fetchImpl: GroqFetch; calls: SignalCall[] } {
+  const calls: SignalCall[] = [];
+  const fetchImpl: GroqFetch = (_url, init) => {
+    calls.push({ signal: init.signal, abortedAtCall: init.signal?.aborted });
+    return new Promise((_resolve, reject) => {
+      const signal = init.signal;
+      if (signal === undefined) {
+        return;
+      }
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  };
+  return { fetchImpl, calls };
+}
+
+describe("the time limit of the limit read of createRecordLive", () => {
+  it("has the default time limit 30000 ms", () => {
+    expect(RECORD_LIMIT_READ_TIMEOUT_MS).toBe(30000);
+  });
+
+  it("gives an AbortSignal that is not aborted to the fetch of a limit read in time", async () => {
+    const { fetchImpl, calls } = signalFetch();
+    const live = createRecordLive({ fetchImpl });
+
+    const remaining = await live.readRemainingRequests({ apiKey: "test-key", model: "qwen/test-model" });
+
+    expect(remaining).toBe(37);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.signal).toBeInstanceOf(AbortSignal);
+    expect(calls[0]?.abortedAtCall).toBe(false);
+    await live.close?.();
+  });
+
+  it("rejects a limit read that gets no response in the time limit, with 1 fetch call", async () => {
+    const { fetchImpl, calls } = noResponseFetch();
+    const live = createRecordLive({ fetchImpl, limitReadTimeoutMs: 50 });
+
+    const error = await live.readRemainingRequests({ apiKey: "test-key", model: "qwen/test-model" }).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("The limit read got no response in 50 ms.");
+    expect((error as Error).cause).toBe(calls[0]?.signal?.reason);
+    expect(calls).toHaveLength(1);
+    await live.close?.();
   });
 });

@@ -18,6 +18,12 @@ import type { RecordLive } from "../cli-shared.js";
  * run. This module is not in index.ts.
  */
 
+/**
+ * The default time limit of the limit read of a record run, in ms. If the provider gives no response
+ * in this time, the limit read stops, so the command does not wait a long time.
+ */
+export const RECORD_LIMIT_READ_TIMEOUT_MS = 30_000;
+
 /** The name of an adapter of a failover model in a record run. */
 export const RECORD_NO_FAILOVER_NAME = "record-no-failover";
 
@@ -46,6 +52,8 @@ function noFailoverAdapter(model: string): LlmAdapter {
 export interface CreateRecordLiveOptions {
   /** The fetch of the limit read. Default: the fetch of the Groq adapter module. Tests give a mocked fetch. */
   readonly fetchImpl?: GroqFetch;
+  /** The time limit of the limit read, in ms. Default: RECORD_LIMIT_READ_TIMEOUT_MS. */
+  readonly limitReadTimeoutMs?: number;
 }
 
 /**
@@ -57,13 +65,24 @@ export function createRecordLive(options: CreateRecordLiveOptions = {}): RecordL
   return {
     pacing: "real",
     readRemainingRequests: async ({ apiKey, model }) => {
-      const limits = await readGroqRequestLimits({
-        apiKey,
-        model,
-        dispatcher,
-        ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
-      });
-      return limits.remainingRequests;
+      const timeoutMs = options.limitReadTimeoutMs ?? RECORD_LIMIT_READ_TIMEOUT_MS;
+      // A new signal for each limit read: the signal of an earlier read can be aborted already.
+      const signal = AbortSignal.timeout(timeoutMs);
+      try {
+        const limits = await readGroqRequestLimits({
+          apiKey,
+          model,
+          dispatcher,
+          signal,
+          ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
+        });
+        return limits.remainingRequests;
+      } catch (error) {
+        if (signal.aborted) {
+          throw new Error(`The limit read got no response in ${timeoutMs} ms.`, { cause: error });
+        }
+        throw error;
+      }
     },
     createAdapters: ({ apiKey }) =>
       DEFAULT_SESSION_CONFIG.llmModels.map((entry, index) =>
