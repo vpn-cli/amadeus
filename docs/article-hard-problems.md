@@ -77,3 +77,63 @@ The policy sweep is also an offline replay. It uses the label text as the transc
 - The `TurnDetector` interface is a change to the human-owned contract `apps/server/src/adapters/types.ts`. It is not in the code, and it waits for a decision ([docs/contract-proposals.md](contract-proposals.md#2-turndetector-interface)).
 - Pipecat Smart Turn v3.2 has the licence BSD-2-Clause. Its inference time in the spike has a median of 86.2 ms (n = 140 runs). The detector is not in the runtime ([spikes/smart-turn/README.md](../spikes/smart-turn/README.md#time)).
 - The spike for Deepgram Flux is not done ([docs/turn-policy.md](turn-policy.md#work-that-is-not-done)).
+
+## Part 2: Barge-in with heard-text truncation
+
+### The problem
+
+A barge-in occurs when the caller speaks while the agent speaks. It has two needs. First, the agent audio must stop fast. The metric `onset_to_stop_ms` is the time from the speech onset of the caller to the playback stop in the client. The acceptance value is a median of `300 ms` or less ([report](bargein-report.md#metric-definition)).
+
+Second, the LLM history must hold only the text that the caller heard. This text is the heard text. Heard-text truncation cuts the agent reply to the heard text ([docs/DESIGN.md](DESIGN.md#7-barge-in-history--spoken-form-normalization)).
+
+### The first approach and its failure
+
+The repo records three approaches that fail the first need:
+
+- **A stop only at the server.** After a `Clear` message to the TTS provider, audio bytes still arrived. The median was `9,600 B` on one host and `42,240 B` on the other host (n = 10 for each host) ([spike](../spikes/deepgram-tts/README.md)). Judgement: thus this stop is late.
+- **A server VAD for barge-in.** The playback then stops only after a network round trip. The time of this round trip is not measured ([ADR 0002](adr/0002-two-vads.md#options-not-chosen)).
+- **A metric from the client VAD event.** `detect_to_stop_ms` has a median of `0.2 ms` (n = 40 trials), but it omits the time that the VAD needs to detect speech ([report](bargein-report.md#pooled-results)). Thus it is only a diagnostic metric ([docs/DESIGN.md](DESIGN.md#53-barge-in-metric-onset_to_stop_ms-proposed)).
+
+For the second need, a history with the full reply text is not measured. Judgement: such a history tells the LLM that the caller heard words that did not play.
+
+### The design in the repo
+
+```mermaid
+sequenceDiagram
+  participant Web as Browser client
+  participant Red as Server reducer
+  participant Run as Server runtime
+  Web->>Web: client VAD detects speech, gain to 0 in 5 ms
+  Web->>Red: interrupt with played_ms
+  Red->>Red: computeHeardPrefix makes the heard text
+  Red->>Run: abort_turn effect
+  Note over Red,Run: The history keeps only the heard text
+```
+
+The client VAD in the browser detects the speech of the caller, with no network round trip. The client ramps the gain to 0 in `5 ms`, stops the playback worklet and sends `interrupt` with `played_ms` ([docs/DESIGN.md](DESIGN.md#12-web-client-capture-and-playback-decisions-decided), [ADR 0002](adr/0002-two-vads.md)).
+
+The value `played_ms` is the audio that the playback worklet played for the turn, from a count of samples (`playedSamples / 24`). An ack is short speech while a tool runs. It is a recorded clip (the ack clip) or a short text of the model (a model ack). The value `played_ms` includes the ack audio ([docs/DESIGN.md](DESIGN.md#7-barge-in-history--spoken-form-normalization)).
+
+The pure function `computeHeardPrefix` of [apps/server/src/session/heard.ts](../apps/server/src/session/heard.ts) makes the heard text:
+
+1. **Ack.** It subtracts the time of the ack clip (`ackClipBytes / 48` ms). It handles a model ack as a separate segment ([apps/server/src/session/heard.ts](../apps/server/src/session/heard.ts)).
+2. **Durations.** It gets a duration for each sentence from its spoken characters. The spoken form spells an order ID as separate characters. The duration is exact where the TTS audio time is known (`sentence1AudioMs`). The other sentences share the rest of `replyAudioMsTotal` in proportion to their spoken characters. When the TTS is not done, a duration is the count of spoken characters times `msPerChar` ([docs/DESIGN.md](DESIGN.md#7-barge-in-history--spoken-form-normalization)).
+3. **Cut.** It keeps each full sentence that ended before `played_ms`. It cuts the next sentence in proportion, then it moves the cut to a word boundary. It does not cut an order ID: the cut moves to the start of the ID. It adds `...`, for example `Your order...` ([apps/server/src/session/heard.test.ts](../apps/server/src/session/heard.test.ts)).
+4. **Flag.** `heardEstimated` (stored as `heard_estimated`) is true only when the function used `msPerChar` ([docs/DESIGN.md](DESIGN.md#7-barge-in-history--spoken-form-normalization)).
+
+The reducer `apps/server/src/session/reducer.ts` is pure, and it calls the pure function on `INTERRUPT`. It also returns an `abort_turn` effect, and the runtime does the effect ([reducer](../apps/server/src/session/reducer.ts), [docs/ARCHITECTURE.md](ARCHITECTURE.md#3-system-architecture--core-principles)). The LLM request, the tool calls and the TTS stream observe the `AbortSignal` of the turn. Thus one abort stops the LLM request, the tools and the TTS ([docs/ARCHITECTURE.md](ARCHITECTURE.md#3-system-architecture--core-principles)).
+
+For the agent reply, the history keeps only the heard text, because the caller did not hear the other text. Thus the next LLM request must not contain that text as words of the agent. For a turn with tool calls, the history also keeps the tool calls and the tool results ([docs/DESIGN.md](DESIGN.md#7-barge-in-history--spoken-form-normalization)).
+
+### The measured result
+
+The barge-in test ran in headless Chrome, with a fake mic and fake server adapters ([report](bargein-report.md#method)). For `onset_to_stop_ms`, the median is `104.3 ms` and the p90 is `123.8 ms` (n = 40 trials) ([report](bargein-report.md#pooled-results)).
+
+The tests of [apps/server/src/session/heard.test.ts](../apps/server/src/session/heard.test.ts) check the worked examples of the design. The accuracy of the heard text is not measured.
+
+### The open limit
+
+- The barge-in test used a fake-mic WAV file, not live speech of a person ([ADR 0002](adr/0002-two-vads.md#consequences)).
+- Echo can cause a false trigger, and double-talk (speech of the caller while the agent speaks) is not tested ([ADR 0002](adr/0002-two-vads.md#consequences)).
+- The heard text can be an estimate with `msPerChar`. Then `heard_estimated` is true ([apps/server/src/session/heard.ts](../apps/server/src/session/heard.ts)).
+- Barge-in in two stages is a plan, and it is not done ([docs/ROADMAP.md](ROADMAP.md#7-phase-3-turn-taking)). Its `resume` event is a change to the human-owned contract `packages/protocol/src/events.ts`. The change waits for a decision ([docs/contract-proposals.md](contract-proposals.md#3-resume-event-for-false-interrupts)).
