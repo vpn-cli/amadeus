@@ -96,6 +96,12 @@ The field `played_ms` is the time that the client played. The client gives this 
 
 `played_ms` is `null` when the client gave no value for the turn. It is also `null` for a turn with no agent audio.
 
+The value counts all agent audio of the turn. The time of an ack is a part of it.
+
+For a reply turn, the database and the API hold the same value as the record. The column `turns.played_ms` and the field `played_ms` of `GET /sessions/:id` hold it. This rule applies to an interrupted turn and to a turn that plays to its end. The test `apps/server/src/record/played-ms-rule.test.ts` examines the two cases.
+
+There is one limit. The database stores a clip turn (a fallback clip or the goodbye clip) before playback. Thus its `played_ms` is `null` in the database, and only the record has the value.
+
 ## Write queue
 
 The frame path does not wait for the disk. Each mic frame and each agent frame goes into a queue in memory. One async loop writes the queue to the files, one chunk at a time.
