@@ -69,6 +69,11 @@ export interface AudioSinkPort {
   enqueuePcm(turnId: number, kind: AudioStartKind, pcm24k: Uint8Array): void;
   endTurn(turnId: number): void;
   abortTurn(turnId: number): void;
+  /**
+   * Accept audio again for a turn id that abortTurn closed. The reducer can
+   * abort a reply turn and start it again with the same id (Row 8, merge).
+   */
+  openTurn?(turnId: number): void;
   drainUnpaced(): void;
   dropAll(): void;
   hasPending(): boolean;
@@ -97,6 +102,12 @@ export interface SessionRuntimeOptions {
   readonly systemPrompt?: string;
   /** Optional tap that gets the audio and the turn marks of the call. */
   readonly callRecord?: CallRecordPort;
+  /**
+   * Audio of the agent error clip, PCM16LE mono 24 kHz. It plays in place of the
+   * present fallback clip after a failure of the LLM, tool or TTS stage. If it is
+   * not set, the present fallback clip plays for each cause.
+   */
+  readonly agentErrorClip?: Uint8Array;
 }
 
 export interface PendingToolCall {
@@ -155,6 +166,12 @@ export interface RuntimeExecutorContext {
   readonly transport: SessionTransport;
   readonly audioSink: AudioSinkPort;
   readonly systemPrompt: string;
+  /**
+   * Audio of the agent error clip, PCM16LE mono 24 kHz. It plays in place of the
+   * present fallback clip after a failure of the LLM, tool or TTS stage. If it is
+   * not set, the present fallback clip plays for each cause.
+   */
+  readonly agentErrorClip?: Uint8Array;
 
   readonly abortControllers: Map<string, AbortController>;
   readonly pendingReplyTexts: Map<string, string>;

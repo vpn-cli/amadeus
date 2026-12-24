@@ -1,6 +1,7 @@
 import { extractOrderIdsFromUserText } from "../../pipeline/order-intent.js";
 import { toSpokenForm } from "../../pipeline/spoken-form.js";
 import type { Effect } from "../../session/types.js";
+import { AGENT_ERROR_CLIP_TEXT, selectFallbackClipVariant } from "../fallback-clip.js";
 import type { RuntimeExecutorContext } from "./context.js";
 
 export const FALLBACK_CLIP_TEXT = "Sorry, I didn't catch that, could you repeat?";
@@ -66,7 +67,12 @@ export function executeStoreEffect(
       ctx.turnStore.storeClipTurn({
         turnId: effect.turnId,
         clip: effect.clip,
-        text: CLIP_TEXT[effect.clip],
+        text:
+          effect.clip === "fallback" &&
+          selectFallbackClipVariant(effect.fallbackCause, ctx.agentErrorClip) ===
+            "agent_error"
+            ? AGENT_ERROR_CLIP_TEXT
+            : CLIP_TEXT[effect.clip],
         createdAt: ctx.clock.wallNow(),
       });
       return;

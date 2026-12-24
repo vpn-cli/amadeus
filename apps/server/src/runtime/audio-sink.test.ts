@@ -282,4 +282,52 @@ describe("PacedAudioSink", () => {
     expect(calls.slice(5, 30).every((c) => c.turnId === 2 && c.pcm24k.byteLength === 960)).toBe(true);
     expect(calls.slice(30).every((c) => c.turnId === 3 && c.kind === "clip")).toBe(true);
   });
+
+  it("openTurn lets an aborted turn send audio again with a new audio_start and the next seq", () => {
+    const h = createSinkHarness();
+
+    h.sink.enqueuePcm(7, "reply", new Uint8Array(960));
+    expect(h.sentBinary).toHaveLength(1);
+    expect(decodeAgentAudioFrame(h.sentBinary[0]!).header.seq).toBe(0);
+
+    // The reducer aborts the turn. The sink drops the audio of the turn.
+    h.sink.abortTurn(7);
+    h.sink.enqueuePcm(7, "reply", new Uint8Array(960));
+    expect(h.sentBinary).toHaveLength(1);
+
+    // The reducer starts the turn again with the same turn id.
+    h.sink.openTurn(7);
+    h.sink.enqueuePcm(7, "reply", new Uint8Array(960));
+    expect(h.sentJson).toEqual([
+      { type: "audio_start", turn_id: 7, kind: "reply", seq: 0 },
+      { type: "audio_start", turn_id: 7, kind: "reply", seq: 1 },
+    ]);
+    expect(h.sentBinary).toHaveLength(2);
+    const second = decodeAgentAudioFrame(h.sentBinary[1]!);
+    expect(second.header.turn_id).toBe(7);
+    expect(second.header.seq).toBe(1);
+    expect(h.onFirstFrameSent).toHaveBeenCalledTimes(2);
+    expect(h.sink.getSentBytes(7)).toBe(1920);
+
+    h.sink.endTurn(7);
+    expect(h.sentJson.at(-1)).toEqual({
+      type: "agent_audio_end",
+      turn_id: 7,
+      total_bytes: 1920,
+    });
+  });
+
+  it("openTurn changes nothing for a turn that was not aborted", () => {
+    const h = createSinkHarness();
+
+    h.sink.enqueuePcm(7, "reply", new Uint8Array(960));
+    h.sink.openTurn(7);
+    h.sink.enqueuePcm(7, "reply", new Uint8Array(960));
+
+    expect(h.sentJson.filter((e) => e.type === "audio_start")).toEqual([
+      { type: "audio_start", turn_id: 7, kind: "reply", seq: 0 },
+    ]);
+    expect(h.onFirstFrameSent).toHaveBeenCalledTimes(1);
+    expect(h.sentBinary.map((b) => decodeAgentAudioFrame(b).header.seq)).toEqual([0, 1]);
+  });
 });
