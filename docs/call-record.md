@@ -1,0 +1,195 @@
+# Call record
+
+## Goal
+
+The call record is an optional local audio record of each agent-mode call. It is the server part of the call inspector (roadmap Phase 2).
+
+When the record is on, the server writes the mic audio and the agent audio of each call to WAV files. A JSON file gives the offsets of each turn in the two files.
+
+The files contain the voice of the caller. Keep them only as long as you need them. Delete them when you do not need them. See [Delete the records](#delete-the-records).
+
+## Config values
+
+| Variable | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `CALL_RECORD` | `on` or `off` | `off` | When the value is `off`, the server writes no audio file and has no record route. |
+| `CALL_RECORD_DIR` | A folder path | `apps/server/data/call-records` | The folder of the records. A relative path starts at the repo root. |
+
+`.env.example` lists the two variables. An empty value gives the default. A `CALL_RECORD` value that is not `on` or `off` stops the server at start.
+
+The default folder `apps/server/data/call-records` is below `apps/server/data/`, which is in `.gitignore`. Thus git does not track the records.
+
+When the record is on, the server logs `call_record_on` with the folder at start. The server makes the folder when it writes the first file of a call.
+
+## Files of a call
+
+The session ID is the ID that `POST /sessions` gives. Each call has 3 files in the record folder:
+
+| File | Content |
+| --- | --- |
+| `<session ID>.mic.wav` | The mic audio from the client: PCM16LE, mono, 16 kHz. |
+| `<session ID>.agent.wav` | The agent audio that the server sent: PCM16LE, mono, 24 kHz. |
+| `<session ID>.json` | The manifest: the state of the record and the offsets of each turn. |
+
+The server writes the JSON file last. A record is complete when its JSON file is there.
+
+Each WAV file starts with a header with a data length of 0. At the end of the call, the server writes the header again with the real data length. Then it writes the JSON file through a `.tmp` file and a rename.
+
+The two WAV files do not have one common time line. The mic file has each 640 B mic frame that the server accepted, from the first frame after `session_ready`. The agent file has only the audio that the server sent, with no silence between turns.
+
+## Fields of the JSON file
+
+The type `CallRecordManifest` in `apps/server/src/record/call-recorder.ts` defines the JSON file.
+
+| Field | Value |
+| --- | --- |
+| `version` | `1`. |
+| `session_id` | The session ID of the call. |
+| `status` | `complete`, or `truncated` when the record stopped before the end of the call. |
+| `stop_reason` | `null`, `queue_overflow` or `write_error`. It is `null` when `status` is `complete`. |
+| `end_reason` | The end reason of the call, `server_shutdown`, or `null` when the server has no end reason. |
+| `mic` | The data of the mic file. |
+| `agent` | The data of the agent file. |
+| `turns` | One item for each turn, in the sequence of the turn IDs. |
+
+The end reasons of a call are `user_end_call`, `silence_timeout`, `max_duration`, `ws_drop`, `protocol_error` and `internal_error`.
+
+The objects `mic` and `agent` have these fields:
+
+| Field | Value |
+| --- | --- |
+| `file` | The file name, for example `<session ID>.mic.wav`. |
+| `sample_rate` | `16000` for `mic` and `24000` for `agent`. |
+| `channels` | `1`. |
+| `bytes` | The count of PCM bytes in the file, without the 44 B header. |
+| `duration_ms` | The duration of the audio in the file, in ms. |
+
+Each item of `turns` has these fields:
+
+| Field | Value |
+| --- | --- |
+| `turn_id` | The turn ID. |
+| `mic` | `{ start_ms, end_ms }` in the mic file, or `null`. |
+| `agent` | `{ start_ms, end_ms }` in the agent file, or `null`. |
+| `played_ms` | The time in ms that the client played of the agent audio of the turn, or `null`. |
+| `interrupted` | `true` when the client stopped the agent audio for a barge-in. |
+
+### Rules for the offsets
+
+All offsets are in ms from the start of the audio data of the file. Each offset is between 0 and the `duration_ms` of its file.
+
+- `mic.start_ms` is the mic frame number of the start of speech, multiplied by 20 ms. If the turn has more than one start of speech, the first one counts.
+- `mic.end_ms` is the mic frame number of the end of speech plus 1, multiplied by 20 ms. If the turn has more than one end of speech, the last one counts.
+- If the turn has a start of speech but no end of speech, `mic.end_ms` is the end of the mic file.
+- `mic` is `null` when the turn has no start of speech, for example a turn with only agent audio.
+- `agent.start_ms` is the count of agent bytes before the first frame of the turn, divided by 48. The agent file has 48 bytes in each ms.
+- `agent.end_ms` is the count of agent bytes through the last frame of the turn, divided by 48.
+- `agent` is `null` when the server sent no agent audio for the turn.
+
+The mic frame number starts at 0 for the first frame after `session_ready`. Each mic frame is 20 ms of audio.
+
+### Barge-in
+
+The agent file has all audio that the server sent. After a barge-in, this is more than the audio that the client played.
+
+The field `played_ms` is the time that the client played. The client gives this value at the end of playback or in its interrupt message. Only the first value of a turn counts. Thus the played part of a turn is from `agent.start_ms` to `agent.start_ms` plus `played_ms`.
+
+`played_ms` is `null` when the client gave no value for the turn. It is also `null` for a turn with no agent audio.
+
+## Write queue
+
+The frame path does not wait for the disk. Each mic frame and each agent frame goes into a queue in memory. One async loop writes the queue to the files, one chunk at a time.
+
+The queue has a bound of 4 MiB for each call. The bound is the count of bytes in the queue that the loop did not write yet.
+
+If a frame makes the queue larger than the bound, the record of that call stops. These things occur:
+
+1. The server logs `call_record_queue_overflow` one time, at the error level.
+2. The record accepts no more audio and no more turn data for that call.
+3. The loop writes the chunks that are already in the queue.
+4. At the end of the call, the server writes the files with `status` `truncated` and `stop_reason` `queue_overflow`.
+
+The call continues with no change.
+
+If a file write fails, the record of that call also stops. The server logs `call_record_write_failed`, and `stop_reason` is `write_error`.
+
+The bound is the option `maxQueueBytes` of the recorder, with a default of 4 MiB. It is not an environment variable.
+
+## Ends of a call
+
+The files of a call are complete after each of these ends:
+
+- User end: the caller ends the call.
+- Timeout: the silence timeout or the maximum duration of a call.
+- WebSocket drop: the WebSocket connection closes before the end of the call.
+- Server shutdown: the server stops while the call is open.
+
+At a server shutdown, the server waits until the files of each open call are complete. Then it stops. At a shutdown, the server also closes the WebSocket connection of each open call. Thus the `end_reason` of such a call is `ws_drop` or `server_shutdown`. The value is `server_shutdown` only when the call did not end before the server closes its record.
+
+If the server process stops without a shutdown, the files of an open call stay incomplete. In this case, the call can have WAV files but no JSON file.
+
+## Routes
+
+The server has 3 read-only routes for the record:
+
+| Route | Response |
+| --- | --- |
+| `GET /sessions/:id/record` | The JSON file, as `application/json`. |
+| `GET /sessions/:id/record/mic.wav` | The mic file, as `audio/wav`. |
+| `GET /sessions/:id/record/agent.wav` | The agent file, as `audio/wav`. |
+
+The routes have these rules:
+
+- If `:id` is not a UUID, the route gives 400 with the error `bad_request`.
+- If the JSON file of the session is not there, each route gives 404 with the error `not_found`. This is true for an unknown ID and for a call that is open.
+- If the WAV file is not there, the WAV route gives 404.
+- A different file name after `/record/` gives 404.
+
+Each route makes the file path only from the session ID and the record folder. Thus a request cannot read a file outside the record folder.
+
+The routes exist only when `CALL_RECORD` is `on`. When the record is off, the server does not register them, and a request gets 404.
+
+The routes have no authentication. Each client that can connect to the server can read the voice of the caller. Do not open the server port to a network that you do not trust.
+
+## Limits
+
+- Only agent-mode calls get a record. Echo-mode calls get no record.
+- The server does not delete records. You must delete them yourself.
+- The record has no database table, and `GET /sessions/:id` does not show it.
+- The inspector page in `apps/web` is not part of this work.
+
+## Delete the records
+
+The commands below use the default folder `apps/server/data/call-records` and run from the repo root. If you set `CALL_RECORD_DIR`, use that folder.
+
+Do not delete the files of an open call. The server can still write to them.
+
+To delete the record of one call, delete its 3 files: `<session ID>.mic.wav`, `<session ID>.agent.wav` and `<session ID>.json`. Replace `SESSION_ID` with the session ID of the call.
+
+In a POSIX shell:
+
+```sh
+rm apps/server/data/call-records/SESSION_ID.mic.wav apps/server/data/call-records/SESSION_ID.agent.wav apps/server/data/call-records/SESSION_ID.json
+```
+
+In PowerShell:
+
+```powershell
+Remove-Item apps/server/data/call-records/SESSION_ID.mic.wav, apps/server/data/call-records/SESSION_ID.agent.wav, apps/server/data/call-records/SESSION_ID.json
+```
+
+To delete all records, delete the folder. The server makes the folder again at the next record.
+
+In a POSIX shell:
+
+```sh
+rm -r apps/server/data/call-records
+```
+
+In PowerShell:
+
+```powershell
+Remove-Item -Recurse apps/server/data/call-records
+```
+
+The deletion of the files does not change the database. The database keeps the session and the turns of the call.

@@ -184,3 +184,75 @@ describe("recordScenario and replayScenario", () => {
     ).rejects.toThrow("must be the models of config.llmModels");
   });
 });
+
+describe("recordScenario with stopAfterIncompleteStream", () => {
+  const RATE_LIMIT: ScriptedLlmResponse = {
+    kind: "error",
+    error: new AdapterError({ stage: "llm", code: "llm_stream_error", message: "HTTP 429", retryable: true }),
+  };
+
+  /** One scripted adapter for each model of the default session config. Only the first adapter has responses. */
+  function defaultAdapters(responses: readonly ScriptedLlmResponse[]): FakeLlmAdapter[] {
+    return DEFAULT_SESSION_CONFIG.llmModels.map((entry, index) => scriptedLlm(index === 0 ? responses : [], entry.model));
+  }
+
+  function callCounts(adapters: readonly FakeLlmAdapter[]): number[] {
+    return adapters.map((adapter) => adapter.recordedCalls.length);
+  }
+
+  it("sends no request after the first stream that is not complete in claimed-check-first-order", async () => {
+    const scenario = await seedScenario("claimed-check-first-order");
+    const responses = [toolCall("1042"), reply("Your wireless headphones arrive tomorrow by 6 PM."), RATE_LIMIT];
+
+    const plainAdapters = defaultAdapters(responses);
+    const plain = await recordScenario(scenario, { llmAdapters: plainAdapters, recordedAt: RECORDED_AT });
+    const stopAdapters = defaultAdapters(responses);
+    const stopped = await recordScenario(scenario, {
+      llmAdapters: stopAdapters,
+      recordedAt: RECORDED_AT,
+      stopAfterIncompleteStream: true,
+    });
+
+    expect(callCounts(plainAdapters)).toEqual([5, 1, 0, 0]);
+    expect(plain.recording).toBeNull();
+    expect(callCounts(stopAdapters)).toEqual([3, 0, 0, 0]);
+    expect(stopped.recording).toBeNull();
+    expect(stopped.problems).toHaveLength(1);
+    expect(stopped.problems[0]?.startsWith("Request 3 (")).toBe(true);
+    expect(stopAdapters[0]?.recordedCalls.map((call) => call.toolChoice)).toEqual(["required", "auto", "auto"]);
+  });
+
+  it("sends no failover request after an error of the first request of near-miss-shipping-time", async () => {
+    const scenario = await seedScenario("near-miss-shipping-time");
+
+    const plainAdapters = defaultAdapters([RATE_LIMIT]);
+    await recordScenario(scenario, { llmAdapters: plainAdapters, recordedAt: RECORDED_AT });
+    const stopAdapters = defaultAdapters([RATE_LIMIT]);
+    const stopped = await recordScenario(scenario, {
+      llmAdapters: stopAdapters,
+      recordedAt: RECORDED_AT,
+      stopAfterIncompleteStream: true,
+    });
+
+    expect(callCounts(plainAdapters)).toEqual([1, 1, 0, 0]);
+    expect(callCounts(stopAdapters)).toEqual([1, 0, 0, 0]);
+    expect(stopped.recording).toBeNull();
+    expect(stopped.problems).toHaveLength(1);
+  });
+
+  it("gives the same recording for complete streams of order-status-basic", async () => {
+    const scenario = await seedScenario("order-status-basic");
+    const responses = SEED_RESPONSES["order-status-basic"] ?? [];
+
+    const plain = await recordScenario(scenario, { llmAdapters: defaultAdapters(responses), recordedAt: RECORDED_AT });
+    const stopped = await recordScenario(scenario, {
+      llmAdapters: defaultAdapters(responses),
+      recordedAt: RECORDED_AT,
+      stopAfterIncompleteStream: true,
+    });
+
+    expect(plain.recording).not.toBeNull();
+    expect(stopped.problems).toEqual([]);
+    expect(stopped.recording).toEqual(plain.recording);
+  });
+});

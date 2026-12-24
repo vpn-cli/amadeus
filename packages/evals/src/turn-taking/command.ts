@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { VadAdapter } from "@amadeus/server/src/adapters/types.js";
 import { DEFAULT_TURN_TAKING_MANIFEST, loadTurnTakingSet, REPO_ROOT, TurnTakingSetError } from "./manifest.js";
+import { sweepTurnPolicy, textRulePoints } from "./policy-sweep.js";
 import { computeWindowProbabilities, WavFormatError } from "./probabilities.js";
 import { renderTurnTakingReport } from "./report.js";
 import { clipSummary, sweepBargeIn, sweepEndOfTurn, type ClipInput } from "./sweep.js";
@@ -138,6 +139,8 @@ export async function runTurnTakingCommand(
     clips: clips.map(clipSummary),
     endOfTurn: sweepEndOfTurn(clips),
     bargeIn: sweepBargeIn(clips),
+    turnPolicy: sweepTurnPolicy(clips),
+    textRulePoints: textRulePoints(clips),
   });
 
   if (!args.write) {

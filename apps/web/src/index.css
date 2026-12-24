@@ -1,1 +1,168 @@
 @import "tailwindcss";
+@import "./styles/tokens.css";
+
+@layer base {
+  html {
+    background-color: var(--color-bg);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    color-scheme: dark;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    min-height: 100dvh;
+  }
+
+  ::selection {
+    background-color: var(--color-accent);
+    color: var(--color-accent-ink);
+  }
+
+  :focus-visible {
+    outline: var(--focus-ring-width) solid var(--color-accent);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  summary {
+    cursor: pointer;
+  }
+}
+
+/* Lenis: recommended base styles. */
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+
+.lenis:not(.lenis-autoToggle).lenis-stopped {
+  overflow: clip;
+}
+
+.lenis.lenis-smooth [data-lenis-prevent] {
+  overscroll-behavior: contain;
+}
+
+/*
+ * CSS orb: the fallback when hardware WebGL2 is not available.
+ * Orb.tsx sets --orb-scale, --orb-glow and --orb-rotate on the wrapper on each frame.
+ * Only transform and opacity change, so the frames need no repaint.
+ */
+/* A soft pool of accent light behind the orb, so the orb sits in the page. */
+.orb-stage {
+  inset: -30%;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in oklab, var(--color-accent) 12%, transparent) 0%,
+    color-mix(in oklab, var(--color-accent) 4%, transparent) 45%,
+    transparent 75%
+  );
+}
+
+.css-orb-wrap {
+  --orb-scale: 1;
+  --orb-glow: 0.35;
+  --orb-rotate: 0deg;
+}
+
+.css-orb,
+.css-orb-glow {
+  grid-area: 1 / 1;
+  width: 62%;
+  aspect-ratio: 1.22;
+  border-radius: 52% 52% 46% 46% / 58% 58% 44% 44%;
+  will-change: transform, opacity;
+}
+
+/* The fallback jelly bean has two googly eyes (a white eye, a dark pupil) that blink. */
+.css-orb {
+  position: relative;
+}
+
+.css-orb::before,
+.css-orb::after {
+  content: "";
+  position: absolute;
+  top: 30%;
+  width: 17%;
+  aspect-ratio: 1;
+  border-radius: var(--radius-pill);
+  background: radial-gradient(
+    circle at 50% 62%,
+    var(--color-bg) 38%,
+    var(--color-text) 40%
+  );
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-bg) 70%, transparent);
+  animation: css-orb-blink 4.7s infinite;
+}
+
+.css-orb::before {
+  left: 29%;
+}
+
+.css-orb::after {
+  right: 29%;
+}
+
+@keyframes css-orb-blink {
+  0%,
+  96%,
+  100% {
+    transform: scaleY(1);
+  }
+  98% {
+    transform: scaleY(0.1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .css-orb::before,
+  .css-orb::after {
+    animation: none;
+  }
+}
+
+.css-orb {
+  background:
+    radial-gradient(
+      circle at 62% 70%,
+      color-mix(in oklab, var(--color-accent) 70%, var(--color-text)) 0%,
+      transparent 38%
+    ),
+    radial-gradient(
+      circle at 50% 22%,
+      color-mix(in oklab, var(--color-accent) 30%, var(--color-text)) 0%,
+      var(--color-accent) 45%,
+      color-mix(in oklab, var(--color-accent) 45%, var(--color-raised)) 100%
+    );
+  box-shadow: inset 0 0 calc(var(--spacing) * 10) color-mix(in oklab, var(--color-accent) 22%, transparent);
+  transform: scale(var(--orb-scale)) rotate(var(--orb-rotate));
+}
+
+.css-orb-glow {
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--color-accent) 40%, transparent) 0%,
+    transparent 68%
+  );
+  opacity: var(--orb-glow);
+  transform: scale(calc(var(--orb-scale) * 1.45));
+}
+
+/* Pipeline story: the indicator marks the active stage (set by useLandingMotion). */
+.step-indicator li {
+  transition:
+    color var(--duration-base) var(--ease-out-soft),
+    background-color var(--duration-base) var(--ease-out-soft),
+    border-color var(--duration-base) var(--ease-out-soft);
+}
+
+.step-indicator[data-active="0"] li:nth-child(1),
+.step-indicator[data-active="1"] li:nth-child(2),
+.step-indicator[data-active="2"] li:nth-child(3),
+.step-indicator[data-active="3"] li:nth-child(4) {
+  color: var(--color-accent-ink);
+  background-color: var(--color-accent);
+  border-color: var(--color-accent);
+}

@@ -155,3 +155,23 @@ export const dailyCallCounts = sqliteTable("daily_call_counts", {
   day: text("day").primaryKey(),
   count: integer("count").notNull(),
 });
+
+/**
+ * The call summary of one session: one row after the outcome of the summary.
+ * The status "ok" has the 4 fields (orders as JSON) and no reason. The status
+ * "failed" or "skipped" has a reason and no fields.
+ */
+export const callSummaries = sqliteTable("call_summaries", {
+  sessionId: text("session_id")
+    .primaryKey()
+    .references(() => sessions.id, { onDelete: "cascade" }),
+  status: text("status", { enum: ["ok", "failed", "skipped"] }).notNull(),
+  intent: text("intent"),
+  ordersJson: text("orders_json"),
+  result: text("result"),
+  followUp: text("follow_up"),
+  model: text("model").notNull(),
+  promptVersion: text("prompt_version").notNull(),
+  reason: text("reason"),
+  createdAt: integer("created_at").notNull(),
+});
