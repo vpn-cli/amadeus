@@ -13,7 +13,8 @@ import { msUntilNextUtcDay, utcDayKey } from "./abuse/daily-limit.js";
 import { isOriginAllowed } from "./abuse/origin.js";
 import { RATE_LIMIT_WINDOW_MS, RateLimiter } from "./abuse/rate-limit.js";
 import { REFUSALS, refusalBody, type AbuseRefusal } from "./abuse/refusal.js";
-import { prepareAgentAdapters } from "./adapters/factory.js";
+import { createSummaryLlmAdapter, prepareAgentAdapters } from "./adapters/factory.js";
+import type { LlmAdapter } from "./adapters/types.js";
 import {
   handleAgentVoiceConnection,
   type AgentHandlerOptions,
@@ -28,11 +29,18 @@ import {
 import { openDatabase, type DatabaseHandle } from "./db/client.js";
 import { DailyCallRepository } from "./db/daily-call-repo.js";
 import { TurnRepository } from "./db/repo.js";
+import { CallSummaryRepository } from "./db/summary-repo.js";
 import { handleEchoVoiceConnection } from "./echo/handler.js";
 import { ConnectionDrainer } from "./lifecycle/drain.js";
 import { SystemClock, type Clock } from "./runtime/clock.js";
 import { NodeTimerScheduler } from "./runtime/timers.js";
 import { SessionStore } from "./session-store.js";
+import { loadCallRecordConfig } from "./record/config.js";
+import { registerCallRecordRoutes } from "./record/routes.js";
+import { CallRecordRegistry, type CallRecordAppOptions } from "./record/registry.js";
+import { loadSummaryConfig, type SummaryConfig } from "./summary/config.js";
+import { SUMMARY_PROMPT_VERSION } from "./summary/prompt.js";
+import { CallSummarizer } from "./summary/summarizer.js";
 import { indexWebClientDir, registerWebClient } from "./static/web-client.js";
 
 const MAX_WS_PAYLOAD_BYTES = 64 * 1024; // 64 KiB
@@ -40,9 +48,19 @@ const SessionIdParamsSchema = z.object({
   id: z.string().uuid(),
 });
 
+/** The call summarizer of each app from buildApp. An app with the summary off has no entry. */
+const summarizers = new WeakMap<FastifyInstance, CallSummarizer>();
+
+/** The call summarizer of an app from buildApp, or null when the summary is off. */
+export function getCallSummarizer(app: FastifyInstance): CallSummarizer | null {
+  return summarizers.get(app) ?? null;
+}
+
 export interface BuildAppOptions {
   readonly config?: Partial<ServerConfig>;
   readonly databasePath?: string;
+  /** The optional local audio record of a call. Default: CALL_RECORD and CALL_RECORD_DIR. */
+  readonly callRecord?: CallRecordAppOptions;
   readonly voiceMode?: SessionMode;
   readonly agentOptions?: AgentHandlerOptions;
   readonly logger?: FastifyServerOptions["logger"];
@@ -52,6 +70,10 @@ export interface BuildAppOptions {
   readonly abuse?: Partial<AbuseConfig>;
   /** Time source: now() for the rate limit, wallNow() for the daily limit. Default: new SystemClock(). */
   readonly clock?: Pick<Clock, "now" | "wallNow">;
+  /** Call summary. Each given field replaces the value that loadSummaryConfig() reads from process.env. */
+  readonly summary?: Partial<SummaryConfig>;
+  /** Replaces the adapter of createSummaryLlmAdapter. The app uses it only when the summary is on. */
+  readonly summaryLlm?: LlmAdapter;
   /** Folder of the built web client. null: no static file. Not given: loadWebClientDir(). */
   readonly webClientDir?: string | null;
 }
@@ -80,6 +102,10 @@ export async function buildApp(
     ...loadAbuseConfig(),
     ...options.abuse,
   };
+  const summaryConfig: SummaryConfig = {
+    ...loadSummaryConfig(),
+    ...options.summary,
+  };
   const clock = options.clock ?? new SystemClock();
   const rateLimiter =
     abuseConfig.rateLimitPerMinute === null
@@ -95,6 +121,7 @@ export async function buildApp(
     ...baseConfig,
     ...options.config,
   };
+  const callRecord: CallRecordAppOptions = options.callRecord ?? loadCallRecordConfig();
   const databasePath =
     options.databasePath ??
     (process.env.DATABASE_PATH !== undefined &&
@@ -111,6 +138,7 @@ export async function buildApp(
   const dbHandle: DatabaseHandle = openDatabase(databasePath);
   const turnRepository = new TurnRepository(dbHandle.db);
   const dailyCalls = new DailyCallRepository(dbHandle.db);
+  const callSummaries = new CallSummaryRepository(dbHandle.db);
 
   const defaultVoiceMode = options.voiceMode ?? loadVoiceMode();
   const sessions = new SessionStore(config.sessionConnectTtlMs);
@@ -129,6 +157,52 @@ export async function buildApp(
           }
         : options.logger,
   });
+
+  let summarizer: CallSummarizer | null = null;
+  if (summaryConfig.enabled) {
+    // The summarizer has its own scheduler: runtime.close() cancels each timer of a session.
+    const scheduler = new NodeTimerScheduler();
+    let llm: LlmAdapter;
+    try {
+      llm =
+        options.summaryLlm ??
+        createSummaryLlmAdapter({
+          model: summaryConfig.model,
+          scheduler,
+          promptVersion: SUMMARY_PROMPT_VERSION,
+          logger: app.log,
+        });
+    } catch (err) {
+      dbHandle.close();
+      throw err;
+    }
+    summarizer = new CallSummarizer({
+      llm,
+      sessions: turnRepository,
+      summaries: callSummaries,
+      scheduler,
+      clock,
+      timeoutMs: summaryConfig.timeoutMs,
+      log: app.log,
+    });
+    summarizers.set(app, summarizer);
+    app.log.info(
+      {
+        model: summaryConfig.model,
+        prompt_version: SUMMARY_PROMPT_VERSION,
+        timeout_ms: summaryConfig.timeoutMs,
+      },
+      "call_summary_on",
+    );
+  }
+  const agentOnCallEnded = options.agentOptions?.onCallEnded;
+  const onCallEnded = (info: { readonly sessionId: string }): void => {
+    try {
+      agentOnCallEnded?.(info);
+    } finally {
+      summarizer?.schedule(info.sessionId);
+    }
+  };
 
   const preparedAgent = options.agentOptions?.createAdapters
     ? null
@@ -163,11 +237,38 @@ export async function buildApp(
         ttsVoice: preparedAgent.ttsVoice,
         sessionConfig: preparedAgent.sessionConfig,
         createAdapters: preparedAgent.createAdapters,
+        onCallEnded,
       }
     : {
         ...options.agentOptions,
         turnRepository: options.agentOptions?.turnRepository ?? turnRepository,
+        onCallEnded,
       };
+
+  // The optional local audio record of agent-mode calls. Off: no registry, no recorder,
+  // no folder and no file.
+  const callRecordRegistry = callRecord.enabled
+    ? new CallRecordRegistry({
+        dir: callRecord.dir,
+        log: app.log,
+        ...(callRecord.createWriter !== undefined
+          ? { createWriter: callRecord.createWriter }
+          : {}),
+        ...(callRecord.maxQueueBytes !== undefined
+          ? { maxQueueBytes: callRecord.maxQueueBytes }
+          : {}),
+      })
+    : null;
+  const agentHandlerOptions: AgentHandlerOptions =
+    callRecordRegistry !== null && resolvedAgentOptions.createCallRecorder === undefined
+      ? {
+          ...resolvedAgentOptions,
+          createCallRecorder: (ctx) => callRecordRegistry.create(ctx.sessionId),
+        }
+      : resolvedAgentOptions;
+  if (callRecordRegistry !== null) {
+    app.log.info({ dir: callRecord.dir }, "call_record_on");
+  }
 
   await app.register(websocket, {
     options: {
@@ -190,6 +291,9 @@ export async function buildApp(
 
   app.addHook("onClose", async () => {
     sessions.clear();
+    // Complete the files of each open call record before the server stops.
+    await callRecordRegistry?.closeAll();
+    summarizer?.stop();
     dbHandle.close();
   });
 
@@ -296,6 +400,47 @@ export async function buildApp(
     },
   );
 
+  if (callRecord.enabled) {
+    registerCallRecordRoutes(app, { dir: callRecord.dir });
+  }
+  app.get<{ Params: { id: string } }>(
+    "/sessions/:id/summary",
+    async (request, reply) => {
+      const parsed = SessionIdParamsSchema.safeParse(request.params);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: "bad_request",
+          message: "Malformed session id",
+        });
+      }
+      if (!turnRepository.getSession(parsed.data.id)) {
+        return reply.code(404).send({
+          error: "not_found",
+          message: "Session not found",
+        });
+      }
+      const summary = callSummaries.get(parsed.data.id);
+      if (summary === null) {
+        return reply.code(404).send({
+          error: "summary_not_found",
+          message: "No summary is stored for this session",
+        });
+      }
+      return reply.code(200).send({
+        session_id: summary.sessionId,
+        status: summary.status,
+        intent: summary.fields?.intent ?? null,
+        orders: summary.fields?.orders ?? null,
+        result: summary.fields?.result ?? null,
+        follow_up: summary.fields?.follow_up ?? null,
+        model: summary.model,
+        prompt_version: summary.promptVersion,
+        reason: summary.reason,
+        created_at: summary.createdAt,
+      });
+    },
+  );
+
   app.get<{ Querystring: { session_id?: string } }>(
     "/ws/voice",
     { websocket: true, onRequest: abuseGuard },
@@ -316,7 +461,7 @@ export async function buildApp(
           sessionId,
           sessions,
           app.log,
-          resolvedAgentOptions,
+          agentHandlerOptions,
         );
         return;
       }

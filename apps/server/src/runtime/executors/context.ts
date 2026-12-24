@@ -21,6 +21,7 @@ import {
   type VadSegmenterAdapter,
 } from "../../adapters/types.js";
 import type { TurnTimer } from "../../metrics/turn-timer.js";
+import type { CallRecordPort } from "../../record/call-recorder.js";
 import {
   BASE_SYSTEM_PROMPT_V3,
   PROMPT_VERSION,
@@ -51,6 +52,15 @@ export interface AudioSinkCallbacks {
     turnId: number,
     kind: AudioStartKind,
     at: number,
+  ) => void;
+  /**
+   * Called one time for each binary frame, directly after the transport sent it.
+   * `pcm24k` is the PCM payload of the frame without the 10 B header.
+   */
+  readonly onFrameSent?: (
+    turnId: number,
+    kind: AudioStartKind,
+    pcm24k: Uint8Array,
   ) => void;
 }
 
@@ -85,6 +95,8 @@ export interface SessionRuntimeOptions {
   readonly transport: SessionTransport;
   readonly createAudioSink?: (callbacks: AudioSinkCallbacks) => AudioSinkPort;
   readonly systemPrompt?: string;
+  /** Optional tap that gets the audio and the turn marks of the call. */
+  readonly callRecord?: CallRecordPort;
 }
 
 export interface PendingToolCall {
