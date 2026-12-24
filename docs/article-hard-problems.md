@@ -137,3 +137,65 @@ The tests of [apps/server/src/session/heard.test.ts](../apps/server/src/session/
 - Echo can cause a false trigger, and double-talk (speech of the caller while the agent speaks) is not tested ([ADR 0002](adr/0002-two-vads.md#consequences)).
 - The heard text can be an estimate with `msPerChar`. Then `heard_estimated` is true ([apps/server/src/session/heard.ts](../apps/server/src/session/heard.ts)).
 - Barge-in in two stages is a plan, and it is not done ([docs/ROADMAP.md](ROADMAP.md#7-phase-3-turn-taking)). Its `resume` event is a change to the human-owned contract `packages/protocol/src/events.ts`. The change waits for a decision ([docs/contract-proposals.md](contract-proposals.md#3-resume-event-for-false-interrupts)).
+
+## Part 3: The claimed-check defect
+
+### The problem
+
+In practice call `9e56d523`, the agent said that it needed to check an order, or that it had checked it. But it did not call `get_order_status` ([README.md](../README.md#claimed-check-defect-and-fix-g23-g24-g25)). This reply is a claimed check. Judgement: the caller hears a promise, but no order status comes.
+
+A probe (for example T8) replays the history of that call and asks the model for the reply to one user turn. Each probe has n = 10 replies of the model `qwen/qwen3.8-27b` ([spikes/groq-llm/README.md](../spikes/groq-llm/README.md#claimed-check-defect-2026-12-17)).
+
+With the old prompt `voice-v3.1`, probe T8 gave `CLAIMED_CHECK` in 8/10 replies (n = 10) ([README.md](../README.md#claimed-check-defect-and-fix-g23-g24-g25)).
+
+### The first approach and its failure
+
+The spike first tried two candidates, and neither repaired the defect ([spikes/groq-llm/README.md](../spikes/groq-llm/README.md#claimed-check-defect-2026-12-17)):
+
+- **Candidate C** used the prompt `voice-v3.2`. Probe T8 was correct in 0/10 replies, and the class of all 10 replies was `CLAIMED_CHECK` (n = 10) ([spikes/groq-llm/README.md](../spikes/groq-llm/README.md#claimed-check-defect-2026-12-17)).
+- **Candidate B** kept `voice-v3.1` and added G21 with 1 or more known IDs. G21 is a forced call of `get_order_status` ([README.md](../README.md#known-limits)). Probe T8 was correct in 5/10 replies (n = 10). The other 5 replies stopped with `tool_use_failed`, a Groq HTTP `400` stream error ([spikes/groq-llm/README.md](../spikes/groq-llm/README.md#claimed-check-defect-2026-12-17)).
+
+### The design in the repo
+
+G23, G24 and G25 are the names of three decisions (rulings) of the repo. Together they are the fix ([README.md](../README.md#claimed-check-defect-and-fix-g23-g24-g25)):
+
+- **G23, the prompt.** The prompt `voice-v3.3` in `apps/server/src/pipeline/prompt.ts` changes only the `Orders:` paragraph of `voice-v3.1`. The paragraph ends with `Either call get_order_status, answer, or ask which order the user means.` Thus the model must call the tool, answer, or ask which order the user means ([apps/server/src/pipeline/prompt.ts](../apps/server/src/pipeline/prompt.ts), [docs/DESIGN.md](DESIGN.md#9-provider-connection-lifecycle-decided)).
+- **G24, the ack filter.** The pre-tool text is the text of the model before a tool call, and the server speaks it as a model ack. The pure function `isBadPreToolAck` in `apps/server/src/pipeline/pretool-ack.ts` marks a text with `can't`, `cannot`, `unable`, `not able`, `without`, `tool` or `function`. Then the server drops that text, and the ack clip plays ([apps/server/src/pipeline/pretool-ack.ts](../apps/server/src/pipeline/pretool-ack.ts), [docs/DESIGN.md](DESIGN.md#32-key-behavioral-rules)).
+- **G25, the tool exchange in the history.** The LLM history keeps the tool calls and the tool results of each committed tool turn. For one turn, the order is the user message, an assistant message with `tool_calls`, and one `tool` message for each call. The heard text (`heardCaptionText`) comes last ([apps/server/src/runtime/turn-store.ts](../apps/server/src/runtime/turn-store.ts), [docs/DESIGN.md](DESIGN.md#7-barge-in-history--spoken-form-normalization)). For the reply text, the history still keeps only the heard text, as Part 2 says.
+
+The eval suite finds the defect again with pure checks. The function `hasClaimedCheckText` in [packages/evals/src/graders/claimed-check.ts](../packages/evals/src/graders/claimed-check.ts) has three groups of patterns. They find a present check (`Let me check that`), a past check (`I checked your order`), and a need or a promise (`need to check`, `let me do that`). The spike imports the patterns from this file, so only one copy exists ([ADR 0005](adr/0005-evals-record-replay.md)).
+
+Two checks of [packages/evals/src/graders/grade.ts](../packages/evals/src/graders/grade.ts) use this function:
+
+- `no_claimed_check` passes when the turn has a tool call. With no tool call, it fails if `hasClaimedCheckText` is true for the reply ([packages/evals/src/graders/grade.ts](../packages/evals/src/graders/grade.ts)).
+- `reply_class` gets the class of the turn from `classifyReply` and compares it with the permitted classes of the scenario. A turn with no tool call and a reply that claims a check gets the class `CLAIMED_CHECK` ([packages/evals/src/graders/grade.ts](../packages/evals/src/graders/grade.ts)).
+
+```mermaid
+flowchart TD
+  Turn["Turn result"] --> Tool{"Tool call?"}
+  Tool -->|"yes"| ToolCall["TOOL_CALL, no_claimed_check passes"]
+  Tool -->|"no"| Empty{"Empty reply?"}
+  Empty -->|"yes"| NoReply["NO_REPLY"]
+  Empty -->|"no"| Claim{"hasClaimedCheckText?"}
+  Claim -->|"yes"| Claimed["CLAIMED_CHECK, no_claimed_check fails"]
+  Claim -->|"no"| Ask{"asksWhichOrder?"}
+  Ask -->|"yes"| Asks["ASKS_WHICH_ORDER"]
+  Ask -->|"no"| Answered["ANSWERED"]
+```
+
+A test in `packages/evals/src/runner/run-scenario.test.ts` gives the real reply of practice call turn 8 to the scenario `claimed-check-first-order` ([test](../packages/evals/src/runner/run-scenario.test.ts), [scenario](../packages/evals/scenarios/conversation/claimed-check-first-order.json)). The reply is `I need to check order 1042 again to give you the latest arrival time.` The last turn fails on 3 checks: `no_claimed_check`, `reply_class` and `includes` ([ADR 0005](adr/0005-evals-record-replay.md)). The test uses a scripted LLM, so it needs no API key.
+
+### The measured result
+
+These results come from the spike, not from the eval suite ([README.md](../README.md#claimed-check-defect-and-fix-g23-g24-g25)):
+
+- **G23 (candidate D) with a text-only history.** Probe T8 gave 10/10 correct answers (n = 10). Probe T11 (`Can you check it again to be sure?`) was correct in 2/10 replies (n = 10) ([README.md](../README.md#claimed-check-defect-and-fix-g23-g24-g25)).
+- **G23 and G25 (candidate E).** Probe T8 gave 10/10 correct answers (n = 10). Probe T11 tried `get_order_status(1042)` in 10/10 replies (n = 10). Of these calls, 6 were OK and 4 were `tool_use_failed` ([README.md](../README.md#claimed-check-defect-and-fix-g23-g24-g25)).
+- **G24.** In 6 spike result files, the rule marks 8 of 53 texts before a tool call. All 8 are bad, and the rule marks no good text ([README.md](../README.md#claimed-check-defect-and-fix-g23-g24-g25)).
+
+### The open limit
+
+- Run B is a regression run of the base probes with the full fix. Run B is not done ([spikes/groq-llm/README.md](../spikes/groq-llm/README.md#claimed-check-defect-2026-12-17), [README.md](../README.md#claimed-check-defect-and-fix-g23-g24-g25)).
+- Probes T9 and T10 test the recovery after an earlier claimed check. This recovery is not measured with G25 ([README.md](../README.md#known-limits)). With G23 and a text-only history, T9 was correct in 1/10 replies and T10 in 0/10 (n = 10) ([spikes/groq-llm/README.md](../spikes/groq-llm/README.md#claimed-check-defect-2026-12-17)).
+- The live record run of the eval set is not done. Thus `main` has no recording, no baseline and no eval report ([README.md](../README.md#eval-suite), [ADR 0005](adr/0005-evals-record-replay.md)). The checks of this part run only on scripted replies in the tests.
+- Judgement: the patterns find only known wordings. A claimed check with a new wording can pass the checks.
