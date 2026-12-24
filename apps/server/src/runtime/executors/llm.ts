@@ -203,6 +203,7 @@ export function runStartLlm(
   let lastFinishReason: string | null = null;
 
   void (async () => {
+    let reportedUsage = false;
     try {
       let preToolText = "";
       let handledToolLookahead = false;
@@ -222,6 +223,17 @@ export function runStartLlm(
       );
 
       for await (const ev of iterable) {
+        if (ev.type === "done" && ev.usage) {
+          reportedUsage = true;
+          ctx.turnStore.addUsage({
+            turnId,
+            stage: "llm",
+            adapter: adapter.name,
+            model: adapter.model,
+            llmPromptTokens: ev.usage.promptTokens,
+            llmCompletionTokens: ev.usage.completionTokens,
+          });
+        }
         if (ctx.isClosed() || ac.signal.aborted) {
           return;
         }
@@ -410,6 +422,16 @@ export function runStartLlm(
         turnId,
         reqGen,
         preFirstToken: !releasedFirstToken,
+      });
+    } finally {
+      // One count for each request that ends: stream end, early return or error.
+      ctx.turnStore.addUsage({
+        turnId,
+        stage: "llm",
+        adapter: adapter.name,
+        model: adapter.model,
+        llmRequests: 1,
+        llmRequestsWithoutUsage: reportedUsage ? 0 : 1,
       });
     }
   })();

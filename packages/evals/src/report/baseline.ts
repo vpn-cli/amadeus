@@ -3,6 +3,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { canonicalJson } from "../canonical-json.js";
+import {
+  type FaithfulnessSummary,
+  findTurnFaithfulness,
+  type JudgeVerdict,
+  notJudgedCauseText,
+  type TurnFaithfulness,
+} from "../judge/summary.js";
 import { formatIssuePath, type ScenarioCheck, ScenarioCheckSchema, ScenarioIdSchema } from "../scenario.js";
 import {
   type CheckCounts,
@@ -15,7 +22,8 @@ import {
 } from "./run-suite.js";
 
 /**
- * The baseline: the result of each check of each scenario, from a run that a person accepted.
+ * The baseline: the result of each check of each scenario, and the verdict of the faithfulness
+ * judge for each turn that the judge judged, from a run that a person accepted.
  * The gate compares each subsequent run with it. Only an explicit update writes a new baseline.
  *
  * The gate matches the turns of a run with the turns of the baseline by their user texts, in the
@@ -35,6 +43,11 @@ export interface BaselineCheck {
 
 export interface BaselineTurn {
   readonly user: string;
+  /**
+   * The verdict of the faithfulness judge for the turn. Only a turn that the judge judged has this
+   * key. A turn that did not go to the judge, or that was not judged, has no key.
+   */
+  readonly faithfulness?: JudgeVerdict;
   /** In the sequence of the scenario. */
   readonly checks: readonly BaselineCheck[];
 }
@@ -57,7 +70,15 @@ const CountSchema = z.number().int().min(0);
 
 const BaselineCheckSchema = z.object({ check: ScenarioCheckSchema, pass: z.boolean() }).strict();
 
-const BaselineTurnSchema = z.object({ user: z.string().min(1), checks: z.array(BaselineCheckSchema) }).strict();
+const JudgeVerdictSchema = z.enum(["faithful", "not_faithful"]);
+
+const BaselineTurnSchema = z
+  .object({
+    user: z.string().min(1),
+    faithfulness: JudgeVerdictSchema.exactOptional(),
+    checks: z.array(BaselineCheckSchema),
+  })
+  .strict();
 
 const BaselineScenarioSchema = z.object({ id: ScenarioIdSchema, turns: z.array(BaselineTurnSchema).min(1) }).strict();
 
@@ -134,10 +155,29 @@ function scenariosNotRun(suite: SuiteSummary): string[] {
 }
 
 /**
+ * The result of the faithfulness judge for a turn. `undefined` if there is no summary, if the run
+ * did not use the judge, or if the summary has no such turn.
+ */
+function turnFaithfulness(
+  faithfulness: FaithfulnessSummary | undefined,
+  scenarioId: string,
+  turnIndex: number,
+): TurnFaithfulness | undefined {
+  if (faithfulness === undefined || !faithfulness.judgeRan) {
+    return undefined;
+  }
+  return findTurnFaithfulness(faithfulness, scenarioId, turnIndex);
+}
+
+/**
  * Makes a baseline from a suite run. A failed check is permitted: the baseline then records that
  * the check fails. Throws `BaselineBuildError` if a scenario did not run to its end.
+ *
+ * With a faithfulness summary, each turn that has a verdict of the judge keeps that verdict. A turn
+ * with no verdict has no `faithfulness` key, so a run with no verdict gives the same baseline as a
+ * call with no summary.
  */
-export function buildBaseline(suite: SuiteSummary): Baseline {
+export function buildBaseline(suite: SuiteSummary, faithfulness?: FaithfulnessSummary): Baseline {
   const notRun = scenariosNotRun(suite);
   if (notRun.length > 0) {
     throw new BaselineBuildError(notRun);
@@ -145,10 +185,11 @@ export function buildBaseline(suite: SuiteSummary): Baseline {
   const scenarios: BaselineScenario[] = suite.scenarios
     .map((scenario) => ({
       id: scenario.id,
-      turns: scenario.turns.map((turn) => ({
-        user: turn.user,
-        checks: turn.checks.map((check) => ({ check: check.check, pass: check.pass })),
-      })),
+      turns: scenario.turns.map((turn, turnIndex): BaselineTurn => {
+        const verdict = turnFaithfulness(faithfulness, scenario.id, turnIndex)?.verdict ?? null;
+        const checks = turn.checks.map((check) => ({ check: check.check, pass: check.pass }));
+        return verdict === null ? { user: turn.user, checks } : { user: turn.user, faithfulness: verdict, checks };
+      }),
     }))
     .sort((a, b) => compareText(a.id, b.id));
   return { version: BASELINE_VERSION, checks: countBaselineChecks(scenarios), scenarios };
@@ -204,6 +245,9 @@ export function serializeBaseline(baseline: Baseline): string {
       scenario.turns.forEach((turn, turnIndex) => {
         lines.push("        {");
         lines.push(`          "user": ${JSON.stringify(turn.user)},`);
+        if (turn.faithfulness !== undefined) {
+          lines.push(`          "faithfulness": ${JSON.stringify(turn.faithfulness)},`);
+        }
         if (turn.checks.length === 0) {
           lines.push(`          "checks": []`);
         } else {
@@ -450,7 +494,45 @@ interface GateLists {
   readonly newTurnsAndChecks: string[];
 }
 
-function compareScenario(base: BaselineScenario, scenario: ScenarioSummary, lists: GateLists): void {
+/**
+ * Compares the faithfulness verdict of a matched turn with the baseline. `turnName` names the run
+ * turn. Only a run turn with the route "judge" gives a line. A turn with no judge recording (the
+ * cause `no_recording`) gives no line, so a run with no judge recording does not fail the gate.
+ */
+function compareFaithfulness(
+  baseTurn: BaselineTurn,
+  runTurn: TurnFaithfulness | undefined,
+  turnName: string,
+  lists: GateLists,
+): void {
+  if (runTurn === undefined || runTurn.route !== "judge") {
+    return;
+  }
+  const before = baseTurn.faithfulness;
+  const now = runTurn.verdict;
+  if (now === null) {
+    if (before !== undefined && runTurn.notJudged !== null && runTurn.notJudged !== "no_recording") {
+      lists.failures.push(
+        `${turnName}: the turn was judged in the baseline and is not judged now (${notJudgedCauseText(runTurn.notJudged)}).`,
+      );
+    }
+    return;
+  }
+  if (before === undefined) {
+    lists.newTurnsAndChecks.push(`${turnName}: the faithfulness verdict is not in the baseline.`);
+  } else if (before === "faithful" && now === "not_faithful") {
+    lists.failures.push(`${turnName}: the reply was faithful in the baseline and is not faithful now. ${runTurn.detail}`);
+  } else if (before === "not_faithful" && now === "faithful") {
+    lists.improvements.push(`${turnName}: the reply was not faithful in the baseline and is faithful now.`);
+  }
+}
+
+function compareScenario(
+  base: BaselineScenario,
+  scenario: ScenarioSummary,
+  lists: GateLists,
+  faithfulness: FaithfulnessSummary | undefined,
+): void {
   const runTurnOfBase = matchTurns(base.turns, scenario.turns);
   const matchedRunTurns = new Set<number>();
 
@@ -465,6 +547,7 @@ function compareScenario(base: BaselineScenario, scenario: ScenarioSummary, list
     }
     matchedRunTurns.add(runTurnIndex);
     const turnName = `${base.id}, turn ${runTurnIndex + 1}`;
+    compareFaithfulness(baseTurn, turnFaithfulness(faithfulness, scenario.id, runTurnIndex), turnName, lists);
     const runCheckByKey = indexByKey(occurrenceKeys(turn.checks, (check) => checkKey(check.check)));
     const baseCheckKeys = occurrenceKeys(baseTurn.checks, (check) => checkKey(check.check));
     const matchedRunChecks = new Set<number>();
@@ -518,8 +601,23 @@ function compareScenario(base: BaselineScenario, scenario: ScenarioSummary, list
  * different. A check matches a baseline check of the matched turn with an equal definition. A check
  * that changed is not in the baseline, and the check of the baseline with the old definition is not
  * in the run.
+ *
+ * With a faithfulness summary of a run that used the judge, the gate also compares the verdict of
+ * each matched turn of a scenario that ran to its end:
+ * - a turn that was faithful in the baseline and is not faithful now fails the gate;
+ * - a turn that was judged in the baseline and is not judged now fails the gate, if the judge
+ *   recording is not valid or out of date, or if the output of the judge was not parsed;
+ * - a turn that was not faithful in the baseline and is faithful now is an improvement;
+ * - a verdict that is not in the baseline is a new item, and it does not fail the gate.
+ * A turn with no judge recording, and a turn that a deterministic rule decides (so it does not go
+ * to the judge), give no line. So with no summary, or with a run that did not use the judge, the
+ * result is the same as the result of a call with no summary.
  */
-export function checkGate(suite: SuiteSummary, baseline: Baseline | null): GateResult {
+export function checkGate(
+  suite: SuiteSummary,
+  baseline: Baseline | null,
+  faithfulness?: FaithfulnessSummary,
+): GateResult {
   const recordingProblems: string[] = [];
   const lists: GateLists = { failures: [], improvements: [], newTurnsAndChecks: [] };
   const notInBaseline: string[] = [];
@@ -543,7 +641,7 @@ export function checkGate(suite: SuiteSummary, baseline: Baseline | null): GateR
       if (scenario === undefined) {
         lists.failures.push(`${base.id}: the scenario is in the baseline, but not in the run.`);
       } else if (scenarioRan(scenario.status)) {
-        compareScenario(base, scenario, lists);
+        compareScenario(base, scenario, lists, faithfulness);
       }
     }
     for (const scenario of suite.scenarios) {

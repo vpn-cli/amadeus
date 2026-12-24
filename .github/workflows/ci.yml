@@ -94,3 +94,53 @@ jobs:
 
       - name: E2E (agent mode, fake adapters)
         run: pnpm --filter @amadeus/web test:e2e:agent
+
+  container:
+    runs-on: ubuntu-latest
+    # The job builds the image and starts one container. A hung build or start stops here,
+    # not at the 6 h default.
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # The job uses no secret and no key. The compose file sets the fake adapters.
+      - name: Check the compose file
+        run: docker compose -f compose.yaml config --quiet
+
+      - name: Build the image
+        run: docker build --tag amadeus:local .
+
+      - name: Image user is not root
+        run: |
+          uid="$(docker run --rm --entrypoint id amadeus:local -u)"
+          echo "uid=$uid"
+          test "$uid" != "0"
+
+      - name: Image has no .env file
+        run: |
+          found="$(docker run --rm --entrypoint find amadeus:local /app /data -name '.env*' -not -path '*/node_modules/*')"
+          echo "found=[$found]"
+          test -z "$found"
+
+      - name: Start the container (fake adapters)
+        run: docker compose up --detach --no-build --wait --wait-timeout 120
+
+      - name: Smoke check (readyz, healthz, web client)
+        run: bash scripts/container-smoke.sh http://127.0.0.1:8787
+
+      - name: Stop with SIGTERM, exit code 0
+        run: |
+          cid="$(docker compose ps --quiet server)"
+          docker compose stop
+          code="$(docker inspect --format '{{.State.ExitCode}}' "$cid")"
+          echo "exit_code=$code"
+          test "$code" = "0"
+
+      - name: Container log
+        if: always()
+        run: docker compose logs --no-color || true
+
+      - name: Remove the container and the volume
+        if: always()
+        run: docker compose down --volumes || true

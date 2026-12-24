@@ -6,6 +6,7 @@ import type {
   StoredTurnMetrics,
   TurnStore,
 } from "../runtime/turn-store.js";
+import type { UsageDelta } from "../usage/types.js";
 import type { TurnMarks, TurnTimer } from "./turn-timer.js";
 
 /** End reason of a call trace: a session end reason, or a server shutdown. */
@@ -134,5 +135,10 @@ export class TracingTurnStore implements TurnStore {
 
   getLlmHistory(maxTokens?: number): readonly LlmMessage[] {
     return this.#inner.getLlmHistory(maxTokens);
+  }
+
+  /** Sends the delta to the inner store only. The trace sink gets no usage. */
+  addUsage(delta: UsageDelta): void {
+    this.#inner.addUsage(delta);
   }
 }

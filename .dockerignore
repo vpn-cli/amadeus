@@ -1,0 +1,32 @@
+# Files that stay out of the Docker build context.
+# This file has no line that starts with "!": nothing that is excluded comes back.
+
+# Secrets: .env files at each level. .env.example is also out, because the image does not need it.
+**/.env
+**/.env.*
+
+# Dependencies and build output. The image installs and builds its own.
+**/node_modules
+**/.pnpm-store
+**/dist
+**/coverage
+**/.vite
+
+# Local databases.
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite3
+apps/server/data
+
+# Private notes and folders that the image does not need.
+handoff
+.git
+.github
+.claude
+.agents
+docs
+fixtures
+spikes
+*.pdf

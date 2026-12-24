@@ -1,4 +1,4 @@
-import { buildApp } from "./app.js";
+import { buildApp, getCallSummarizer } from "./app.js";
 import { loadConfig, loadDatabasePath } from "./config.js";
 import { ConnectionDrainer } from "./lifecycle/drain.js";
 import {
@@ -8,6 +8,7 @@ import {
 import { loadTraceConfig } from "./metrics/trace-config.js";
 import { SystemClock } from "./runtime/clock.js";
 import { NodeTimerScheduler } from "./runtime/timers.js";
+import { withSummaryDrain } from "./summary/shutdown-drain.js";
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -38,7 +39,11 @@ async function main(): Promise<void> {
   // SIGTERM/SIGINT: drain open calls (SHUTDOWN_DRAIN_MS), close the app, exit.
   // Add other close steps (for example tracing) to closeApp.
   const shutdown = createShutdownHandler({
-    drainer,
+    drainer: withSummaryDrain({
+      inner: drainer,
+      summarizer: getCallSummarizer(app),
+      clock: new SystemClock(),
+    }),
     maxDrainMs,
     log: app.log,
     closeApp: async () => {
