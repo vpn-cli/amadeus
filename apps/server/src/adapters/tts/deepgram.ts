@@ -1,5 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import WebSocket, { type RawData } from "ws";
+import { countTtsChars } from "../../usage/measure.js";
 import {
   AdapterError,
   type TtsAdapter,
@@ -163,6 +164,8 @@ interface ActiveTurnState {
   readonly signal: AbortSignal;
   readonly abortHandler: () => void;
   charsPushed: number;
+  /** The Unicode code points of the text of all `Speak` messages of this TtsTurn. */
+  codePointsPushed: number;
   sentFlushes: number;
   receivedFlushes: number;
   firstPushSent: boolean;
@@ -320,6 +323,7 @@ export class DeepgramTtsSession implements TtsSession {
       signal,
       abortHandler: () => this.abortTurn(state),
       charsPushed: 0,
+      codePointsPushed: 0,
       sentFlushes: 0,
       receivedFlushes: 0,
       firstPushSent: false,
@@ -432,6 +436,7 @@ export class DeepgramTtsSession implements TtsSession {
     const isFirstPush = !turn.firstPushSent;
     turn.firstPushSent = true;
     turn.charsPushed += text.length;
+    turn.codePointsPushed += countTtsChars(text);
     if (turn.firstSpeakAt === null) {
       turn.firstSpeakAt = this.#perfNow();
     }
@@ -549,7 +554,11 @@ export class DeepgramTtsSession implements TtsSession {
         return;
       }
       turn.receivedFlushes += 1;
-      turn.queue.push({ type: "flushed", flushedChars: turn.charsPushed });
+      turn.queue.push({
+        type: "flushed",
+        flushedChars: turn.charsPushed,
+        usage: { chars: turn.codePointsPushed },
+      });
       if (
         turn.ended &&
         !turn.spokenSinceLastFlush &&

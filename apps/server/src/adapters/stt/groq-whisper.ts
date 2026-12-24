@@ -14,6 +14,7 @@ import {
   type SttEvent,
   type SttSession,
   type SttSessionConfig,
+  type SttUsage,
 } from "../types.js";
 
 const DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1";
@@ -21,6 +22,13 @@ export const DEFAULT_GROQ_WHISPER_MODEL = "whisper-large-v3-turbo";
 export const DEFAULT_GROQ_WHISPER_LANGUAGE = "en";
 const WHISPER_RESPONSE_FORMAT = "json";
 const WAV_HEADER_BYTES = 44;
+
+/**
+ * The minimum audio that Groq bills for one transcription request, in ms.
+ * Source: docs/ARCHITECTURE.md section 2, the row "STT (batch)": "`10 s` min billed/req".
+ * No provider bill confirmed this value.
+ */
+export const GROQ_WHISPER_MIN_BILLED_AUDIO_MS = 10_000;
 
 export const GROQ_WHISPER_AGENT_OPTIONS = {
   allowH2: true,
@@ -229,6 +237,8 @@ export class GroqWhisperSttSession implements SttSession {
   #pcmChunks: Uint8Array[] = [];
   #totalPcmBytes = 0;
   #inFlightAbort: AbortController | null = null;
+  /** The billed audio of each turn id, in ms. A request adds to it when the adapter sends it. */
+  readonly #billedMsByTurn = new Map<number, number>();
   #closing = false;
   #closed = false;
 
@@ -284,6 +294,7 @@ export class GroqWhisperSttSession implements SttSession {
         turnId,
         text: "",
         fromFinalize: true,
+        usage: this.usageOf(turnId),
       });
       return;
     }
@@ -304,6 +315,14 @@ export class GroqWhisperSttSession implements SttSession {
       language: this.#language,
       responseFormat: WHISPER_RESPONSE_FORMAT,
     });
+
+    const bytesPerMs = (this.#cfg.sampleRate * this.#cfg.channels * 2) / 1000;
+    const requestAudioMs = Math.round(totalBytes / bytesPerMs);
+    this.#billedMsByTurn.set(
+      turnId,
+      (this.#billedMsByTurn.get(turnId) ?? 0) +
+        Math.max(requestAudioMs, GROQ_WHISPER_MIN_BILLED_AUDIO_MS),
+    );
 
     try {
       const response = await this.#fetchFn(this.#transcriptionsUrl, {
@@ -369,6 +388,7 @@ export class GroqWhisperSttSession implements SttSession {
         turnId,
         text: parsed.text.trim(),
         fromFinalize: true,
+        usage: this.usageOf(turnId),
       });
     } catch (err) {
       if (isAbortError(err, ac.signal) || this.#closed || this.#closing) {
@@ -406,6 +426,11 @@ export class GroqWhisperSttSession implements SttSession {
 
     this.#closed = true;
     this.#events.close();
+  }
+
+  /** Gives the billed audio of `turnId` to this time, in ms. */
+  private usageOf(turnId: number): SttUsage {
+    return { audioMs: this.#billedMsByTurn.get(turnId) ?? 0 };
   }
 
   private abortInFlight(): void {

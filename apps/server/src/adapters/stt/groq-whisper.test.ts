@@ -174,6 +174,7 @@ describe("GroqWhisperSttAdapter", () => {
         turnId: 1,
         text: "What is the status of order 1042?",
         fromFinalize: true,
+        usage: { audioMs: 10000 },
       },
     ]);
   });
@@ -204,7 +205,7 @@ describe("GroqWhisperSttAdapter", () => {
 
     expect(fetchFn).not.toHaveBeenCalled();
     expect(received).toEqual([
-      { type: "final", turnId: 4, text: "", fromFinalize: true },
+      { type: "final", turnId: 4, text: "", fromFinalize: true, usage: { audioMs: 0 } },
     ]);
   });
 
@@ -374,6 +375,7 @@ describe("GroqWhisperSttAdapter", () => {
         turnId: 2,
         text: "Turn two text",
         fromFinalize: true,
+        usage: { audioMs: 10000 },
       },
     ]);
   });
@@ -497,5 +499,123 @@ describe("GroqWhisperSttAdapter", () => {
         err.code === "stt_connect_failed" &&
         err.retryable === true,
     );
+  });
+
+  describe("usage.audioMs", () => {
+    async function openSession(fetchFn: GroqWhisperFetchLike): Promise<{
+      readonly session: Awaited<ReturnType<GroqWhisperSttAdapter["open"]>>;
+      readonly received: SttEvent[];
+      readonly reader: Promise<void>;
+    }> {
+      const adapter = new GroqWhisperSttAdapter({ apiKey: "groq-test-key", fetchFn });
+      const session = await adapter.open({
+        sampleRate: 16000,
+        channels: 1,
+        encoding: "linear16",
+      });
+      const received: SttEvent[] = [];
+      const reader = (async () => {
+        for await (const ev of session.events) {
+          received.push(ev);
+        }
+      })();
+      return { session, received, reader };
+    }
+
+    function okResponse(text: string): UndiciResponse {
+      return new UndiciResponse(JSON.stringify({ text }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+
+    it("bills the audio length of a request that is longer than the 10 s minimum", async () => {
+      const fetchFn = vi.fn<GroqWhisperFetchLike>(async () => okResponse("long"));
+      const { session, received, reader } = await openSession(fetchFn);
+
+      session.startTurn(1);
+      for (let i = 0; i < 600; i += 1) {
+        session.push(makePcmFrame(10)); // 600 x 640 B = 384000 B = 12000 ms
+      }
+      await session.finalize(1);
+      await session.close();
+      await reader;
+
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(received).toEqual([
+        {
+          type: "final",
+          turnId: 1,
+          text: "long",
+          fromFinalize: true,
+          usage: { audioMs: 12000 },
+        },
+      ]);
+    });
+
+    it("adds the billed audio of each request of one turn id, and a finalize with no audio sends no request", async () => {
+      const texts = ["one", "two"];
+      const fetchFn = vi.fn<GroqWhisperFetchLike>(async () =>
+        okResponse(texts.shift() ?? "unexpected"),
+      );
+      const { session, received, reader } = await openSession(fetchFn);
+
+      session.startTurn(1);
+      session.push(makePcmFrame(10)); // 20 ms, billed as 10000 ms
+      await session.finalize(1);
+      session.push(makePcmFrame(20)); // 20 ms more, billed as 10000 ms
+      await session.finalize(1);
+      await session.finalize(1); // no audio: no request, the total so far
+      await session.close();
+      await reader;
+
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(received).toEqual([
+        { type: "final", turnId: 1, text: "one", fromFinalize: true, usage: { audioMs: 10000 } },
+        { type: "final", turnId: 1, text: "two", fromFinalize: true, usage: { audioMs: 20000 } },
+        { type: "final", turnId: 1, text: "", fromFinalize: true, usage: { audioMs: 20000 } },
+      ]);
+    });
+
+    it("keeps a failed request in the billed total of the turn id", async () => {
+      const responses = [
+        () =>
+          new UndiciResponse(JSON.stringify({ error: { message: "Server error" } }), {
+            status: 500,
+          }),
+        () => okResponse("second try"),
+      ];
+      const fetchFn = vi.fn<GroqWhisperFetchLike>(async () => {
+        const next = responses.shift();
+        if (!next) {
+          throw new Error("unexpected fetch");
+        }
+        return next();
+      });
+      const { session, received, reader } = await openSession(fetchFn);
+
+      session.startTurn(1);
+      session.push(makePcmFrame(10));
+      await session.finalize(1);
+      session.push(makePcmFrame(20));
+      await session.finalize(1);
+      await session.close();
+      await reader;
+
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(received).toHaveLength(2);
+      expect(received[0]).toMatchObject({
+        type: "error",
+        error: { stage: "stt", code: "stt_error", retryable: true, statusCode: 500 },
+      });
+      expect(received[0]).not.toHaveProperty("usage");
+      expect(received[1]).toEqual({
+        type: "final",
+        turnId: 1,
+        text: "second try",
+        fromFinalize: true,
+        usage: { audioMs: 20000 },
+      });
+    });
   });
 });
