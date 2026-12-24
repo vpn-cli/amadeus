@@ -56,7 +56,7 @@ The browser captures microphone audio in `apps/web/src/audio/capture.worklet.ts`
 
 ### Prerequisites
 
-- Node.js `>=22.9` (`.nvmrc` pins `v24.24.0`)
+- Node.js `>=22.15` (`engines.node` in `package.json`; `.nvmrc` pins `v24.24.0`)
 - pnpm `12.23.0` (from `.github/workflows/ci.yml`)
 - Chrome
 
@@ -124,6 +124,15 @@ VOICE_ADAPTERS=real VOICE_MODE=agent pnpm dev
 | `GROQ_FAST_REASONING_EFFORT`, `GROQ_RELIABLE_REASONING_EFFORT`, `GROQ_NOREASON_REASONING_EFFORT` | None | Optional effort overrides in `.env.example` for `spikes/groq-llm` only |
 | `GEMINI_API_KEY`, `GEMINI_API_KEY_2`, `GEMINI_API_KEY_3`, `GEMINI_API_KEY_4` | None | Gemini API keys in `.env.example` for `spikes/groq-llm` only |
 | `GEMINI_MODEL`, `GEMINI_REASONING_EFFORT` | None | Optional Gemini model and effort in `.env.example` for `spikes/groq-llm` only |
+| `ALLOWED_ORIGINS` | Off | List of origins with commas that can send `POST /sessions` and open `/ws/voice` |
+| `RATE_LIMIT_PER_MINUTE` | Off | Maximum number of requests from one client address in a window of 60 s (an integer of 1 or more) |
+| `MAX_CONCURRENT_SESSIONS` | Off | Maximum number of sessions at the same time (an integer of 1 or more) |
+| `DAILY_CALL_LIMIT` | Off | Maximum number of sessions that `POST /sessions` makes in one UTC day (an integer of 1 or more) |
+| `TRUSTED_PROXY_HOPS` | `0` | Number of trusted proxies in front of the server. The rate limit uses it to find the client address. With `0`, the client address is the socket address |
+| `OTEL_TRACES_EXPORTER` | `none` | Trace export (`none`, `otlp`, or `console`). With `none`, the server loads no OpenTelemetry module |
+| `OTEL_SERVICE_NAME` | `amadeus-server` | Service name of the exported traces |
+
+Each limit of abuse protection is off when its variable has no value. If a value is wrong, the server does not start. See [Abuse protection](docs/abuse-protection.md).
 
 ## How a turn works
 
@@ -204,7 +213,7 @@ To add a provider adapter (from `.agents/skills/new-adapter/SKILL.md`):
 - **Files:** `apps/server/src/adapters/stt/groq-whisper.ts` and `apps/server/src/adapters/stt/groq-whisper.test.ts` (`session/`, `pipeline/`, and `vad/` stay unchanged).
 - **Factory line:** `apps/server/src/adapters/factory.ts` adds `"groq-whisper"` to `SttProviderSchema`, builds `GroqWhisperSttAdapter` with `GROQ_API_KEY` and `prewarm: true` on the shared `groqDispatcher`, and sets `sttFinalMs` to `2500`.
 - **Env value:** Set `STT_PROVIDER=groq-whisper` with `GROQ_API_KEY` (for example, alongside `VOICE_ADAPTERS=real`).
-- **Effect:** Deepgram streams audio and only finalizes at VAD end; Groq Whisper sends the whole utterance after VAD end. Groq Whisper sends no `transcript_partial` (`capabilities.partials` is `false` at `apps/server/src/adapters/stt/groq-whisper.ts:424`), and `groq-whisper` uses `sttFinalMs` `2500` (`K4`, `apps/server/src/adapters/factory.ts:163-167`).
+- **Effect:** Deepgram streams audio and only finalizes at VAD end; Groq Whisper sends the whole utterance after VAD end. Groq Whisper sends no `transcript_partial` (`capabilities.partials` is `false` at `apps/server/src/adapters/stt/groq-whisper.ts:424`), and `groq-whisper` uses `sttFinalMs` `2500` (`K4`, `apps/server/src/adapters/factory.ts:174-178`).
 
 | Turn | Deepgram (smoke step 4, 2026-12-07) | Groq Whisper (smoke step 5, 2026-12-09) |
 | --- | --- | --- |
@@ -336,12 +345,27 @@ The spec names no language. One language from browser to server lets both sides 
 - **Broken qwen tool-call syntax:** Some `qwen/qwen3.8-27b` tool calls come back as `tool_use_failed`, because the tool-call syntax is broken (for example `<function(` in place of `<function=`). The server then fails over to `openai/gpt-oss-120b`, so the turn is slower.
 - **Recovery after a claimed check is not measured:** Recovery after an earlier claimed check (spike probes T9 and T10) is not measured with G25 (tool calls and tool results in the LLM history).
 
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md): the first architecture of the MVP and its phased roadmap.
+- [Design and contracts](docs/DESIGN.md): the M1 design, the contracts and the state transitions of the session.
+- [Roadmap v2](docs/ROADMAP.md): the tasks after the spec MVP and the status of each task.
+- [Latency report](docs/latency-report.md): the method and the median and p90 of each stage of the latency bench with real providers.
+- [Latency gate](docs/latency-gate.md): how `pnpm bench:gate` compares the stats of bench runs with a committed baseline.
+- [Barge-in report](docs/bargein-report.md): the method and the results of the barge-in runs in headless Chrome with fake server adapters.
+- [Turn-taking report](docs/turn-taking-report.md): a generated report of the end of turn of the server segmenter and the barge-in rule of the client, on labeled fixture clips.
+- [Abuse protection](docs/abuse-protection.md): the 4 limits against abuse of a public deployment, their variables and their refusals.
+- [Cost for each call](docs/call-cost.md): how the server measures the usage of each call, and how to get the cost of a call.
+- [Decision records](docs/adr/README.md): the index of the architecture decision records (ADRs).
+- ADRs: [0001 WebSocket transport](docs/adr/0001-websocket-pcm-transport.md), [0002 two VADs](docs/adr/0002-two-vads.md), [0003 pure session reducer](docs/adr/0003-pure-session-reducer.md), [0004 sentence TTS and pre-warm](docs/adr/0004-sentence-tts-prewarm.md), [0005 evals with record and replay](docs/adr/0005-evals-record-replay.md).
+
 ## Project structure
 
 - `.agents` — Agent rules and skills (`check`, `new-adapter`)
+- `.claude` — The orchestrate workflow (`.claude/workflows/orchestrate.js`), its skill (`.claude/skills/orchestrate/SKILL.md`) and its tests (`pnpm test:workflow`)
 - `.github` — GitHub Actions CI workflow (`ci.yml`)
 - `apps` — `apps/server` (Fastify, WS runtime, adapters, SQLite) and `apps/web` (React, Vite, AudioWorklet client)
-- `docs` — `ARCHITECTURE.md`, `DESIGN.md`, `latency-report.md`, and `bargein-report.md`
+- `docs` — Reports, design documents and decision records. See [Documentation](#documentation).
 - `fixtures` — `16 kHz` WAV fixtures and Audacity labels for unit, integration, and bench runs
-- `packages` — `@amadeus/protocol` (Zod events, `10 B` audio codec) and `@amadeus/audio` (resampler, PCM/WAV helpers)
+- `packages` — `packages/protocol` (`@amadeus/protocol`: Zod events, `10 B` audio codec), `packages/audio` (`@amadeus/audio`: resampler, PCM/WAV helpers) and `packages/evals` (`@amadeus/evals`: the eval suite)
 - `spikes` — Phase 0 standalone provider and browser audio spikes
