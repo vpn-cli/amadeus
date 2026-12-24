@@ -2,11 +2,35 @@ import path from "node:path";
 import type { LlmAdapter } from "@amadeus/server/src/adapters/types.js";
 import type { JudgeConfig } from "./judge/config.js";
 import { DEFAULT_JUDGE_RECORDINGS_DIR } from "./judge/judge-suite.js";
+import type { EvalPacing } from "./runner/run-scenario.js";
 
 /**
- * The parts of the eval command line that the run command (cli.ts) and the judge command
- * (judge/cli-judge.ts) share. This module imports neither command, so there is no import cycle.
+ * The parts of the eval command line that the run command (cli.ts), the judge command
+ * (judge/cli-judge.ts) and the record command (record/cli-record.ts) share. This module imports no
+ * command, so there is no import cycle.
  */
+
+/** The environment variable with the API key of a live run (ROADMAP section 5.4: the second Groq key). */
+export const DEFAULT_LIVE_KEY_ENV = "GROQ_API_KEY_2";
+
+/** Replaces each occurrence of the key in a text, so that no output line holds the key. */
+export function withoutKey(text: string, apiKey: string): string {
+  return apiKey === "" ? text : text.split(apiKey).join("[key]");
+}
+
+/**
+ * The live parts of a record run (`pnpm eval record --live`). The default is `createRecordLive` of
+ * record/live.ts. A test gives scripted adapters here, so no test sends a request to a provider.
+ */
+export interface RecordLive {
+  /** Reads the remaining requests of the model today. This sends 1 request to the provider. */
+  readRemainingRequests(input: { readonly apiKey: string; readonly model: string }): Promise<number>;
+  /** Makes the LLM adapters of one scenario, in the sequence of the models of the session config. */
+  createAdapters(input: { readonly apiKey: string; readonly scenarioId: string }): readonly LlmAdapter[];
+  readonly pacing: EvalPacing;
+  /** Closes the connections of the live run. */
+  close?(): Promise<void>;
+}
 
 export interface CliIo {
   readonly stdout: (text: string) => void;
@@ -24,6 +48,8 @@ export interface CliIo {
   readonly now?: () => Date;
   /** The wait between two judge requests of a live run. Default: a real wait. */
   readonly sleep?: (ms: number) => Promise<void>;
+  /** The live parts of a record run. Default: `createRecordLive` of record/live.ts. Only `record --live` uses it. */
+  readonly recordLive?: RecordLive;
 }
 
 export const CLI_EXIT_OK = 0;
@@ -39,6 +65,10 @@ export const CLI_EXIT_RECORDING_PROBLEM = 4;
 export const CLI_EXIT_JUDGE_PLAN_REFUSED = 5;
 /** One or more judge requests of a live judge run got no complete response. */
 export const CLI_EXIT_JUDGE_INCOMPLETE = 6;
+/** A live record run recorded no scenario: no scenario fits, or the remaining requests are not known. */
+export const CLI_EXIT_RECORD_REFUSED = 7;
+/** One or more selected scenarios of a live record run got no recording. */
+export const CLI_EXIT_RECORD_INCOMPLETE = 8;
 
 export const CLI_USAGE = [
   "Usage: pnpm eval <command> [options]",
@@ -52,6 +82,11 @@ export const CLI_USAGE = [
   "                             the command sends no request. With --live and --remaining=<n>, it",
   "                             sends the planned judge requests and records the responses. Only a",
   "                             person starts a live run.",
+  "  record                     Print the request plan to record the LLM responses of the scenarios",
+  "                             with no valid recording. Without --live, the command sends no",
+  "                             request. With --live, it reads the remaining requests of the model,",
+  "                             records the scenarios that fit, and prints the scenarios that stay",
+  "                             for the next day. Only a person starts a live run.",
   "",
   "Options:",
   "  --dir=<path>               The scenario directory (default: packages/evals/scenarios).",
@@ -77,6 +112,13 @@ export const CLI_USAGE = [
   "  --key-env=<name>           The environment variable with the API key of a live run",
   "                             (default: GROQ_API_KEY_2). No output shows the key.",
   "",
+  "Options of the record command:",
+  "  --recordings=<path>        The recording directory (default: packages/evals/recordings).",
+  "  --live                     Read the remaining requests of the model, and record the scenarios",
+  "                             that fit. Without this option, the command sends no request.",
+  "  --key-env=<name>           The environment variable with the API key of a live run",
+  "                             (default: GROQ_API_KEY_2). No output shows the key.",
+  "",
   "Exit codes:",
   "  0  The command passed. For run: the run agrees with the baseline.",
   "  1  One or more scenario files are not valid.",
@@ -86,6 +128,9 @@ export const CLI_USAGE = [
   "  4  A recording is absent, not valid or out of date. Record the scenario again.",
   "  5  For judge: the plan needs more requests than remain. No request was sent.",
   "  6  For judge: one or more judge requests got no complete response.",
+  "  7  For record: no scenario fits in the remaining requests, or the remaining requests are",
+  "     not known. No scenario was recorded.",
+  "  8  For record: one or more selected scenarios got no recording.",
 ].join("\n");
 
 /**

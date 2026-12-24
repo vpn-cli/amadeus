@@ -1262,3 +1262,136 @@ export class GroqLlmAdapter implements LlmAdapter {
     };
   }
 }
+
+/** The request limit of one model and the requests that stay in its current window. */
+export interface GroqRequestLimits {
+  readonly limitRequests: number;
+  readonly remainingRequests: number;
+}
+
+/** The part of a fetch response that readGroqRequestLimits uses. */
+export interface GroqHttpResponse {
+  readonly status: number;
+  readonly headers: { get(name: string): string | null };
+  text(): Promise<string>;
+}
+
+/** The fetch that readGroqRequestLimits calls. Tests give a mocked fetch. */
+export type GroqFetch = (
+  url: string,
+  init: {
+    readonly method: "POST";
+    readonly headers: Readonly<Record<string, string>>;
+    readonly body: string;
+    readonly signal?: AbortSignal;
+    readonly dispatcher?: Dispatcher;
+  },
+) => Promise<GroqHttpResponse>;
+
+export interface ReadGroqRequestLimitsOptions {
+  readonly apiKey: string;
+  readonly model: string;
+  readonly signal?: AbortSignal;
+  readonly baseUrl?: string;
+  readonly dispatcher?: Dispatcher;
+  readonly fetchImpl?: GroqFetch;
+}
+
+const GROQ_LIMIT_REQUESTS_HEADER = "x-ratelimit-limit-requests";
+const GROQ_REMAINING_REQUESTS_HEADER = "x-ratelimit-remaining-requests";
+const GROQ_REQUEST_LIMITS_PROMPT = "Reply with OK.";
+const GROQ_REQUEST_LIMITS_MAX_TOKENS = 8;
+
+function parseRequestCount(value: string | null): number | null {
+  const trimmed = value?.trim() ?? "";
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const count = Number(trimmed);
+  return Number.isSafeInteger(count) ? count : null;
+}
+
+/**
+ * Reads the request limit and the remaining requests of one model from the
+ * rate-limit headers of a Groq chat completions response. Gives null if a
+ * header is absent or is not a non-negative safe integer.
+ */
+export function parseGroqRequestLimits(headers: {
+  get(name: string): string | null;
+}): GroqRequestLimits | null {
+  const limitRequests = parseRequestCount(headers.get(GROQ_LIMIT_REQUESTS_HEADER));
+  const remainingRequests = parseRequestCount(
+    headers.get(GROQ_REMAINING_REQUESTS_HEADER),
+  );
+  if (limitRequests === null || remainingRequests === null) {
+    return null;
+  }
+  return { limitRequests, remainingRequests };
+}
+
+const defaultGroqFetch: GroqFetch = (url, init) => undiciFetch(url, init);
+
+/**
+ * Sends exactly 1 short chat completions request (no retry) and reads the
+ * request limits of the model from the rate-limit headers of the response.
+ * Groq sends these headers only on POST /chat/completions. The remaining
+ * value already counts this request.
+ */
+export async function readGroqRequestLimits(
+  options: ReadGroqRequestLimitsOptions,
+): Promise<GroqRequestLimits> {
+  const { apiKey, model, signal, dispatcher } = options;
+  signal?.throwIfAborted();
+  const baseUrl = (options.baseUrl ?? DEFAULT_GROQ_BASE_URL).replace(/\/$/, "");
+  const fetchImpl = options.fetchImpl ?? defaultGroqFetch;
+
+  let status: number;
+  let headers: GroqHttpResponse["headers"];
+  let bodyText: string;
+  try {
+    const response = await fetchImpl(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "user", content: GROQ_REQUEST_LIMITS_PROMPT }],
+        max_completion_tokens: GROQ_REQUEST_LIMITS_MAX_TOKENS,
+        stream: false,
+      }),
+      ...(signal !== undefined ? { signal } : {}),
+      ...(dispatcher !== undefined ? { dispatcher } : {}),
+    });
+    status = response.status;
+    headers = response.headers;
+    bodyText = await response.text();
+  } catch (err) {
+    if (isAbortError(err, signal)) {
+      throw err;
+    }
+    throw new AdapterError({
+      stage: "llm",
+      code: "llm_network_error",
+      message: err instanceof Error ? err.message : String(err),
+      retryable: true,
+      cause: err,
+    });
+  }
+
+  if (status < 200 || status > 299) {
+    throw mapHttpError(status, bodyText);
+  }
+  const limits = parseGroqRequestLimits(headers);
+  if (limits === null) {
+    throw new AdapterError({
+      stage: "llm",
+      code: "llm_error",
+      message: `Groq gave no valid request-limit headers for the model ${model}.`,
+      retryable: false,
+      statusCode: status,
+    });
+  }
+  return limits;
+}

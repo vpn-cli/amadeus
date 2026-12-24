@@ -27,6 +27,7 @@ import {
 import { runJudgeCommand } from "./judge/cli-judge.js";
 import { JudgeConfigError, resolveJudgeConfig, type JudgeConfig } from "./judge/config.js";
 import { judgeSuite } from "./judge/judge-suite.js";
+import { runRecordCommand } from "./record/cli-record.js";
 
 // The shared parts of the command line are in cli-shared.ts. This module exports them again, so an
 // import from "./cli.js" stays valid.
@@ -36,6 +37,8 @@ export {
   CLI_EXIT_JUDGE_INCOMPLETE,
   CLI_EXIT_JUDGE_PLAN_REFUSED,
   CLI_EXIT_OK,
+  CLI_EXIT_RECORD_INCOMPLETE,
+  CLI_EXIT_RECORD_REFUSED,
   CLI_EXIT_RECORDING_PROBLEM,
   CLI_EXIT_USAGE,
   CLI_USAGE,
@@ -299,6 +302,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   }
   if (commandOf(argv) === "judge") {
     return runJudgeCommand(argv, io);
+  }
+  if (commandOf(argv) === "record") {
+    return runRecordCommand(argv, io);
   }
   const args = parseCliArgs(argv);
   if (args.problem !== null) {
