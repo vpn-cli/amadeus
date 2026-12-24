@@ -134,6 +134,19 @@ describe("runTurnTakingCommand", () => {
     );
   });
 
+  it("prints the section of the policy with the text rule, with the label text as the transcript", async () => {
+    const result = await run([]);
+
+    expect(result.code).toBe(0);
+    const report = result.stdout.join("\n");
+    expect(report).toContain("## End of turn: policy with the text rule");
+    expect(report).toContain("| talk | pause 1 to 2 | I want to | dangling_word | 0 |");
+    expect(report).toContain("| talk | end of turn 1 | I want to check my order | no_rule | 0.5 |");
+    expect(report).toContain(
+      "| text rule | 256 | 1024 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0 | 576 | 576 | 1 | 0 | 0 |",
+    );
+  });
+
   it("calls the writer with the report path for --write, and prints one summary line", async () => {
     const printed = await run([]);
     const result = await run(["--write"]);
