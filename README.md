@@ -305,12 +305,12 @@ VOICE_ADAPTERS=real STT_PROVIDER=groq-whisper pnpm --filter @amadeus/server exec
 
 ## Tests
 
-The counts are from a test run on 2026-12-24 with no API key and no live call. The run used the code of `main` at commit `e229be4`, plus changes to README.md only.
+The counts are from a test run on 2026-12-24 with no API key and no live call. The run used the code of `main` at commit `bde1ee0`, plus changes to README.md only.
 
 | Suite | Command | Current count | What it proves |
 | --- | --- | --- | --- |
-| Full workspace unit and integration | `pnpm -r test` | `2088` tests across `146` files (`packages/protocol`: `75`, `packages/audio`: `38`, `packages/evals`: `899`, `apps/web`: `56`, `apps/server`: `1020`) | Pure reducer rows and `2,000`-run property invariants, chunker, spoken-form rules, protocol codecs, resampler, mocked adapters, SQLite persistence, and web hooks and UI. The `packages/evals` tests cover the scenario loader, graders, judge, LLM replay, reports, speech set, turn-taking eval and eval CLI. No test needs an API key. |
-| Server coverage | `pnpm --filter @amadeus/server exec vitest run --coverage` | `1020` tests across `79` files | Fails if the V8 coverage of `session/`, `runtime/`, `runtime/executors/`, `db/`, `adapters/` or `lifecycle/` is below its threshold in `apps/server/vitest.config.ts`. |
+| Full workspace unit and integration | `pnpm -r test` | `3190` tests across `222` files (`packages/protocol`: `75`, `packages/audio`: `41`, `packages/evals`: `1207`, `apps/web`: `136`, `apps/server`: `1731`) | Pure reducer rows and `2,000`-run property invariants, chunker, spoken-form rules, protocol codecs, resampler, mocked adapters, SQLite persistence, and web hooks and UI. The `packages/evals` tests cover the scenario loader, graders, judge, LLM replay, reports, speech set, turn-taking eval and eval CLI. No test needs an API key. |
+| Server coverage | `pnpm --filter @amadeus/server exec vitest run --coverage` | `1731` tests across `125` files | Fails if the V8 coverage of `session/`, `runtime/`, `runtime/executors/`, `db/`, `adapters/` or `lifecycle/` is below its threshold in `apps/server/vitest.config.ts`. |
 | Recorded-audio integration (fake VAD) | `pnpm --filter @amadeus/server exec vitest run src/runtime/recorded-audio.int.test.ts` | `1` of `2` tests (`4` turns in `speech-normal.wav`) | Streams `speech-normal.wav` through `SessionRuntime` with `FakeVadAdapter`, `FakeSttAdapter`, `FakeLlmAdapter`, `FakeTtsAdapter`, and `FakeToolExecutor`, and asserts turn order, H4 margins, and DB rows |
 | Recorded-audio integration (real Silero VAD) | `pnpm --filter @amadeus/server exec vitest run src/runtime/recorded-audio.int.test.ts` | `2` of `2` tests (`4` turns in `speech-normal.wav`) | Streams `speech-normal.wav` through `SessionRuntime` with `SileroVadSegmenterAdapter` and fake STT/LLM/TTS/tools, and asserts turn order, H4 margins, and DB rows with zero API keys |
 | Orchestrate workflow script | `pnpm test:workflow` | `34` tests | Runs `.claude/workflows/orchestrate.js` with fake agents, so the tests make no model call and need no API key. |
@@ -466,6 +466,7 @@ The spec names no language. One language from browser to server lets both sides 
 - [Container](docs/container.md): the build, the run, the variables and the volume of the container image.
 - [Capacity report](docs/capacity-report.md): a generated report of the measurement runs of the load test script `apps/server/scripts/load-test.ts`.
 - [Contract proposals](docs/contract-proposals.md): the exact text of each proposed change to a human-owned contract. The doc changes no contract file.
+- [Design system](docs/design-system.md): the design references and the design tokens of the web client.
 - [Decision records](docs/adr/README.md): the index of the architecture decision records (ADRs).
 - ADRs: [0001 WebSocket transport](docs/adr/0001-websocket-pcm-transport.md), [0002 two VADs](docs/adr/0002-two-vads.md), [0003 pure session reducer](docs/adr/0003-pure-session-reducer.md), [0004 sentence TTS and pre-warm](docs/adr/0004-sentence-tts-prewarm.md), [0005 evals with record and replay](docs/adr/0005-evals-record-replay.md).
 
