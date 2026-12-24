@@ -399,6 +399,16 @@ The key comes from the environment variable `GROQ_API_KEY_2` (key alias 2). The 
 
 Before a turn, the run waits 8000 ms (`RECORD_TURN_DELAY_MS`) if a request went to a provider after the last wait. This value is an estimate for the limit of 8000 tokens per minute. It is not a measured value.
 
+The caller run also uses the request waits and the HTTP 429 retries of the section `### Live record run`. The code is in packages/evals/src/record/request-pacing.ts. The HTTP 429 message of day 1 of the live record run on 2026-12-24 gave a limit of 10 requests per minute for `qwen/qwen3.8-27b`. The agent requests go to this model.
+
+One pacer (`RequestPacer`) serves the requests of the 2 models. Before each request, the run waits until 6500 ms (`RECORD_MIN_REQUEST_INTERVAL_MS`) passed since the start of the previous request. This rule applies to any 2 requests in sequence: of the caller model, of the agent model, or one of each. Thus it also applies to the 2 agent requests of a turn with a tool call.
+
+If a request gets an HTTP 429 response, the run waits, and then it sends the same request again. This rule applies to the 2 models. The wait is the time in the message of the provider plus 1000 ms (`RECORD_RATE_LIMIT_EXTRA_WAIT_MS`). The maximum wait is 65000 ms (`RECORD_RATE_LIMIT_MAX_WAIT_MS`). If the message gives no time, the run waits 65000 ms.
+
+The run sends one request again a maximum of 2 times (`RECORD_RATE_LIMIT_MAX_RETRIES`). For each retry, the command prints a line with the persona, the model and the wait. Each retry is a sent request in the request totals of the 2 models that the command prints. After the third HTTP 429 for one request, the call is incomplete.
+
+While the run waits, the virtual time of the session does not move. Thus the timeouts of the session, for example 2000 ms to the first token, do not include a wait.
+
 Do these steps on each day of the live caller run:
 
 1. Read the request plan with `pnpm eval record --caller`.
@@ -449,6 +459,8 @@ The gate and the baseline do not use the simulated caller. The exit code of the 
 - The gate does not use the goal completion. The baseline has no entry for the simulated caller.
 - The parser of the caller output is strict. After an output that is not valid, the run does not send the caller request again.
 - The live mode supports Groq models only.
+- The limit per minute of the caller model was not measured. The run uses the interval of 6500 ms for the 2 models.
+- One pacer serves the 2 models. Thus 6500 ms also come between a caller request and an agent request. This rule is more strict than a separate interval for each model, so a call takes more time.
 - The caller model shares its daily limit with the failover chain and the call summary of the app (see the section `### Caller model`).
 - The set has 5 personas at text level. It has no audio.
 
