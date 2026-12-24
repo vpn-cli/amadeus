@@ -12,6 +12,7 @@ import {
   type RecordLive,
   withoutKey,
 } from "../cli-shared.js";
+import { runCallerRecordCommand } from "../caller/cli-caller-record.js";
 import { DEFAULT_SCENARIOS_DIR, type LoadedScenario, loadScenarios, ScenarioLoadError } from "../loader.js";
 import { DEFAULT_RECORDINGS_DIR } from "../replay/recording-store.js";
 import { runSuite, type ScenarioStatus } from "../report/run-suite.js";
@@ -129,6 +130,10 @@ export async function runRecordCommand(argv: readonly string[], io: CliIo): Prom
   if (argv.includes("--help")) {
     io.stdout(CLI_USAGE);
     return CLI_EXIT_OK;
+  }
+  // The option --caller gives the command to the record command of the simulated caller.
+  if (argv.includes("--caller")) {
+    return runCallerRecordCommand(argv, io);
   }
   const args = parseRecordArgs(argv);
   if (args.problem !== null) {

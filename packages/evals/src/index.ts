@@ -36,3 +36,5 @@ export * from "./caller/run-call.js";
 export * from "./caller/record-replay.js";
 export * from "./caller/summary.js";
 export * from "./caller/caller-suite.js";
+export * from "./caller/record-plan.js";
+export * from "./caller/record-calls.js";

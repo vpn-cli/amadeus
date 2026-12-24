@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { LlmAdapter } from "@amadeus/server/src/adapters/types.js";
+import type { CallerConfig } from "./caller/config.js";
 import type { JudgeConfig } from "./judge/config.js";
 import { DEFAULT_JUDGE_RECORDINGS_DIR } from "./judge/judge-suite.js";
 import type { EvalPacing } from "./runner/run-scenario.js";
@@ -50,6 +51,16 @@ export interface CliIo {
   readonly sleep?: (ms: number) => Promise<void>;
   /** The live parts of a record run. Default: `createRecordLive` of record/live.ts. Only `record --live` uses it. */
   readonly recordLive?: RecordLive;
+  /**
+   * Makes the adapter of the caller model for one call of a live record run of the simulated caller
+   * (`record --caller --live`). Default: `createLiveCallerAdapter` of caller/live-adapter.ts. A test
+   * gives a scripted caller here, so no test sends a request to a provider.
+   */
+  readonly createCallerAdapter?: (options: {
+    readonly apiKey: string;
+    readonly config: CallerConfig;
+    readonly personaId: string;
+  }) => LlmAdapter;
 }
 
 export const CLI_EXIT_OK = 0;
@@ -65,9 +76,12 @@ export const CLI_EXIT_RECORDING_PROBLEM = 4;
 export const CLI_EXIT_JUDGE_PLAN_REFUSED = 5;
 /** One or more judge requests of a live judge run got no complete response. */
 export const CLI_EXIT_JUDGE_INCOMPLETE = 6;
-/** A live record run recorded no scenario: no scenario fits, or the remaining requests are not known. */
+/**
+ * A live record run recorded no scenario or call: no scenario or call of the simulated caller fits,
+ * or the remaining requests are not known.
+ */
 export const CLI_EXIT_RECORD_REFUSED = 7;
-/** One or more selected scenarios of a live record run got no recording. */
+/** One or more selected scenarios or calls of the simulated caller of a live record run got no recording. */
 export const CLI_EXIT_RECORD_INCOMPLETE = 8;
 
 export const CLI_USAGE = [
@@ -86,7 +100,9 @@ export const CLI_USAGE = [
   "                             with no valid recording. Without --live, the command sends no",
   "                             request. With --live, it reads the remaining requests of the model,",
   "                             records the scenarios that fit, and prints the scenarios that stay",
-  "                             for the next day. Only a person starts a live run.",
+  "                             for the next day. With --caller, the command does the same for the",
+  "                             calls of the simulated caller, and counts the requests of the caller",
+  "                             model and of the agent model. Only a person starts a live run.",
   "",
   "Options:",
   "  --dir=<path>               The scenario directory (default: packages/evals/scenarios).",
@@ -106,10 +122,11 @@ export const CLI_USAGE = [
   "                             option, the command never changes the baseline.",
   "",
   "Options of the simulated caller:",
-  "  --personas=<path>          The persona directory of the run command (default: the directory",
-  "                             personas beside the scenario directory).",
-  "  --caller-recordings=<path> The caller recording directory of the run command (default: the",
-  "                             directory caller-recordings beside the recording directory).",
+  "  --personas=<path>          The persona directory of the run and record commands (default:",
+  "                             the directory personas beside the scenario directory).",
+  "  --caller-recordings=<path> The caller recording directory of the run and record commands",
+  "                             (default: the directory caller-recordings beside the recording",
+  "                             directory).",
   "  --caller-model=<model>     The caller model (default: openai/gpt-oss-20b). It must not be",
   "                             the primary model under test. The gate does not use the result.",
   "",
@@ -126,6 +143,8 @@ export const CLI_USAGE = [
   "                             that fit. Without this option, the command sends no request.",
   "  --key-env=<name>           The environment variable with the API key of a live run",
   "                             (default: GROQ_API_KEY_2). No output shows the key.",
+  "  --caller                   Plan and record the calls of the simulated caller, not the",
+  "                             scenarios. The options of the simulated caller also apply.",
   "",
   "Exit codes:",
   "  0  The command passed. For run: the run agrees with the baseline.",
@@ -136,9 +155,10 @@ export const CLI_USAGE = [
   "  4  A recording is absent, not valid or out of date. Record the scenario again.",
   "  5  For judge: the plan needs more requests than remain. No request was sent.",
   "  6  For judge: one or more judge requests got no complete response.",
-  "  7  For record: no scenario fits in the remaining requests, or the remaining requests are",
-  "     not known. No scenario was recorded.",
-  "  8  For record: one or more selected scenarios got no recording.",
+  "  7  For record: no scenario or call of the simulated caller fits in the remaining requests,",
+  "     or the remaining requests are not known. No scenario or call was recorded.",
+  "  8  For record: one or more selected scenarios or calls of the simulated caller got no",
+  "     recording.",
 ].join("\n");
 
 /**
