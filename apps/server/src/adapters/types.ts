@@ -126,6 +126,11 @@ export interface VadSegmenterAdapter {
 }
 
 // --- STT ---
+export interface SttUsage {
+  /** The audio of the turn that the adapter counts for the cost, in ms. It is a total of the turn to this event. */
+  readonly audioMs: number;
+}
+
 export type SttEvent =
   | { readonly type: "partial"; readonly turnId: number; readonly text: string }
   | {
@@ -133,6 +138,7 @@ export type SttEvent =
       readonly turnId: number;
       readonly text: string;
       readonly fromFinalize: boolean;
+      readonly usage?: SttUsage;
     }
   | { readonly type: "error"; readonly error: AdapterError };
 
@@ -220,10 +226,16 @@ export interface TtsSessionConfig {
   readonly encoding: "linear16";
 }
 
+export interface TtsUsage {
+  /** The characters of the TtsTurn that the adapter counts for the cost. It is a total of the TtsTurn to this chunk. */
+  readonly chars: number;
+}
+
 export interface TtsAudioChunk {
   readonly type: "audio" | "flushed";
   readonly pcm24k?: Uint8Array;
   readonly flushedChars?: number;
+  readonly usage?: TtsUsage;
 }
 
 export interface TtsTurn {
