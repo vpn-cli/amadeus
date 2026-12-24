@@ -197,6 +197,7 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | 5 | Graceful shutdown and `/readyz` (P5a) | Merged (pull request #15). |
 | 5 | Container, abuse protection, load test, public demo | Not started. |
 | 5 | Abuse protection | Done: the origin check, the rate limit for each IP address, the maximum of concurrent sessions and the daily call limit. Each limit is off by default. See [abuse-protection.md](abuse-protection.md). Not done: the signed session token, the fallback page of `apps/web` and the limit values of the public demo. The token needs a change to `packages/protocol`. |
+| 5 | Load test | Part 1 is done on branch `feat/load-test`: the script `apps/server/scripts/load-test.ts`, the pass rule and the report [capacity-report.md](capacity-report.md). Result: 121 concurrent calls on one core, with fake STT, LLM and TTS and the real Silero VAD. The machine was not idle. Not done: the Silero worker pool (part 2) and a run with real adapters. |
 | 6 | README, demo video v2, article | Not started. |
 | 6 | Architecture decision records | Merged (pull request #22). 5 records in `docs/adr/`. |
 | Other | Deterministic agent e2e test | Merged (pull request #18). |
