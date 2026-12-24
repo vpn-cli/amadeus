@@ -35,7 +35,7 @@ export interface RecordScenarioResult {
  * Gives an adapter that refuses each `stream` call after the recorder has a problem. A refused
  * call does not get to `recorded`, so it is not a request of the recorder.
  */
-function stopAfterProblem(recorder: LlmRecorder, recorded: LlmAdapter): LlmAdapter {
+export function stopAfterProblem(recorder: LlmRecorder, recorded: LlmAdapter): LlmAdapter {
   const stream: LlmStreamWithMeta = (messages, tools, signal, meta) => {
     if (recorder.problems.length > 0) {
       throw new Error(STOPPED_RECORD_MESSAGE);

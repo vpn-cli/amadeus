@@ -28,6 +28,10 @@ import { runJudgeCommand } from "./judge/cli-judge.js";
 import { JudgeConfigError, resolveJudgeConfig, type JudgeConfig } from "./judge/config.js";
 import { judgeSuite } from "./judge/judge-suite.js";
 import { runRecordCommand } from "./record/cli-record.js";
+import { callerSuite } from "./caller/caller-suite.js";
+import { type CallerArgs, resolveCallerRecordingsDir, resolvePersonasDir, takeCallerOptions } from "./caller/cli-options.js";
+import { type CallerConfig, CallerConfigError, resolveCallerConfig } from "./caller/config.js";
+import { PersonaLoadError } from "./caller/persona-loader.js";
 
 // The shared parts of the command line are in cli-shared.ts. This module exports them again, so an
 // import from "./cli.js" stays valid.
@@ -220,13 +224,18 @@ async function runListCommand(args: ParsedArgs, io: CliIo): Promise<number> {
  * The command also replays the judge recordings (`judgeSuite`) for the faithfulness score. It
  * sends no request to a provider. With no judge recording, the judge was not run: the text and the
  * report tell this, and the gate does not fail because of it.
+ *
+ * The command also replays the caller recordings of the personas (`callerSuite`) for the goal
+ * completion of the simulated caller. The gate, the baseline and the exit code do not use it.
  */
-async function runRunCommand(args: ParsedArgs, io: CliIo): Promise<number> {
+async function runRunCommand(args: ParsedArgs, callerArgs: CallerArgs, io: CliIo): Promise<number> {
   let config: JudgeConfig;
+  let callerConfig: CallerConfig;
   try {
     config = resolveJudgeConfig(args.judgeModel === null ? {} : { model: args.judgeModel });
+    callerConfig = resolveCallerConfig(callerArgs.callerModel === null ? {} : { model: callerArgs.callerModel });
   } catch (err) {
-    if (!(err instanceof JudgeConfigError)) {
+    if (!(err instanceof JudgeConfigError) && !(err instanceof CallerConfigError)) {
       throw err;
     }
     io.stderr(err.message);
@@ -235,6 +244,11 @@ async function runRunCommand(args: ParsedArgs, io: CliIo): Promise<number> {
   const paths = resolveRunPaths(args, io.cwd);
   const suite = await runSuite({ scenariosDir: paths.scenariosDir, recordingsDir: paths.recordingsDir });
   const faithfulness = await judgeSuite(suite, { judgeRecordingsDir: paths.judgeRecordingsDir, config });
+  const caller = await callerSuite({
+    personasDir: resolvePersonasDir(callerArgs.personas, io.cwd),
+    callerRecordingsDir: resolveCallerRecordingsDir(callerArgs.callerRecordings, args.recordings, io.cwd),
+    config: callerConfig,
+  });
 
   let baseline: Baseline | null = null;
   let baselineProblem: string | null = null;
@@ -248,7 +262,7 @@ async function runRunCommand(args: ParsedArgs, io: CliIo): Promise<number> {
   }
 
   const gate = checkGate(suite, baseline, faithfulness);
-  io.stdout(formatRunText(suite, gate, faithfulness));
+  io.stdout(formatRunText(suite, gate, faithfulness, caller));
 
   if (args.updateBaseline) {
     let next: Baseline;
@@ -264,7 +278,7 @@ async function runRunCommand(args: ParsedArgs, io: CliIo): Promise<number> {
     await writeBaseline(paths.baselineFile, next);
     io.stdout(`Wrote the baseline: ${paths.baselineFile}`);
     if (paths.reportFile !== null) {
-      await writeReport(paths.reportFile, formatReport(suite, checkGate(suite, next, faithfulness), faithfulness));
+      await writeReport(paths.reportFile, formatReport(suite, checkGate(suite, next, faithfulness), faithfulness, caller));
       io.stdout(`Wrote the report: ${paths.reportFile}`);
     }
     return CLI_EXIT_OK;
@@ -279,7 +293,7 @@ async function runRunCommand(args: ParsedArgs, io: CliIo): Promise<number> {
     io.stderr(`${baselineProblem}\nThe gate cannot use this baseline file. Correct it, or write a new one with --update-baseline.`);
   }
   if (paths.reportFile !== null) {
-    await writeReport(paths.reportFile, formatReport(suite, gate, faithfulness));
+    await writeReport(paths.reportFile, formatReport(suite, gate, faithfulness, caller));
     io.stdout(`Wrote the report: ${paths.reportFile}`);
   }
   if (gate.recordingProblems.length > 0) {
@@ -306,7 +320,17 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   if (commandOf(argv) === "record") {
     return runRecordCommand(argv, io);
   }
-  const args = parseCliArgs(argv);
+  // Only the run command takes the options of the simulated caller. For the list command, they stay
+  // unknown options.
+  const callerArgs: CallerArgs =
+    commandOf(argv) === "run"
+      ? takeCallerOptions(argv)
+      : { personas: null, callerRecordings: null, callerModel: null, problem: null, rest: argv };
+  if (callerArgs.problem !== null) {
+    io.stderr(`${callerArgs.problem}\n\n${CLI_USAGE}`);
+    return CLI_EXIT_USAGE;
+  }
+  const args = parseCliArgs(callerArgs.rest);
   if (args.problem !== null) {
     io.stderr(`${args.problem}\n\n${CLI_USAGE}`);
     return CLI_EXIT_USAGE;
@@ -321,9 +345,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   }
 
   try {
-    return args.command === "list" ? await runListCommand(args, io) : await runRunCommand(args, io);
+    return args.command === "list" ? await runListCommand(args, io) : await runRunCommand(args, callerArgs, io);
   } catch (err) {
-    if (err instanceof ScenarioLoadError) {
+    if (err instanceof ScenarioLoadError || err instanceof PersonaLoadError) {
       io.stderr(err.message);
       return CLI_EXIT_INVALID_SCENARIOS;
     }

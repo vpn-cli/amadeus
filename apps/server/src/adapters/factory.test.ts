@@ -18,6 +18,7 @@ import {
   resolveTtsVoice,
   TtsVoiceSchema,
 } from "./factory.js";
+import { loadAgentErrorClip } from "./clips/file.js";
 import { DEFAULT_TTS_MODEL, DeepgramTtsAdapter } from "./tts/deepgram.js";
 import { SileroModelCache, type SileroInferenceRunner } from "./vad/silero.js";
 import { buildSessionConfigSnapshot } from "../db/turn-store.js";
@@ -123,6 +124,7 @@ describe("adapter factory (I9)", () => {
     expect(bundle.sttAdapter.name).toBe("fake-stt");
     expect(bundle.llmAdapters[0]?.name).toBe("fake-llm");
     expect(bundle.ttsAdapter.name).toBe("fake-tts");
+    expect(bundle.agentErrorClip).toBeUndefined();
 
     const sileroOnly = prepareAgentAdapters({ env: { VAD_PROVIDER: "silero" } });
     const sileroBundle = sileroOnly.createAdapters({
@@ -175,6 +177,7 @@ describe("adapter factory (I9)", () => {
     expect(ttsBundle.clipSource?.getClip("ack").byteLength).toBe(35_816);
     expect(ttsBundle.clipSource?.getClip("fallback").byteLength).toBe(124_198);
     expect(ttsBundle.clipSource?.getClip("goodbye").byteLength).toBe(37_312);
+    expect(ttsBundle.agentErrorClip).toEqual(loadAgentErrorClip());
   });
 
   it("preloads the Silero model once, and the VAD of each call uses the loaded model", async () => {

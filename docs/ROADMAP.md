@@ -188,7 +188,7 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | 1 | E6 report, baseline and strict gate | Merged (pull request #19). |
 | 1 | E7 conversation set (40 scenarios) | Merged (pull request #13). The record command is done (branch `feat/evals-record-command`): `pnpm eval record` prints the request plan, and with `--live` it records the scenarios that fit in the remaining requests. The live record run is not done. |
 | 1 | E8 CI gate | The CI step is done (branch `ci/evals-gate`): the step `Eval gate (replay)` of the job `ci` starts `packages/evals/scripts/ci-gate.mjs`. The gate waits for the cache of the E7 record run. Until the recordings and the baseline are in the repo, the step prints `eval gate: not run` and passes. See [packages/evals/README.md](../packages/evals/README.md), section `CI gate`. |
-| 1 | E9 judge and simulated caller | Part 1, the faithfulness judge, is done (branch `feat/evals-judge`): the grader, the judge recordings, the request plan, the report and the gate. Not done: the live judge run, which needs the cache of the E7 record run, and part 2, the simulated caller. |
+| 1 | E9 judge and simulated caller | Part 1, the faithfulness judge, is done (branch `feat/evals-judge`): the grader, the judge recordings, the request plan, the report and the gate. Part 2, the simulated caller, is done (branch `feat/evals-caller`): the personas, the caller model, the goal rules, the request plan and the report. Not done: the live judge run, which needs the cache of the E7 record run. Also not done: the live record run of the simulated caller, and a gate on goal completion. |
 | 1 | E10 speech set | Done: the pure part (pull request #16), and the run command `pnpm eval:speech` with the transcript cache and the report `docs/speech-report.md`. Not done: the live STT run and the live TTS round trip. They need Vipin. |
 | 1 | E11 turn-taking set | Merged (pull request #17). The set is too small: 6 turns and 1 labeled pause. |
 | 1 | E12 latency gate | Merged (pull request #14). The baseline uses an older prompt. |
@@ -211,6 +211,7 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | Other | Silero model load at server start | Merged (pull request #23). |
 | Other | Room-noise agent e2e test | Draft pull request #24. STOP: the test finds a false turn. It waits for a raw clip from Vipin. |
 | Other | Contract proposals (section 11) | Done: [contract-proposals.md](contract-proposals.md) gives the exact text of the 4 changes of section 11. Not done: the decisions of Vipin, the changes to the contract files, and the code of each change. The `TurnDetector` text is from pull request #35, which is not merged. |
+| Other | Live call 1 findings | Done: the cause, a keyless test and a fix for the TTS timeout after a pause in a sentence, and one rule for `played_ms`. Also done: the selection of the fallback clip by the stage of the error. See [live-call-1.md](live-call-1.md). Not done: the audio file of the new clip, which needs a live TTS request, and a second live call. They need Vipin. |
 
 ### 15.2 Critical path
 
