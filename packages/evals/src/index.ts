@@ -29,3 +29,8 @@ export * from "./record/record-suite.js";
 export * from "./caller/persona.js";
 export * from "./caller/persona-loader.js";
 export * from "./caller/grade-call.js";
+export * from "./caller/config.js";
+export * from "./caller/prompt.js";
+export * from "./caller/caller-turn.js";
+export * from "./caller/run-call.js";
+export * from "./caller/record-replay.js";
