@@ -356,7 +356,7 @@ The run command and the record command replay the recordings with `LlmReplayer`.
 
 The caller recordings are not below packages/evals/recordings, because the suite run reads each recording below that directory as a scenario recording. The directory rules are:
 
-- The option `--personas=<path>` sets the persona directory. Without it, the commands use the directory `personas` beside the scenario directory (`--dir=<path>`).
+- The option `--personas=<path>` sets the persona directory. Without it, the commands use `packages/evals/personas`. The option `--dir=<path>` does not change the persona directory.
 - The option `--caller-recordings=<path>` sets the caller recording directory. Without it, the commands use the directory `caller-recordings` beside the recording directory (`--recordings=<path>`).
 
 Tests and CI need no API key. Scripted `FakeLlmAdapter` adapters play the caller and the agent, and no test makes a network call.
@@ -425,6 +425,8 @@ With no caller recording, the run command gives these texts:
 - The terminal line: `Simulated caller: the simulated caller was not run.`
 
 Then the gate does not fail because of the simulated caller.
+
+The run command gives the same texts if the persona directory has no persona file. Each run prints exactly one line for the simulated caller, also with a different scenario directory.
 
 The gate and the baseline do not use the simulated caller. The exit code of the run command also does not use it.
 
