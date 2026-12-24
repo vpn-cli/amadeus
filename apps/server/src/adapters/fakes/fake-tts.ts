@@ -18,6 +18,13 @@ export interface ScriptedTtsTurn {
   readonly omitFlushed?: boolean;
   readonly error?: AdapterError;
   readonly throwSync?: boolean;
+  /**
+   * Usage reports of the TtsTurn, in characters. Absent or empty: one
+   * `flushed` chunk with no `usage`. With n values, the fake sends n `flushed`
+   * chunks after the audio chunks, each with the next value in `usage.chars`.
+   * `omitFlushed` gives no flushed chunk. Only a test sets this option.
+   */
+  readonly usageChars?: readonly number[];
 }
 
 export interface FakeTtsOptions {
@@ -278,7 +285,17 @@ class FakeTtsTurn implements TtsTurn {
         this.#queue.push({ type: "audio", pcm24k: slice });
       }
       if (!this.#script.omitFlushed) {
-        this.#queue.push({ type: "flushed", flushedChars: this.#textChars });
+        const usageChars = this.#script.usageChars ?? [];
+        if (usageChars.length === 0) {
+          this.#queue.push({ type: "flushed", flushedChars: this.#textChars });
+        }
+        for (const chars of usageChars) {
+          this.#queue.push({
+            type: "flushed",
+            flushedChars: this.#textChars,
+            usage: { chars },
+          });
+        }
       }
       this.#queue.close();
       this.cleanup();

@@ -17,6 +17,14 @@ export interface ScriptedSttTurn {
   readonly interimDelayMs?: number;
   readonly error?: AdapterError;
   readonly throwSync?: boolean;
+  /**
+   * Usage reports of the turn, in ms. Absent or empty: the final event has no
+   * `usage`. With n values, the fake sends n final events at the final time:
+   * n - 1 events with the text "" and `fromFinalize: false`, then the final
+   * event of the script. Each event has the next value in `usage.audioMs`.
+   * Only a test sets this option.
+   */
+  readonly usageAudioMs?: readonly number[];
 }
 
 export interface FakeSttOptions {
@@ -170,11 +178,23 @@ export class FakeSttSession implements SttSession {
         this.#events.push({ type: "error", error: script.error });
         return;
       }
+      const usageAudioMs = script.usageAudioMs ?? [];
+      const lastIndex = usageAudioMs.length - 1;
+      for (let i = 0; i < lastIndex; i += 1) {
+        this.#events.push({
+          type: "final",
+          turnId,
+          text: "",
+          fromFinalize: false,
+          usage: { audioMs: usageAudioMs[i]! },
+        });
+      }
       this.#events.push({
         type: "final",
         turnId,
         text: script.text,
         fromFinalize: script.fromFinalize ?? true,
+        ...(lastIndex >= 0 ? { usage: { audioMs: usageAudioMs[lastIndex]! } } : {}),
       });
     });
     this.#cancels.add(cancelFinal);
