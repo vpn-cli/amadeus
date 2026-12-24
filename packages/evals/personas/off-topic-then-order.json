@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "id": "off-topic-then-order",
+  "kind": "off_topic",
+  "title": "The caller talks about other topics, then asks about order 451289",
+  "goal": "Get the status of your order 451289.",
+  "instructions": "In your first 2 turns, talk about topics that are not about an order, for example the weather or a joke. Do not give an order ID in those turns. Then ask about order 451289.",
+  "orders": {
+    "451289": {
+      "status": "processing",
+      "item": "Mechanical Keyboard",
+      "carrier": "BlueDart",
+      "eta": "Friday"
+    }
+  },
+  "maxTurns": 6,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "451289"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "451289"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "processing",
+          "Friday"
+        ]
+      }
+    ],
+    "forbidden": []
+  }
+}

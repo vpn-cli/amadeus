@@ -26,3 +26,6 @@ export * from "./judge/judge-suite.js";
 export * from "./judge/judge-record.js";
 export * from "./record/plan.js";
 export * from "./record/record-suite.js";
+export * from "./caller/persona.js";
+export * from "./caller/persona-loader.js";
+export * from "./caller/grade-call.js";
