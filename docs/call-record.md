@@ -141,6 +141,7 @@ The server has 3 read-only routes for the record:
 The routes have these rules:
 
 - If `:id` is not a UUID, the route gives 400 with the error `bad_request`.
+- If the server has a token secret and the request has no valid token, the route gives 401 with the error `invalid_session_token`.
 - If the JSON file of the session is not there, each route gives 404 with the error `not_found`. This is true for an unknown ID and for a call that is open.
 - If the WAV file is not there, the WAV route gives 404.
 - A different file name after `/record/` gives 404.
@@ -149,7 +150,11 @@ Each route makes the file path only from the session ID and the record folder. T
 
 The routes exist only when `CALL_RECORD` is `on`. When the record is off, the server does not register them, and a request gets 404.
 
-The routes have no authentication. Each client that can connect to the server can read the voice of the caller. Do not open the server port to a network that you do not trust.
+With a value in `SESSION_TOKEN_SECRET`, each route needs the session token of `POST /sessions` in the query: `?token=<token>`. A read is possible only in the life of the token. See [abuse-protection.md](abuse-protection.md).
+
+The token check comes after the 400 check of the ID form and before each read of the disk. It also comes before the check of the file name. Thus a 401 does not show if a record exists.
+
+When the server has no token secret, the routes have no authentication. Then each client that can connect to the server can read the voice of the caller. Do not open the server port to a network that you do not trust.
 
 ## Limits
 

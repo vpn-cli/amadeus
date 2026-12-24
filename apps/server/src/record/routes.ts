@@ -2,6 +2,7 @@ import { open, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
+import { REFUSALS, refusalBody } from "../abuse/refusal.js";
 import { callRecordFileNames } from "./call-recorder.js";
 
 const RecordParamsSchema = z.object({
@@ -31,6 +32,12 @@ function sendBadId(reply: FastifyReply): FastifyReply {
     error: "bad_request",
     message: "Malformed session id",
   });
+}
+
+/** Sends the 401 of a session token that is absent or not valid. The body is the same for each cause. */
+function sendInvalidToken(reply: FastifyReply): FastifyReply {
+  const refusal = REFUSALS.invalid_session_token;
+  return reply.code(refusal.status).send(refusalBody(refusal));
 }
 
 function sendNotFound(reply: FastifyReply): FastifyReply {
@@ -118,19 +125,40 @@ async function sendFile(
  * `GET /sessions/:id/record` (the JSON file) and
  * `GET /sessions/:id/record/:file` (`mic.wav` or `agent.wav`).
  * Each path comes only from `callRecordFileNames(id)` and the record folder.
+ * With `isTokenValid`, each route checks the query parameter `token` after the
+ * check of the ID form and before each read of the disk. With no `isTokenValid`,
+ * the routes have no token check.
  */
 export function registerCallRecordRoutes(
   app: FastifyInstance,
-  options: { readonly dir: string },
+  options: {
+    readonly dir: string;
+    readonly isTokenValid?: (sessionId: string, token: unknown) => boolean;
+  },
 ): void {
   const root = path.resolve(options.dir);
+  const isTokenValid = options.isTokenValid;
+  /** Gives false only when a token check is on and the token is not valid. */
+  const tokenAccepted = (sessionId: string, query: unknown): boolean => {
+    if (isTokenValid === undefined) {
+      return true;
+    }
+    const token =
+      typeof query === "object" && query !== null && "token" in query
+        ? query.token
+        : undefined;
+    return isTokenValid(sessionId, token);
+  };
 
-  app.get<{ Params: { id: string } }>(
+  app.get<{ Params: { id: string }; Querystring: { token?: unknown } }>(
     "/sessions/:id/record",
     async (request, reply) => {
       const parsed = RecordParamsSchema.safeParse(request.params);
       if (!parsed.success) {
         return sendBadId(reply);
+      }
+      if (!tokenAccepted(parsed.data.id, request.query)) {
+        return sendInvalidToken(reply);
       }
       const names = callRecordFileNames(parsed.data.id);
       const manifest = pathInFolder(root, names.manifest);
@@ -141,12 +169,16 @@ export function registerCallRecordRoutes(
     },
   );
 
-  app.get<{ Params: { id: string; file: string } }>(
+  app.get<{ Params: { id: string; file: string }; Querystring: { token?: unknown } }>(
     "/sessions/:id/record/:file",
     async (request, reply) => {
       const parsed = RecordParamsSchema.safeParse({ id: request.params.id });
       if (!parsed.success) {
         return sendBadId(reply);
+      }
+      // The token check comes before the check of the file name.
+      if (!tokenAccepted(parsed.data.id, request.query)) {
+        return sendInvalidToken(reply);
       }
       const file = request.params.file;
       if (!Object.hasOwn(WAV_FILES, file)) {
