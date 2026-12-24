@@ -153,6 +153,8 @@ Each task plan gives the exact schema before an edit. No contract changes withou
 | `packages/protocol` | A resume event for false interrupts. | 3 |
 | `packages/protocol` | A session token in the WebSocket URL. | 5 |
 
+The exact text of each change is in [contract-proposals.md](contract-proposals.md). Each change waits for the decision of Vipin.
+
 ## 12. Rules that stay
 
 - The zero-cost rule: no payment card on a provider account.
@@ -187,22 +189,27 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | 1 | E7 conversation set (40 scenarios) | Merged (pull request #13). The record command is done (branch `feat/evals-record-command`): `pnpm eval record` prints the request plan, and with `--live` it records the scenarios that fit in the remaining requests. The live record run is not done. |
 | 1 | E8 CI gate | Not started. It needs the cache of the E7 record run. |
 | 1 | E9 judge and simulated caller | Part 1, the faithfulness judge, is done (branch `feat/evals-judge`): the grader, the judge recordings, the request plan, the report and the gate. Not done: the live judge run, which needs the cache of the E7 record run, and part 2, the simulated caller. |
-| 1 | E10 speech set, pure part | Merged (pull request #16). No live STT run. |
+| 1 | E10 speech set | Done: the pure part (pull request #16), and the run command `pnpm eval:speech` with the transcript cache and the report `docs/speech-report.md`. Not done: the live STT run and the live TTS round trip. They need Vipin. |
 | 1 | E11 turn-taking set | Merged (pull request #17). The set is too small: 6 turns and 1 labeled pause. |
 | 1 | E12 latency gate | Merged (pull request #14). The baseline uses an older prompt. |
 | 2 | Traces | Merged (pull request #12). |
 | 2 | Live waterfall, call inspector, cost for each call | Cost for each call: done on the server, on branch `feat/call-cost`. The server stores the usage of each turn in SQLite. The `cost` script of `apps/server` prints the cost of a call (see [call-cost.md](call-cost.md)). Not done: the live waterfall and the call inspector, which are in `apps/web`. Not done: the real cost for each minute. It needs one live call. |
-| 3 | Semantic end of turn, barge-in in two stages | Not started. |
+| 2 | Call inspector: audio record (server part) | Done: the config values `CALL_RECORD` and `CALL_RECORD_DIR`, and the WAV files and JSON file of each agent call. Also done: the write queue with a bound of 4 MiB for each call, and the read-only routes. See [call-record.md](call-record.md). Not done: the inspector page in `apps/web`, an automatic rule that deletes old records, and a test where a person listens to a real call. |
+| 3 | Semantic end of turn, barge-in in two stages | Part 1 is done (2026-12-24): the pure end-of-turn policy (`apps/server/src/vad/turn-policy.ts`), the text rule baseline (`apps/server/src/pipeline/turn-text-rule.ts`) and their sweep in `docs/turn-taking-report.md`. The set has 6 turns and 1 labeled pause, so no production value is selected. Not done: the `TurnDetector` interface (it needs approval, see `docs/turn-policy.md`) and the policy in the runtime. The spikes for Smart Turn and Deepgram Flux, barge-in in two stages and new labeled clips are also not done. |
 | 4 | Help search, action tool, call summary | Not started. |
+| 4 | Call summary | Done on the server, on branch `feat/call-summary`. After a call, one LLM request writes the intent, the orders, the result and the follow-up to SQLite. The route `GET /sessions/:id/summary` gives the summary. The default is off. See [call-summary.md](call-summary.md). Not done: the summary in the web client, an eval of summary quality, a second request after a failure, the live check with real keys. |
 | 5 | Graceful shutdown and `/readyz` (P5a) | Merged (pull request #15). |
 | 5 | Container, abuse protection, load test, public demo | Not started. |
 | 5 | Abuse protection | Done: the origin check, the rate limit for each IP address, the maximum of concurrent sessions and the daily call limit. Each limit is off by default. See [abuse-protection.md](abuse-protection.md). Not done: the signed session token, the fallback page of `apps/web` and the limit values of the public demo. The token needs a change to `packages/protocol`. |
+| 5 | Load test | Part 1 is done on branch `feat/load-test`: the script `apps/server/scripts/load-test.ts`, the pass rule and the report [capacity-report.md](capacity-report.md). Result: 121 concurrent calls on one core, with fake STT, LLM and TTS and the real Silero VAD. The machine was not idle. Not done: the Silero worker pool (part 2) and a run with real adapters. |
+| 5 | Container | Done: the server gives the built web client from `WEB_CLIENT_DIR`, and the repo has a `Dockerfile`, a `compose.yaml` and the CI job `container`. The CI job builds the image and starts a container with fake adapters on each pull request. It is the only check of the image, because no local build was done. See [container.md](container.md). Not done: a local run with Docker and a run with real adapters, which are human steps. Not done: a push of the image, the session token and the host of the public demo. |
 | 6 | README, demo video v2, article | Not started. |
 | 6 | Architecture decision records | Merged (pull request #22). 5 records in `docs/adr/`. |
 | Other | Deterministic agent e2e test | Merged (pull request #18). |
 | Other | Node v24.24.0 (fix of a Windows crash in libuv) | Merged (pull request #20). |
 | Other | Silero model load at server start | Merged (pull request #23). |
 | Other | Room-noise agent e2e test | Draft pull request #24. STOP: the test finds a false turn. It waits for a raw clip from Vipin. |
+| Other | Contract proposals (section 11) | Done: [contract-proposals.md](contract-proposals.md) gives the exact text of the 4 changes of section 11. Not done: the decisions of Vipin, the changes to the contract files, and the code of each change. The `TurnDetector` text is from pull request #35, which is not merged. |
 
 ### 15.2 Critical path
 

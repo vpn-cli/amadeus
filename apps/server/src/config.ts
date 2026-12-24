@@ -92,3 +92,18 @@ export function loadDatabasePath(
   }
   return path.isAbsolute(raw) ? raw : path.resolve(REPO_ROOT, raw);
 }
+
+/**
+ * Resolves WEB_CLIENT_DIR, the folder of the built web client, relative to the repository root.
+ * No value, an empty value or spaces only: null (the server gives no static file).
+ * It does not read the disk.
+ */
+export function loadWebClientDir(
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const raw = env.WEB_CLIENT_DIR?.trim() ?? "";
+  if (raw === "") {
+    return null;
+  }
+  return path.isAbsolute(raw) ? raw : path.resolve(REPO_ROOT, raw);
+}

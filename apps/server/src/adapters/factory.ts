@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Clock } from "../runtime/clock.js";
 import { DEFAULT_PROMPT_VERSION } from "../runtime/executors/context.js";
 import type { TimerScheduler } from "../runtime/timers.js";
-import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
+import { DEFAULT_LLM_MODELS, DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import type { SessionConfig } from "../session/types.js";
 import { AppToolExecutor } from "../tools/registry.js";
 import { FileClipSource } from "./clips/file.js";
@@ -23,6 +23,7 @@ import {
   type SileroModelCache,
 } from "./vad/silero.js";
 import type {
+  AdapterScheduler,
   ClipSource,
   LlmAdapter,
   SttAdapter,
@@ -305,4 +306,61 @@ export function prepareAgentAdapters(options: {
       return ["silero-vad"];
     },
   };
+}
+
+/**
+ * The reply of the fake summary adapter. It is a valid summary reply, so that a
+ * call with fake adapters stores a summary and needs no key.
+ */
+export const FAKE_SUMMARY_REPLY =
+  '{"intent":"Fake summary: the caller spoke with the agent.","orders":[],"result":"Fake summary: no real model wrote this text.","follow_up":null}';
+
+export interface SummaryLlmAdapterOptions {
+  /** The model of the summary request (CALL_SUMMARY_MODEL). */
+  readonly model: string;
+  readonly scheduler: AdapterScheduler;
+  /** Default: process.env. */
+  readonly env?: Record<string, string | undefined>;
+  readonly promptVersion?: string;
+  readonly logger?: FastifyBaseLogger;
+}
+
+/**
+ * Gives the LlmAdapter of the call summary, with the summary model. The provider
+ * is the LLM provider of the adapter selection (LLM_PROVIDER or VOICE_ADAPTERS).
+ * The fake provider replies FAKE_SUMMARY_REPLY and reads no key. The groq provider
+ * reads GROQ_API_KEY and throws if it is absent. The function makes no network call.
+ */
+export function createSummaryLlmAdapter(
+  options: SummaryLlmAdapterOptions,
+): LlmAdapter {
+  const env = options.env ?? process.env;
+  const provider = resolveAdapterSelection(env).llm;
+  if (provider === "fake") {
+    return new FakeLlmAdapter({
+      scheduler: options.scheduler,
+      model: options.model,
+      handler: () => ({ kind: "reply", text: FAKE_SUMMARY_REPLY }),
+    });
+  }
+
+  const apiKey = requireEnvKey(env, "GROQ_API_KEY");
+  const entry = DEFAULT_LLM_MODELS.find(
+    (m) => m.provider === "groq" && m.model === options.model,
+  );
+  return new GroqLlmAdapter({
+    apiKey,
+    model: options.model,
+    maxTokens: 1024,
+    temperature: 0,
+    dispatcher: createGroqHttpAgent(),
+    ...(entry !== undefined ? { reasoningEffort: entry.reasoningEffort } : {}),
+    ...(entry?.reasoningFormat !== undefined
+      ? { reasoningFormat: entry.reasoningFormat }
+      : {}),
+    ...(options.promptVersion !== undefined
+      ? { promptVersion: options.promptVersion }
+      : {}),
+    ...(options.logger !== undefined ? { logger: options.logger } : {}),
+  });
 }
