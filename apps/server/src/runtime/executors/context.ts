@@ -69,6 +69,11 @@ export interface AudioSinkPort {
   enqueuePcm(turnId: number, kind: AudioStartKind, pcm24k: Uint8Array): void;
   endTurn(turnId: number): void;
   abortTurn(turnId: number): void;
+  /**
+   * Accept audio again for a turn id that abortTurn closed. The reducer can
+   * abort a reply turn and start it again with the same id (Row 8, merge).
+   */
+  openTurn?(turnId: number): void;
   drainUnpaced(): void;
   dropAll(): void;
   hasPending(): boolean;

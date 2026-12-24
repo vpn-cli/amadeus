@@ -568,6 +568,8 @@ export class SessionRuntime {
           makeRequestKey(effect.turnId, effect.reqGen),
           new AbortController(),
         );
+        // A merged turn starts again with the same id after abort_turn.
+        this.#audioSink.openTurn?.(effect.turnId);
         return;
 
       case "abort_turn":
