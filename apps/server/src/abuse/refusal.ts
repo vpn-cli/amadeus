@@ -7,10 +7,11 @@ export type AbuseErrorCode =
   | "origin_not_allowed"
   | "rate_limited"
   | "too_many_sessions"
-  | "daily_limit_reached";
+  | "daily_limit_reached"
+  | "invalid_session_token";
 
 export interface AbuseRefusal {
-  readonly status: 403 | 429 | 503;
+  readonly status: 401 | 403 | 429 | 503;
   readonly error: AbuseErrorCode;
   readonly message: string;
 }
@@ -35,6 +36,11 @@ export const REFUSALS: Readonly<Record<AbuseErrorCode, AbuseRefusal>> = Object.f
     status: 503,
     error: "daily_limit_reached",
     message: "The daily call limit is reached. Try again after 00:00 UTC.",
+  }),
+  invalid_session_token: Object.freeze({
+    status: 401,
+    error: "invalid_session_token",
+    message: "The session token is absent or not valid.",
   }),
 });
 
