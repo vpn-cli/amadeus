@@ -1,4 +1,9 @@
-import { CreateSessionBodySchema, type SessionMode } from "@amadeus/protocol";
+import {
+  CreateSessionBodySchema,
+  VoiceWsQuerySchema,
+  type CreateSessionResponse,
+  type SessionMode,
+} from "@amadeus/protocol";
 import websocket from "@fastify/websocket";
 import Fastify, {
   LogController,
@@ -15,6 +20,12 @@ import { redactTokenInUrl } from "./abuse/log-redaction.js";
 import { isOriginAllowed } from "./abuse/origin.js";
 import { RATE_LIMIT_WINDOW_MS, RateLimiter } from "./abuse/rate-limit.js";
 import { REFUSALS, refusalBody, type AbuseRefusal } from "./abuse/refusal.js";
+import { checkSessionToken, createSessionToken } from "./abuse/session-token.js";
+import {
+  loadSessionTokenConfig,
+  parseSessionTokenSecret,
+  type SessionTokenConfig,
+} from "./abuse/session-token-config.js";
 import { createSummaryLlmAdapter, prepareAgentAdapters } from "./adapters/factory.js";
 import type { LlmAdapter } from "./adapters/types.js";
 import {
@@ -78,6 +89,11 @@ export interface BuildAppOptions {
   readonly summaryLlm?: LlmAdapter;
   /** Folder of the built web client. null: no static file. Not given: loadWebClientDir(). */
   readonly webClientDir?: string | null;
+  /**
+   * The signed session token. When the option gives the field secret, it replaces
+   * SESSION_TOKEN_SECRET (null = the token is off). A string goes through parseSessionTokenSecret.
+   */
+  readonly sessionToken?: Partial<SessionTokenConfig>;
 }
 
 type LoggerOption = Exclude<FastifyServerOptions["logger"], undefined>;
@@ -168,6 +184,27 @@ export async function buildApp(
     ...options.summary,
   };
   const clock = options.clock ?? new SystemClock();
+  // Read the token secret before the database opens: a secret that is too short stops the start.
+  const tokenSecret: string | null =
+    options.sessionToken !== undefined && "secret" in options.sessionToken
+      ? typeof options.sessionToken.secret === "string"
+        ? parseSessionTokenSecret(options.sessionToken.secret)
+        : null
+      : loadSessionTokenConfig().secret;
+  /**
+   * The token check of one session ID at the wall time of the clock. Token off: always true.
+   * Token on: true only for a string token that checkSessionToken accepts.
+   */
+  const isSessionTokenValid = (sessionId: string, token: unknown): boolean => {
+    if (tokenSecret === null) return true;
+    if (typeof token !== "string") return false;
+    return checkSessionToken({
+      secret: tokenSecret,
+      sessionId,
+      token,
+      nowMs: clock.wallNow(),
+    }).ok;
+  };
   const rateLimiter =
     abuseConfig.rateLimitPerMinute === null
       ? null
@@ -221,6 +258,11 @@ export async function buildApp(
     ),
     logController: new RedactingLogController(),
   });
+
+  if (tokenSecret !== null) {
+    // The line gives the life of the token only. It never has the secret.
+    app.log.info({ ttl_ms: config.sessionConnectTtlMs }, "session_token_on");
+  }
 
   let summarizer: CallSummarizer | null = null;
   if (summaryConfig.enabled) {
@@ -391,6 +433,23 @@ export async function buildApp(
     return undefined;
   };
 
+  /**
+   * Token guard of the /ws/voice upgrade. It runs after the abuse guard, so a 401 counts
+   * for the rate limit. Token off: it does nothing. Token on: the query must have one
+   * session_id and one token that is valid for that session at the wall time of the clock.
+   */
+  const tokenGuard = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<FastifyReply | undefined> => {
+    if (tokenSecret === null) return undefined;
+    const query = VoiceWsQuerySchema.safeParse(request.query);
+    if (!query.success || !isSessionTokenValid(query.data.session_id, query.data.token)) {
+      return sendRefusal(reply, REFUSALS.invalid_session_token);
+    }
+    return undefined;
+  };
+
   app.get("/healthz", async () => {
     return { ok: true };
   });
@@ -440,7 +499,21 @@ export async function buildApp(
     }
     const mode = parsed.data.mode ?? defaultVoiceMode;
     const session = sessions.create(mode);
-    return reply.code(201).send({ session_id: session.id });
+    if (tokenSecret === null) {
+      return reply.code(201).send({ session_id: session.id });
+    }
+    // The token life uses the wall time of the clock. The session store keeps its own connect timer.
+    const tokenExpiresAt = Math.floor(clock.wallNow()) + config.sessionConnectTtlMs;
+    const body: CreateSessionResponse = {
+      session_id: session.id,
+      token: createSessionToken({
+        secret: tokenSecret,
+        sessionId: session.id,
+        expiresAtMs: tokenExpiresAt,
+      }),
+      token_expires_at: tokenExpiresAt,
+    };
+    return reply.code(201).send(body);
   });
 
   app.get<{ Params: { id: string } }>(
@@ -507,7 +580,7 @@ export async function buildApp(
 
   app.get<{ Querystring: { session_id?: string } }>(
     "/ws/voice",
-    { websocket: true, onRequest: abuseGuard },
+    { websocket: true, onRequest: [abuseGuard, tokenGuard] },
     (socket, request) => {
       drainer.track(socket);
       const rawSessionId = request.query?.session_id;
