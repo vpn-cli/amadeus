@@ -197,7 +197,7 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | 5 | Graceful shutdown and `/readyz` (P5a) | Merged (pull request #15). |
 | 5 | Container, abuse protection, load test, public demo | Not started. |
 | 5 | Abuse protection | Done: the origin check, the rate limit for each IP address, the maximum of concurrent sessions and the daily call limit. Each limit is off by default. See [abuse-protection.md](abuse-protection.md). Not done: the signed session token, the fallback page of `apps/web` and the limit values of the public demo. The token needs a change to `packages/protocol`. |
-| 6 | README, demo video v2, article | Not started. |
+| 6 | README, demo video v2, article | Done: the README for a 30-second scan describes `main`. It has the CI badge, the table of the main measured numbers and a short section for each feature. Not done: the demo GIF, the live link, the eval scorecard, demo video v2 and the article. The article needs no human step. The other 4 items need Vipin or a live run. Not added: the eval score badge and the test count badge. The eval score badge needs the eval report, and the Tests table of the README gives the test count. |
 | 6 | Architecture decision records | Merged (pull request #22). 5 records in `docs/adr/`. |
 | Other | Deterministic agent e2e test | Merged (pull request #18). |
 | Other | Node v24.24.0 (fix of a Windows crash in libuv) | Merged (pull request #20). |
