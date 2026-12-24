@@ -29,6 +29,9 @@ import { ConnectionDrainer } from "./lifecycle/drain.js";
 import { SystemClock, type Clock } from "./runtime/clock.js";
 import { NodeTimerScheduler } from "./runtime/timers.js";
 import { SessionStore } from "./session-store.js";
+import { loadCallRecordConfig } from "./record/config.js";
+import { registerCallRecordRoutes } from "./record/routes.js";
+import { CallRecordRegistry, type CallRecordAppOptions } from "./record/registry.js";
 import { loadSummaryConfig, type SummaryConfig } from "./summary/config.js";
 import { SUMMARY_PROMPT_VERSION } from "./summary/prompt.js";
 import { CallSummarizer } from "./summary/summarizer.js";
@@ -49,6 +52,8 @@ export function getCallSummarizer(app: FastifyInstance): CallSummarizer | null {
 export interface BuildAppOptions {
   readonly config?: Partial<ServerConfig>;
   readonly databasePath?: string;
+  /** The optional local audio record of a call. Default: CALL_RECORD and CALL_RECORD_DIR. */
+  readonly callRecord?: CallRecordAppOptions;
   readonly voiceMode?: SessionMode;
   readonly agentOptions?: AgentHandlerOptions;
   readonly logger?: FastifyServerOptions["logger"];
@@ -107,6 +112,7 @@ export async function buildApp(
     ...baseConfig,
     ...options.config,
   };
+  const callRecord: CallRecordAppOptions = options.callRecord ?? loadCallRecordConfig();
   const databasePath =
     options.databasePath ??
     (process.env.DATABASE_PATH !== undefined &&
@@ -225,6 +231,31 @@ export async function buildApp(
         onCallEnded,
       };
 
+  // The optional local audio record of agent-mode calls. Off: no registry, no recorder,
+  // no folder and no file.
+  const callRecordRegistry = callRecord.enabled
+    ? new CallRecordRegistry({
+        dir: callRecord.dir,
+        log: app.log,
+        ...(callRecord.createWriter !== undefined
+          ? { createWriter: callRecord.createWriter }
+          : {}),
+        ...(callRecord.maxQueueBytes !== undefined
+          ? { maxQueueBytes: callRecord.maxQueueBytes }
+          : {}),
+      })
+    : null;
+  const agentHandlerOptions: AgentHandlerOptions =
+    callRecordRegistry !== null && resolvedAgentOptions.createCallRecorder === undefined
+      ? {
+          ...resolvedAgentOptions,
+          createCallRecorder: (ctx) => callRecordRegistry.create(ctx.sessionId),
+        }
+      : resolvedAgentOptions;
+  if (callRecordRegistry !== null) {
+    app.log.info({ dir: callRecord.dir }, "call_record_on");
+  }
+
   await app.register(websocket, {
     options: {
       maxPayload: MAX_WS_PAYLOAD_BYTES,
@@ -246,6 +277,8 @@ export async function buildApp(
 
   app.addHook("onClose", async () => {
     sessions.clear();
+    // Complete the files of each open call record before the server stops.
+    await callRecordRegistry?.closeAll();
     summarizer?.stop();
     dbHandle.close();
   });
@@ -353,6 +386,9 @@ export async function buildApp(
     },
   );
 
+  if (callRecord.enabled) {
+    registerCallRecordRoutes(app, { dir: callRecord.dir });
+  }
   app.get<{ Params: { id: string } }>(
     "/sessions/:id/summary",
     async (request, reply) => {
@@ -411,7 +447,7 @@ export async function buildApp(
           sessionId,
           sessions,
           app.log,
-          resolvedAgentOptions,
+          agentHandlerOptions,
         );
         return;
       }

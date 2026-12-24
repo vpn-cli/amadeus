@@ -21,6 +21,7 @@ import {
   type CallTraceSink,
 } from "../metrics/tracing-turn-store.js";
 import { TurnTimer } from "../metrics/turn-timer.js";
+import type { CallRecordPort } from "../record/call-recorder.js";
 import { SystemClock, type Clock } from "../runtime/clock.js";
 import { SessionRuntime, type SessionTransport } from "../runtime/session-runtime.js";
 import { NodeTimerScheduler, type TimerScheduler } from "../runtime/timers.js";
@@ -72,6 +73,11 @@ export interface AgentHandlerOptions {
     readonly sessionId: string;
     readonly clock: Clock;
   }) => CallTraceSink;
+  /**
+   * Set only when the call record is on. The handler calls it one time for each call.
+   * Unset: no recorder is made.
+   */
+  readonly createCallRecorder?: (ctx: { readonly sessionId: string }) => CallRecordPort;
   /** Called once when the WebSocket of the call closes, after the runtime handled the close. */
   readonly onCallEnded?: (info: { readonly sessionId: string }) => void;
 }
@@ -156,6 +162,16 @@ export function handleAgentVoiceConnection(
       })
     : turnStore;
 
+  let callRecord: CallRecordPort | undefined;
+  if (options.createCallRecorder) {
+    try {
+      callRecord = options.createCallRecorder({ sessionId });
+    } catch (err) {
+      // The call continues with no record.
+      log.error({ err, sessionId }, "call_record_create_failed");
+    }
+  }
+
   let pendingSends = 0;
   let pendingClose: { readonly code: number; readonly reason: string } | null =
     null;
@@ -214,6 +230,7 @@ export function handleAgentVoiceConnection(
     turnStore: runtimeTurnStore,
     turnTimer,
     transport,
+    ...(callRecord !== undefined ? { callRecord } : {}),
   });
   runtimeRef.current = runtime;
 
