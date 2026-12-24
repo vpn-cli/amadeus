@@ -9,7 +9,10 @@ The spike is not a member of the root workspace, and `apps/server` does not use 
 - The model facts below come from the model card, the file list of the model host and the reference code.
 - The script `model` downloads the pinned model file with no API key and checks its SHA-256.
 - The file goes to `spikes/smart-turn/out/`. That folder is in `.gitignore`, so the model file is not in git.
-- The scores at the labeled pauses and turn ends are not done in this step. The result tables come in a later step.
+- The script `start` gives the model score at each labeled pause and each turn end of the turn-taking set.
+- The script `start` writes 4 scores files and `results.md` to `spikes/smart-turn/out/`.
+- The option `--detector-scores` of the turn-taking eval command reads a scores file. It adds the detector to the policy sweep.
+- The section Results has the run of 2026-12-24. The set is too small for a decision.
 - This spike does not select a threshold, a wait or an audio window for production.
 
 ## Model facts
@@ -71,7 +74,160 @@ Run each command from the repo root. No command needs an API key.
 2. Download the model and show its tensors: `pnpm -C spikes/smart-turn model`
 3. Run the unit tests (a fake fetch function, no network, no model file): `pnpm -C spikes/smart-turn test`
 4. Run the typecheck: `pnpm -C spikes/smart-turn typecheck`
+5. Score the labeled pauses and the turn ends, and write the scores files and `results.md`: `pnpm -C spikes/smart-turn start`
+6. Make the parity file of the audio preparation again: `pnpm -C spikes/smart-turn reference`
+
+The script `reference` needs uv and network access. It gets 2 pinned files of the reference code and writes `reference/features-reference.json`.
 
 The script `model` downloads the file only if the file in `spikes/smart-turn/out/` has a different SHA-256.
 If the host refuses the download, the script writes `Download refused: HTTP <status>` and stops with exit code 1.
 If the SHA-256 of the download is not the pinned value, the script writes `SHA-256 mismatch` and stops with exit code 1.
+
+## Results
+
+Do not use these results for a decision. The set is too small: it has 6 turn ends and 1 labeled pause.
+This spike selects no production value.
+
+The run was on 2026-12-24, on one Windows machine. Other programs ran on the machine at the same time.
+These lines are a copy of the start of `results.md`:
+
+- Model: `smart-turn-v3.2-cpu.onnx`. SHA-256: `2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f`.
+- Windows: `pre0-tail0` (pre-roll 0 ms, tail 0 ms), `pre0-tail200` (pre-roll 0 ms, tail 200 ms), `pre100-tail0` (pre-roll 100 ms, tail 0 ms), `pre100-tail200` (pre-roll 100 ms, tail 200 ms).
+- Turn ends: Warning: n = 6. Do not use these scores for a decision.
+- Labeled pauses: Warning: n = 1. Do not use these scores for a decision.
+
+The spike scores each point in 4 audio windows.
+The audio of a window starts at the start of the turn minus the pre-roll. It stops at the point plus the tail.
+The tail stops at the start of the next label and at the clip end.
+
+### Scores
+
+Each score is the probability that the turn is complete. The column At (ms) is the time of the hand label of the point.
+The table is a copy of `results.md`.
+
+| Clip | Point | At (ms) | pre0-tail0 | pre0-tail200 | pre100-tail0 | pre100-tail200 |
+|---|---|---:|---:|---:|---:|---:|
+| speech-normal | end of turn 1 | 3950 | 0.9823 | 0.9809 | 0.9730 | 0.9777 |
+| speech-normal | end of turn 2 | 6629 | 0.9730 | 0.9809 | 0.9809 | 0.9777 |
+| speech-normal | end of turn 3 | 9180 | 0.9605 | 0.9256 | 0.9619 | 0.9333 |
+| speech-normal | end of turn 4 | 11147 | 0.9660 | 0.9589 | 0.9647 | 0.9794 |
+| mid-pause | end of turn 1 | 2713 | 0.3298 | 0.7924 | 0.6614 | 0.8341 |
+| mid-pause | pause 2 to 3 | 8586 | 0.0140 | 0.2209 | 0.0327 | 0.1028 |
+| mid-pause | end of turn 2 | 10972 | 0.9505 | 0.8548 | 0.9228 | 0.9308 |
+
+### Reference threshold 0.5
+
+The reference code (inference.py) gives the prediction complete if the probability is more than 0.5.
+This table uses 0.5 because it is the threshold of the reference code. It is not a production value.
+The table is a copy of `results.md`.
+
+| Window | Turn ends with a score above 0.5 | Labeled pauses with a score of 0.5 or less |
+|---|---:|---:|
+| pre0-tail0 | 5/6 | 1/1 |
+| pre0-tail200 | 6/6 | 1/1 |
+| pre100-tail0 | 6/6 | 1/1 |
+| pre100-tail200 | 6/6 | 1/1 |
+
+### Time
+
+The session options are the options of the reference code: sequential execution, 1 inter-op thread and 1 intra-op thread.
+The graph optimization level is `all`.
+The inference time is the time of the model call only: the input tensor and `session.run`.
+The audio preparation time is the time of the log-mel features of one window.
+One warm-up call on silence comes first. Its time is not in the table.
+The spike measured each of the 7 points 5 times in each of the 4 windows. Thus n = 140 for each stage.
+Other programs ran on the machine, so the times change from run to run.
+The table is a copy of `results.md`.
+
+| Stage | Median (ms) | p90 (ms) | n |
+|---|---:|---:|---:|
+| Audio preparation | 98.6 | 153.2 | 140 |
+| Inference | 86.2 | 114.5 | 140 |
+
+### Policy sweep with the detector
+
+The command `pnpm eval:turn-taking --detector-scores spikes/smart-turn/out/scores-pre0-tail0.json` adds the detector to the policy sweep.
+It reads the scores of the window `pre0-tail0`. It does not run the model.
+The detector score at the time t is the score of the last point of the turn at or before t + 100 ms.
+The other values of the policy do not change: `endSilenceMs` is 550 ms, `completeThreshold` is 0.7 and `incompleteThreshold` is 0.3.
+The terms of the columns are in the section Terms of the output and in `docs/turn-policy.md`.
+These 2 lines are a copy of the output:
+
+- Policy sweep: labeled pauses (pauses cut): Warning: n = 1. Do not use this rate for a decision.
+- Policy sweep: turns (turns cut, wait): Warning: n = 6. Do not use this rate for a decision.
+
+The table of the detector scores is a copy of the output, section `### Detector smart_turn at each labeled pause and each turn end`.
+
+| Clip | Point | Score |
+|---|---|---:|
+| speech-normal | end of turn 1 | 0.982 |
+| speech-normal | end of turn 2 | 0.973 |
+| speech-normal | end of turn 3 | 0.960 |
+| speech-normal | end of turn 4 | 0.966 |
+| mid-pause | end of turn 1 | 0.330 |
+| mid-pause | pause 2 to 3 | 0.014 |
+| mid-pause | end of turn 2 | 0.950 |
+
+The table of the policy sweep is a copy of the output, section `### Policy sweep`.
+
+| Detector | completeSilenceMs | incompleteSilenceMs | Pauses cut | Turns cut | In-label cutoffs | Wait median (ms) | Wait p90 (ms) | Wait n | Median change (ms) | Missed ends |
+|---|---:|---:|---|---|---:|---:|---:|---:|---:|---:|
+| none (fixed wait) | 550 | 550 | 1/1 (100.0%, 95% CI 20.7% to 100.0%) | 1/6 (16.7%, 95% CI 3.0% to 56.4%) | 0 | 616 | 690 | 6 | 0 | 0 |
+| text rule | 256 | 768 | 1/1 (100.0%, 95% CI 20.7% to 100.0%) | 1/6 (16.7%, 95% CI 3.0% to 56.4%) | 0 | 342.5 | 679 | 6 | -273.5 | 0 |
+| text rule | 256 | 1024 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 342.5 | 679 | 6 | -273.5 | 0 |
+| text rule | 256 | 1536 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 342.5 | 679 | 6 | -273.5 | 0 |
+| text rule | 256 | 2048 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 342.5 | 679 | 6 | -273.5 | 0 |
+| text rule | 384 | 768 | 1/1 (100.0%, 95% CI 20.7% to 100.0%) | 1/6 (16.7%, 95% CI 3.0% to 56.4%) | 0 | 470.5 | 679 | 6 | -145.5 | 0 |
+| text rule | 384 | 1024 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 470.5 | 679 | 6 | -145.5 | 0 |
+| text rule | 384 | 1536 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 470.5 | 679 | 6 | -145.5 | 0 |
+| text rule | 384 | 2048 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 470.5 | 679 | 6 | -145.5 | 0 |
+| text rule | 448 | 768 | 1/1 (100.0%, 95% CI 20.7% to 100.0%) | 1/6 (16.7%, 95% CI 3.0% to 56.4%) | 0 | 534.5 | 679 | 6 | -81.5 | 0 |
+| text rule | 448 | 1024 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 534.5 | 679 | 6 | -81.5 | 0 |
+| text rule | 448 | 1536 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 534.5 | 679 | 6 | -81.5 | 0 |
+| text rule | 448 | 2048 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 534.5 | 679 | 6 | -81.5 | 0 |
+| smart_turn (scores file) | 256 | 768 | 1/1 (100.0%, 95% CI 20.7% to 100.0%) | 1/6 (16.7%, 95% CI 3.0% to 56.4%) | 0 | 296 | 679 | 6 | -320 | 0 |
+| smart_turn (scores file) | 256 | 1024 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 296 | 679 | 6 | -320 | 0 |
+| smart_turn (scores file) | 256 | 1536 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 296 | 679 | 6 | -320 | 0 |
+| smart_turn (scores file) | 256 | 2048 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 296 | 679 | 6 | -320 | 0 |
+| smart_turn (scores file) | 384 | 768 | 1/1 (100.0%, 95% CI 20.7% to 100.0%) | 1/6 (16.7%, 95% CI 3.0% to 56.4%) | 0 | 424 | 679 | 6 | -192 | 0 |
+| smart_turn (scores file) | 384 | 1024 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 424 | 679 | 6 | -192 | 0 |
+| smart_turn (scores file) | 384 | 1536 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 424 | 679 | 6 | -192 | 0 |
+| smart_turn (scores file) | 384 | 2048 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 424 | 679 | 6 | -192 | 0 |
+| smart_turn (scores file) | 448 | 768 | 1/1 (100.0%, 95% CI 20.7% to 100.0%) | 1/6 (16.7%, 95% CI 3.0% to 56.4%) | 0 | 488 | 679 | 6 | -128 | 0 |
+| smart_turn (scores file) | 448 | 1024 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 488 | 679 | 6 | -128 | 0 |
+| smart_turn (scores file) | 448 | 1536 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 488 | 679 | 6 | -128 | 0 |
+| smart_turn (scores file) | 448 | 2048 | 0/1 (0.0%, 95% CI 0.0% to 79.3%) | 0/6 (0.0%, 95% CI 0.0% to 39.0%) | 0 | 488 | 679 | 6 | -128 | 0 |
+
+## Limits
+
+- The set is too small for a decision: it has 6 turn ends and 1 labeled pause.
+- One speaker recorded all clips with one laptop mic in one room.
+- The labels are hand labels. Their error is approximately 100 ms.
+- The score of one point changes with the window. At the point end of turn 1 of the clip mid-pause, the score is from 0.3298 to 0.8341.
+- The audio of a point stops at the hand label or 200 ms after it. A detector in the runtime gets its audio at a later time.
+- The sweep uses the score of the last point of the turn. It does not run the model at each window of silence.
+- The spike measured only the int8 CPU file `smart-turn-v3.2-cpu.onnx`.
+- The times come from one machine. Other programs ran on that machine at the same time.
+- The parity file covers only the audio preparation. No Python run of the model was compared with the scores of this spike.
+- The detector is not in the server runtime.
+
+## New run after new clips
+
+Run each command from the repo root.
+
+1. Record and label the clips as `fixtures/audio/README.md` says. Add them to `packages/evals/turn-taking/clips.json`. Then run `pnpm -C spikes/smart-turn install`.
+2. Download the model, or keep the file that has the pinned SHA-256: `pnpm -C spikes/smart-turn model`
+3. If the audio preparation changed, run `pnpm -C spikes/smart-turn reference`. It makes the parity file again and needs uv and network access. Do not run it for new clips only.
+4. Run the unit tests: `pnpm -C spikes/smart-turn test`
+5. Score the points of the new set: `pnpm -C spikes/smart-turn start`
+6. Add the scores to the policy sweep: `pnpm eval:turn-taking --detector-scores spikes/smart-turn/out/scores-pre0-tail0.json`
+7. Copy the tables into this README from `spikes/smart-turn/out/results.md` and from the output of the eval command.
+
+## Work that is not done
+
+- The `TurnDetector` interface. It needs approval from Vipin, see `docs/turn-policy.md`.
+- A detector in the runtime.
+- The spike for Deepgram Flux.
+- New labeled clips.
+- A measurement of the fp32 file.
+- The selection of production values.

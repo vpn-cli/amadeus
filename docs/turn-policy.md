@@ -12,6 +12,7 @@ This doc describes the end-of-turn policy, the text rule and the eval that measu
 - `SileroVadSegmenter` in `apps/server/src/adapters/vad/silero.ts` drives the segmenter with this fixed wait.
 - No production value is selected.
 - The eval set has 6 turns and 1 labeled pause. This set is too small for a decision.
+- The spike `spikes/smart-turn` gives the scores of Pipecat Smart Turn for the eval. Its results are in `spikes/smart-turn/README.md`.
 
 ## Policy
 
@@ -212,7 +213,7 @@ Rules of the proposal:
 
 - The `TurnDetector` interface in the code. It needs approval from Vipin.
 - The policy in the runtime.
-- The spikes for Smart Turn and Deepgram Flux.
+- The spike for Deepgram Flux.
 - Barge-in in two stages.
 - New labeled clips.
 - A measurement of live partial transcripts.
