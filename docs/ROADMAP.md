@@ -197,6 +197,7 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | 5 | Graceful shutdown and `/readyz` (P5a) | Merged (pull request #15). |
 | 5 | Container, abuse protection, load test, public demo | Not started. |
 | 5 | Abuse protection | Done: the origin check, the rate limit for each IP address, the maximum of concurrent sessions and the daily call limit. Each limit is off by default. See [abuse-protection.md](abuse-protection.md). Not done: the signed session token, the fallback page of `apps/web` and the limit values of the public demo. The token needs a change to `packages/protocol`. |
+| 5 | Container | Done: the server gives the built web client from `WEB_CLIENT_DIR`, and the repo has a `Dockerfile`, a `compose.yaml` and the CI job `container`. The CI job builds the image and starts a container with fake adapters on each pull request. It is the only check of the image, because no local build was done. See [container.md](container.md). Not done: a local run with Docker and a run with real adapters, which are human steps. Not done: a push of the image, the session token and the host of the public demo. |
 | 6 | README, demo video v2, article | Not started. |
 | 6 | Architecture decision records | Merged (pull request #22). 5 records in `docs/adr/`. |
 | Other | Deterministic agent e2e test | Merged (pull request #18). |
