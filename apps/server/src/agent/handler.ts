@@ -72,6 +72,8 @@ export interface AgentHandlerOptions {
     readonly sessionId: string;
     readonly clock: Clock;
   }) => CallTraceSink;
+  /** Called once when the WebSocket of the call closes, after the runtime handled the close. */
+  readonly onCallEnded?: (info: { readonly sessionId: string }) => void;
 }
 
 function createDefaultFakeAdapters(ctx: {
@@ -234,6 +236,11 @@ export function handleAgentVoiceConnection(
   socket.on("close", () => {
     runtime.handleWsClose();
     sessions.release(sessionId);
+    try {
+      options.onCallEnded?.({ sessionId });
+    } catch (err) {
+      log.warn({ err, sessionId }, "on_call_ended_failed");
+    }
   });
 
   socket.on("error", (err) => {
