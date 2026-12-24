@@ -28,6 +28,8 @@ The table `turn_usage` has one row for each session, turn, stage, adapter and mo
 - `llm_requests_without_usage`: the LLM requests that ended with no usage report.
 - `tts_chars`: the characters of the text that the pipeline sent to TTS.
 
+A call summary adds one usage row with `turn_id` 0 after the end of the session. The row holds the tokens of the summary request, and the cost of the call includes them. See [call-summary.md](call-summary.md).
+
 ## Limits of the measurement
 
 - The count is from the pipeline, not from the bill of the provider. A provider can bill a different quantity, for example after rounding or with a minimum length for each request.

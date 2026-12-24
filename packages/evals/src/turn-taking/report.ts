@@ -1,6 +1,8 @@
 import { DEFAULT_SEGMENTER_CONFIG } from "@amadeus/server/src/vad/segmenter.js";
+import { DEFAULT_TURN_POLICY_CONFIG } from "@amadeus/server/src/vad/turn-policy.js";
 import { DEFAULT_CLIENT_BARGE_IN_CONFIG } from "./barge-in-rule.js";
 import { BACKGROUND_KINDS, EVENT_KINDS } from "./manifest.js";
+import type { TextRulePoint, TurnPolicyRow } from "./policy-sweep.js";
 import { LABEL_TOLERANCE_MS, TAIL_PAD_MS, TAIL_PAD_WINDOWS, WINDOW_MS } from "./score.js";
 import { wilsonInterval } from "./stats.js";
 import type { BargeInRow, ClipSummary, EndOfTurnRow } from "./sweep.js";
@@ -20,6 +22,10 @@ export interface TurnTakingReportInput {
   readonly clips: readonly ClipSummary[];
   readonly endOfTurn: readonly EndOfTurnRow[];
   readonly bargeIn: readonly BargeInRow[];
+  /** `sweepTurnPolicy(clips)`. Row 0 is the fixed wait. */
+  readonly turnPolicy: readonly TurnPolicyRow[];
+  /** `textRulePoints(clips)`. */
+  readonly textRulePoints: readonly TextRulePoint[];
 }
 
 function formatNumber(value: number | null): string {
@@ -243,6 +249,84 @@ function pauseSection(rows: readonly EndOfTurnRow[]): string[] {
   ];
 }
 
+/** A table cell: each `|` of the text is written as `\|`. */
+function cellText(text: string): string {
+  return text.replaceAll("|", "\\|");
+}
+
+function pointName(point: TextRulePoint): string {
+  return point.kind === "pause" ? `pause ${point.beforeLabel} to ${point.afterLabel}` : `end of turn ${point.turn}`;
+}
+
+function detectorName(detector: TurnPolicyRow["detector"]): string {
+  return detector === "none" ? "none (fixed wait)" : "text rule";
+}
+
+function turnPolicySection(rows: readonly TurnPolicyRow[], points: readonly TextRulePoint[]): string[] {
+  const policy = DEFAULT_TURN_POLICY_CONFIG;
+  const fixed = rows[0];
+  return [
+    "## End of turn: policy with the text rule",
+    "",
+    "- The policy is `decideEndOfTurn` in `apps/server/src/vad/turn-policy.ts`. The detector is the text rule `scoreTurnText` in `apps/server/src/pipeline/turn-text-rule.ts`.",
+    `- The transcript at the time \`t\` is the text of the labels of the turn that end at or before \`t + ${LABEL_TOLERANCE_MS}\` ms. No STT runs.`,
+    "- The silence starts after the last window with a probability of `offsetThreshold` or more. At each window of silence, the policy gets the silence and the score of the transcript.",
+    "- A score of `completeThreshold` or more gives the wait `completeSilenceMs`. A score of `incompleteThreshold` or less gives the wait `incompleteSilenceMs`. A different score gives the wait `endSilenceMs`.",
+    `- Values that do not change: \`endSilenceMs\` ${policy.endSilenceMs}, \`completeThreshold\` ${policy.completeThreshold}, \`incompleteThreshold\` ${policy.incompleteThreshold} and the server \`offsetThreshold\` ${DEFAULT_SEGMENTER_CONFIG.offsetThreshold}.`,
+    '- The row "none (fixed wait)" has no detector score. Thus it ends each turn after `endSilenceMs` of silence, as the server does.',
+    '- The terms of the section "Terms" apply. The median change is the wait median minus the wait median of the row "none (fixed wait)".',
+    sampleLine("Policy sweep: labeled pauses (pauses cut)", fixed?.pauses ?? 0),
+    sampleLine("Policy sweep: turns (turns cut, wait)", fixed?.turns ?? 0),
+    "- This sweep selects no production value.",
+    "",
+    "### Text rule at each labeled pause and each turn end",
+    "",
+    ...table(
+      ["Clip", "Point", "Transcript", "Rule", "Score"],
+      ["l", "l", "l", "l", "r"],
+      points.map((point) => [
+        point.clipId,
+        pointName(point),
+        cellText(point.transcript),
+        point.rule,
+        formatNumber(point.score),
+      ]),
+    ),
+    "",
+    "### Policy sweep",
+    "",
+    ...table(
+      [
+        "Detector",
+        "completeSilenceMs",
+        "incompleteSilenceMs",
+        "Pauses cut",
+        "Turns cut",
+        "In-label cutoffs",
+        "Wait median (ms)",
+        "Wait p90 (ms)",
+        "Wait n",
+        "Median change (ms)",
+        "Missed ends",
+      ],
+      ["l", "r", "r", "l", "l", "r", "r", "r", "r", "r", "r"],
+      rows.map((row) => [
+        detectorName(row.detector),
+        String(row.completeSilenceMs),
+        String(row.incompleteSilenceMs),
+        formatRate(row.pausesCut, row.pauses),
+        formatRate(row.turnsCut, row.turns),
+        String(row.inLabelCutoffs),
+        formatNumber(row.waitMedianMs),
+        formatNumber(row.waitP90Ms),
+        String(row.waitN),
+        formatChange(row.waitMedianChangeMs),
+        String(row.missedEnds),
+      ]),
+    ),
+  ];
+}
+
 function bargeInSection(rows: readonly BargeInRow[]): string[] {
   return [
     "## Barge-in: client rule",
@@ -282,6 +366,9 @@ function limitsSection(): string[] {
     `- The score adds ${TAIL_PAD_MS} ms of probability 0 after each turn slice. This is perfect silence. Room noise above the offset threshold can make a real wait longer.`,
     "- The wait starts at the hand label end, not at the last voiced window. It is not equal to `vad_end_ms` of the production metrics.",
     "- All clips come from one laptop mic in one room.",
+    "- The policy sweep uses the label text as the transcript. A live STT gives a partial transcript later, and its words and punctuation can be different.",
+    "- A person typed the punctuation of the labels, and the text rule reads it.",
+    "- The policy is not in the server runtime. The server uses the fixed wait.",
   ];
 }
 
@@ -294,6 +381,7 @@ export function renderTurnTakingReport(input: TurnTakingReportInput): string {
     termsSection(),
     endOfTurnSection(input.endOfTurn),
     pauseSection(input.endOfTurn),
+    turnPolicySection(input.turnPolicy, input.textRulePoints),
     bargeInSection(input.bargeIn),
     limitsSection(),
   ];
