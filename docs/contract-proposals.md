@@ -21,6 +21,24 @@ To decide, Vipin replaces the text of the part `Decision` with `Approved` or `Re
 | 3 | [Resume event for false interrupts](#3-resume-event-for-false-interrupts) | `packages/protocol/src/events.ts` | 3 | New in this doc | Waits for Vipin |
 | 4 | [Session token in the WebSocket URL](#4-session-token-in-the-websocket-url) | `packages/protocol/src/events.ts` | 5 | `docs/abuse-protection.md`, on `main` | Waits for Vipin |
 
+## Origin of each proposal
+
+This section tells where the text of each proposal comes from. The facts come from the body of pull request #39.
+
+| # | Proposal | Origin of the text |
+| --- | --- | --- |
+| 1 | Usage fields on the STT and TTS results | New draft. An agent wrote it. No person reviewed it. |
+| 2 | TurnDetector interface | Copy of `docs/turn-policy.md` of pull request #35 (merged), commit `8d65351` |
+| 3 | Resume event for false interrupts | New draft. An agent wrote it. No person reviewed it. |
+| 4 | Session token in the WebSocket URL | Copy of `docs/abuse-protection.md`, part "Human steps", step 2, on `main` |
+
+- Proposal 1: The plan agent of the workflow run `20261224-0733-contract` wrote the text from the contract file on `main`. Worker S1 put the text in this doc with no change to the code lines. No person reviewed the text.
+- Proposal 2: The 4 interfaces are a copy of `docs/turn-policy.md` on branch `feat/turn-policy`, commit `8d65351`. Pull request #35 is merged (merge commit `92753c6`). The file `docs/turn-policy.md` on `main` is equal to the file of commit `8d65351`. This doc has one change of form. The source gives `TURN_DETECTOR_ERROR` as a comment. This doc gives the full `STAGE_ERROR_CODES` of `main` with that one new line.
+- Proposal 3: The plan agent of the same workflow run wrote the text from the contract file on `main`. Worker S2 put the text in this doc with no change to the code lines. No person reviewed the text.
+- Proposal 4: The text is a copy of `docs/abuse-protection.md`, part "Human steps", step 2, on `main`. That doc came in commit `100d4b6` of pull request #33 (merge commit `78b3b43`).
+
+A script compared the code lines of each block with the source. Before the comparison, it removed the spaces at the start and at the end of each line. Proposals 2 and 4 are equal to their sources. Proposals 1 and 3 are equal to the plan blocks of the workflow run. A search of `docs/` on `main` and on all remote branches found no earlier `SttUsage`, `ResumeEventSchema` or `paused_ms` text.
+
 ## 1. Usage fields on the STT and TTS results
 
 Roadmap row: section 11, row 1, Phase 2: "Usage fields on STT and TTS results, for cost. The LLM `done` event already has `usage`."
