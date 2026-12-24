@@ -235,4 +235,56 @@ A turn that was not faithful in the baseline and is faithful now is an improveme
 - No agreement of the judge with a person is measured.
 - The live mode supports Groq models only.
 - `openai/gpt-oss-120b` is also a failover model of the app (see the section `### Judge model`).
-- Work that is not done: the simulated caller (E9 part 2), the live record run of E7 (the cache of the LLM under test), and the CI gate E8.
+- Work that is not done: the simulated caller (E9 part 2) and the live record run of E7. The CI step of E8 is done, and its gate waits for the cache of that run (see the section `## CI gate`).
+
+## CI gate
+
+The CI gate is task E8 of docs/ROADMAP.md. The gate runs the eval suite in replay mode in CI, and it fails the CI run on a regression. The gate starts when the recordings and the baseline are in the repo.
+
+### The CI step
+
+The job `ci` of .github/workflows/ci.yml has the step `Eval gate (replay)`. The step runs this command from the repo root:
+
+```
+node packages/evals/scripts/ci-gate.mjs
+```
+
+The step uses no secret and no API key. It makes no live call to a provider. The run command only replays the recordings.
+
+The step starts the script with Node.js directly, and not through pnpm with the `--filter` option. With that option, pnpm changes each non-zero exit code into 1. Thus the option would hide the exit code of the gate.
+
+### Decision of the script
+
+The script packages/evals/scripts/ci-gate.mjs examines 2 items:
+
+- The recording directory packages/evals/recordings. A recording is a file with a name that ends in `.json`, at any depth below this directory.
+- The baseline file packages/evals/baseline.json.
+
+If there is no recording and no baseline file, the script prints the line `eval gate: not run` and gives exit code 0. The run command does not start. A second line gives the 2 paths that the script examined.
+
+In each other state, the script starts the run command of the suite with the same arguments. The exit code of the script is the exit code of the run command. Thus a partial state fails the CI run.
+
+| State of the repo | Result of the step | Exit code |
+| --- | --- | --- |
+| No recording and no baseline | The script prints `eval gate: not run`. The gate does not run. | 0 |
+| A recording for each scenario, and a run that agrees with the baseline | The gate passes. | 0 |
+| A regression against the baseline | The gate fails. | 3 |
+| Recordings, but no baseline | The gate fails. | 3 |
+| A baseline, but no recording | The gate fails. | 4 |
+| A scenario with no recording | The gate fails. | 4 |
+
+Exit code 4 has priority over exit code 3. The usage text of the option `--help` gives all exit codes of the run command.
+
+The script accepts the path options of the run command: `--dir=<path>`, `--recordings=<path>` and `--baseline=<path>`. The CI step gives no option, so the script uses the default paths of the package. The tests give temporary folders.
+
+### After the E7 record run
+
+The E7 record run gives the recordings in packages/evals/recordings. The run command with the option `--update-baseline` writes packages/evals/baseline.json.
+
+After the record run, a person does one step for CI: commit packages/evals/recordings and packages/evals/baseline.json in one commit. Nothing more is necessary. Do not change .github/workflows/ci.yml. The next CI run finds the files and starts the gate.
+
+Do not commit the recordings of only a part of the scenarios. Each scenario with no recording gives exit code 4, and the CI run fails. Do not commit the recordings with no baseline, or the baseline with no recordings. Each of these states also fails the CI run.
+
+### Tests of the script
+
+The tests of the script are in packages/evals/src/ci-gate.test.ts. They start the script with temporary folders and with small recordings from a scripted fake LLM. They need no API key. The test in packages/evals/src/ci-workflow.test.ts makes sure that the job `ci` has the step.
