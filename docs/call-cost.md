@@ -4,7 +4,7 @@ This document tells how the server measures the usage of each call. It also tell
 
 ## How the server measures the usage
 
-The server measures the usage on the pipeline side. The code is in `apps/server/src/runtime/executors/audio.ts`, `llm.ts` and `tts.ts`.
+For STT and TTS, the server uses the usage that the adapter reports. If the adapter reports no usage, the server uses the count of the pipeline side. The code is in `apps/server/src/runtime/executors/audio.ts`, `llm.ts` and `tts.ts`.
 
 - STT seconds: the runtime counts the mic frames that it sends to STT. Each frame is 640 B, which is 20 ms of audio.
   The runtime sends audio to STT only in a capture. A capture starts with the pre-roll burst at the speech confirm.
@@ -22,26 +22,103 @@ The server does not write to the database for each audio frame. Thus the databas
 
 The table `turn_usage` has one row for each session, turn, stage, adapter and model. It has these counter columns:
 
-- `stt_audio_ms`: the audio that the runtime sent to STT, in ms.
+- `stt_audio_ms`: the audio of STT, in ms. It is the audio that the runtime sent to STT, or the value that the STT adapter reported.
 - `llm_prompt_tokens` and `llm_completion_tokens`: the tokens from the usage report of the LLM.
 - `llm_requests`: the LLM requests that ended.
 - `llm_requests_without_usage`: the LLM requests that ended with no usage report.
-- `tts_chars`: the characters of the text that the pipeline sent to TTS.
+- `tts_chars`: the characters of TTS. It is the count of the text that the pipeline sent to TTS, or the value that the TTS adapter reported.
+
+The columns `stt_source` and `tts_source` give the source of `stt_audio_ms` and `tts_chars`. See the part "Source of each quantity" below.
 
 A call summary adds one usage row with `turn_id` 0 after the end of the session. The row holds the tokens of the summary request, and the cost of the call includes them. See [call-summary.md](call-summary.md).
 
+## Usage that the adapters report
+
+Contract proposal 1 of [contract-proposals.md](contract-proposals.md) added usage fields to the STT and TTS results of `apps/server/src/adapters/types.ts`. Vipin approved it on 2026-12-24.
+
+- An STT adapter can put `usage.audioMs` on each `final` STT event. The value is the audio of the turn, in ms.
+- A TTS adapter can put `usage.chars` on each `flushed` TTS chunk. The value is the characters of the TtsTurn.
+- Each value is a total. It is the quantity of the unit from its start to that event, not the quantity after the last event.
+- A unit is one turn id of one call for STT. A unit is one TtsTurn for TTS. A turn can have 2 TtsTurns: the spoken ack and the reply.
+- Partial events, error events and audio chunks have no usage.
+
+### The rule of each adapter
+
+- Deepgram STT: on each `final` event, `usage.audioMs` is the audio that the adapter sent for the turn until that event. This is also true for the final event of a finalize.
+  Each frame of 640 B is 20 ms. For example, 3 frames and then a final event give 60. After 2 more frames, the final event of the finalize gives 100.
+  Each turn starts at 0. The next turn with 1 frame gives 20. A turn with no frame gives 0.
+- Groq Whisper: `usage.audioMs` is the billed audio of the turn. For each request, the billed audio is the larger of the audio length and 10 s.
+  The minimum of 10 s is from docs/ARCHITECTURE.md section 2. No bill confirmed this value.
+  For example, a request with 20 ms of audio gives 10000. A request with 12 s of audio gives 12000. 2 requests in one turn give 20000.
+  A finalize with no audio sends no request and adds 0. A request that failed stays in the total of the turn.
+- Deepgram TTS: on each `flushed` chunk, `usage.chars` counts the text that the adapter sent for the TtsTurn until that chunk. It counts Unicode code points.
+  The count is the same as the count of `countTtsChars`. The field `flushedChars` does not change: it is the UTF-16 length.
+  For example, the text `Hi \u{1F600}` gives `flushedChars` 5 and `usage.chars` 4. Each TtsTurn starts at 0.
+- Fake adapters: the fake STT and the fake TTS report usage only when a test sets the option `usageAudioMs` or `usageChars`.
+  No config value and no env value sets these options. With no option, the fakes send the same events as before, with no usage.
+
+### How the runtime uses a report
+
+1. Before the first report of a unit, the runtime adds the pipeline counts of the unit, as before.
+2. A report sets the value of the unit to the reported total. The runtime does not add the report and the pipeline count.
+3. Each later report replaces the value again. Thus the stored value is the last report of the unit.
+4. After the first report of a unit, the runtime adds no pipeline count for that unit.
+5. A unit with no report keeps the pipeline count.
+6. The runtime ignores a report that is not a finite number of 0 or more. A report of 0 is a correct report.
+7. The row of a turn has the sum of its units. The row has the source `adapter` if a minimum of one of its units has a report.
+
+For example, a test sets `usageAudioMs` to [300, 700, 10000] and `usageChars` to [5, 12, 40]. The stored values are 10000 ms and 40 characters.
+The pipeline counts of the same call are 1100 ms and 16 characters. With no option, the row keeps these counts.
+A tool turn with a spoken ack has 2 TtsTurns. Reports of 30 on the ack, and of 8 and then 50 on the reply, give 80 characters.
+
+The reports change only the stored usage. The events that the server sends to the client do not change.
+
+### Source of each quantity
+
+- The table `turn_usage` has the columns `stt_source` and `tts_source`. The value is `adapter` or `pipeline`. The default is `pipeline`.
+- `stt_source` has a meaning only on an STT row, and `tts_source` only on a TTS row. An LLM row has `pipeline` in the 2 columns.
+- A row from before the migration has `pipeline` in the 2 columns.
+- If the server writes the same row 2 times, the counters add. The source becomes `adapter` if one write has `adapter`. It does not go back to `pipeline`.
+- The server writes the source with the counters, at the end of each turn and at the end of the session. Thus the write stays off the hot path.
+- The cost report prints the source on each STT line and each TTS line: `(source: adapter)` or `(source: pipeline)`. The LLM line has no source.
+- The report has one line for each stage, adapter, model and source. The line of the source `adapter` comes before the line of the source `pipeline`.
+- With `--json`, each object of `cost.lines` has the field `source`. Its value is `"adapter"`, `"pipeline"`, or `null` for an LLM line.
+
+These are the formats of the STT line and the TTS line:
+
+```
+STT <adapter>: <seconds> s of audio (source: adapter), cost <cost>
+TTS <adapter>: <characters> characters (source: pipeline), cost <cost>
+```
+
+In this example, turn 1 of a call has reports and turn 2 has no report. Thus the report has 2 STT lines and 2 TTS lines.
+The costs come from the test price table of `apps/server/src/usage/reported-usage.int.test.ts`, not from `apps/server/config/price-table.json`:
+
+```
+STT fake-stt: 10.000 s of audio (source: adapter), cost 0.001000 USD
+STT fake-stt: 1.300 s of audio (source: pipeline), cost 0.000130 USD
+TTS fake-tts: 33 characters (source: adapter), cost 0.000990 USD
+TTS fake-tts: 31 characters (source: pipeline), cost 0.000930 USD
+```
+
 ## Limits of the measurement
 
-- The count is from the pipeline, not from the bill of the provider. A provider can bill a different quantity, for example after rounding or with a minimum length for each request.
-- docs/ARCHITECTURE.md section 2 records a minimum of 10 s billed for each request of Groq Whisper. The cost calculation does not apply this minimum.
+- No quantity is from the bill of the provider. The adapters count the audio and the text that they send. A provider can bill a different quantity, for example after rounding.
+- The Groq Whisper adapter applies a minimum of 10 s billed for each request. This value is from docs/ARCHITECTURE.md section 2. No bill confirmed this value.
+- A Groq Whisper request that failed or that the adapter aborted counts as billed. This is an assumption.
+- `usage` is only on a `final` STT event. Thus an STT turn with no final event keeps the pipeline count.
+- After the first report of a unit, audio or text that goes out after the last report is not in the stored value.
+  One example is a Deepgram STT turn that stops with no later final event. A second example is a TtsTurn that a barge-in stops before its last flushed chunk.
+- A TTS row with 2 TtsTurns can hold a reported value and a pipeline count. The row then shows the source `adapter`.
+  For example, a report of 30 on the ack and no report on the reply give 61 characters: 30 reported and 31 from the pipeline.
+- No live call was made. Thus no report of a real adapter was examined. A human step must make sure that a live call shows `(source: adapter)`.
 - An LLM request that ends with no usage report adds no tokens. Examples are an abort at a barge-in, an error and a timeout. The column `llm_requests_without_usage` counts these requests. The provider can bill their tokens.
 - A capture that the runtime discards later (for example, echo) counts, because the runtime sent its audio to STT.
-- Text that the pipeline sent to TTS before a barge-in counts in full.
+- If a TtsTurn has no report, the text that the pipeline sent to TTS before a barge-in counts in full.
 - The ack clip, the fallback clip and the goodbye clip are recorded audio. They use no TTS characters.
 - The prices are list prices on the date of the check. The accounts of the project use free plans with no payment card (the zero-cost rule of docs/ARCHITECTURE.md section 2). Thus the real bill is 0, and the command gives the cost at list prices.
 - A call that the server stored before this change has no usage rows. For such a call, the command prints "No usage is stored for this call."
 - The server writes the remaining counts one time, at the end of the session. Usage that arrives after the end of the session is not stored.
-- docs/ROADMAP.md section 11 proposes usage fields on the STT and TTS results of `apps/server/src/adapters/types.ts`. This work did not make that change, because that file is a human-owned contract.
 
 ## Price table
 
@@ -54,7 +131,7 @@ The price table is the file `apps/server/config/price-table.json`. It is data, n
 - `checkedOn`: the date of the check, in the form YYYY-MM-DD.
 - `note`: optional text, for example a promo price or a minimum billed length.
 
-The prices are Pay As You Go list prices from the price pages, checked on 2026-12-24. The Deepgram page marks the STT price of Nova-3 as a promo price. Read the prices in the JSON file, not in this document.
+The prices are Pay As You Go list prices from the price pages, checked on 2026-12-24. For the STT of Nova-3, the table uses the standard price, 0.0077 USD for each audio minute. The Deepgram page also gives a promo price, but the table does not use it. Read the prices in the JSON file, not in this document.
 
 The table is a JSON file because ESLint permits provider URLs in `.ts` files only below `apps/server/src/adapters`.
 
@@ -97,15 +174,15 @@ This is an example of the text output. The call used the fake adapters, so each 
 ```
 Session: 5f0c2a9e-1b7d-4c3e-9a61-2d8e4f7b0c15
 Call duration: 74.500 s
-STT fake-stt: 5.400 s of audio, cost unknown (no price entry)
+STT fake-stt: 5.400 s of audio (source: pipeline), cost unknown (no price entry)
 LLM fake-llm fake-qwen: 1717 prompt tokens, 84 completion tokens, 4 requests, 1 requests with no usage, cost unknown (no price entry)
-TTS fake-tts: 228 characters, cost unknown (no price entry)
+TTS fake-tts: 228 characters (source: pipeline), cost unknown (no price entry)
 Total usage: 5.400 s of STT audio, 1717 LLM prompt tokens, 84 LLM completion tokens, 228 TTS characters
 Total cost: unknown
 Cost for each minute: unknown
 ```
 
-The report has one line for each stage, adapter and model. A call that used 2 LLM models has 2 `LLM` lines.
+The report has one line for each stage, adapter, model and source. A call that used 2 LLM models has 2 `LLM` lines.
 The line `Total usage:` gives the sums for the call: the STT audio, the LLM prompt tokens, the LLM completion tokens and the TTS characters.
 If no usage is stored for the call, the report does not have the line `Total usage:`.
 With `--json`, the field `usageTotals` of the report has the same sums and the 2 counts of the LLM requests.
@@ -135,3 +212,4 @@ Steps for Vipin:
    ```
 
 7. Keep the output. The line `Cost for each minute:` gives the real cost for each minute at list prices.
+   Each STT line and each TTS line must show `(source: adapter)`, because the real adapters report the usage.

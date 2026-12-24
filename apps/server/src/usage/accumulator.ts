@@ -26,7 +26,10 @@ function copyRow(row: MutableUsageRow): TurnUsageRow {
 export class UsageAccumulator {
   readonly #rows = new Map<string, MutableUsageRow>();
 
-  /** Adds each counter of the delta to the row of its key. A missing counter counts as 0. */
+  /**
+   * Adds each counter of the delta to the row of its key. A missing counter counts as 0.
+   * A source mark ("adapter") of the delta goes to the row and stays there.
+   */
   add(delta: UsageDelta): void {
     const key = keyOf(delta);
     let row = this.#rows.get(key);
@@ -42,6 +45,13 @@ export class UsageAccumulator {
     }
     for (const name of COUNTER_NAMES) {
       row[name] += delta[name] ?? 0;
+    }
+    // A mark stays: a later delta with no mark does not remove it.
+    if (delta.sttSource === "adapter") {
+      row.sttSource = "adapter";
+    }
+    if (delta.ttsSource === "adapter") {
+      row.ttsSource = "adapter";
     }
   }
 

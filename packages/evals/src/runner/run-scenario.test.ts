@@ -301,6 +301,38 @@ describe("runScenario", () => {
     expect(run.pass).toBe(true);
   });
 
+  it("moves the virtual time by the clock realNow with real pacing", async () => {
+    // In the 40 ms of real time before the first token, the clock realNow moves 5000 ms more, at a
+    // constant rate. This is more than the first-token timeout of 2000 ms.
+    const FAST_REAL_MS = 40;
+    const EXTRA_MS = 5000;
+    let extraMs = 0;
+    let fastStart: number | null = null;
+    const realNow = (): number => {
+      const now = performance.now();
+      const partial = fastStart === null ? 0 : Math.min(EXTRA_MS, ((now - fastStart) / FAST_REAL_MS) * EXTRA_MS);
+      return now + extraMs + partial;
+    };
+    const fast: LlmAdapter = {
+      name: "fast-clock",
+      model: "fast-clock-model",
+      stream: async function* (): AsyncGenerator<LlmStreamEvent> {
+        fastStart = performance.now();
+        await new Promise((resolve) => setTimeout(resolve, FAST_REAL_MS));
+        fastStart = null;
+        extraMs += EXTRA_MS;
+        yield { type: "token", text: "Standard shipping takes three to five days." };
+        yield { type: "done", finishReason: "stop" };
+      },
+    };
+    const scenario = scenarioOf([{ user: "How long does shipping take?", checks: [{ type: "includes", anyOf: ["three to five"] }] }]);
+
+    const run = await runScenario(scenario, { llmAdapters: [fast], config: SINGLE_MODEL_CONFIG, pacing: "real", realNow });
+
+    expect(run.pass).toBe(false);
+    expect(run.turns[0]?.result.reply).toBe("");
+  });
+
   it("gives equal results for two runs with equal LLM responses", async () => {
     const scenario = await seedScenario("order-status-basic");
     const responses = [toolCall("1042"), reply("Your wireless headphones are in transit and arrive tomorrow by 6 PM.")];

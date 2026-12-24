@@ -6,9 +6,9 @@ import {
   FakeLlmAdapter,
   type ScriptedLlmResponse,
 } from "../adapters/fakes/fake-llm.js";
-import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
+import { FakeSttAdapter, type ScriptedSttTurn } from "../adapters/fakes/fake-stt.js";
 import { FakeToolExecutor } from "../adapters/fakes/fake-tools.js";
-import { FakeTtsAdapter } from "../adapters/fakes/fake-tts.js";
+import { FakeTtsAdapter, type ScriptedTtsTurn } from "../adapters/fakes/fake-tts.js";
 import { FakeVadAdapter } from "../adapters/fakes/fake-vad.js";
 import { AdapterError, type LlmAdapter } from "../adapters/types.js";
 import { TurnTimer } from "../metrics/turn-timer.js";
@@ -292,5 +292,247 @@ describe("runtime usage measurement", () => {
 
     expect(sttAdapter.sessions[0]!.pushedFrames * MIC_FRAME_MS).toBe(1100);
     expect(ttsAdapter.sessions[0]!.pushedTexts).toEqual(["Recovered reply."]);
+  });
+});
+
+/**
+ * Runs the call of `runOneCall` with usage options for the fake STT turn and
+ * the fake TTS turns. Each other step and each time is the same.
+ */
+async function runOneCallWithUsage(options: {
+  readonly sttText: string;
+  readonly createLlmAdapters: (
+    scheduler: VirtualTimerScheduler,
+  ) => readonly LlmAdapter[];
+  readonly usageAudioMs?: ScriptedSttTurn["usageAudioMs"];
+  readonly ttsTurns?: readonly ScriptedTtsTurn[];
+}) {
+  const clock = new VirtualClock();
+  const scheduler = new VirtualTimerScheduler(clock);
+  const sentJson: ServerJsonEvent[] = [];
+  const transport: SessionTransport = {
+    sendJson: (ev) => sentJson.push(ev),
+    sendBinary: () => {},
+    close: () => {},
+    ping: () => {},
+    getBufferedAmount: () => 0,
+  };
+  const config = DEFAULT_SESSION_CONFIG;
+  const vadAdapter = new FakeVadAdapter({
+    labels: [{ index: 1, startMs: 100, endMs: 500, text: "t1" }],
+  });
+  const sttTurn: ScriptedSttTurn = {
+    text: options.sttText,
+    latencyMs: 40,
+    ...(options.usageAudioMs !== undefined ? { usageAudioMs: options.usageAudioMs } : {}),
+  };
+  const sttAdapter = new FakeSttAdapter({ scheduler, turns: [sttTurn] });
+  const llmAdapters = options.createLlmAdapters(scheduler);
+  const ttsAdapter = new FakeTtsAdapter({
+    scheduler,
+    ...(options.ttsTurns !== undefined ? { turns: options.ttsTurns } : {}),
+  });
+  const turnStore = new InMemoryTurnStore();
+  const runtime = new SessionRuntime({
+    sessionId: "usage-test",
+    config,
+    clock,
+    scheduler,
+    logger: createSilentLogger(),
+    vadAdapter,
+    sttAdapter,
+    llmAdapters,
+    ttsAdapter,
+    toolExecutor: new FakeToolExecutor({ scheduler }),
+    clipSource: new ToneClipSource(config.clips),
+    turnStore,
+    turnTimer: new TurnTimer(),
+    transport,
+  });
+
+  runtime.startSession("UTC", 1);
+  await flushMicrotasks();
+  const frame = new Uint8Array(MIC_FRAME_BYTES);
+  for (let seq = 0; seq <= LAST_MIC_SEQ; seq += 1) {
+    clock.advance(MIC_FRAME_MS);
+    runtime.handleMicFrame(frame);
+  }
+  for (let elapsed = 0; elapsed < 600; elapsed += 10) {
+    scheduler.advanceBy(10);
+    await flushMicrotasks();
+  }
+  runtime.handlePlaybackDone(1, 160);
+  runtime.handleEndCall();
+  await flushMicrotasks();
+
+  return { runtime, turnStore, sttAdapter, ttsAdapter, llmAdapters, sentJson };
+}
+
+/** One FakeLlmAdapter (model fake-qwen) with one reply "Recovered reply.". */
+function replyLlm(scheduler: VirtualTimerScheduler): readonly LlmAdapter[] {
+  return [
+    new FakeLlmAdapter({
+      scheduler,
+      responses: [{ kind: "reply", text: "Recovered reply.", latencyMs: 5 }],
+    }),
+  ];
+}
+
+/** One FakeLlmAdapter with the tool call, the spoken ack and the reply of the first test. */
+function toolLlm(scheduler: VirtualTimerScheduler): readonly LlmAdapter[] {
+  return [
+    new FakeLlmAdapter({
+      scheduler,
+      responses: [
+        {
+          kind: "tool_call",
+          preToolText: "Let me check that for you.",
+          calls: [
+            {
+              id: "c1",
+              name: "get_order_status",
+              argumentsJson: '{"order_id":"1042"}',
+            },
+          ],
+          latencyMs: 20,
+        },
+        { kind: "reply", text: "Your order 1042 has shipped.", latencyMs: 20 },
+      ],
+    }),
+  ];
+}
+
+const STT_KEY = { turnId: 1, stage: "stt", adapter: "fake-stt", model: "" } as const;
+const LLM_KEY = { turnId: 1, stage: "llm", adapter: "fake-llm", model: "fake-qwen" } as const;
+const TTS_KEY = { turnId: 1, stage: "tts", adapter: "fake-tts", model: "" } as const;
+
+/** The rows of the reply call with no usage report (pipeline counts). */
+const REPLY_PIPELINE_ROWS: readonly TurnUsageRow[] = [
+  row(STT_KEY, { sttAudioMs: 1100 }),
+  row(LLM_KEY, { llmPromptTokens: 20, llmCompletionTokens: 10, llmRequests: 1 }),
+  row(TTS_KEY, { ttsChars: 16 }),
+];
+
+describe("runtime usage from adapter reports", () => {
+  it("(B) a turn with no report keeps the pipeline counts", async () => {
+    const { turnStore, sttAdapter, ttsAdapter } = await runOneCallWithUsage({
+      sttText: "Hello agent",
+      createLlmAdapters: replyLlm,
+    });
+
+    expect(turnStore.usage).toStrictEqual(REPLY_PIPELINE_ROWS);
+    for (const usageRow of turnStore.usage) {
+      expect(Object.keys(usageRow)).toHaveLength(10);
+      expect(usageRow).not.toHaveProperty("sttSource");
+      expect(usageRow).not.toHaveProperty("ttsSource");
+    }
+
+    // The pipeline counts: mic frames * 20 ms, and the characters of the spoken text.
+    const [sttRow, , ttsRow] = turnStore.usage;
+    expect(sttAdapter.sessions[0]!.pushedFrames).toBe(55);
+    expect(sttRow?.sttAudioMs).toBe(sttAdapter.sessions[0]!.pushedFrames * MIC_FRAME_MS);
+    expect(ttsAdapter.sessions[0]!.pushedTexts).toEqual(["Recovered reply."]);
+    expect(ttsRow?.ttsChars).toBe("Recovered reply.".length);
+  });
+
+  it("(A) 3 reports in one turn: the last STT report and the last TTS report are stored", async () => {
+    const noReport = await runOneCallWithUsage({
+      sttText: "Hello agent",
+      createLlmAdapters: replyLlm,
+    });
+    const reported = await runOneCallWithUsage({
+      sttText: "Hello agent",
+      createLlmAdapters: replyLlm,
+      usageAudioMs: [300, 700, 10_000],
+      ttsTurns: [{ usageChars: [5, 12, 40] }],
+    });
+
+    expect(reported.turnStore.usage).toStrictEqual([
+      row(STT_KEY, { sttAudioMs: 10_000, sttSource: "adapter" }),
+      row(LLM_KEY, { llmPromptTokens: 20, llmCompletionTokens: 10, llmRequests: 1 }),
+      row(TTS_KEY, { ttsChars: 40, ttsSource: "adapter" }),
+    ]);
+    const [sttRow, , ttsRow] = reported.turnStore.usage;
+    expect(sttRow?.sttAudioMs).toBe(10_000);
+    expect(ttsRow?.ttsChars).toBe(40);
+
+    // The fakes got the same mic frames and the same text as with no report.
+    expect(reported.sttAdapter.sessions[0]!.pushedFrames).toBe(55);
+    expect(reported.ttsAdapter.sessions[0]!.pushedTexts).toEqual(["Recovered reply."]);
+
+    // The reports do not change the events that the server sends.
+    expect(reported.sentJson.length).toBeGreaterThan(0);
+    expect(reported.sentJson).toStrictEqual(noReport.sentJson);
+    expect(reported.turnStore.metrics.map((m) => m.outcome)).toEqual(["ok"]);
+  });
+
+  it("(E) reports that are not valid quantities are ignored", async () => {
+    const { turnStore } = await runOneCallWithUsage({
+      sttText: "Hello agent",
+      createLlmAdapters: replyLlm,
+      usageAudioMs: [Number.NaN],
+      ttsTurns: [{ usageChars: [-1] }],
+    });
+
+    expect(turnStore.usage).toStrictEqual(REPLY_PIPELINE_ROWS);
+  });
+
+  it("(F) reports of 0 are stored with the source adapter", async () => {
+    const { turnStore } = await runOneCallWithUsage({
+      sttText: "Hello agent",
+      createLlmAdapters: replyLlm,
+      usageAudioMs: [0],
+      ttsTurns: [{ usageChars: [0] }],
+    });
+
+    expect(turnStore.usage).toStrictEqual([
+      row(STT_KEY, { sttAudioMs: 0, sttSource: "adapter" }),
+      row(LLM_KEY, { llmPromptTokens: 20, llmCompletionTokens: 10, llmRequests: 1 }),
+      row(TTS_KEY, { ttsChars: 0, ttsSource: "adapter" }),
+    ]);
+  });
+
+  it("(C) a tool turn with a spoken ack: the row has the sum of the 2 TtsTurns", async () => {
+    const noReport = await runOneCallWithUsage({
+      sttText: "Check order 1042",
+      createLlmAdapters: toolLlm,
+    });
+    const reported = await runOneCallWithUsage({
+      sttText: "Check order 1042",
+      createLlmAdapters: toolLlm,
+      ttsTurns: [{ usageChars: [30] }, { usageChars: [8, 50] }],
+    });
+
+    // The ack TtsTurn reports 30 and the reply TtsTurn reports 8, then 50: 30 + 50 = 80.
+    expect(reported.turnStore.usage).toStrictEqual([
+      row(STT_KEY, { sttAudioMs: 1100 }),
+      row(LLM_KEY, { llmPromptTokens: 45, llmCompletionTokens: 22, llmRequests: 2 }),
+      row(TTS_KEY, { ttsChars: 80, ttsSource: "adapter" }),
+    ]);
+    expect(reported.turnStore.usage[0]).not.toHaveProperty("sttSource");
+    expect(reported.ttsAdapter.sessions[0]!.pushedTexts).toEqual([
+      "Let me check that for you.",
+      "Your order 1 0 4 2 has shipped.",
+    ]);
+
+    // The reports do not change the events that the server sends.
+    expect(reported.sentJson.length).toBeGreaterThan(0);
+    expect(reported.sentJson).toStrictEqual(noReport.sentJson);
+  });
+
+  it("(D) a report on the ack TtsTurn only: the reply TtsTurn keeps its pipeline count", async () => {
+    const { turnStore } = await runOneCallWithUsage({
+      sttText: "Check order 1042",
+      createLlmAdapters: toolLlm,
+      ttsTurns: [{ usageChars: [30] }, {}],
+    });
+
+    // 30 (ack report) + 31 (characters of "Your order 1 0 4 2 has shipped.") = 61.
+    expect("Your order 1 0 4 2 has shipped.".length).toBe(31);
+    expect(turnStore.usage).toStrictEqual([
+      row(STT_KEY, { sttAudioMs: 1100 }),
+      row(LLM_KEY, { llmPromptTokens: 45, llmCompletionTokens: 22, llmRequests: 2 }),
+      row(TTS_KEY, { ttsChars: 61, ttsSource: "adapter" }),
+    ]);
   });
 });

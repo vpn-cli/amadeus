@@ -138,6 +138,14 @@ export const turnUsage = sqliteTable(
       .notNull()
       .default(0),
     ttsChars: integer("tts_chars").notNull().default(0),
+    /** "adapter" if the STT adapter reported the quantity, else "pipeline". */
+    sttSource: text("stt_source", { enum: ["adapter", "pipeline"] })
+      .notNull()
+      .default("pipeline"),
+    /** "adapter" if the TTS adapter reported the quantity, else "pipeline". */
+    ttsSource: text("tts_source", { enum: ["adapter", "pipeline"] })
+      .notNull()
+      .default("pipeline"),
   },
   (table) => [
     uniqueIndex("turn_usage_key_idx").on(

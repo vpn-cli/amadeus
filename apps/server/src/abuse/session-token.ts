@@ -1,0 +1,106 @@
+import { Buffer } from "node:buffer";
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+/**
+ * The signed session token (contract proposal 4). This module is pure: the secret
+ * and the time are parameters, so the tests need no clock and no key. The server
+ * stores no token: the token text holds the expiry time, and the signature binds
+ * the expiry time to the session ID.
+ *
+ * Token text: `v1.<E>.<S>`.
+ * - <E> is the expiry time (epoch time in ms) in decimal digits, with no sign and
+ *   no zero at the start.
+ * - <S> is HMAC-SHA256 of `v1.<E>.<sessionId>` (UTF-8) with the UTF-8 bytes of the
+ *   secret as the key, in base64url with no padding (43 characters).
+ */
+
+export const SESSION_TOKEN_VERSION = "v1";
+
+/** The maximum length of a token text. A token of this module has 63 characters or less. */
+export const SESSION_TOKEN_MAX_LENGTH = 512;
+
+export interface CreateSessionTokenInput {
+  readonly secret: string;
+  readonly sessionId: string;
+  readonly expiresAtMs: number;
+}
+
+export type SessionTokenFailure = "absent" | "malformed" | "bad_signature" | "expired";
+
+export type SessionTokenCheck =
+  | { readonly ok: true; readonly expiresAtMs: number }
+  | { readonly ok: false; readonly reason: SessionTokenFailure };
+
+export interface CheckSessionTokenInput {
+  readonly secret: string;
+  readonly sessionId: string;
+  readonly token: string | undefined;
+  readonly nowMs: number;
+}
+
+/** The form of a token text. Group 1 is <E>, group 2 is <S>. */
+const TOKEN_FORM = /^v1\.(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{43})$/;
+
+function sign(secret: string, expiresText: string, sessionId: string): string {
+  return createHmac("sha256", secret)
+    .update(`${SESSION_TOKEN_VERSION}.${expiresText}.${sessionId}`, "utf8")
+    .digest("base64url");
+}
+
+/**
+ * Makes the token of one session. Throws a RangeError when the secret or the
+ * session ID is empty, or when expiresAtMs is not a safe integer of 0 or more.
+ */
+export function createSessionToken(input: CreateSessionTokenInput): string {
+  const { secret, sessionId, expiresAtMs } = input;
+  if (secret.length === 0) {
+    throw new RangeError("The session token secret is empty.");
+  }
+  if (sessionId.length === 0) {
+    throw new RangeError("The session ID is empty.");
+  }
+  if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs < 0) {
+    throw new RangeError("expiresAtMs must be a safe integer of 0 or more.");
+  }
+  const expiresText = String(expiresAtMs);
+  return `${SESSION_TOKEN_VERSION}.${expiresText}.${sign(secret, expiresText, sessionId)}`;
+}
+
+/**
+ * Examines a token for one session at the time nowMs. The checks come in this
+ * sequence: absent, malformed, bad_signature, expired. The signature check comes
+ * before the expiry check. The function does not throw.
+ */
+export function checkSessionToken(input: CheckSessionTokenInput): SessionTokenCheck {
+  const { secret, sessionId, token, nowMs } = input;
+  if (token === undefined) {
+    return { ok: false, reason: "absent" };
+  }
+  if (token.length > SESSION_TOKEN_MAX_LENGTH) {
+    return { ok: false, reason: "malformed" };
+  }
+  const match = TOKEN_FORM.exec(token);
+  if (match === null) {
+    return { ok: false, reason: "malformed" };
+  }
+  const expiresText = match[1] as string;
+  const signatureText = match[2] as string;
+  const expiresAtMs = Number(expiresText);
+  if (!Number.isSafeInteger(expiresAtMs)) {
+    return { ok: false, reason: "malformed" };
+  }
+  if (secret.length === 0) {
+    return { ok: false, reason: "bad_signature" };
+  }
+  // Compare the 43 characters as bytes in constant time. Both texts are ASCII, so
+  // each buffer has 43 bytes. The length test only protects timingSafeEqual.
+  const given = Buffer.from(signatureText, "utf8");
+  const expected = Buffer.from(sign(secret, expiresText, sessionId), "utf8");
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+    return { ok: false, reason: "bad_signature" };
+  }
+  if (nowMs >= expiresAtMs) {
+    return { ok: false, reason: "expired" };
+  }
+  return { ok: true, expiresAtMs };
+}

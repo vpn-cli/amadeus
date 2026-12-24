@@ -63,6 +63,13 @@ export interface RunScenarioOptions {
   readonly llmAdapters: readonly LlmAdapter[];
   /** Default: `virtual`. */
   readonly pacing?: EvalPacing;
+  /**
+   * The clock of the `real` pacing, in milliseconds. It must not go back. Default:
+   * `performance.now()`. With `real` pacing, the virtual time moves by the time of this clock that
+   * passed. A record run gives a clock that stops while the run waits for the request limit of the
+   * provider. Thus the timeouts of the session do not include that wait.
+   */
+  readonly realNow?: () => number;
   /** Default: the default session config of the server. */
   readonly config?: SessionConfig;
   /** Default: the default system prompt of the server. */
@@ -203,6 +210,7 @@ function gradedTurn(
 export async function runScenario(scenario: Scenario, options: RunScenarioOptions): Promise<ScenarioRun> {
   const config = options.config ?? DEFAULT_SESSION_CONFIG;
   const pacing = options.pacing ?? "virtual";
+  const realNow = options.realNow ?? (() => performance.now());
   const maxTurnMs = options.maxTurnMs ?? DEFAULT_MAX_TURN_MS;
   const wallStartMs = Date.parse(scenario.now ?? DEFAULT_EVAL_NOW);
 
@@ -265,9 +273,9 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
       await nextMacrotask();
       return;
     }
-    const before = performance.now();
+    const before = realNow();
     await realSleep(REAL_STEP_MS);
-    scheduler.advanceBy(performance.now() - before);
+    scheduler.advanceBy(realNow() - before);
     await nextMacrotask();
   };
 
