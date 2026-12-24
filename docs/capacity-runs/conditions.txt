@@ -1,0 +1,7 @@
+Other programs ran on this machine during the run: a second project of the owner and the agent processes of the workflow run.
+The machine was not idle, so the result is for a machine that is not idle.
+On an idle machine, the result can be higher.
+No other check of this repository ran during the run, because the run had the exclusive lock of the check tool.
+Before the first run, a prototype of the script ran steps of 1, 8, 32 and 64 calls on this machine.
+The limits of 900 ms, 50 ms and 10 ms were set before the prototype ran.
+Each other value of the pass rule was set before the first run.

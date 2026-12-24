@@ -1,4 +1,5 @@
 import type {
+  AudioStartKind,
   ClientLatencySource,
   EndReason,
   ServerJsonEvent,
@@ -11,6 +12,7 @@ import type {
 } from "../adapters/types.js";
 import type { TurnTimer } from "../metrics/turn-timer.js";
 import { mergeKnownOrderIds } from "../pipeline/order-intent.js";
+import type { CallRecordPort } from "../record/call-recorder.js";
 import { createInitialContext } from "../session/config.js";
 import { reduceWithState } from "../session/emit-state.js";
 import type {
@@ -89,6 +91,9 @@ export class SessionRuntime {
   #providersClosed = false;
   #lastSilentEnd = false;
   #endReason: EndReason | null = null;
+  /** The record tap of the call. It is null with no port and after close(). */
+  #callRecord: CallRecordPort | null;
+  #callRecordFailed = false;
 
   #vadSession: VadSegmenter | null = null;
   #sttSession: SttSession | null = null;
@@ -124,6 +129,7 @@ export class SessionRuntime {
     this.#log = options.logger.child({ sessionId: options.sessionId });
     this.#turnTimer = options.turnTimer;
     this.#state = createInitialContext(options.sessionId, options.config);
+    this.#callRecord = options.callRecord ?? null;
 
     const sinkFactory =
       options.createAudioSink ??
@@ -169,6 +175,25 @@ export class SessionRuntime {
           }
         }
       },
+      ...(this.#callRecord !== null
+        ? {
+            onFrameSent: (
+              turnId: number,
+              _kind: AudioStartKind,
+              pcm24k: Uint8Array,
+            ) => {
+              const rec = this.#callRecord;
+              if (rec === null) {
+                return;
+              }
+              try {
+                rec.agentFrame(turnId, pcm24k);
+              } catch (err) {
+                this.reportCallRecordError(err);
+              }
+            },
+          }
+        : {}),
     });
 
     this.#ctx = {
@@ -307,6 +332,14 @@ export class SessionRuntime {
         }
       }
       this.#turnTimer.recordMicFrame(seq, at);
+      const rec = this.#callRecord;
+      if (rec !== null) {
+        try {
+          rec.micFrame(seq, frameBytes);
+        } catch (err) {
+          this.reportCallRecordError(err);
+        }
+      }
     }
     this.enqueue({
       type: "MIC_FRAME",
@@ -316,6 +349,14 @@ export class SessionRuntime {
   }
 
   handlePlaybackDone(turnId: number, playedMs: number): void {
+    const rec = this.#callRecord;
+    if (rec !== null) {
+      try {
+        rec.playback(turnId, playedMs, false);
+      } catch (err) {
+        this.reportCallRecordError(err);
+      }
+    }
     const wsRttMs = this.#turnTimer.getWsRttMs(this.#config.wsRttCapMs);
     this.enqueue({
       type: "PLAYBACK_DONE",
@@ -331,6 +372,14 @@ export class SessionRuntime {
     playedMs: number,
     detectToStopMs: number,
   ): void {
+    const rec = this.#callRecord;
+    if (rec !== null) {
+      try {
+        rec.playback(turnId, playedMs, true);
+      } catch (err) {
+        this.reportCallRecordError(err);
+      }
+    }
     this.enqueue({
       type: "INTERRUPT",
       at: this.#clock.now(),
@@ -399,6 +448,27 @@ export class SessionRuntime {
     this.#audioSink.dropAll();
     abortAllControllers(this.#ctx);
     closeProviders(this.#ctx);
+    const rec = this.#callRecord;
+    if (rec !== null) {
+      this.#callRecord = null;
+      try {
+        rec.end(this.#endReason);
+      } catch (err) {
+        this.reportCallRecordError(err);
+      }
+    }
+  }
+
+  /**
+   * Logs the first error of the record port. The call continues, and later
+   * errors of the same call get no log.
+   */
+  private reportCallRecordError(err: unknown): void {
+    if (this.#callRecordFailed) {
+      return;
+    }
+    this.#callRecordFailed = true;
+    this.#log.warn({ err }, "call_record_port_failed");
   }
 
   private processEvent(event: ReducerEvent): void {
@@ -518,9 +588,19 @@ export class SessionRuntime {
         runFeedStt(this.#ctx, effect.micSeq);
         return;
 
-      case "burst_stt_preroll":
+      case "burst_stt_preroll": {
+        const rec = this.#callRecord;
+        const startSeq = this.#lastSpeechStartSeq;
+        if (rec !== null && startSeq !== null) {
+          try {
+            rec.userSpeechStart(effect.turnId, startSeq);
+          } catch (err) {
+            this.reportCallRecordError(err);
+          }
+        }
         runBurstSttPreroll(this.#ctx, effect.turnId);
         return;
+      }
 
       case "stt_finalize":
         runSttFinalize(this.#ctx, effect.turnId);
@@ -557,6 +637,13 @@ export class SessionRuntime {
           this.#clock.now(),
           effect.vadEndMs,
         );
+        if (this.#callRecord !== null) {
+          try {
+            this.#callRecord.userSpeechEnd(effect.turnId, effect.t0Seq);
+          } catch (err) {
+            this.reportCallRecordError(err);
+          }
+        }
         return;
 
       case "upsert_user_turn":
