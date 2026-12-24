@@ -24,3 +24,5 @@ export * from "./judge/budget.js";
 export * from "./judge/judge-turn.js";
 export * from "./judge/judge-suite.js";
 export * from "./judge/judge-record.js";
+export * from "./record/plan.js";
+export * from "./record/record-suite.js";

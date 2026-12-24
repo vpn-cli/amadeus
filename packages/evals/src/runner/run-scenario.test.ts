@@ -405,3 +405,89 @@ describe("runScenario", () => {
     expect((JSON.parse(results[0]?.resultJson ?? "null") as { found?: unknown }).found).toBe(false);
   });
 });
+
+describe("runScenario with beforeTurn", () => {
+  const TWO_PLAIN_TURNS = scenarioOf([
+    { user: "What are your opening hours?", checks: [{ type: "no_markdown" }] },
+    { user: "Can you help me with something?", checks: [{ type: "no_markdown" }] },
+  ]);
+  const TWO_REPLIES = [reply("We are open all day."), reply("Yes, I can help you.")];
+
+  it("calls beforeTurn with the index of each turn, before the first LLM request of the turn", async () => {
+    const log: string[] = [];
+    const indexes: number[] = [];
+    const llm = scriptedLlm(TWO_REPLIES);
+    const logged: LlmAdapter = {
+      name: llm.name,
+      model: llm.model,
+      stream: (...args: Parameters<FakeLlmAdapter["stream"]>) => {
+        log.push("request");
+        return llm.stream(...args);
+      },
+    };
+
+    await runScenario(TWO_PLAIN_TURNS, {
+      llmAdapters: [logged],
+      config: SINGLE_MODEL_CONFIG,
+      beforeTurn: async (turnIndex) => {
+        indexes.push(turnIndex);
+        log.push(`before ${turnIndex}`);
+      },
+    });
+
+    expect(indexes).toEqual([0, 1]);
+    expect(log).toEqual(["before 0", "request", "before 1", "request"]);
+  });
+
+  it("gives the same run when beforeTurn waits 20 ms of real time", async () => {
+    const plain = await runScenario(TWO_PLAIN_TURNS, {
+      llmAdapters: [scriptedLlm(TWO_REPLIES)],
+      config: SINGLE_MODEL_CONFIG,
+    });
+    const waited = await runScenario(TWO_PLAIN_TURNS, {
+      llmAdapters: [scriptedLlm(TWO_REPLIES)],
+      config: SINGLE_MODEL_CONFIG,
+      beforeTurn: () =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 20);
+        }),
+    });
+
+    expect(waited).toEqual(plain);
+  });
+
+  it("does not call beforeTurn for a turn after the end of the call", async () => {
+    const fatal: ScriptedLlmResponse = {
+      kind: "error",
+      error: new AdapterError({ stage: "llm", code: "llm_stream_error", message: "HTTP 500 from the provider", retryable: false }),
+    };
+    const indexes: number[] = [];
+
+    const run = await runScenario(TWO_PLAIN_TURNS, {
+      llmAdapters: [scriptedLlm([fatal, reply("Yes, I can help you.")])],
+      config: SINGLE_MODEL_CONFIG,
+      beforeTurn: async (turnIndex) => {
+        indexes.push(turnIndex);
+      },
+    });
+
+    expect(run.turns[1]?.problems).toEqual(["The call ended before this turn."]);
+    expect(indexes).toEqual([0]);
+  });
+
+  it("rejects with the error of beforeTurn", async () => {
+    const error = new Error("The wait stopped.");
+    const llm = scriptedLlm(TWO_REPLIES);
+
+    await expect(
+      runScenario(TWO_PLAIN_TURNS, {
+        llmAdapters: [llm],
+        config: SINGLE_MODEL_CONFIG,
+        beforeTurn: async () => {
+          throw error;
+        },
+      }),
+    ).rejects.toBe(error);
+    expect(llm.recordedCalls).toHaveLength(0);
+  });
+});

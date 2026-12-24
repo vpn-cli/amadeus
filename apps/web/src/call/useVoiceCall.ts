@@ -50,6 +50,7 @@ export interface UseVoiceCallResult extends VoiceCallSnapshot {
   readonly setMode: (mode: SessionMode) => void;
   readonly dismissError: () => void;
   readonly loadTranscript: () => Promise<void>;
+  readonly readLevels: () => { mic: number; agent: number };
 }
 
 /**
@@ -96,5 +97,6 @@ export function useVoiceCall(
     setMode,
     dismissError,
     loadTranscript,
+    readLevels: controller.readLevels,
   };
 }

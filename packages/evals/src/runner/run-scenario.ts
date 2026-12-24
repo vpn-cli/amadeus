@@ -69,6 +69,14 @@ export interface RunScenarioOptions {
   readonly systemPrompt?: string;
   /** Default: `DEFAULT_MAX_TURN_MS`. */
   readonly maxTurnMs?: number;
+  /**
+   * Called one time for each turn that runs, with the 0-based index of the turn, before the first
+   * mic frame of the turn. The runner waits for the promise. Virtual time does not move in this
+   * wait. The runner does not call it for a turn that does not run. If the promise rejects, the
+   * runner closes the session and rejects with the same error.
+   * A record run uses it to wait for the request limits of the provider.
+   */
+  readonly beforeTurn?: (turnIndex: number) => Promise<void>;
 }
 
 /** The result of one turn of a scenario. */
@@ -296,6 +304,10 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
           gradedTurn(turn.user, turn.checks, [], "", [startProblem ?? "The call ended before this turn."], []),
         );
         continue;
+      }
+
+      if (options.beforeTurn !== undefined) {
+        await options.beforeTurn(index);
       }
 
       clock.setWallNow(wallStartMs + index * TURN_WALL_STEP_MS);
