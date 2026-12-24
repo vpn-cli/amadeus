@@ -128,17 +128,42 @@ export function classifySpan(truth: ClipTruth, startMs: number, endMs: number): 
 }
 
 /**
+ * Gives the clip times in ms of the end-of-turn decisions of one turn slice, in ascending sequence.
+ * `windows` holds the probabilities of `[slice.startWindow, slice.endWindow)`, then `TAIL_PAD_WINDOWS` windows of 0.
+ * Window `k` of `windows` covers the clip time `[slice.offsetMs + 32k, slice.offsetMs + 32k + 32)` ms.
+ */
+export type SliceDecisions = (windows: readonly number[], slice: TurnSlice) => readonly number[];
+
+/**
  * Runs the server segmenter on the slice of each turn, with 94 zero windows after it.
  *
  * - A decision is a `speech_end` with the reason `silence` or `max_duration`, at `decidedAtMs`.
- * - A false cutoff is a decision `d` with `S < d < E - 100`.
- * - A labeled pause is cut if a false cutoff has `e_i <= d <= s_(i+1) + 100`.
- * - The wait time is `d - E` for the first decision with `d >= E - 100`.
+ * - The other rules are the rules of `scoreEndOfTurnDecisions`.
  */
 export function scoreEndOfTurn(
   truth: ClipTruth,
   probabilities: readonly number[],
   config: Partial<SegmenterConfig> = {},
+): EndOfTurnScore {
+  return scoreEndOfTurnDecisions(truth, probabilities, (windows, slice) =>
+    segmentProbabilities(windows, config)
+      .events.filter((event) => event.type === "speech_end" && event.reason !== "flush")
+      .map((event) => (event.type === "speech_end" ? event.decidedAtMs : 0) + slice.offsetMs),
+  );
+}
+
+/**
+ * Scores the end-of-turn decisions of each turn slice. The slice has 94 zero windows after it.
+ * `decisionsOf` gets one call for each turn slice, and gives the decisions of that slice.
+ *
+ * - A false cutoff is a decision `d` with `S < d < E - 100`.
+ * - A labeled pause is cut if a false cutoff has `e_i <= d <= s_(i+1) + 100`.
+ * - The wait time is `d - E` for the first decision with `d >= E - 100`.
+ */
+export function scoreEndOfTurnDecisions(
+  truth: ClipTruth,
+  probabilities: readonly number[],
+  decisionsOf: SliceDecisions,
 ): EndOfTurnScore {
   const tail: number[] = Array.from({ length: TAIL_PAD_WINDOWS }, () => 0);
   const turns: TurnEndResult[] = [];
@@ -151,9 +176,7 @@ export function scoreEndOfTurn(
       continue;
     }
     const windows = [...probabilities.slice(slice.startWindow, slice.endWindow), ...tail];
-    const decisionsMs = segmentProbabilities(windows, config)
-      .events.filter((event) => event.type === "speech_end" && event.reason !== "flush")
-      .map((event) => (event.type === "speech_end" ? event.decidedAtMs : 0) + slice.offsetMs);
+    const decisionsMs = [...decisionsOf(windows, slice)];
 
     const falseCutoffsMs = decisionsMs.filter((d) => d > turn.startMs && d < turn.endMs - LABEL_TOLERANCE_MS);
     const turnPauses = truth.pauses.filter((pause) => pause.turn === turn.index);
