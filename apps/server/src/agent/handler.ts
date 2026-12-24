@@ -231,6 +231,9 @@ export function handleAgentVoiceConnection(
     turnTimer,
     transport,
     ...(callRecord !== undefined ? { callRecord } : {}),
+    ...(adapters.agentErrorClip !== undefined
+      ? { agentErrorClip: adapters.agentErrorClip }
+      : {}),
   });
   runtimeRef.current = runtime;
 
