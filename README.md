@@ -117,6 +117,8 @@ VOICE_ADAPTERS=real VOICE_MODE=agent pnpm dev
 | `TTS_PROVIDER` | Follows `VOICE_ADAPTERS` (`fake` / `deepgram`) | TTS stage override (`fake` or `deepgram`) |
 | `TTS_VOICE` | `aura-2-phoebe-en` | Deepgram Aura-2 voice model (`aura-2-*-en`) |
 | `DATABASE_PATH` | `apps/server/data/amadeus.db` (`:memory:` under `VITEST`) | SQLite database file path resolved from the repo root |
+| `CALL_RECORD` | `off` | Local audio record of each agent call (`on` or `off`). The files contain the voice of the caller |
+| `CALL_RECORD_DIR` | `apps/server/data/call-records` | Folder of the call records, resolved from the repo root |
 | `DEEPGRAM_API_KEY` | None | Deepgram API key, required when `STT_PROVIDER=deepgram` or `TTS_PROVIDER=deepgram` |
 | `GROQ_API_KEY` | None | Groq API key, required when `LLM_PROVIDER=groq` or `STT_PROVIDER=groq-whisper` |
 | `GROQ_API_KEY_2`, `GROQ_API_KEY_3` | None | Extra Groq API keys in `.env.example` for `spikes/groq-llm` only |
@@ -129,6 +131,10 @@ VOICE_ADAPTERS=real VOICE_MODE=agent pnpm dev
 | `MAX_CONCURRENT_SESSIONS` | Off | Maximum number of sessions at the same time (an integer of 1 or more) |
 | `DAILY_CALL_LIMIT` | Off | Maximum number of sessions that `POST /sessions` makes in one UTC day (an integer of 1 or more) |
 | `TRUSTED_PROXY_HOPS` | `0` | Number of trusted proxies in front of the server. The rate limit uses it to find the client address. With `0`, the client address is the socket address |
+| `CALL_SUMMARY` | `off` | After each agent call, one LLM request writes a summary to SQLite (`on` or `off`). A wrong value of a summary variable stops the server start |
+| `CALL_SUMMARY_MODEL` | `openai/gpt-oss-20b` | Model of the summary request |
+| `CALL_SUMMARY_TIMEOUT_MS` | `15000` | Timeout of the summary request in ms (`1000` to `120000`) |
+| `WEB_CLIENT_DIR` | None | Folder of the built web client, for example `apps/web/dist`. With no value, the server gives no static file |
 | `OTEL_TRACES_EXPORTER` | `none` | Trace export (`none`, `otlp`, or `console`). With `none`, the server loads no OpenTelemetry module |
 | `OTEL_SERVICE_NAME` | `amadeus-server` | Service name of the exported traces |
 
@@ -453,6 +459,13 @@ The spec names no language. One language from browser to server lets both sides 
 - [Turn-taking report](docs/turn-taking-report.md): a generated report of the end of turn of the server segmenter and the barge-in rule of the client, on labeled fixture clips.
 - [Abuse protection](docs/abuse-protection.md): the 4 limits against abuse of a public deployment, their variables and their refusals.
 - [Cost for each call](docs/call-cost.md): how the server measures the usage of each call, and how to get the cost of a call.
+- [Call record](docs/call-record.md): the optional local audio record of each agent call, its variables and how to delete the records.
+- [Call summary](docs/call-summary.md): how the server writes a summary of each call, how to enable it and what is not done.
+- [End-of-turn policy](docs/turn-policy.md): the end-of-turn policy, the text rule and the eval that measures them.
+- [Speech report](docs/speech-report.md): a generated report of the speech set. The speech set was not run.
+- [Container](docs/container.md): the build, the run, the variables and the volume of the container image.
+- [Capacity report](docs/capacity-report.md): a generated report of the measurement runs of the load test script `apps/server/scripts/load-test.ts`.
+- [Contract proposals](docs/contract-proposals.md): the exact text of each proposed change to a human-owned contract. Each proposal waits for a decision.
 - [Decision records](docs/adr/README.md): the index of the architecture decision records (ADRs).
 - ADRs: [0001 WebSocket transport](docs/adr/0001-websocket-pcm-transport.md), [0002 two VADs](docs/adr/0002-two-vads.md), [0003 pure session reducer](docs/adr/0003-pure-session-reducer.md), [0004 sentence TTS and pre-warm](docs/adr/0004-sentence-tts-prewarm.md), [0005 evals with record and replay](docs/adr/0005-evals-record-replay.md).
 
