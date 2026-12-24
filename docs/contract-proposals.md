@@ -18,6 +18,8 @@ To decide, Vipin replaces the text of the part `Decision` with `Approved` or `Re
 | --- | --- | --- | --- | --- | --- |
 | 1 | [Usage fields on the STT and TTS results](#1-usage-fields-on-the-stt-and-tts-results) | `apps/server/src/adapters/types.ts` | 2 | New in this doc | Waits for Vipin |
 | 2 | [TurnDetector interface](#2-turndetector-interface) | `apps/server/src/adapters/types.ts` | 3 | `docs/turn-policy.md`, from pull request #35, not merged | Waits for Vipin |
+| 3 | [Resume event for false interrupts](#3-resume-event-for-false-interrupts) | `packages/protocol/src/events.ts` | 3 | New in this doc | Waits for Vipin |
+| 4 | [Session token in the WebSocket URL](#4-session-token-in-the-websocket-url) | `packages/protocol/src/events.ts` | 5 | `docs/abuse-protection.md`, on `main` | Waits for Vipin |
 
 ## 1. Usage fields on the STT and TTS results
 
@@ -276,3 +278,217 @@ Add these tests after the approval. They are not in this task.
 ### Decision
 
 Waits for Vipin.
+
+## 3. Resume event for false interrupts
+
+Roadmap row: section 11, row 3, Phase 3: "A resume event for false interrupts."
+
+Source: `docs/ROADMAP.md` (sections 7 and 11), on `main`. These sections give no TypeScript text. The text of this section is new in this doc.
+
+### Contract file
+
+`packages/protocol/src/events.ts`
+
+### Exact change
+
+```ts
+// packages/protocol/src/events.ts (proposal, not applied)
+
+// --- Client -> Server ---
+export const ResumeEventSchema = z.object({
+  type: z.literal("resume"),
+  turn_id: z.number().int().positive(),
+  played_ms: z.number().nonnegative(),
+  paused_ms: z.number().nonnegative(),
+});
+
+export const ClientJsonEventSchema = z.discriminatedUnion("type", [
+  SessionStartEventSchema,
+  InterruptEventSchema,
+  ResumeEventSchema,
+  PlaybackDoneEventSchema,
+  ClientTurnMetricsEventSchema,
+  EndCallEventSchema,
+]);
+
+// --- Inferred Types ---
+export type ResumeEvent = z.infer<typeof ResumeEventSchema>;
+```
+
+Present names: `ClientJsonEventSchema`, `SessionStartEventSchema`, `InterruptEventSchema`, `PlaybackDoneEventSchema`, `ClientTurnMetricsEventSchema`, `EndCallEventSchema`, `TurnMetricsEventSchema`.
+
+New names: `ResumeEventSchema`, `ResumeEvent`.
+
+Rules of the event:
+
+- Direction: from the client to the server. The client sends `resume` after a false interrupt, when it continues the playback of a turn.
+- `turn_id` is the turn whose playback continues. `played_ms` is the played audio of the turn at the pause, in ms. The 2 fields have the form of the same fields in `interrupt`.
+- `paused_ms` is the time from the pause to the continuation, in ms.
+- The event has the form of the other client events. It is a `z.object` with a `type` literal and fields in snake case. It is a member of `ClientJsonEventSchema` and has an inferred type.
+- `interrupt` keeps its fields. The client sends it only when the interrupt is committed.
+- `PROTOCOL_VERSION` in `packages/protocol/src/binary.ts` stays 1. The other events and the binary frames do not change.
+- The proposal does not change `TurnMetricsEventSchema`. The server logs each false interrupt. A count in the `turn_metrics` event is a different contract change, and this doc does not propose it.
+
+Reducer rows and server steps:
+
+1. The client pauses the playback at the speech onset and keeps the audio that it did not play. If the speech is long enough, the client sends `interrupt`. If not, the client continues the playback and sends `resume`.
+2. `apps/server/src/agent/handler.ts` gives `resume` to the runtime, as it does for `interrupt`. The runtime makes a new reducer event `RESUME`.
+3. `docs/DESIGN.md` section 3.3 gets a new row 45 for `RESUME`. Its owner is `playback`, as for row 26 (`PLAYBACK_DONE`) and row 27 (`INTERRUPT`). If the turn ID is not the ID of the active turn, the event is stale and the state does not change.
+4. Row 45 in `SPEAKING` with a reply turn: the turn continues. The reducer makes no `abort_turn` effect. It logs the false interrupt with `played_ms` and `paused_ms`.
+5. Row 45 in `SPEAKING`: if a capture from the playback is open and its speech ended, the reducer discards the capture. Row 26 does the same at the end of the playback.
+6. Row 45 in `THINKING` while the ack plays: the turn continues. The reducer moves the `ack_end` timeout later by `paused_ms`.
+7. Row 45 in `IDLE`, `LISTENING` and `ENDED`, and for a clip turn: the reducer ignores the event.
+8. Row 27 (`INTERRUPT`), row 26 (`PLAYBACK_DONE`) and row 8 (`VAD_SPEECH_CONFIRM`) keep their effects. `apps/server/src/echo/handler.ts` ignores `resume`, as it ignores `interrupt`.
+
+The reducer events are in `apps/server/src/session/types.ts`. That file is not a human-owned contract. The plan of the barge-in task gives the final rows. The limit for a committed interrupt is not selected.
+
+### Reason
+
+- Today the barge-in has one stage. At the speech onset, the client stops the playback and sends `interrupt` (`docs/adr/0002-two-vads.md`). The server then aborts the turn (`docs/DESIGN.md` section 3.3, row 27).
+- Thus each interrupt ends the reply of the agent, also a false interrupt: a short acknowledgement, a cough or echo.
+- Roadmap section 7, item 3, asks for a barge-in in 2 stages. First, the client pauses the playback at the speech onset. The interrupt is committed only when the speech is long enough. After a false interrupt, the playback continues.
+- The server must know of a false interrupt for 2 reasons. First, the `ack_end` timeout assumes a playback with no pause. Second, the false-interrupt rate is a result of roadmap Phase 3.
+- The client VAD keeps the barge-in authority (`docs/adr/0002-two-vads.md`). Thus the event goes from the client to the server.
+
+Repo rules:
+
+- Vendor code: the change has no vendor code.
+- Pure modules: the new row of `session/reducer.ts` uses only the state and the fields of the event. It has no I/O, no timer call and no `Date.now()`.
+- AbortSignal: the change adds no async operation. The turn continues with its present `AbortSignal`.
+- Turn timer: the change adds no pipeline stage.
+
+### Tasks that it opens
+
+- Barge-in in 2 stages (roadmap Phase 3, section 7, item 3). Roadmap section 15.1 gives its state as not started.
+- The client change in `apps/web`: pause, commit and continue. It comes after pull request #5.
+- The new reducer row and its tests.
+- The measurement of the false-interrupt rate.
+
+### Compatibility
+
+- Old client with a new server: compatible. The old client does not send `resume`. It stops the playback at the speech onset and sends `interrupt`, and the new server handles `interrupt` as it does today.
+- New client with an old server: not compatible when the client sends `resume`. The old server does not accept the event. It sends the error `bad_message` and closes the WebSocket with the code 1002 (`apps/server/src/agent/handler.ts`).
+- Rule: deploy the server change before the client change.
+- `PROTOCOL_VERSION` in `packages/protocol/src/binary.ts` stays 1. Thus a client cannot read from `session_ready` if the server accepts `resume`. A flag for this case is a different contract change, and this doc does not propose it.
+
+### Tests to add
+
+Add these tests after the approval. They are not in this task.
+
+- `packages/protocol/src/events.test.ts`: a round trip of `ResumeEventSchema`, and `ClientJsonEventSchema` accepts `resume`. A negative `paused_ms` and a `turn_id` of 0 are refused.
+- Table tests for row 45 of the reducer in each state, in the style of `apps/server/src/session/reducer.rows-28-44.test.ts`. `apps/server/src/session/reducer.property.test.ts` gets the event `RESUME`.
+- `apps/server/src/agent/handler.test.ts`: a `resume` message becomes the reducer event.
+- Client tests in `apps/web/src/call/controller.test.ts`, after pull request #5.
+- No test uses an API key.
+
+### Decision
+
+Waits for Vipin.
+
+## 4. Session token in the WebSocket URL
+
+Roadmap row: section 11, row 4, Phase 5: "A session token in the WebSocket URL."
+
+Source: `docs/abuse-protection.md`, part "Human steps", step 2, on `main`. The block is a copy of that text.
+
+### Contract file
+
+`packages/protocol/src/events.ts`
+
+### Exact change
+
+```ts
+// packages/protocol/src/events.ts (proposal, not applied)
+
+// --- HTTP POST /sessions response ---
+export const SessionTokenSchema = z.string().min(1).max(512);
+
+export const CreateSessionResponseSchema = z.object({
+  session_id: z.string().min(1),
+  token: SessionTokenSchema.optional(),
+  token_expires_at: z.number().int().nonnegative().optional(),
+});
+
+// --- Query of GET /ws/voice ---
+export const VoiceWsQuerySchema = z.object({
+  session_id: z.string().min(1),
+  token: SessionTokenSchema.optional(),
+});
+
+export type CreateSessionResponse = z.infer<typeof CreateSessionResponseSchema>;
+export type VoiceWsQuery = z.infer<typeof VoiceWsQuerySchema>;
+```
+
+Present names: `CreateSessionBodySchema`.
+
+New names: `SessionTokenSchema`, `CreateSessionResponseSchema`, `VoiceWsQuerySchema`, `CreateSessionResponse`, `VoiceWsQuery`.
+
+Rules of the fields:
+
+- `token` and `token_expires_at` (epoch time in ms) are present only when the server has a token secret.
+- The WebSocket URL becomes `/ws/voice?session_id=<id>&token=<token>`.
+- `PROTOCOL_VERSION` in `packages/protocol/src/binary.ts` stays 1. The JSON events and the binary frames do not change.
+- `CreateSessionBodySchema`, the schema of the request body of `POST /sessions`, does not change.
+
+Server steps:
+
+1. A server variable `SESSION_TOKEN_SECRET`. With no value, the token is off.
+2. `POST /sessions` makes the token: an HMAC-SHA256 signature of `session_id` and `token_expires_at`. The life of the token is `SESSION_CONNECT_TTL_MS`.
+3. At the upgrade of `/ws/voice`, the server refuses with HTTP 401 and the error `invalid_session_token`. It refuses when the token is absent, expired or has a wrong signature.
+4. `apps/web/src/call/controller.ts` reads `token` from the response of `POST /sessions` and adds it to the WebSocket URL. This change comes after pull request #5.
+
+This work comes after the approval and is not part of the contract.
+
+### Reason
+
+- Roadmap section 9 lists a signed session token with a short life as a part of the abuse protection.
+- `docs/abuse-protection.md` says that the signed session token is not built. The origin check, the rate limit, the maximum of concurrent sessions and the daily call limit are done.
+- Today `packages/protocol` has no schema for the response of `POST /sessions` or for the query of `/ws/voice`. The 2 new schemas give one definition to the server and the client.
+- The 2 token fields are optional, so the token can be off.
+
+Repo rules:
+
+- Vendor code: the change has no vendor code and no provider URL.
+- Pure modules: the server examines the token at the HTTP upgrade in `apps/server/src/app.ts`. `session/reducer.ts`, `vad/segmenter.ts` and `pipeline/chunker.ts` do not change.
+- AbortSignal: the token check comes before a call starts. It adds no async operation to a turn.
+- Turn timer: the change adds no pipeline stage.
+
+### Tasks that it opens
+
+- The signed session token of the abuse protection (roadmap Phase 5, section 9). Roadmap section 15.1 lists it as not done.
+- The client change in `apps/web/src/call/controller.ts`, after pull request #5.
+
+### Compatibility
+
+- Old client with a new server: if `SESSION_TOKEN_SECRET` has no value, the token is off and the old client works as it does today. If the variable has a value, the old client sends no token, and the server refuses the upgrade with HTTP 401. Thus set the variable only after the new client is live.
+- New client with an old server: compatible. The old server sends no `token`, and the field is optional. Thus the new client adds no `token` to the URL. The old server reads only `session_id` from the query (`apps/server/src/app.ts`).
+
+### Tests to add
+
+Add these tests after the approval. They are not in this task.
+
+- Round-trip tests of the 2 new schemas in `packages/protocol/src/events.test.ts`.
+- Server tests below `apps/server/src/abuse/`: with a secret, `POST /sessions` gives `token` and `token_expires_at`. The upgrade gets HTTP 401 and `invalid_session_token` for an absent token, an expired token and a wrong signature.
+- A server test with no secret: the response has no `token`, and the upgrade works with no token.
+- No test uses an API key.
+
+### Decision
+
+Waits for Vipin.
+
+## Other contract changes in the docs
+
+No other doc on `main` lists a contract change as a human step. The search was on 2026-12-24, in each Markdown file below `docs/` on `main` and in `README.md`.
+
+- `docs/abuse-protection.md` lists the session token as a human step. It is proposal 4.
+- `docs/call-cost.md` names the usage fields and gives no text. It is proposal 1.
+- `docs/turn-policy.md`, from pull request #35, not merged, lists the TurnDetector interface as a human step. It is proposal 2.
+- `docs/call-record.md`, from pull request #37, not merged, lists no contract change. The search was on branch `feat/call-record`, commit `a58ed77`.
+
+## Work that is not done
+
+- The decisions of Vipin for the 4 proposals.
+- The changes to the 2 contract files.
+- The code and the tests of each proposal.
+- Pull request #35 is not merged. If its `docs/turn-policy.md` changes, section 2 must get the new text.
+- The limit for a committed interrupt needs a measurement.
