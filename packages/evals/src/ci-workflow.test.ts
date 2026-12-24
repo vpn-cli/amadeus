@@ -55,9 +55,11 @@ describe("the CI workflow", () => {
 
     const step = stepLines(job, runIndexes[0] ?? -1);
     expect(step.length).toBeGreaterThan(0);
-    for (const forbidden of ["secrets.", "env:", "--filter", "--env-file"]) {
-      expect(step.filter((line) => line.includes(forbidden))).toEqual([]);
-    }
+    const stepText = step.join("\n");
+    expect(stepText).not.toContain("secrets.");
+    expect(stepText).not.toContain("env:");
+    expect(stepText).not.toContain("--filter");
+    expect(stepText).not.toContain("--env-file");
 
     expect(await exists(GATE_SCRIPT)).toBe(true);
   });
