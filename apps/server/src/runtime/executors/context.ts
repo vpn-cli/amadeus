@@ -102,6 +102,12 @@ export interface SessionRuntimeOptions {
   readonly systemPrompt?: string;
   /** Optional tap that gets the audio and the turn marks of the call. */
   readonly callRecord?: CallRecordPort;
+  /**
+   * Audio of the agent error clip, PCM16LE mono 24 kHz. It plays in place of the
+   * present fallback clip after a failure of the LLM, tool or TTS stage. If it is
+   * not set, the present fallback clip plays for each cause.
+   */
+  readonly agentErrorClip?: Uint8Array;
 }
 
 export interface PendingToolCall {
@@ -160,6 +166,12 @@ export interface RuntimeExecutorContext {
   readonly transport: SessionTransport;
   readonly audioSink: AudioSinkPort;
   readonly systemPrompt: string;
+  /**
+   * Audio of the agent error clip, PCM16LE mono 24 kHz. It plays in place of the
+   * present fallback clip after a failure of the LLM, tool or TTS stage. If it is
+   * not set, the present fallback clip plays for each cause.
+   */
+  readonly agentErrorClip?: Uint8Array;
 
   readonly abortControllers: Map<string, AbortController>;
   readonly pendingReplyTexts: Map<string, string>;
