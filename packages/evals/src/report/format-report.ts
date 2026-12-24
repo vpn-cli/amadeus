@@ -2,6 +2,15 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalJson } from "../canonical-json.js";
+import type { NotGradedCause } from "../caller/grade-call.js";
+import { PERSONA_KINDS } from "../caller/persona.js";
+import {
+  type CallerCallSummary,
+  type CallerSummary,
+  countCaller,
+  notGradedCauseText,
+  PERSONA_KIND_TEXT,
+} from "../caller/summary.js";
 import {
   countFaithfulness,
   type FaithfulnessSummary,
@@ -106,12 +115,40 @@ export function formatFaithfulnessLine(faithfulness?: FaithfulnessSummary): stri
   return `Faithfulness: ${formatCounts({ total: counts.judged, passed: counts.faithful })} judged turns are faithful. Not judged: ${counts.notJudged}.`;
 }
 
+/** The summary of the simulated caller if it has one or more calls, else `null`. */
+function callerResult(caller: CallerSummary | undefined): CallerSummary | null {
+  return caller === undefined || caller.calls.length === 0 ? null : caller;
+}
+
+/**
+ * The line of the simulated caller in the terminal text: the graded calls that completed the goal,
+ * and the number of calls that were not graded. A call that was not graded is not a pass.
+ * `null` if there is no summary or the summary has no call (there is no persona).
+ */
+export function formatCallerLine(caller?: CallerSummary): string | null {
+  const summary = callerResult(caller);
+  if (summary === null) {
+    return null;
+  }
+  if (!summary.callerRan) {
+    return "Simulated caller: the simulated caller was not run.";
+  }
+  const counts = countCaller(summary);
+  return `Simulated caller: ${formatCounts({ total: counts.graded, passed: counts.completed })} graded calls completed the goal. Not graded: ${counts.notGraded}.`;
+}
+
 /**
  * The text of a suite run for the terminal: one line for each scenario, each failed check with its
- * reason, the totals, the faithfulness line, and the result of the gate. The text has no hint to
- * update the baseline, because that hint depends on the command: the command line adds it.
+ * reason, the totals, the faithfulness line, the line of the simulated caller, and the result of
+ * the gate. The text has no hint to update the baseline, because that hint depends on the
+ * command: the command line adds it.
  */
-export function formatRunText(suite: SuiteSummary, gate: GateResult, faithfulness?: FaithfulnessSummary): string {
+export function formatRunText(
+  suite: SuiteSummary,
+  gate: GateResult,
+  faithfulness?: FaithfulnessSummary,
+  caller?: CallerSummary,
+): string {
   const statusWidth = Math.max(...STATUSES.map((status) => statusText(status).length));
   const idWidth = Math.max(0, ...suite.scenarios.map((scenario) => scenario.id.length));
   const lines: string[] = [];
@@ -146,6 +183,10 @@ export function formatRunText(suite: SuiteSummary, gate: GateResult, faithfulnes
   );
   lines.push(`Checks: ${formatCounts(gate.runCounts)} pass.`);
   lines.push(formatFaithfulnessLine(faithfulness));
+  const callerLine = formatCallerLine(caller);
+  if (callerLine !== null) {
+    lines.push(callerLine);
+  }
   lines.push(
     gate.baselineCounts === null ? "Baseline: none." : `Baseline: ${formatCounts(gate.baselineCounts)} passed.`,
   );
@@ -375,6 +416,97 @@ function faithfulnessSection(faithfulness: FaithfulnessSummary | undefined): str
   return lines;
 }
 
+const NOT_GRADED_CAUSES: readonly NotGradedCause[] = [
+  "no_recording",
+  "bad_recording",
+  "stale_recording",
+  "call_problem",
+  "caller_off_script",
+];
+
+function callResultText(call: CallerCallSummary): string {
+  switch (call.outcome) {
+    case "completed":
+      return "completed";
+    case "not_completed":
+      return "not completed";
+    case "not_graded":
+      return call.notGraded === null ? "not graded" : `not graded (${notGradedCauseText(call.notGraded)})`;
+  }
+}
+
+/** Escapes Markdown for a table cell. `table` escapes each pipe, so this function does not. */
+function escapeCell(text: string): string {
+  return escapeMarkdown(text).replace(/\\\|/g, "|");
+}
+
+/**
+ * The section of the simulated caller: the goal completion for each persona kind, with the calls
+ * that were graded and not graded, or the text that the simulated caller was not run. The section
+ * holds no clock time. The gate does not use it.
+ */
+function callerSection(summary: CallerSummary): string[] {
+  const lines: string[] = ["## Simulated caller", ""];
+  if (!summary.callerRan) {
+    lines.push("The simulated caller was not run. No persona has a caller recording.");
+    lines.push("The report has no goal completion, and the gate does not use the simulated caller.");
+    return lines;
+  }
+  const counts = countCaller(summary);
+  lines.push(
+    "A caller model plays a caller with a goal and a persona, and the agent under test answers.",
+    "Deterministic rules on the tool calls and the replies of the agent give the goal completion of each call.",
+    "A call that the rules cannot grade is not graded. It is not a pass. The goal completion counts only the graded calls.",
+    "",
+    ...table(
+      ["Item", "Result"],
+      ["left", "left"],
+      [
+        ["Caller model", codeSpan(summary.model)],
+        ["Caller prompt version", codeSpan(summary.promptVersion)],
+        ["Calls", String(counts.calls)],
+        ["Graded calls", String(counts.graded)],
+        ["Calls that completed the goal", formatCounts({ total: counts.graded, passed: counts.completed })],
+        ["Calls that were not graded", String(counts.notGraded)],
+        ...NOT_GRADED_CAUSES.map((cause) => [
+          `Not graded: ${notGradedCauseText(cause)}`,
+          String(counts.notGradedByCause[cause]),
+        ]),
+      ],
+    ),
+    "",
+    ...table(
+      ["Persona kind", "Calls", "Graded", "Not graded", "Goal completion"],
+      ["left", "right", "right", "right", "right"],
+      PERSONA_KINDS.map((kind) => {
+        const kindCounts = counts.byKind[kind];
+        return [
+          PERSONA_KIND_TEXT[kind],
+          String(kindCounts.calls),
+          String(kindCounts.graded),
+          String(kindCounts.notGraded),
+          formatCounts({ total: kindCounts.graded, passed: kindCounts.completed }),
+        ];
+      }),
+    ),
+    "",
+    ...table(
+      ["Persona", "Kind", "Result", "Turns", "Detail"],
+      ["left", "left", "left", "right", "left"],
+      summary.calls.map((call) => [
+        codeSpan(call.personaId),
+        PERSONA_KIND_TEXT[call.kind],
+        callResultText(call),
+        String(call.turns),
+        escapeCell(call.detail),
+      ]),
+    ),
+    "",
+    "The gate does not use the simulated caller.",
+  );
+  return lines;
+}
+
 function failedCheckSection(suite: SuiteSummary): string[] {
   const lines: string[] = ["## Failed checks", ""];
   let found = false;
@@ -463,9 +595,16 @@ function gateSection(suite: SuiteSummary, gate: GateResult): string[] {
 /**
  * The Markdown report of a suite run. Equal input gives equal text. With no faithfulness summary, or
  * with a summary of a run that did not use the judge, the faithfulness section tells that the judge
- * was not run.
+ * was not run. The section of the simulated caller is in the report only if the caller summary has
+ * one or more calls. The gate does not use the simulated caller.
  */
-export function formatReport(suite: SuiteSummary, gate: GateResult, faithfulness?: FaithfulnessSummary): string {
+export function formatReport(
+  suite: SuiteSummary,
+  gate: GateResult,
+  faithfulness?: FaithfulnessSummary,
+  caller?: CallerSummary,
+): string {
+  const callerSummary = callerResult(caller);
   const sections: string[][] = [
     [
       "# Eval report",
@@ -480,6 +619,7 @@ export function formatReport(suite: SuiteSummary, gate: GateResult, faithfulness
     checkTypeSection(suite),
     scenarioSection(suite),
     faithfulnessSection(faithfulness),
+    ...(callerSummary === null ? [] : [callerSection(callerSummary)]),
     failedCheckSection(suite),
     problemSection(suite),
     gateSection(suite, gate),
