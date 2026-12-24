@@ -185,7 +185,7 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | 1 | E1 to E5 | Merged (pull requests #7 to #11). |
 | 1 | E6 report, baseline and strict gate | Merged (pull request #19). |
 | 1 | E7 conversation set (40 scenarios) | Merged (pull request #13). The live record run is not done. |
-| 1 | E8 CI gate | Not started. It needs the cache of the E7 record run. |
+| 1 | E8 CI gate | The CI step is done (branch `ci/evals-gate`): the step `Eval gate (replay)` of the job `ci` starts `packages/evals/scripts/ci-gate.mjs`. The gate waits for the cache of the E7 record run. Until the recordings and the baseline are in the repo, the step prints `eval gate: not run` and passes. See [packages/evals/README.md](../packages/evals/README.md), section `CI gate`. |
 | 1 | E9 judge and simulated caller | Part 1, the faithfulness judge, is done (branch `feat/evals-judge`): the grader, the judge recordings, the request plan, the report and the gate. Not done: the live judge run, which needs the cache of the E7 record run, and part 2, the simulated caller. |
 | 1 | E10 speech set, pure part | Merged (pull request #16). No live STT run. |
 | 1 | E11 turn-taking set | Merged (pull request #17). The set is too small: 6 turns and 1 labeled pause. |
