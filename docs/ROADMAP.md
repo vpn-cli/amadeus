@@ -153,6 +153,8 @@ Each task plan gives the exact schema before an edit. No contract changes withou
 | `packages/protocol` | A resume event for false interrupts. | 3 |
 | `packages/protocol` | A session token in the WebSocket URL. | 5 |
 
+The exact text of each change is in [contract-proposals.md](contract-proposals.md). Each change waits for the decision of Vipin.
+
 ## 12. Rules that stay
 
 - The zero-cost rule: no payment card on a provider account.
@@ -207,6 +209,7 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | Other | Node v24.24.0 (fix of a Windows crash in libuv) | Merged (pull request #20). |
 | Other | Silero model load at server start | Merged (pull request #23). |
 | Other | Room-noise agent e2e test | Draft pull request #24. STOP: the test finds a false turn. It waits for a raw clip from Vipin. |
+| Other | Contract proposals (section 11) | Done: [contract-proposals.md](contract-proposals.md) gives the exact text of the 4 changes of section 11. Not done: the decisions of Vipin, the changes to the contract files, and the code of each change. The `TurnDetector` text is from pull request #35, which is not merged. |
 
 ### 15.2 Critical path
 
