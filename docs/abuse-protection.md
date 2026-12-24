@@ -116,7 +116,7 @@ The limits do not apply to the messages and the audio frames of an open call.
 ## Human steps
 
 1. Vipin selects the values of the 5 variables for the public demo: `ALLOWED_ORIGINS`, `RATE_LIMIT_PER_MINUTE`, `MAX_CONCURRENT_SESSIONS`, `DAILY_CALL_LIMIT` and `TRUSTED_PROXY_HOPS`. This doc gives no value. The values depend on the host, its proxies and the cost of the providers.
-2. Vipin approves the contract change for the signed session token. The change is in `packages/protocol/src/events.ts`, a human-owned contract. It is a proposal and it is not applied. The work waits for the approval of Vipin.
+2. Decision: Vipin approved the contract change for the signed session token on 2026-12-24. The change is in `packages/protocol/src/events.ts`, a human-owned contract. The approved text is below.
 
    ```ts
    // packages/protocol/src/events.ts (proposal, not applied)
