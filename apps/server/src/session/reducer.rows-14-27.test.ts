@@ -758,9 +758,9 @@ describe("session reducer — rows 14–27", () => {
       { type: "cancel_timeout", key: "ack_end", gen: 1, turnId: 1 },
       { type: "log", level: "warn", event: "llm_empty", turnId: 1 },
       { type: "flush_turn_metrics", turnId: 1, outcome: "fallback", interrupted: false },
-      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback", fallbackCause: "agent_error" },
       { type: "send_audio_start", turnId: 2, kind: "clip" },
-      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_clip", turnId: 2, clip: "fallback", fallbackCause: "agent_error" },
       { type: "send_agent_audio_end", turnId: 2 },
       { type: "send_state", state: "SPEAKING" },
     ]);

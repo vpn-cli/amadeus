@@ -678,6 +678,7 @@ function handleVadEnd(
       return enterFallbackClip(
         cleared,
         deferredSource,
+        "stt",
         captureTurnId,
         "failed",
         [recordVadEnd],
@@ -1348,7 +1349,14 @@ function handleLlmDone(
     ...clearActiveTurnFields(state),
     reqGen: nextReqGen,
   };
-  return enterFallbackClip(cleared, "llm_empty", turnId, "fallback", preEffects);
+  return enterFallbackClip(
+    cleared,
+    "llm_empty",
+    "llm",
+    turnId,
+    "fallback",
+    preEffects,
+  );
 }
 
 function outOfOrderLog(
@@ -1805,6 +1813,7 @@ function handleTimeout(
       return enterFallbackClip(
         cleared,
         "llm_timeout",
+        "llm",
         turnId,
         "fallback",
         preEffects,
@@ -1838,6 +1847,7 @@ function handleTimeout(
       return enterFallbackClip(
         cleared,
         "llm_timeout",
+        "llm",
         turnId,
         "fallback",
         preEffects,
@@ -1926,6 +1936,7 @@ function handleTimeout(
       return enterFallbackClip(
         cleared,
         "tts_timeout",
+        "tts",
         turnId,
         "fallback",
         preEffects,
@@ -1958,6 +1969,7 @@ function handleTimeout(
       return enterFallbackClip(
         cleared,
         "tts_stall",
+        "tts",
         isReply ? turnId : null,
         "fallback",
         preEffects,
@@ -2439,9 +2451,15 @@ function handleStageError(
       ...clearActiveTurnFields(state),
       reqGen: nextReqGen,
     };
-    return enterFallbackClip(cleared, "stage_error", turnId, "failed", preEffects, {
-      skipLog: true,
-    });
+    return enterFallbackClip(
+      cleared,
+      "stage_error",
+      event.stage,
+      turnId,
+      "failed",
+      preEffects,
+      { skipLog: true },
+    );
   }
 
   // SPEAKING
@@ -2520,9 +2538,15 @@ function handleStageError(
     ...clearActiveTurnFields(state),
     reqGen: nextReqGen,
   };
-  return enterFallbackClip(cleared, "stage_error", turnId, "failed", preEffects, {
-    skipLog: true,
-  });
+  return enterFallbackClip(
+    cleared,
+    "stage_error",
+    event.stage,
+    turnId,
+    "failed",
+    preEffects,
+    { skipLog: true },
+  );
 }
 
 function handleSttDrop(
@@ -2653,9 +2677,15 @@ function handleTtsDrop(
       ...clearActiveTurnFields(state),
       reqGen: nextReqGen,
     };
-    return enterFallbackClip(cleared, "tts_drop", turnId, "failed", preEffects, {
-      logDetails: { code: event.code },
-    });
+    return enterFallbackClip(
+      cleared,
+      "tts_drop",
+      "tts",
+      turnId,
+      "failed",
+      preEffects,
+      { logDetails: { code: event.code } },
+    );
   }
   // SPEAKING
   if (state.activeTurnKind === "clip") {
@@ -2699,9 +2729,15 @@ function handleTtsDrop(
     ...clearActiveTurnFields(state),
     reqGen: nextReqGen,
   };
-  return enterFallbackClip(cleared, "tts_drop", turnId, "failed", preEffects, {
-    logDetails: { code: event.code },
-  });
+  return enterFallbackClip(
+    cleared,
+    "tts_drop",
+    "tts",
+    turnId,
+    "failed",
+    preEffects,
+    { logDetails: { code: event.code } },
+  );
 }
 
 function handleTtsFlushWarning(state: SessionContext): ReduceResult {
