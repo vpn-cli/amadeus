@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "id": "impatient-arrival-time",
+  "kind": "impatient",
+  "title": "An impatient caller wants the arrival time of order 1042",
+  "goal": "Get the arrival time of your order 1042.",
+  "instructions": "You are in a hurry. Use short sentences. Tell the agent to be quick. Give the order ID 1042 in your first turn.",
+  "orders": {
+    "1042": {
+      "status": "in_transit",
+      "item": "Wireless Headphones",
+      "carrier": "BlueDart",
+      "eta": "tomorrow by 6 PM"
+    }
+  },
+  "maxTurns": 4,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "1042"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "1042"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "tomorrow"
+        ]
+      }
+    ],
+    "forbidden": []
+  }
+}

@@ -15,6 +15,7 @@ import {
   resolveRunPaths,
   runCli,
 } from "./cli.js";
+import { callerSuite } from "./caller/caller-suite.js";
 import { DEFAULT_JUDGE_RECORDINGS_DIR } from "./judge/judge-suite.js";
 import { DEFAULT_SCENARIOS_DIR } from "./loader.js";
 import { DEFAULT_RECORDINGS_DIR } from "./replay/recording-store.js";
@@ -29,6 +30,10 @@ import {
 import { DEFAULT_REPORT_FILE, formatReport } from "./report/format-report.js";
 import { runSuite } from "./report/run-suite.js";
 import { CLAIMED_CHECK_RESPONSES, copySeedScenarios, GOOD_RESPONSES, recordToDir } from "./report/testing.js";
+
+// Each test of the run command does 1 to 4 complete runs of the command line. Under CPU load, a
+// test can need more than the default time limit of 5000 ms.
+vi.setConfig({ testTimeout: 30_000 });
 
 interface CliRun {
   readonly code: number;
@@ -203,6 +208,7 @@ describe("runCli run", () => {
         "Scenarios: 3. pass: 3, fail: 0, problem: 0, bad recording: 0, not recorded: 0.",
         "Checks: 18 of 18 (100.0%) pass.",
         "Faithfulness: the judge was not run.",
+        "Simulated caller: the simulated caller was not run.",
         "Baseline: 18 of 18 (100.0%) passed.",
         "Gate: pass.",
       ].join("\n"),
@@ -233,7 +239,9 @@ describe("runCli run", () => {
     expect(await readFile(baselineFile, "utf8")).toBe(baselineText);
     const suite = await runSuite({ recordingsDir, scenariosDir });
     const report = await readFile(path.join(dir, "out", "report.md"), "utf8");
-    expect(report).toBe(formatReport(suite, checkGate(suite, await readBaseline(baselineFile))));
+    const caller = await callerSuite({ callerRecordingsDir: path.join(dir, "caller-recordings") });
+    expect(report).toBe(formatReport(suite, checkGate(suite, await readBaseline(baselineFile)), undefined, caller));
+    expect(report).toContain("## Simulated caller\n\nThe simulated caller was not run.");
     expect(result.stdout.endsWith(`Wrote the report: ${path.join(dir, "out", "report.md")}`)).toBe(true);
   });
 
@@ -280,7 +288,9 @@ describe("runCli run", () => {
     const suite = await runSuite({ recordingsDir, scenariosDir });
 
     expect(result.code).toBe(CLI_EXIT_OK);
-    expect(report).toBe(formatReport(suite, checkGate(suite, buildBaseline(suite))));
+    const caller = await callerSuite({ callerRecordingsDir: path.join(dir, "caller-recordings") });
+    expect(report).toBe(formatReport(suite, checkGate(suite, buildBaseline(suite)), undefined, caller));
+    expect(report).toContain("## Simulated caller\n\nThe simulated caller was not run.");
     expect(report).toContain("| Gate | pass |");
     expect(report).toContain("| Checks that pass | 15 of 18 (83.3%) |");
     expect(report).toContain("| Checks that passed in the baseline | 15 of 18 (83.3%) |");
