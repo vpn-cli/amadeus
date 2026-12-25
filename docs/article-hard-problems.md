@@ -136,7 +136,7 @@ The tests of [apps/server/src/session/heard.test.ts](../apps/server/src/session/
 - The barge-in test used a fake-mic WAV file, not live speech of a person ([ADR 0002](adr/0002-two-vads.md#consequences)).
 - Echo can cause a false trigger, and double-talk (speech of the caller while the agent speaks) is not tested ([ADR 0002](adr/0002-two-vads.md#consequences)).
 - The heard text can be an estimate with `msPerChar`. Then `heard_estimated` is true ([apps/server/src/session/heard.ts](../apps/server/src/session/heard.ts)).
-- Barge-in in two stages is a plan, and it is not done ([docs/ROADMAP.md](ROADMAP.md#7-phase-3-turn-taking)). Its `resume` event is a change to the human-owned contract `packages/protocol/src/events.ts`. The change waits for a decision ([docs/contract-proposals.md](contract-proposals.md#3-resume-event-for-false-interrupts)).
+- Barge-in in two stages is a plan of roadmap Phase 3 ([docs/ROADMAP.md](ROADMAP.md#7-phase-3-turn-taking)). Vipin approved its `resume` event on 2026-12-24 ([docs/contract-proposals.md](contract-proposals.md#3-resume-event-for-false-interrupts)). The event is in the human-owned contract `packages/protocol/src/events.ts` and the server part is done, but the client part (task `resumeweb`) is not done ([docs/barge-in-two-stage.md](barge-in-two-stage.md)).
 
 ## Part 3: The claimed-check defect
 
