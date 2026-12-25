@@ -227,6 +227,9 @@ export function handleAgentVoiceConnection(
     ttsAdapter: adapters.ttsAdapter,
     toolExecutor: adapters.toolExecutor,
     clipSource: adapters.clipSource ?? new ToneClipSource(config.clips),
+    ...(adapters.systemPrompt !== undefined
+      ? { systemPrompt: adapters.systemPrompt }
+      : {}),
     turnStore: runtimeTurnStore,
     turnTimer,
     transport,

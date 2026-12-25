@@ -20,7 +20,11 @@ import { redactTokenInUrl } from "./abuse/log-redaction.js";
 import { isOriginAllowed } from "./abuse/origin.js";
 import { RATE_LIMIT_WINDOW_MS, RateLimiter } from "./abuse/rate-limit.js";
 import { REFUSALS, refusalBody, type AbuseRefusal } from "./abuse/refusal.js";
-import { checkSessionToken, createSessionToken } from "./abuse/session-token.js";
+import {
+  checkSessionDataToken,
+  checkSessionToken,
+  createSessionToken,
+} from "./abuse/session-token.js";
 import {
   loadSessionTokenConfig,
   parseSessionTokenSecret,
@@ -33,6 +37,7 @@ import {
   type AgentHandlerOptions,
 } from "./agent/handler.js";
 import {
+  assertSessionDataTtl,
   loadConfig,
   loadDatabasePath,
   loadVoiceMode,
@@ -191,20 +196,6 @@ export async function buildApp(
         ? parseSessionTokenSecret(options.sessionToken.secret)
         : null
       : loadSessionTokenConfig().secret;
-  /**
-   * The token check of one session ID at the wall time of the clock. Token off: always true.
-   * Token on: true only for a string token that checkSessionToken accepts.
-   */
-  const isSessionTokenValid = (sessionId: string, token: unknown): boolean => {
-    if (tokenSecret === null) return true;
-    if (typeof token !== "string") return false;
-    return checkSessionToken({
-      secret: tokenSecret,
-      sessionId,
-      token,
-      nowMs: clock.wallNow(),
-    }).ok;
-  };
   const rateLimiter =
     abuseConfig.rateLimitPerMinute === null
       ? null
@@ -218,6 +209,40 @@ export async function buildApp(
   const config: ServerConfig = {
     ...baseConfig,
     ...options.config,
+  };
+  // The option config can replace a life: examine the pair again before the database opens.
+  assertSessionDataTtl(config.sessionConnectTtlMs, config.sessionDataTtlMs);
+  /**
+   * The token check of the /ws/voice upgrade at the wall time of the clock. Token off:
+   * always true. Token on: true only for a string token that checkSessionToken accepts.
+   * The life is SESSION_CONNECT_TTL_MS.
+   */
+  const isConnectTokenValid = (sessionId: string, token: unknown): boolean => {
+    if (tokenSecret === null) return true;
+    if (typeof token !== "string") return false;
+    return checkSessionToken({
+      secret: tokenSecret,
+      sessionId,
+      token,
+      nowMs: clock.wallNow(),
+    }).ok;
+  };
+  /**
+   * The token check of the 5 routes that return call data, at the wall time of the clock.
+   * Token off: always true. Token on: true only for a string token that
+   * checkSessionDataToken accepts. The life is SESSION_DATA_TTL_MS from the computed start time.
+   */
+  const isDataTokenValid = (sessionId: string, token: unknown): boolean => {
+    if (tokenSecret === null) return true;
+    if (typeof token !== "string") return false;
+    return checkSessionDataToken({
+      secret: tokenSecret,
+      sessionId,
+      token,
+      nowMs: clock.wallNow(),
+      connectTtlMs: config.sessionConnectTtlMs,
+      dataTtlMs: config.sessionDataTtlMs,
+    }).ok;
   };
   const callRecord: CallRecordAppOptions = options.callRecord ?? loadCallRecordConfig();
   const databasePath =
@@ -260,8 +285,11 @@ export async function buildApp(
   });
 
   if (tokenSecret !== null) {
-    // The line gives the life of the token only. It never has the secret.
-    app.log.info({ ttl_ms: config.sessionConnectTtlMs }, "session_token_on");
+    // The line gives the 2 lives of the token only. It never has the secret.
+    app.log.info(
+      { ttl_ms: config.sessionConnectTtlMs, data_ttl_ms: config.sessionDataTtlMs },
+      "session_token_on",
+    );
   }
 
   let summarizer: CallSummarizer | null = null;
@@ -444,7 +472,7 @@ export async function buildApp(
   ): Promise<FastifyReply | undefined> => {
     if (tokenSecret === null) return undefined;
     const query = VoiceWsQuerySchema.safeParse(request.query);
-    if (!query.success || !isSessionTokenValid(query.data.session_id, query.data.token)) {
+    if (!query.success || !isConnectTokenValid(query.data.session_id, query.data.token)) {
       return sendRefusal(reply, REFUSALS.invalid_session_token);
     }
     return undefined;
@@ -527,7 +555,7 @@ export async function buildApp(
         });
       }
       // The token check comes before the database read, so a 401 does not show if the session exists.
-      if (!isSessionTokenValid(parsed.data.id, request.query.token)) {
+      if (!isDataTokenValid(parsed.data.id, request.query.token)) {
         return sendRefusal(reply, REFUSALS.invalid_session_token);
       }
       const record = turnRepository.getSession(parsed.data.id);
@@ -544,7 +572,7 @@ export async function buildApp(
   if (callRecord.enabled) {
     registerCallRecordRoutes(app, {
       dir: callRecord.dir,
-      isTokenValid: isSessionTokenValid,
+      isTokenValid: isDataTokenValid,
     });
   }
   app.get<{ Params: { id: string }; Querystring: { token?: unknown } }>(
@@ -558,7 +586,7 @@ export async function buildApp(
         });
       }
       // The token check comes before each read of turnRepository and callSummaries.
-      if (!isSessionTokenValid(parsed.data.id, request.query.token)) {
+      if (!isDataTokenValid(parsed.data.id, request.query.token)) {
         return sendRefusal(reply, REFUSALS.invalid_session_token);
       }
       if (!turnRepository.getSession(parsed.data.id)) {

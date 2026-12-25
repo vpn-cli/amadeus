@@ -18,6 +18,7 @@ import { createSessionToken } from "./session-token.js";
 
 const ENV_NAMES = [
   "SESSION_TOKEN_SECRET",
+  "SESSION_DATA_TTL_MS",
   "ALLOWED_ORIGINS",
   "RATE_LIMIT_PER_MINUTE",
   "MAX_CONCURRENT_SESSIONS",
@@ -315,13 +316,15 @@ describe("verify S5: the session token at the 5 routes that return call data", (
     expect(res.json<{ error: string }>().error).toBe("not_found");
   });
 
-  it("verify S5: a read is possible only in the life of the token", async () => {
+  it("verify S5: a read is possible only in the data life of the token", async () => {
     const clock = new VirtualClock();
     const { app, wsUrl } = await tokenApp(await recordDir(), { clock });
     const stored = await storeCall(app, wsUrl);
     const url = `/sessions/${stored.id}?token=${stored.token ?? ""}`;
     expect((await app.inject({ method: "GET", url })).statusCode).toBe(200);
     clock.advance(60_000);
+    expect((await app.inject({ method: "GET", url })).statusCode).toBe(200);
+    clock.advance(86_400_000 - 60_000 + 1);
     expect401(await app.inject({ method: "GET", url }));
   });
 

@@ -1,8 +1,14 @@
 import type { LlmAdapter } from "@amadeus/server/src/adapters/types.js";
 import type { SessionConfig } from "@amadeus/server/src/session/types.js";
 import { writeRecording } from "../replay/recording-store.js";
-import type { LlmStreamWithMeta } from "../replay/replay-llm.js";
 import { RECORD_MAX_CONSECUTIVE_INCOMPLETE, RECORD_TURN_DELAY_MS } from "../record/record-suite.js";
+import {
+  pacedAdapter,
+  RECORD_RATE_LIMIT_MAX_RETRIES,
+  type RecordSleep,
+  realRecordSleep,
+  RequestPacer,
+} from "../record/request-pacing.js";
 import type { EvalPacing } from "../runner/run-scenario.js";
 import type { LoadedPersona } from "./persona-loader.js";
 import { callerRecordingFileFor, recordCallerCall, type RecordCallerCallResult } from "./record-replay.js";
@@ -10,7 +16,8 @@ import { callerRecordingFileFor, recordCallerCall, type RecordCallerCallResult }
 /**
  * The record run of the simulated caller (`pnpm eval record --caller --live`). It follows the
  * pattern of ../record/record-suite.ts: the calls run in sequence, one at a time, and each complete
- * recording is written directly after its call.
+ * recording is written directly after its call. It uses the request pacing of
+ * ../record/request-pacing.ts for the requests of the caller model and of the agent model.
  */
 
 /**
@@ -30,9 +37,9 @@ export interface RecordedCallerCall {
   readonly status: RecordedCallerCallStatus;
   /** The path of the caller recording that the run wrote. `null` if the run wrote no file. */
   readonly recordingFile: string | null;
-  /** The number of `stream` calls that got to the caller adapter. */
+  /** The number of requests that got to the caller adapter. Each retry after a rate-limit error is also a request. */
   readonly callerRequests: number;
-  /** The number of `stream` calls that got to the agent adapters. */
+  /** The number of requests that got to the agent adapters. Each retry after a rate-limit error is also a request. */
   readonly agentRequests: number;
   /** One line for each problem. `[]` for a recorded call and for a call that did not start. */
   readonly problems: readonly string[];
@@ -50,10 +57,37 @@ export interface RecordCallerCallsOptions {
   readonly recordedAt: () => string;
   /** Default: `virtual`. */
   readonly pacing?: EvalPacing;
-  /** Default: a real wait with `setTimeout`. */
-  readonly sleep?: (ms: number) => Promise<void>;
-  /** Default: `RECORD_TURN_DELAY_MS`. If `0`, the run has no wait. */
+  /**
+   * Default: a real wait with `setTimeout`. A wait in a request gets the signal of the request as
+   * the second argument, and it can stop early when the signal aborts.
+   */
+  readonly sleep?: RecordSleep;
+  /** The clock of the waits, in milliseconds. It must not go back. Default: `performance.now()`. */
+  readonly now?: () => number;
+  /** Default: `RECORD_TURN_DELAY_MS`. If `0`, the run has no wait before a turn. */
   readonly turnDelayMs?: number;
+  /**
+   * The minimum time from the start of one request to the start of the next request, in
+   * milliseconds. The rule applies to any 2 requests of the run: of the caller model, of the agent
+   * models, or one of each. Default: `0`, no wait between requests. The record command gives
+   * `RECORD_MIN_REQUEST_INTERVAL_MS`.
+   */
+  readonly minRequestIntervalMs?: number;
+  /**
+   * The maximum number of retries of one request after a rate-limit error (HTTP 429). Default:
+   * `RECORD_RATE_LIMIT_MAX_RETRIES`. If `0`, the run sends no request again.
+   */
+  readonly maxRateLimitRetries?: number;
+  /**
+   * Called before the wait of each retry after a rate-limit error. `model` is the model of the
+   * adapter that gave the error. `retry` is 1 for the first retry.
+   */
+  readonly onRateLimitRetry?: (retry: {
+    readonly personaId: string;
+    readonly model: string;
+    readonly waitMs: number;
+    readonly retry: number;
+  }) => void;
   /** Default: `RECORD_MAX_CONSECUTIVE_INCOMPLETE`. */
   readonly maxConsecutiveIncomplete?: number;
   /** Default: the default session config of the server. */
@@ -71,23 +105,12 @@ export interface RecordCallerCallsResult {
   readonly agentRequests: number;
 }
 
-function realSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
+function realNow(): number {
+  return performance.now();
 }
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-/** Gives an adapter that calls `onRequest` for each `stream` call, then gives the call to `inner` unchanged. */
-function countRequests(inner: LlmAdapter, onRequest: () => void): LlmAdapter {
-  const stream: LlmStreamWithMeta = (messages, tools, signal, meta) => {
-    onRequest();
-    return (inner.stream as LlmStreamWithMeta).call(inner, messages, tools, signal, meta);
-  };
-  return { name: inner.name, model: inner.model, stream };
 }
 
 /**
@@ -99,12 +122,22 @@ function countRequests(inner: LlmAdapter, onRequest: () => void): LlmAdapter {
  *
  * Before each turn that runs, the run waits `turnDelayMs` if 1 or more requests got to an adapter
  * after the last wait.
+ *
+ * One pacer of ../record/request-pacing.ts serves all requests of the run, of the caller model and
+ * of the agent models. Before each request, the run waits for `minRequestIntervalMs`. After a
+ * rate-limit error, it sends the same request again. While the run waits, the virtual time of the
+ * session does not move, so the timeouts of the session do not include the wait.
  */
 export async function recordCallerCalls(options: RecordCallerCallsOptions): Promise<RecordCallerCallsResult> {
-  const sleep = options.sleep ?? realSleep;
   const turnDelayMs = options.turnDelayMs ?? RECORD_TURN_DELAY_MS;
   const maxConsecutiveIncomplete = options.maxConsecutiveIncomplete ?? RECORD_MAX_CONSECUTIVE_INCOMPLETE;
+  const maxRateLimitRetries = options.maxRateLimitRetries ?? RECORD_RATE_LIMIT_MAX_RETRIES;
   const pacing = options.pacing ?? "virtual";
+  const pacer = new RequestPacer({
+    now: options.now ?? realNow,
+    sleep: options.sleep ?? realRecordSleep,
+    minRequestIntervalMs: options.minRequestIntervalMs ?? 0,
+  });
 
   const results: RecordedCallerCall[] = [];
   let callerTotal = 0;
@@ -116,7 +149,7 @@ export async function recordCallerCalls(options: RecordCallerCallsOptions): Prom
   const beforeTurn = async (): Promise<void> => {
     if (turnDelayMs > 0 && requestsSinceWait > 0) {
       requestsSinceWait = 0;
-      await sleep(turnDelayMs);
+      await pacer.wait(turnDelayMs);
     }
   };
 
@@ -135,22 +168,34 @@ export async function recordCallerCalls(options: RecordCallerCallsOptions): Prom
     } else {
       let callerRequests = 0;
       let agentRequests = 0;
+      /** Gives `adapter` with the waits of the pacer. `onRequest` counts each request, also each retry. */
+      const paced = (adapter: LlmAdapter, onRequest: () => void): LlmAdapter =>
+        pacedAdapter(adapter, {
+          pacer,
+          maxRateLimitRetries,
+          onRequest: () => {
+            onRequest();
+            requestsSinceWait += 1;
+          },
+          onRateLimitRetry: ({ waitMs, retry }) => {
+            options.onRateLimitRetry?.({ personaId: persona.id, model: adapter.model, waitMs, retry });
+          },
+        });
       let recorded: Pick<RecordCallerCallResult, "recording" | "problems">;
       try {
         const llmAdapters = options.createAgentAdapters(persona.id).map((adapter) =>
-          countRequests(adapter, () => {
+          paced(adapter, () => {
             agentRequests += 1;
-            requestsSinceWait += 1;
           }),
         );
-        const callerAdapter = countRequests(options.createCallerAdapter(persona.id), () => {
+        const callerAdapter = paced(options.createCallerAdapter(persona.id), () => {
           callerRequests += 1;
-          requestsSinceWait += 1;
         });
         recorded = await recordCallerCall(persona, {
           llmAdapters,
           callerAdapter,
           pacing,
+          realNow: pacer.sessionNow,
           ...(options.config === undefined ? {} : { config: options.config }),
           beforeTurn,
           recordedAt: options.recordedAt(),

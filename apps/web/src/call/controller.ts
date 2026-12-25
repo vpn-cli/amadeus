@@ -1,4 +1,5 @@
 import {
+  CreateSessionResponseSchema,
   GetSessionResponseSchema,
   PROTOCOL_VERSION,
   ServerJsonEventSchema,
@@ -499,6 +500,11 @@ function createInitialRuntime(): MutableRuntime {
 export class VoiceCallController {
   #runtime: MutableRuntime = createInitialRuntime();
   #mounted = true;
+  /**
+   * The session token of POST /sessions for snapshot.sessionId (null = the server sent none).
+   * It stays in this field only: not in the snapshot, storage, a cookie, a log or the page URL.
+   */
+  #sessionToken: string | null = null;
   #snapshot: VoiceCallSnapshot;
   readonly #listeners = new Set<() => void>();
   readonly #createVadDetector: (
@@ -606,12 +612,17 @@ export class VoiceCallController {
     if (!sessionId) {
       return;
     }
+    const token = this.#sessionToken;
     this.#setSnapshot({
       transcriptStatus: "loading",
       transcriptError: null,
     });
     try {
-      const res = await fetch(`/sessions/${encodeURIComponent(sessionId)}`);
+      const tokenQuery =
+        token === null ? "" : `?token=${encodeURIComponent(token)}`;
+      const res = await fetch(
+        `/sessions/${encodeURIComponent(sessionId)}${tokenQuery}`,
+      );
       if (!res.ok) {
         this.#setSnapshot({
           transcriptStatus: "error",
@@ -706,6 +717,7 @@ export class VoiceCallController {
 
     const callMode = this.#snapshot.mode;
 
+    this.#sessionToken = null;
     this.#syncTelemetry({
       errorMessage: null,
       errorRecoverable: false,
@@ -794,15 +806,15 @@ export class VoiceCallController {
       if (!sessionRes.ok) {
         throw new Error(`POST /sessions failed (${sessionRes.status})`);
       }
-      const sessionJson = (await sessionRes.json()) as { session_id?: unknown };
-      if (
-        typeof sessionJson.session_id !== "string" ||
-        sessionJson.session_id.length === 0
-      ) {
+      const sessionJson: unknown = await sessionRes.json();
+      const created = CreateSessionResponseSchema.safeParse(sessionJson);
+      if (!created.success) {
         throw new Error("POST /sessions returned an invalid session_id");
       }
-      const createdSessionId = sessionJson.session_id;
+      const createdSessionId = created.data.session_id;
+      const createdToken = created.data.token ?? null;
       if (this.#mounted) {
+        this.#sessionToken = createdToken;
         this.#setSnapshot({ sessionId: createdSessionId });
       }
 
@@ -901,7 +913,9 @@ export class VoiceCallController {
       }
 
       const wsScheme = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${wsScheme}//${window.location.host}/ws/voice?session_id=${encodeURIComponent(createdSessionId)}`;
+      const wsTokenQuery =
+        createdToken === null ? "" : `&token=${encodeURIComponent(createdToken)}`;
+      const wsUrl = `${wsScheme}//${window.location.host}/ws/voice?session_id=${encodeURIComponent(createdSessionId)}${wsTokenQuery}`;
       const ws = new WebSocket(wsUrl);
       // F7: Force ArrayBuffer binary frames.
       ws.binaryType = "arraybuffer";
@@ -1252,6 +1266,10 @@ export class VoiceCallController {
             return;
           }
           case "call_ended": {
+            // After a user end, the close handler already set the end reason.
+            if (rt.userEnded && rt.ws !== ws) {
+              return;
+            }
             if (this.#mounted) {
               const failedBeforeReady =
                 !rt.sessionReady && msg.reason === "internal_error";
@@ -1304,6 +1322,9 @@ export class VoiceCallController {
                 connectionStatus: "disconnected",
                 serverState: "ENDED",
                 activeTool: null,
+                ...(rt.userEnded && this.#snapshot.endReason === null
+                  ? { endReason: "user_end_call" as const }
+                  : {}),
               }
             : undefined,
         );
