@@ -50,7 +50,7 @@ const MINILM_TOKENIZER: PinnedFile = {
 
 export const MINILM_FP32: EmbeddingModel = {
   id: "minilm-l6-v2",
-  name: "all-MiniLM-L6-v2 (ONNX, float32)",
+  name: "all-MiniLM-L6-v2, file onnx/model.onnx",
   repo: MINILM_REPO,
   revision: MINILM_REVISION,
   licence: "Apache-2.0",
@@ -67,7 +67,7 @@ export const MINILM_FP32: EmbeddingModel = {
 
 export const MINILM_INT8: EmbeddingModel = {
   id: "minilm-l6-v2-int8",
-  name: "all-MiniLM-L6-v2 (ONNX, uint8 quantized for AVX2)",
+  name: "all-MiniLM-L6-v2, file onnx/model_quint8_avx2.onnx",
   repo: MINILM_REPO,
   revision: MINILM_REVISION,
   licence: "Apache-2.0",
@@ -84,7 +84,7 @@ export const MINILM_INT8: EmbeddingModel = {
 
 export const BGE_SMALL: EmbeddingModel = {
   id: "bge-small-en-v1.5",
-  name: "bge-small-en-v1.5 (ONNX, float32)",
+  name: "bge-small-en-v1.5, file onnx/model.onnx",
   repo: "BAAI/bge-small-en-v1.5",
   revision: "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
   licence: "MIT",
