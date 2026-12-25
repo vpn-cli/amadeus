@@ -1,0 +1,31 @@
+These are the conditions of the runs of part 2, with the Silero worker pool.
+Other programs ran on this machine during the runs.
+They included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows.
+The agent processes of the workflow run also ran.
+The machine was not idle, so the results are for a machine that is not idle.
+Each run of part 2 had the exclusive lock of the check tool.
+Thus no other check of this repository ran during a run of part 2.
+The pass rule of part 1 did not change.
+Before the first run of part 2, one check step of 8 calls ran on this machine in subtask S4.
+The mapping of the logical processors 0, 2 and 4 to physical cores was not measured.
+Before each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading).
+Before the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading).
+Before the run part2-w1-p1-run-1, the free physical memory was 2368252 KiB (n = 1 reading).
+Before the run part2-w1-p2-run-1, the free physical memory was 1285980 KiB (n = 1 reading).
+Before the run part2-w2-p3-run-1, the free physical memory was 920104 KiB (n = 1 reading).
+Before the run part2-w0-p1-run-2, the free physical memory was 1490276 KiB (n = 1 reading).
+Before the run part2-w1-p1-run-2, the free physical memory was 356584 KiB (n = 1 reading).
+Before the run part2-w1-p2-run-2, the free physical memory was 1285224 KiB (n = 1 reading).
+Before the run part2-w2-p3-run-2, the free physical memory was 1156024 KiB (n = 1 reading).
+Before the run part2-w0-p1-run-3, the free physical memory was 989456 KiB (n = 1 reading).
+Before the run part2-w1-p1-run-3, the free physical memory was 997424 KiB (n = 1 reading).
+Before the run part2-w1-p2-run-3, the free physical memory was 1142812 KiB (n = 1 reading).
+Before the run part2-w2-p3-run-3, the free physical memory was 1985752 KiB (n = 1 reading).
+Before the run part2-w2-p3-run-1 and before each later run, the worker agent waited for a mean CPU load of the machine below 30 %.
+Each mean came from 6 samples of 5 s of the counter Processor(_Total) of typeperf.
+After a mean of 30 % or more, the worker agent tried again, with a maximum of 40 tries.
+For the run part2-w1-p1-run-2, each of the 40 means was 30 % or more, and the run started after the last try.
+The last 2 tries gave means of 96.3 % and 94.6 % (n = 6 samples each).
+After the run part2-w1-p2-run-1, the worker agent saw Playwright tests and Vitest tests of other projects on this machine.
+At that time, one sample of 5 s gave 515.4 % of one logical processor for the antivirus program of Windows (n = 1 sample).
+The runs part2-w0-p1-run-3, part2-w1-p1-run-3, part2-w1-p2-run-3 and part2-w2-p3-run-3 were added because other runs were disturbed.

@@ -78,7 +78,7 @@ Run `pnpm load-test --help` for the options of the script.
 
 ## 4. Result
 
-Result: 121 concurrent calls on one core.
+Result: 7 concurrent calls on one core.
 
 This number is the minimum of the results of the runs with 0 VAD workers.
 Each of these runs had a limit of one logical processor.
@@ -87,6 +87,18 @@ Each of these runs had a limit of one logical processor.
 | --- | --- | --- | --- | --- | --- |
 | 1 | 2026-12-24 06:30:56 | one core | 121 | 122 | resolved |
 | 2 | 2026-12-24 06:37:57 | one core | 122 | 123 | resolved |
+| 3 | 2026-12-25 19:24:48 | one core | 7 | 8 | resolved |
+| 4 | 2026-12-25 19:31:51 | one core | 50 | 51 | resolved |
+| 5 | 2026-12-25 19:38:23 | 2 logical processors | 0 | 1 | resolved |
+| 6 | 2026-12-25 19:46:10 | 3 logical processors | 59 | 60 | resolved |
+| 7 | 2026-12-25 19:52:42 | one core | 55 | 56 | resolved |
+| 8 | 2026-12-25 20:19:57 | one core | 39 | 40 | resolved |
+| 9 | 2026-12-25 20:27:17 | 2 logical processors | 47 | 48 | resolved |
+| 10 | 2026-12-25 20:33:32 | 3 logical processors | 15 | 16 | resolved |
+| 11 | 2026-12-25 20:44:52 | one core | 36 | 37 | resolved |
+| 12 | 2026-12-25 20:52:06 | one core | 48 | 49 | resolved |
+| 13 | 2026-12-25 20:58:22 | 2 logical processors | 31 | 32 | resolved |
+| 14 | 2026-12-25 21:03:22 | 3 logical processors | 160 | 161 | resolved |
 
 The stop reason resolved tells that the search found the smallest N that fails.
 The stop reason max_reached tells that each step up to the maximum N passed.
@@ -97,7 +109,10 @@ A config is the number of VAD workers and the number of logical processors of th
 
 | VAD workers | Logical processors | Runs (n) | Run numbers | Result (calls) | Result of each run (calls) |
 | --- | --- | --- | --- | --- | --- |
-| 0 | 1 | 2 | 1, 2 | 121 | 121, 122 |
+| 0 | 1 | 5 | 1, 2, 3, 7, 11 | 7 | 121, 122, 7, 55, 36 |
+| 1 | 1 | 3 | 4, 8, 12 | 39 | 50, 39, 48 |
+| 1 | 2 | 3 | 5, 9, 13 | 0 | 0, 47, 31 |
+| 2 | 3 | 3 | 6, 10, 14 | 15 | 59, 15, 160 |
 
 The result of a config is the minimum of the results of its runs.
 The value n is the number of runs of the config.
@@ -212,6 +227,570 @@ Table B gives the numbers of the server process for each step.
 | 122 | 0.8 | 21.9 | 1238 | 415.4 | 102.8 | 30 | 97.5 | 0.99 | 874.1 | 709.3 |
 | 123 | 1.3 | 18.5 | 1192 | 422.5 | 111.3 | 29 | 99 | 0.993 | 968.5 | 810.7 |
 
+### Run 3
+
+Config of this run: 0 VAD workers, one logical processor.
+
+| Item | Value |
+| --- | --- |
+| Name | part2-w0-p1-run-1 |
+| Date (UTC) | 2026-12-25 19:24:48 |
+| Duration | 152 s |
+| Command | pnpm load-test --name=part2-w0-p1-run-1 --note-file=docs/capacity-runs/conditions-part2.txt |
+| CPU model | AMD Ryzen 7 6800H with Radeon Graphics |
+| Logical processors | 16 |
+| OS | Windows_NT 10.0.26300 x64 |
+| Node.js | v24.24.0 |
+| Total memory | 15629 MiB |
+| CPU load before the run | 80.1 % of all logical processors |
+| Core limit | Windows processor affinity. The script set the affinity of the server process to logical processor 0, and it read the value back. ProcessorAffinity of the process set to the mask 1 (logical processor 0); read-back 1 |
+| Fixture | fixtures/audio/speech-normal.wav (13.3 s, in a loop) |
+| Window of each step | 30 s, after a ramp of 2 s and a settle time of 3 s |
+| Step plan | start 8, factor 2, maximum 512, resolution 1, time limit 840 s |
+
+Table A gives the numbers of the pass rule for each step.
+
+| Calls | Verdict | Failed rules | Turns (n) | Response time p50 (ms) | Response time p95 (ms) | Mic frame lateness p99 (ms) | Mic frames (n) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | fail | response_p95 | 79 | 705 | 2432.4 | 4 | 12000 |
+| 4 | pass | none | 38 | 706.8 | 726.6 | 0.1 | 6000 |
+| 6 | pass | none | 55 | 707.4 | 712 | 0.1 | 9000 |
+| 7 | pass | none | 64 | 704.9 | 713.8 | 0.1 | 10500 |
+
+Table B gives the numbers of the server process for each step.
+
+| Calls | Event-loop lag p50 (ms) | Event-loop lag p99 (ms) | Lag samples (n) | RSS max (MiB) | Heap used max (MiB) | Memory samples (n) | CPU (%) | ELU | `total_ms` p95 (ms) | `vad_end_ms` p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 0.6 | 45.8 | 1247 | 175.5 | 53.1 | 29 | 19.5 | 0.383 | 2277.6 | 2084.5 |
+| 4 | 0.6 | 8.1 | 1359 | 151.5 | 42.3 | 30 | 10.5 | 0.148 | 726 | 593.7 |
+| 6 | 0.5 | 11.8 | 1376 | 174.1 | 53.6 | 30 | 15.9 | 0.183 | 711.3 | 581.2 |
+| 7 | 0.5 | 9.6 | 1370 | 177.6 | 56.3 | 30 | 20.8 | 0.228 | 713.3 | 581.8 |
+
+### Run 4
+
+Config of this run: 1 VAD worker, one logical processor.
+
+| Item | Value |
+| --- | --- |
+| Name | part2-w1-p1-run-1 |
+| Date (UTC) | 2026-12-25 19:31:51 |
+| Duration | 340.8 s |
+| Command | pnpm load-test --name=part2-w1-p1-run-1 --vad-workers=1 --note-file=docs/capacity-runs/conditions-part2.txt |
+| CPU model | AMD Ryzen 7 6800H with Radeon Graphics |
+| Logical processors | 16 |
+| OS | Windows_NT 10.0.26300 x64 |
+| Node.js | v24.24.0 |
+| Total memory | 15629 MiB |
+| CPU load before the run | 12.8 % of all logical processors |
+| Core limit | Windows processor affinity. The script set the affinity of the server process to logical processor 0, and it read the value back. ProcessorAffinity of the process set to the mask 1 (logical processor 0); read-back 1 |
+| Fixture | fixtures/audio/speech-normal.wav (13.3 s, in a loop) |
+| Window of each step | 30 s, after a ramp of 2 s and a settle time of 3 s |
+| Step plan | start 8, factor 2, maximum 512, resolution 1, time limit 840 s |
+
+Table A gives the numbers of the pass rule for each step.
+
+| Calls | Verdict | Failed rules | Turns (n) | Response time p50 (ms) | Response time p95 (ms) | Mic frame lateness p99 (ms) | Mic frames (n) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | pass | none | 75 | 703.5 | 713.9 | 0.1 | 12000 |
+| 16 | pass | none | 147 | 702.1 | 707.3 | 0.1 | 24000 |
+| 32 | pass | none | 298 | 701.3 | 752.6 | 0.2 | 48002 |
+| 64 | fail | response_p95 | 563 | 997.1 | 1390.7 | 0.1 | 96000 |
+| 48 | pass | none | 443 | 701.4 | 767.3 | 0.1 | 72002 |
+| 56 | fail | response_p95 | 513 | 702.3 | 916.5 | 0.1 | 84002 |
+| 52 | fail | response_p95 | 418 | 2987.3 | 5643.8 | 0.2 | 78003 |
+| 50 | pass | none | 458 | 702.6 | 861 | 0.1 | 75002 |
+| 51 | fail | response_p95 | 471 | 1004.1 | 1500.8 | 0.1 | 76502 |
+
+Table B gives the numbers of the server process for each step.
+
+| Calls | Event-loop lag p50 (ms) | Event-loop lag p99 (ms) | Lag samples (n) | RSS max (MiB) | Heap used max (MiB) | Memory samples (n) | CPU (%) | ELU | `total_ms` p95 (ms) | `vad_end_ms` p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 0 | 5 | 1432 | 179.9 | 42 | 30 | 28.3 | 0.109 | 713.4 | 582.2 |
+| 16 | 0 | 4.8 | 1435 | 227 | 57.5 | 30 | 59.4 | 0.141 | 707 | 582.2 |
+| 32 | 0 | 3.6 | 1438 | 288.7 | 80.7 | 30 | 68.1 | 0.223 | 752.4 | 631.8 |
+| 64 | 0 | 9.3 | 1412 | 396 | 109.9 | 30 | 91.4 | 0.379 | 1390.2 | 1268.6 |
+| 48 | 0 | 3 | 1439 | 351.1 | 97.9 | 30 | 74.2 | 0.298 | 766.9 | 646.3 |
+| 56 | 0 | 8.2 | 1427 | 368.8 | 98.8 | 30 | 84.6 | 0.335 | 916.1 | 796 |
+| 52 | 0 | 21.1 | 1400 | 411.1 | 106.1 | 30 | 82 | 0.376 | 5643.2 | 5523 |
+| 50 | 0 | 14.2 | 1409 | 350.5 | 96.4 | 30 | 84.8 | 0.336 | 854.2 | 710.8 |
+| 51 | 0 | 19 | 1409 | 346.1 | 88.6 | 30 | 78.8 | 0.345 | 1497.6 | 1375.8 |
+
+### Run 5
+
+Config of this run: 1 VAD worker, 2 logical processors.
+
+| Item | Value |
+| --- | --- |
+| Name | part2-w1-p2-run-1 |
+| Date (UTC) | 2026-12-25 19:38:23 |
+| Duration | 216.9 s |
+| Command | pnpm load-test --name=part2-w1-p2-run-1 --vad-workers=1 --cpus=0,2 --note-file=docs/capacity-runs/conditions-part2.txt |
+| CPU model | AMD Ryzen 7 6800H with Radeon Graphics |
+| Logical processors | 16 |
+| OS | Windows_NT 10.0.26300 x64 |
+| Node.js | v24.24.0 |
+| Total memory | 15629 MiB |
+| CPU load before the run | 30 % of all logical processors |
+| Core limit | Windows processor affinity. The script set the affinity of the server process to logical processors 0 and 2, and it read the value back. ProcessorAffinity of the process set to the mask 5 (logical processors 0 and 2); read-back 5 |
+| Fixture | fixtures/audio/speech-normal.wav (13.3 s, in a loop) |
+| Window of each step | 30 s, after a ramp of 2 s and a settle time of 3 s |
+| Step plan | start 8, factor 2, maximum 512, resolution 1, time limit 840 s |
+
+Table A gives the numbers of the pass rule for each step.
+
+| Calls | Verdict | Failed rules | Turns (n) | Response time p50 (ms) | Response time p95 (ms) | Mic frame lateness p99 (ms) | Mic frames (n) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | fail | response_p95, generator_late | 62 | 744.6 | 6014.7 | 124.3 | 12000 |
+| 4 | fail | response_p95, lag_p99, generator_late | 36 | 713.1 | 3876.1 | 772.1 | 6000 |
+| 2 | fail | response_p95, lag_p99, generator_late | 20 | 960 | 3860.3 | 289.6 | 3058 |
+| 1 | fail | response_p95, generator_late | 9 | 748.2 | 2499.3 | 23.6 | 1500 |
+
+Table B gives the numbers of the server process for each step.
+
+| Calls | Event-loop lag p50 (ms) | Event-loop lag p99 (ms) | Lag samples (n) | RSS max (MiB) | Heap used max (MiB) | Memory samples (n) | CPU (%) | ELU | `total_ms` p95 (ms) | `vad_end_ms` p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 0.1 | 20.9 | 1311 | 196 | 55.5 | 29 | 29 | 0.22 | 6014.1 | 5891.4 |
+| 4 | 0.1 | 90.8 | 1137 | 173.8 | 41.1 | 28 | 20.2 | 0.232 | 3418.1 | 3226.8 |
+| 2 | 2.3 | 112.8 | 1106 | 158.4 | 42.4 | 31 | 11.3 | 0.19 | 3850 | 3703.5 |
+| 1 | 3.3 | 40.2 | 1090 | 141 | 30.5 | 29 | 8.3 | 0.101 | 2497.3 | 2354.3 |
+
+### Run 6
+
+Config of this run: 2 VAD workers, 3 logical processors.
+
+| Item | Value |
+| --- | --- |
+| Name | part2-w2-p3-run-1 |
+| Date (UTC) | 2026-12-25 19:46:10 |
+| Duration | 355.7 s |
+| Command | pnpm load-test --name=part2-w2-p3-run-1 --vad-workers=2 --cpus=0,2,4 --note-file=docs/capacity-runs/conditions-part2.txt |
+| CPU model | AMD Ryzen 7 6800H with Radeon Graphics |
+| Logical processors | 16 |
+| OS | Windows_NT 10.0.26300 x64 |
+| Node.js | v24.24.0 |
+| Total memory | 15629 MiB |
+| CPU load before the run | 54.1 % of all logical processors |
+| Core limit | Windows processor affinity. The script set the affinity of the server process to logical processors 0, 2 and 4, and it read the value back. ProcessorAffinity of the process set to the mask 21 (logical processors 0, 2 and 4); read-back 21 |
+| Fixture | fixtures/audio/speech-normal.wav (13.3 s, in a loop) |
+| Window of each step | 30 s, after a ramp of 2 s and a settle time of 3 s |
+| Step plan | start 8, factor 2, maximum 512, resolution 1, time limit 840 s |
+
+Table A gives the numbers of the pass rule for each step.
+
+| Calls | Verdict | Failed rules | Turns (n) | Response time p50 (ms) | Response time p95 (ms) | Mic frame lateness p99 (ms) | Mic frames (n) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | pass | none | 75 | 705.8 | 733.2 | 1.5 | 12000 |
+| 16 | pass | none | 149 | 702.4 | 707.4 | 0.3 | 24001 |
+| 32 | pass | none | 298 | 702.5 | 797 | 2 | 48001 |
+| 64 | fail | response_p95, lag_p99, generator_late | 506 | 1383.4 | 5347.9 | 14.2 | 96006 |
+| 48 | pass | none | 440 | 701.4 | 722.3 | 0.3 | 72000 |
+| 56 | pass | none | 514 | 701.9 | 732.9 | 0.3 | 84003 |
+| 60 | fail | response_p95 | 577 | 702.7 | 1825.9 | 0.5 | 90003 |
+| 58 | pass | none | 533 | 701 | 711.1 | 0.2 | 87003 |
+| 59 | pass | none | 541 | 701.3 | 715 | 0.3 | 88503 |
+
+Table B gives the numbers of the server process for each step.
+
+| Calls | Event-loop lag p50 (ms) | Event-loop lag p99 (ms) | Lag samples (n) | RSS max (MiB) | Heap used max (MiB) | Memory samples (n) | CPU (%) | ELU | `total_ms` p95 (ms) | `vad_end_ms` p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 0 | 5.9 | 1417 | 218.3 | 56.6 | 30 | 30.4 | 0.129 | 732.6 | 608.7 |
+| 16 | 0 | 2 | 1441 | 244.5 | 58.4 | 30 | 67.6 | 0.175 | 706.9 | 582.6 |
+| 32 | 0 | 17.2 | 1403 | 264 | 61.5 | 30 | 64.7 | 0.327 | 796.6 | 675.3 |
+| 64 | 0.1 | 154.8 | 1059 | 434.4 | 120.9 | 29 | 113.2 | 0.673 | 5257.9 | 5131 |
+| 48 | 0 | 8.1 | 1427 | 295.3 | 67.1 | 30 | 97.5 | 0.356 | 721.6 | 595.1 |
+| 56 | 0 | 9.5 | 1415 | 326.7 | 79.1 | 30 | 122 | 0.459 | 729.1 | 604.1 |
+| 60 | 0 | 15.4 | 1337 | 376.5 | 98.6 | 29 | 132.9 | 0.499 | 1660.7 | 1540.4 |
+| 58 | 0 | 2.5 | 1433 | 310 | 64.7 | 30 | 110.2 | 0.364 | 710.4 | 588.7 |
+| 59 | 0 | 4.2 | 1437 | 401 | 102.6 | 30 | 112.5 | 0.396 | 714.7 | 587.6 |
+
+### Run 7
+
+Config of this run: 0 VAD workers, one logical processor.
+
+| Item | Value |
+| --- | --- |
+| Name | part2-w0-p1-run-2 |
+| Date (UTC) | 2026-12-25 19:52:42 |
+| Duration | 343.3 s |
+| Command | pnpm load-test --name=part2-w0-p1-run-2 --note-file=docs/capacity-runs/conditions-part2.txt |
+| CPU model | AMD Ryzen 7 6800H with Radeon Graphics |
+| Logical processors | 16 |
+| OS | Windows_NT 10.0.26300 x64 |
+| Node.js | v24.24.0 |
+| Total memory | 15629 MiB |
+| CPU load before the run | 30.5 % of all logical processors |
+| Core limit | Windows processor affinity. The script set the affinity of the server process to logical processor 0, and it read the value back. ProcessorAffinity of the process set to the mask 1 (logical processor 0); read-back 1 |
+| Fixture | fixtures/audio/speech-normal.wav (13.3 s, in a loop) |
+| Window of each step | 30 s, after a ramp of 2 s and a settle time of 3 s |
+| Step plan | start 8, factor 2, maximum 512, resolution 1, time limit 840 s |
+
+Table A gives the numbers of the pass rule for each step.
+
+| Calls | Verdict | Failed rules | Turns (n) | Response time p50 (ms) | Response time p95 (ms) | Mic frame lateness p99 (ms) | Mic frames (n) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | pass | none | 75 | 704.1 | 714.4 | 0.2 | 12000 |
+| 16 | pass | none | 149 | 702.9 | 712.1 | 0.1 | 24001 |
+| 32 | pass | none | 298 | 701.6 | 731.7 | 0.2 | 48002 |
+| 64 | fail | response_p95, lag_p99 | 591 | 704.4 | 1321 | 0.1 | 96004 |
+| 48 | pass | none | 440 | 701.3 | 743.1 | 0.1 | 72000 |
+| 56 | fail | response_p95, lag_p99 | 514 | 702.1 | 1264.2 | 0.8 | 84003 |
+| 52 | pass | none | 488 | 702.5 | 812.8 | 0.1 | 78003 |
+| 54 | pass | none | 496 | 700.7 | 706.3 | 0.1 | 81003 |
+| 55 | pass | none | 505 | 701 | 754.7 | 0.1 | 82502 |
+
+Table B gives the numbers of the server process for each step.
+
+| Calls | Event-loop lag p50 (ms) | Event-loop lag p99 (ms) | Lag samples (n) | RSS max (MiB) | Heap used max (MiB) | Memory samples (n) | CPU (%) | ELU | `total_ms` p95 (ms) | `vad_end_ms` p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 0.3 | 11.8 | 1402 | 162.3 | 40.8 | 30 | 14.5 | 0.239 | 714 | 581.4 |
+| 16 | 0.2 | 7.8 | 1370 | 217.2 | 64.7 | 29 | 35.1 | 0.346 | 711.7 | 581.7 |
+| 32 | 0.1 | 17 | 1394 | 253.5 | 76.5 | 30 | 47.6 | 0.529 | 731.5 | 590.4 |
+| 64 | 0.3 | 51.5 | 1195 | 327.5 | 97.5 | 30 | 73.4 | 0.882 | 1284.8 | 1119.4 |
+| 48 | 0.1 | 24.5 | 1389 | 310.1 | 90.3 | 30 | 56.8 | 0.656 | 742.6 | 591.9 |
+| 56 | 0.1 | 63 | 1235 | 327.5 | 97 | 30 | 58.9 | 0.781 | 1142.1 | 966.3 |
+| 52 | 0.1 | 28.3 | 1345 | 307.9 | 87 | 30 | 61.9 | 0.752 | 812.4 | 650.1 |
+| 54 | 0 | 8 | 1425 | 332 | 92.3 | 30 | 58.9 | 0.644 | 706 | 581.7 |
+| 55 | 0 | 29.6 | 1324 | 282.4 | 89.9 | 29 | 65.3 | 0.672 | 754 | 605.1 |
+
+### Run 8
+
+Config of this run: 1 VAD worker, one logical processor.
+
+| Item | Value |
+| --- | --- |
+| Name | part2-w1-p1-run-2 |
+| Date (UTC) | 2026-12-25 20:19:57 |
+| Duration | 344.1 s |
+| Command | pnpm load-test --name=part2-w1-p1-run-2 --vad-workers=1 --note-file=docs/capacity-runs/conditions-part2.txt |
+| CPU model | AMD Ryzen 7 6800H with Radeon Graphics |
+| Logical processors | 16 |
+| OS | Windows_NT 10.0.26300 x64 |
+| Node.js | v24.24.0 |
+| Total memory | 15629 MiB |
+| CPU load before the run | 38.5 % of all logical processors |
+| Core limit | Windows processor affinity. The script set the affinity of the server process to logical processor 0, and it read the value back. ProcessorAffinity of the process set to the mask 1 (logical processor 0); read-back 1 |
+| Fixture | fixtures/audio/speech-normal.wav (13.3 s, in a loop) |
+| Window of each step | 30 s, after a ramp of 2 s and a settle time of 3 s |
+| Step plan | start 8, factor 2, maximum 512, resolution 1, time limit 840 s |
+
+Table A gives the numbers of the pass rule for each step.
+
+| Calls | Verdict | Failed rules | Turns (n) | Response time p50 (ms) | Response time p95 (ms) | Mic frame lateness p99 (ms) | Mic frames (n) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | pass | none | 75 | 703.9 | 711.1 | 0.1 | 12001 |
+| 16 | pass | none | 149 | 702.1 | 723.6 | 0.1 | 24001 |
+| 32 | pass | none | 298 | 701.8 | 781.3 | 0.2 | 48000 |
+| 64 | fail | response_p95, lag_p99 | 355 | 4970 | 12933.6 | 1.4 | 96003 |
+| 48 | fail | response_p95, lag_p99 | 246 | 10380.6 | 15081.8 | 1.7 | 72000 |
+| 40 | fail | response_p95 | 372 | 713.2 | 1031.1 | 0.3 | 60002 |
+| 36 | pass | none | 330 | 701.5 | 880 | 0.1 | 54000 |
+| 38 | pass | none | 349 | 701.8 | 802.5 | 0.2 | 57001 |
+| 39 | pass | none | 358 | 701.3 | 708.4 | 0.1 | 58502 |
+
+Table B gives the numbers of the server process for each step.
+
+| Calls | Event-loop lag p50 (ms) | Event-loop lag p99 (ms) | Lag samples (n) | RSS max (MiB) | Heap used max (MiB) | Memory samples (n) | CPU (%) | ELU | `total_ms` p95 (ms) | `vad_end_ms` p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 0 | 2.9 | 1428 | 217.6 | 58.5 | 30 | 32.3 | 0.103 | 710.6 | 582.2 |
+| 16 | 0 | 11.1 | 1421 | 224 | 56.6 | 30 | 35.6 | 0.168 | 723 | 595.6 |
+| 32 | 0 | 10.3 | 1421 | 258.3 | 66.1 | 30 | 66.6 | 0.255 | 781 | 651 |
+| 64 | 0 | 81.1 | 1213 | 453.9 | 143.5 | 29 | 69.4 | 0.495 | 12933 | 12812.6 |
+| 48 | 0 | 132.5 | 1140 | 418.7 | 119.6 | 29 | 63.7 | 0.523 | 15081.2 | 14959.1 |
+| 40 | 0 | 12.9 | 1410 | 343.8 | 87 | 30 | 72.2 | 0.328 | 1008.7 | 887.4 |
+| 36 | 0 | 4 | 1430 | 312.2 | 82.5 | 30 | 65.5 | 0.253 | 865.9 | 722 |
+| 38 | 0 | 8 | 1424 | 328.2 | 86.6 | 30 | 60.4 | 0.275 | 802.1 | 678.3 |
+| 39 | 0 | 2.9 | 1440 | 347.2 | 91.6 | 30 | 67.8 | 0.257 | 708 | 585.7 |
+
+### Run 9
+
+Config of this run: 1 VAD worker, 2 logical processors.
+
+| Item | Value |
+| --- | --- |
+| Name | part2-w1-p2-run-2 |
+| Date (UTC) | 2026-12-25 20:27:17 |
+| Duration | 339.9 s |
+| Command | pnpm load-test --name=part2-w1-p2-run-2 --vad-workers=1 --cpus=0,2 --note-file=docs/capacity-runs/conditions-part2.txt |
+| CPU model | AMD Ryzen 7 6800H with Radeon Graphics |
+| Logical processors | 16 |
+| OS | Windows_NT 10.0.26300 x64 |
+| Node.js | v24.24.0 |
+| Total memory | 15629 MiB |
+| CPU load before the run | 23.4 % of all logical processors |
+| Core limit | Windows processor affinity. The script set the affinity of the server process to logical processors 0 and 2, and it read the value back. ProcessorAffinity of the process set to the mask 5 (logical processors 0 and 2); read-back 5 |
+| Fixture | fixtures/audio/speech-normal.wav (13.3 s, in a loop) |
+| Window of each step | 30 s, after a ramp of 2 s and a settle time of 3 s |
+| Step plan | start 8, factor 2, maximum 512, resolution 1, time limit 840 s |
+
+Table A gives the numbers of the pass rule for each step.
+
+| Calls | Verdict | Failed rules | Turns (n) | Response time p50 (ms) | Response time p95 (ms) | Mic frame lateness p99 (ms) | Mic frames (n) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | pass | none | 75 | 703.7 | 707 | 0.1 | 12000 |
+| 16 | pass | none | 149 | 702.1 | 820.2 | 0.7 | 24000 |
+| 32 | pass | none | 298 | 701.8 | 717.5 | 0.2 | 48002 |
+| 64 | fail | response_p95 | 576 | 1036.7 | 2087.1 | 0.4 | 96003 |
+| 48 | fail | response_p95 | 443 | 701 | 974.2 | 0.2 | 72000 |
+| 40 | pass | none | 369 | 701.1 | 703.6 | 0.1 | 60002 |
+| 44 | pass | none | 401 | 701 | 732 | 0.1 | 66002 |
+| 46 | pass | none | 423 | 700.9 | 717.1 | 0.1 | 69002 |
+| 47 | pass | none | 434 | 700.9 | 710.7 | 0.1 | 70502 |
+
+Table B gives the numbers of the server process for each step.
+
+| Calls | Event-loop lag p50 (ms) | Event-loop lag p99 (ms) | Lag samples (n) | RSS max (MiB) | Heap used max (MiB) | Memory samples (n) | CPU (%) | ELU | `total_ms` p95 (ms) | `vad_end_ms` p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 0 | 2.1 | 1444 | 182.7 | 41.5 | 30 | 19.1 | 0.089 | 706.6 | 581.2 |
+| 16 | 0 | 4 | 1433 | 221.9 | 58.8 | 30 | 47.4 | 0.173 | 817.5 | 658.5 |
+| 32 | 0 | 2.3 | 1442 | 290.9 | 83.5 | 30 | 42.6 | 0.248 | 716.9 | 593 |
+| 64 | 0 | 21.4 | 1386 | 354.6 | 94.7 | 30 | 107.3 | 0.495 | 2086.7 | 1961.4 |
+| 48 | 0 | 2.9 | 1443 | 304 | 79.6 | 30 | 84 | 0.31 | 973.7 | 853.6 |
+| 40 | 0 | 1.6 | 1445 | 255.6 | 65.4 | 30 | 67.8 | 0.259 | 703.3 | 581.4 |
+| 44 | 0 | 4.3 | 1436 | 263 | 63.7 | 30 | 78.9 | 0.298 | 731.6 | 601.1 |
+| 46 | 0 | 2.1 | 1444 | 259.9 | 62.5 | 30 | 76.5 | 0.293 | 716.3 | 593.2 |
+| 47 | 0 | 1.7 | 1444 | 263 | 64.6 | 30 | 77.6 | 0.296 | 710.3 | 586.8 |
+
+### Run 10
+
+Config of this run: 2 VAD workers, 3 logical processors.
+
+| Item | Value |
+| --- | --- |
+| Name | part2-w2-p3-run-2 |
+| Date (UTC) | 2026-12-25 20:33:32 |
+| Duration | 191.8 s |
+| Command | pnpm load-test --name=part2-w2-p3-run-2 --vad-workers=2 --cpus=0,2,4 --note-file=docs/capacity-runs/conditions-part2.txt |
+| CPU model | AMD Ryzen 7 6800H with Radeon Graphics |
+| Logical processors | 16 |
+| OS | Windows_NT 10.0.26300 x64 |
+| Node.js | v24.24.0 |
+| Total memory | 15629 MiB |
+| CPU load before the run | 19.7 % of all logical processors |
+| Core limit | Windows processor affinity. The script set the affinity of the server process to logical processors 0, 2 and 4, and it read the value back. ProcessorAffinity of the process set to the mask 21 (logical processors 0, 2 and 4); read-back 21 |
+| Fixture | fixtures/audio/speech-normal.wav (13.3 s, in a loop) |
+| Window of each step | 30 s, after a ramp of 2 s and a settle time of 3 s |
+| Step plan | start 8, factor 2, maximum 512, resolution 1, time limit 840 s |
+
+Table A gives the numbers of the pass rule for each step.
+
+| Calls | Verdict | Failed rules | Turns (n) | Response time p50 (ms) | Response time p95 (ms) | Mic frame lateness p99 (ms) | Mic frames (n) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | pass | none | 75 | 705.8 | 721 | 0.3 | 12000 |
+| 16 | fail | response_p95, lag_p99, generator_late | 137 | 843.6 | 3311.5 | 12.9 | 24000 |
+| 12 | pass | none | 109 | 703.4 | 713.8 | 0.3 | 18000 |
+| 14 | pass | none | 128 | 703.5 | 709 | 0.2 | 21000 |
+| 15 | pass | none | 137 | 702.3 | 705 | 0.1 | 22501 |
+
+Table B gives the numbers of the server process for each step.
+
+| Calls | Event-loop lag p50 (ms) | Event-loop lag p99 (ms) | Lag samples (n) | RSS max (MiB) | Heap used max (MiB) | Memory samples (n) | CPU (%) | ELU | `total_ms` p95 (ms) | `vad_end_ms` p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 0 | 2.9 | 1428 | 219.9 | 56.6 | 30 | 35.2 | 0.133 | 720.5 | 590.9 |
+| 16 | 0.3 | 148.2 | 1053 | 236.1 | 56.4 | 29 | 54.2 | 0.52 | 3138.8 | 3005.3 |
+| 12 | 0 | 4.3 | 1429 | 225.7 | 55.9 | 30 | 40.9 | 0.166 | 708.5 | 583.3 |
+| 14 | 0 | 2.1 | 1438 | 237.6 | 59 | 30 | 44.9 | 0.151 | 708.1 | 583.7 |
+| 15 | 0 | 1.4 | 1446 | 247.2 | 57.6 | 30 | 44.5 | 0.138 | 704.5 | 581.4 |
+
+### Run 11
+
+Config of this run: 0 VAD workers, one logical processor.
+
+| Item | Value |
+| --- | --- |
+| Name | part2-w0-p1-run-3 |
+| Date (UTC) | 2026-12-25 20:44:52 |
+| Duration | 336.6 s |
+| Command | pnpm load-test --name=part2-w0-p1-run-3 --note-file=docs/capacity-runs/conditions-part2.txt |
+| CPU model | AMD Ryzen 7 6800H with Radeon Graphics |
+| Logical processors | 16 |
+| OS | Windows_NT 10.0.26300 x64 |
+| Node.js | v24.24.0 |
+| Total memory | 15629 MiB |
+| CPU load before the run | 31.7 % of all logical processors |
+| Core limit | Windows processor affinity. The script set the affinity of the server process to logical processor 0, and it read the value back. ProcessorAffinity of the process set to the mask 1 (logical processor 0); read-back 1 |
+| Fixture | fixtures/audio/speech-normal.wav (13.3 s, in a loop) |
+| Window of each step | 30 s, after a ramp of 2 s and a settle time of 3 s |
+| Step plan | start 8, factor 2, maximum 512, resolution 1, time limit 840 s |
+
+Table A gives the numbers of the pass rule for each step.
+
+| Calls | Verdict | Failed rules | Turns (n) | Response time p50 (ms) | Response time p95 (ms) | Mic frame lateness p99 (ms) | Mic frames (n) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | pass | none | 75 | 704.7 | 706.8 | 0.1 | 12000 |
+| 16 | pass | none | 149 | 702.4 | 705.1 | 0.1 | 24001 |
+| 32 | pass | none | 298 | 701.8 | 744.4 | 0.3 | 48000 |
+| 64 | fail | response_p95, lag_p99 | 589 | 704.7 | 1253.9 | 0.2 | 96004 |
+| 48 | fail | response_p95 | 443 | 702.1 | 948.7 | 0.1 | 72002 |
+| 40 | fail | response_p95 | 368 | 704.9 | 1083.4 | 1.8 | 60001 |
+| 36 | pass | none | 330 | 701.4 | 705.2 | 0.1 | 54001 |
+| 38 | fail | response_p95 | 351 | 702.5 | 1428.4 | 0.2 | 57002 |
+| 37 | fail | window_aborted, generator_late | 241 | 702.3 | 827.8 | 91.2 | 43081 |
+
+Table B gives the numbers of the server process for each step.
+
+| Calls | Event-loop lag p50 (ms) | Event-loop lag p99 (ms) | Lag samples (n) | RSS max (MiB) | Heap used max (MiB) | Memory samples (n) | CPU (%) | ELU | `total_ms` p95 (ms) | `vad_end_ms` p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 0.3 | 3.1 | 1412 | 177.1 | 56.4 | 30 | 8.2 | 0.182 | 706.3 | 581.1 |
+| 16 | 0.2 | 3.9 | 1426 | 199 | 57.3 | 30 | 15.4 | 0.309 | 704.8 | 581.1 |
+| 32 | 0.1 | 20 | 1395 | 255.4 | 76.1 | 30 | 46.3 | 0.533 | 744 | 593 |
+| 64 | 0.2 | 55.4 | 1212 | 323.2 | 94.3 | 30 | 64.1 | 0.858 | 1089.7 | 924.1 |
+| 48 | 0.1 | 30.9 | 1311 | 306.8 | 88.5 | 30 | 50 | 0.708 | 924.2 | 675.9 |
+| 40 | 0.3 | 49.9 | 1213 | 241.2 | 68.9 | 30 | 64.3 | 0.761 | 1057.8 | 840.3 |
+| 36 | 0.1 | 5.1 | 1431 | 283.6 | 76.6 | 30 | 48.9 | 0.51 | 705 | 581.2 |
+| 38 | 0.1 | 37.5 | 1255 | 246 | 79.7 | 29 | 55 | 0.654 | 1289.7 | 1101.1 |
+| 37 | 0.2 | 43.5 | 988 | 249.2 | 72.4 | 23 | 47.8 | 0.666 | 820.4 | 654.1 |
+
+### Run 12
+
+Config of this run: 1 VAD worker, one logical processor.
+
+| Item | Value |
+| --- | --- |
+| Name | part2-w1-p1-run-3 |
+| Date (UTC) | 2026-12-25 20:52:06 |
+| Duration | 340.5 s |
+| Command | pnpm load-test --name=part2-w1-p1-run-3 --vad-workers=1 --note-file=docs/capacity-runs/conditions-part2.txt |
+| CPU model | AMD Ryzen 7 6800H with Radeon Graphics |
+| Logical processors | 16 |
+| OS | Windows_NT 10.0.26300 x64 |
+| Node.js | v24.24.0 |
+| Total memory | 15629 MiB |
+| CPU load before the run | 37.9 % of all logical processors |
+| Core limit | Windows processor affinity. The script set the affinity of the server process to logical processor 0, and it read the value back. ProcessorAffinity of the process set to the mask 1 (logical processor 0); read-back 1 |
+| Fixture | fixtures/audio/speech-normal.wav (13.3 s, in a loop) |
+| Window of each step | 30 s, after a ramp of 2 s and a settle time of 3 s |
+| Step plan | start 8, factor 2, maximum 512, resolution 1, time limit 840 s |
+
+Table A gives the numbers of the pass rule for each step.
+
+| Calls | Verdict | Failed rules | Turns (n) | Response time p50 (ms) | Response time p95 (ms) | Mic frame lateness p99 (ms) | Mic frames (n) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | pass | none | 75 | 705.6 | 742.5 | 0.2 | 12000 |
+| 16 | pass | none | 149 | 702.2 | 721.8 | 0.2 | 24000 |
+| 32 | pass | none | 299 | 701.8 | 745.6 | 0.1 | 48002 |
+| 64 | fail | response_p95 | 569 | 3424.3 | 3593.3 | 0.1 | 96003 |
+| 48 | pass | none | 443 | 701.2 | 830.3 | 0.1 | 72002 |
+| 56 | fail | response_p95 | 481 | 2709 | 3613.2 | 0.2 | 84000 |
+| 52 | fail | response_p95 | 482 | 839.3 | 1362.8 | 0.1 | 78002 |
+| 50 | fail | response_p95 | 431 | 964.9 | 2810.3 | 0.2 | 75000 |
+| 49 | fail | response_p95 | 422 | 1658.5 | 3374.4 | 0.3 | 73502 |
+
+Table B gives the numbers of the server process for each step.
+
+| Calls | Event-loop lag p50 (ms) | Event-loop lag p99 (ms) | Lag samples (n) | RSS max (MiB) | Heap used max (MiB) | Memory samples (n) | CPU (%) | ELU | `total_ms` p95 (ms) | `vad_end_ms` p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 0 | 13.4 | 1404 | 197.2 | 54.9 | 30 | 30.3 | 0.143 | 741.8 | 615.5 |
+| 16 | 0 | 4.2 | 1423 | 259.3 | 69.3 | 30 | 38.8 | 0.157 | 721.4 | 583.1 |
+| 32 | 0 | 4.1 | 1437 | 287.4 | 74.4 | 30 | 58.4 | 0.232 | 744.8 | 618.3 |
+| 64 | 0 | 25.2 | 1405 | 461.1 | 145.6 | 30 | 87.8 | 0.387 | 3593.1 | 3473.1 |
+| 48 | 0 | 3.5 | 1433 | 346.6 | 99.7 | 30 | 77.5 | 0.295 | 830.1 | 710.2 |
+| 56 | 0 | 26.3 | 1393 | 428.3 | 113.8 | 30 | 80.1 | 0.401 | 3612.6 | 3492.1 |
+| 52 | 0 | 24.4 | 1401 | 349.4 | 90 | 30 | 83.4 | 0.386 | 1355.5 | 1234.2 |
+| 50 | 0 | 28.1 | 1326 | 351.4 | 96.3 | 29 | 72 | 0.383 | 2799.5 | 2679.8 |
+| 49 | 0 | 31.8 | 1363 | 333.5 | 93.2 | 30 | 77.7 | 0.407 | 3372.1 | 3250.1 |
+
+### Run 13
+
+Config of this run: 1 VAD worker, 2 logical processors.
+
+| Item | Value |
+| --- | --- |
+| Name | part2-w1-p2-run-3 |
+| Date (UTC) | 2026-12-25 20:58:22 |
+| Duration | 264.8 s |
+| Command | pnpm load-test --name=part2-w1-p2-run-3 --vad-workers=1 --cpus=0,2 --note-file=docs/capacity-runs/conditions-part2.txt |
+| CPU model | AMD Ryzen 7 6800H with Radeon Graphics |
+| Logical processors | 16 |
+| OS | Windows_NT 10.0.26300 x64 |
+| Node.js | v24.24.0 |
+| Total memory | 15629 MiB |
+| CPU load before the run | 37 % of all logical processors |
+| Core limit | Windows processor affinity. The script set the affinity of the server process to logical processors 0 and 2, and it read the value back. ProcessorAffinity of the process set to the mask 5 (logical processors 0 and 2); read-back 5 |
+| Fixture | fixtures/audio/speech-normal.wav (13.3 s, in a loop) |
+| Window of each step | 30 s, after a ramp of 2 s and a settle time of 3 s |
+| Step plan | start 8, factor 2, maximum 512, resolution 1, time limit 840 s |
+
+Table A gives the numbers of the pass rule for each step.
+
+| Calls | Verdict | Failed rules | Turns (n) | Response time p50 (ms) | Response time p95 (ms) | Mic frame lateness p99 (ms) | Mic frames (n) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | pass | none | 75 | 704 | 708.3 | 0.1 | 12000 |
+| 16 | pass | none | 149 | 702.3 | 707.2 | 0.1 | 24001 |
+| 32 | fail | response_p95 | 297 | 702.3 | 1336.7 | 0.5 | 48000 |
+| 24 | pass | none | 220 | 701.5 | 703.7 | 0.1 | 36000 |
+| 28 | pass | none | 255 | 701.4 | 707 | 0.1 | 42000 |
+| 30 | pass | none | 275 | 701.3 | 703.4 | 0.1 | 45000 |
+| 31 | pass | none | 284 | 701.2 | 703.1 | 0.1 | 46502 |
+
+Table B gives the numbers of the server process for each step.
+
+| Calls | Event-loop lag p50 (ms) | Event-loop lag p99 (ms) | Lag samples (n) | RSS max (MiB) | Heap used max (MiB) | Memory samples (n) | CPU (%) | ELU | `total_ms` p95 (ms) | `vad_end_ms` p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 0 | 2.3 | 1443 | 199.7 | 54.8 | 30 | 34.2 | 0.094 | 707.8 | 581.4 |
+| 16 | 0 | 2.2 | 1435 | 217.5 | 56.4 | 30 | 36.5 | 0.176 | 706.7 | 583.5 |
+| 32 | 0 | 4.7 | 1417 | 312.1 | 86.5 | 30 | 94.7 | 0.32 | 1323 | 1202.1 |
+| 24 | 0 | 1.2 | 1447 | 227.7 | 56.9 | 30 | 44.9 | 0.18 | 703.4 | 581.7 |
+| 28 | 0 | 1.8 | 1443 | 237.5 | 56.3 | 30 | 54.5 | 0.214 | 706.7 | 582.1 |
+| 30 | 0 | 1.3 | 1447 | 284.3 | 76.2 | 30 | 54.7 | 0.209 | 703 | 581.6 |
+| 31 | 0 | 1 | 1448 | 285.7 | 75.2 | 30 | 56.5 | 0.204 | 702.8 | 581.4 |
+
+### Run 14
+
+Config of this run: 2 VAD workers, 3 logical processors.
+
+| Item | Value |
+| --- | --- |
+| Name | part2-w2-p3-run-3 |
+| Date (UTC) | 2026-12-25 21:03:22 |
+| Duration | 460.4 s |
+| Command | pnpm load-test --name=part2-w2-p3-run-3 --vad-workers=2 --cpus=0,2,4 --note-file=docs/capacity-runs/conditions-part2.txt |
+| CPU model | AMD Ryzen 7 6800H with Radeon Graphics |
+| Logical processors | 16 |
+| OS | Windows_NT 10.0.26300 x64 |
+| Node.js | v24.24.0 |
+| Total memory | 15629 MiB |
+| CPU load before the run | 26.6 % of all logical processors |
+| Core limit | Windows processor affinity. The script set the affinity of the server process to logical processors 0, 2 and 4, and it read the value back. ProcessorAffinity of the process set to the mask 21 (logical processors 0, 2 and 4); read-back 21 |
+| Fixture | fixtures/audio/speech-normal.wav (13.3 s, in a loop) |
+| Window of each step | 30 s, after a ramp of 2 s and a settle time of 3 s |
+| Step plan | start 8, factor 2, maximum 512, resolution 1, time limit 840 s |
+
+Table A gives the numbers of the pass rule for each step.
+
+| Calls | Verdict | Failed rules | Turns (n) | Response time p50 (ms) | Response time p95 (ms) | Mic frame lateness p99 (ms) | Mic frames (n) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | pass | none | 75 | 703.7 | 706.5 | 0.1 | 12001 |
+| 16 | pass | none | 149 | 702.2 | 704.7 | 0.1 | 24001 |
+| 32 | pass | none | 298 | 701.3 | 703.1 | 0.1 | 48000 |
+| 64 | pass | none | 591 | 700.8 | 704.1 | 0.1 | 96003 |
+| 128 | pass | none | 1178 | 701.6 | 714 | 0.1 | 192001 |
+| 256 | fail | response_p95, lag_p99 | 1860 | 3496.9 | 7409.1 | 1.2 | 384000 |
+| 192 | fail | response_p95 | 1771 | 747.5 | 935.5 | 0.2 | 288000 |
+| 160 | pass | none | 1470 | 701.3 | 722.6 | 0.1 | 240008 |
+| 176 | fail | response_p95, lag_p99 | 1499 | 781.8 | 3851.9 | 0.4 | 264009 |
+| 168 | fail | response_p95, lag_p99 | 1414 | 4031.5 | 6344.1 | 2.2 | 252008 |
+| 164 | fail | window_aborted, response_p95 | 556 | 706.1 | 920.2 | 0.4 | 105779 |
+| 162 | fail | window_aborted, calls_without_turn, response_p95, lag_p99, generator_late | 0 | n/a | n/a | 26.8 | 11571 |
+| 161 | fail | response_p95, lag_p99 | 1130 | 4121.3 | 8064 | 1.6 | 241500 |
+
+Table B gives the numbers of the server process for each step.
+
+| Calls | Event-loop lag p50 (ms) | Event-loop lag p99 (ms) | Lag samples (n) | RSS max (MiB) | Heap used max (MiB) | Memory samples (n) | CPU (%) | ELU | `total_ms` p95 (ms) | `vad_end_ms` p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 0 | 2.3 | 1442 | 206 | 42.9 | 30 | 24.1 | 0.09 | 705.9 | 581.4 |
+| 16 | 0 | 1.3 | 1446 | 245.4 | 58.1 | 30 | 49.7 | 0.128 | 704.1 | 581.1 |
+| 32 | 0 | 1.1 | 1448 | 280.5 | 61.7 | 30 | 47.5 | 0.199 | 702.6 | 581.2 |
+| 64 | 0 | 1.7 | 1495 | 375.9 | 93.2 | 31 | 103.2 | 0.351 | 703.8 | 581.8 |
+| 128 | 0 | 6.7 | 1432 | 524.5 | 114.4 | 30 | 187.1 | 0.611 | 713.3 | 591.5 |
+| 256 | 0.5 | 61.4 | 1210 | 790.4 | 199.1 | 30 | 254.4 | 0.92 | 7395.4 | 7259 |
+| 192 | 0.1 | 23.2 | 1349 | 584.3 | 135 | 30 | 239.4 | 0.841 | 931.2 | 801 |
+| 160 | 0 | 9.3 | 1426 | 558.5 | 130.2 | 30 | 194.6 | 0.675 | 721.7 | 597.5 |
+| 176 | 0.1 | 55.2 | 1228 | 632.7 | 158.8 | 29 | 220.2 | 0.823 | 3826.7 | 3694.5 |
+| 168 | 0.4 | 71.8 | 1198 | 658.2 | 162.6 | 30 | 221.9 | 0.882 | 6327.8 | 6197.4 |
+| 164 | 0 | 46.8 | 487 | 535.8 | 111.9 | 12 | 195.9 | 0.788 | 917.6 | 778.8 |
+| 162 | n/a | n/a | 0 | 400.9 | 96.4 | 1 | n/a | n/a | n/a | n/a |
+| 161 | 0.6 | 89.8 | 1124 | 632.5 | 170.6 | 30 | 211.4 | 0.888 | 8056.7 | 7933.7 |
+
 ## 6. Limits
 
 - STT, LLM and TTS are fake adapters with fixed delays. Thus the result shows the limit of the server code and of Silero VAD only.
@@ -231,3 +810,15 @@ The conditions of each run follow. The note of a run comes from the note file of
 
 - Run 1: The CPU load of the machine before the run was 13 %. Other programs ran on this machine during the run: a second project of the owner and the agent processes of the workflow run. The machine was not idle, so the result is for a machine that is not idle. On an idle machine, the result can be higher. No other check of this repository ran during the run, because the run had the exclusive lock of the check tool. Before the first run, a prototype of the script ran steps of 1, 8, 32 and 64 calls on this machine. The limits of 900 ms, 50 ms and 10 ms were set before the prototype ran. Each other value of the pass rule was set before the first run.
 - Run 2: The CPU load of the machine before the run was 16.7 %. Other programs ran on this machine during the run: a second project of the owner and the agent processes of the workflow run. The machine was not idle, so the result is for a machine that is not idle. On an idle machine, the result can be higher. No other check of this repository ran during the run, because the run had the exclusive lock of the check tool. Before the first run, a prototype of the script ran steps of 1, 8, 32 and 64 calls on this machine. The limits of 900 ms, 50 ms and 10 ms were set before the prototype ran. Each other value of the pass rule was set before the first run.
+- Run 3: The CPU load of the machine before the run was 80.1 %. These are the conditions of the runs of part 2, with the Silero worker pool. Other programs ran on this machine during the runs. They included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows. The agent processes of the workflow run also ran. The machine was not idle, so the results are for a machine that is not idle. Each run of part 2 had the exclusive lock of the check tool. Thus no other check of this repository ran during a run of part 2. The pass rule of part 1 did not change. Before the first run of part 2, one check step of 8 calls ran on this machine in subtask S4. The mapping of the logical processors 0, 2 and 4 to physical cores was not measured. Before each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading). Before the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading).
+- Run 4: The CPU load of the machine before the run was 12.8 %. These are the conditions of the runs of part 2, with the Silero worker pool. Other programs ran on this machine during the runs. They included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows. The agent processes of the workflow run also ran. The machine was not idle, so the results are for a machine that is not idle. Each run of part 2 had the exclusive lock of the check tool. Thus no other check of this repository ran during a run of part 2. The pass rule of part 1 did not change. Before the first run of part 2, one check step of 8 calls ran on this machine in subtask S4. The mapping of the logical processors 0, 2 and 4 to physical cores was not measured. Before each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading). Before the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading). Before the run part2-w1-p1-run-1, the free physical memory was 2368252 KiB (n = 1 reading).
+- Run 5: The CPU load of the machine before the run was 30 %. These are the conditions of the runs of part 2, with the Silero worker pool. Other programs ran on this machine during the runs. They included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows. The agent processes of the workflow run also ran. The machine was not idle, so the results are for a machine that is not idle. Each run of part 2 had the exclusive lock of the check tool. Thus no other check of this repository ran during a run of part 2. The pass rule of part 1 did not change. Before the first run of part 2, one check step of 8 calls ran on this machine in subtask S4. The mapping of the logical processors 0, 2 and 4 to physical cores was not measured. Before each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading). Before the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading). Before the run part2-w1-p1-run-1, the free physical memory was 2368252 KiB (n = 1 reading). Before the run part2-w1-p2-run-1, the free physical memory was 1285980 KiB (n = 1 reading).
+- Run 6: The CPU load of the machine before the run was 54.1 %. These are the conditions of the runs of part 2, with the Silero worker pool. Other programs ran on this machine during the runs. They included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows. The agent processes of the workflow run also ran. The machine was not idle, so the results are for a machine that is not idle. Each run of part 2 had the exclusive lock of the check tool. Thus no other check of this repository ran during a run of part 2. The pass rule of part 1 did not change. Before the first run of part 2, one check step of 8 calls ran on this machine in subtask S4. The mapping of the logical processors 0, 2 and 4 to physical cores was not measured. Before each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading). Before the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading). Before the run part2-w1-p1-run-1, the free physical memory was 2368252 KiB (n = 1 reading). Before the run part2-w1-p2-run-1, the free physical memory was 1285980 KiB (n = 1 reading). Before the run part2-w2-p3-run-1, the free physical memory was 920104 KiB (n = 1 reading).
+- Run 7: The CPU load of the machine before the run was 30.5 %. These are the conditions of the runs of part 2, with the Silero worker pool. Other programs ran on this machine during the runs. They included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows. The agent processes of the workflow run also ran. The machine was not idle, so the results are for a machine that is not idle. Each run of part 2 had the exclusive lock of the check tool. Thus no other check of this repository ran during a run of part 2. The pass rule of part 1 did not change. Before the first run of part 2, one check step of 8 calls ran on this machine in subtask S4. The mapping of the logical processors 0, 2 and 4 to physical cores was not measured. Before each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading). Before the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading). Before the run part2-w1-p1-run-1, the free physical memory was 2368252 KiB (n = 1 reading). Before the run part2-w1-p2-run-1, the free physical memory was 1285980 KiB (n = 1 reading). Before the run part2-w2-p3-run-1, the free physical memory was 920104 KiB (n = 1 reading). Before the run part2-w0-p1-run-2, the free physical memory was 1490276 KiB (n = 1 reading).
+- Run 8: The CPU load of the machine before the run was 38.5 %. These are the conditions of the runs of part 2, with the Silero worker pool. Other programs ran on this machine during the runs. They included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows. The agent processes of the workflow run also ran. The machine was not idle, so the results are for a machine that is not idle. Each run of part 2 had the exclusive lock of the check tool. Thus no other check of this repository ran during a run of part 2. The pass rule of part 1 did not change. Before the first run of part 2, one check step of 8 calls ran on this machine in subtask S4. The mapping of the logical processors 0, 2 and 4 to physical cores was not measured. Before each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading). Before the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading). Before the run part2-w1-p1-run-1, the free physical memory was 2368252 KiB (n = 1 reading). Before the run part2-w1-p2-run-1, the free physical memory was 1285980 KiB (n = 1 reading). Before the run part2-w2-p3-run-1, the free physical memory was 920104 KiB (n = 1 reading). Before the run part2-w0-p1-run-2, the free physical memory was 1490276 KiB (n = 1 reading). Before the run part2-w1-p1-run-2, the free physical memory was 356584 KiB (n = 1 reading).
+- Run 9: The CPU load of the machine before the run was 23.4 %. These are the conditions of the runs of part 2, with the Silero worker pool. Other programs ran on this machine during the runs. They included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows. The agent processes of the workflow run also ran. The machine was not idle, so the results are for a machine that is not idle. Each run of part 2 had the exclusive lock of the check tool. Thus no other check of this repository ran during a run of part 2. The pass rule of part 1 did not change. Before the first run of part 2, one check step of 8 calls ran on this machine in subtask S4. The mapping of the logical processors 0, 2 and 4 to physical cores was not measured. Before each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading). Before the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading). Before the run part2-w1-p1-run-1, the free physical memory was 2368252 KiB (n = 1 reading). Before the run part2-w1-p2-run-1, the free physical memory was 1285980 KiB (n = 1 reading). Before the run part2-w2-p3-run-1, the free physical memory was 920104 KiB (n = 1 reading). Before the run part2-w0-p1-run-2, the free physical memory was 1490276 KiB (n = 1 reading). Before the run part2-w1-p1-run-2, the free physical memory was 356584 KiB (n = 1 reading). Before the run part2-w1-p2-run-2, the free physical memory was 1285224 KiB (n = 1 reading).
+- Run 10: The CPU load of the machine before the run was 19.7 %. These are the conditions of the runs of part 2, with the Silero worker pool. Other programs ran on this machine during the runs. They included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows. The agent processes of the workflow run also ran. The machine was not idle, so the results are for a machine that is not idle. Each run of part 2 had the exclusive lock of the check tool. Thus no other check of this repository ran during a run of part 2. The pass rule of part 1 did not change. Before the first run of part 2, one check step of 8 calls ran on this machine in subtask S4. The mapping of the logical processors 0, 2 and 4 to physical cores was not measured. Before each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading). Before the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading). Before the run part2-w1-p1-run-1, the free physical memory was 2368252 KiB (n = 1 reading). Before the run part2-w1-p2-run-1, the free physical memory was 1285980 KiB (n = 1 reading). Before the run part2-w2-p3-run-1, the free physical memory was 920104 KiB (n = 1 reading). Before the run part2-w0-p1-run-2, the free physical memory was 1490276 KiB (n = 1 reading). Before the run part2-w1-p1-run-2, the free physical memory was 356584 KiB (n = 1 reading). Before the run part2-w1-p2-run-2, the free physical memory was 1285224 KiB (n = 1 reading). Before the run part2-w2-p3-run-2, the free physical memory was 1156024 KiB (n = 1 reading).
+- Run 11: The CPU load of the machine before the run was 31.7 %. These are the conditions of the runs of part 2, with the Silero worker pool. Other programs ran on this machine during the runs. They included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows. The agent processes of the workflow run also ran. The machine was not idle, so the results are for a machine that is not idle. Each run of part 2 had the exclusive lock of the check tool. Thus no other check of this repository ran during a run of part 2. The pass rule of part 1 did not change. Before the first run of part 2, one check step of 8 calls ran on this machine in subtask S4. The mapping of the logical processors 0, 2 and 4 to physical cores was not measured. Before each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading). Before the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading). Before the run part2-w1-p1-run-1, the free physical memory was 2368252 KiB (n = 1 reading). Before the run part2-w1-p2-run-1, the free physical memory was 1285980 KiB (n = 1 reading). Before the run part2-w2-p3-run-1, the free physical memory was 920104 KiB (n = 1 reading). Before the run part2-w0-p1-run-2, the free physical memory was 1490276 KiB (n = 1 reading). Before the run part2-w1-p1-run-2, the free physical memory was 356584 KiB (n = 1 reading). Before the run part2-w1-p2-run-2, the free physical memory was 1285224 KiB (n = 1 reading). Before the run part2-w2-p3-run-2, the free physical memory was 1156024 KiB (n = 1 reading). Before the run part2-w0-p1-run-3, the free physical memory was 989456 KiB (n = 1 reading).
+- Run 12: The CPU load of the machine before the run was 37.9 %. These are the conditions of the runs of part 2, with the Silero worker pool. Other programs ran on this machine during the runs. They included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows. The agent processes of the workflow run also ran. The machine was not idle, so the results are for a machine that is not idle. Each run of part 2 had the exclusive lock of the check tool. Thus no other check of this repository ran during a run of part 2. The pass rule of part 1 did not change. Before the first run of part 2, one check step of 8 calls ran on this machine in subtask S4. The mapping of the logical processors 0, 2 and 4 to physical cores was not measured. Before each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading). Before the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading). Before the run part2-w1-p1-run-1, the free physical memory was 2368252 KiB (n = 1 reading). Before the run part2-w1-p2-run-1, the free physical memory was 1285980 KiB (n = 1 reading). Before the run part2-w2-p3-run-1, the free physical memory was 920104 KiB (n = 1 reading). Before the run part2-w0-p1-run-2, the free physical memory was 1490276 KiB (n = 1 reading). Before the run part2-w1-p1-run-2, the free physical memory was 356584 KiB (n = 1 reading). Before the run part2-w1-p2-run-2, the free physical memory was 1285224 KiB (n = 1 reading). Before the run part2-w2-p3-run-2, the free physical memory was 1156024 KiB (n = 1 reading). Before the run part2-w0-p1-run-3, the free physical memory was 989456 KiB (n = 1 reading). Before the run part2-w1-p1-run-3, the free physical memory was 997424 KiB (n = 1 reading).
+- Run 13: The CPU load of the machine before the run was 37 %. These are the conditions of the runs of part 2, with the Silero worker pool. Other programs ran on this machine during the runs. They included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows. The agent processes of the workflow run also ran. The machine was not idle, so the results are for a machine that is not idle. Each run of part 2 had the exclusive lock of the check tool. Thus no other check of this repository ran during a run of part 2. The pass rule of part 1 did not change. Before the first run of part 2, one check step of 8 calls ran on this machine in subtask S4. The mapping of the logical processors 0, 2 and 4 to physical cores was not measured. Before each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading). Before the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading). Before the run part2-w1-p1-run-1, the free physical memory was 2368252 KiB (n = 1 reading). Before the run part2-w1-p2-run-1, the free physical memory was 1285980 KiB (n = 1 reading). Before the run part2-w2-p3-run-1, the free physical memory was 920104 KiB (n = 1 reading). Before the run part2-w0-p1-run-2, the free physical memory was 1490276 KiB (n = 1 reading). Before the run part2-w1-p1-run-2, the free physical memory was 356584 KiB (n = 1 reading). Before the run part2-w1-p2-run-2, the free physical memory was 1285224 KiB (n = 1 reading). Before the run part2-w2-p3-run-2, the free physical memory was 1156024 KiB (n = 1 reading). Before the run part2-w0-p1-run-3, the free physical memory was 989456 KiB (n = 1 reading). Before the run part2-w1-p1-run-3, the free physical memory was 997424 KiB (n = 1 reading). Before the run part2-w1-p2-run-3, the free physical memory was 1142812 KiB (n = 1 reading).
+- Run 14: The CPU load of the machine before the run was 26.6 %. These are the conditions of the runs of part 2, with the Silero worker pool. Other programs ran on this machine during the runs. They included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows. The agent processes of the workflow run also ran. The machine was not idle, so the results are for a machine that is not idle. Each run of part 2 had the exclusive lock of the check tool. Thus no other check of this repository ran during a run of part 2. The pass rule of part 1 did not change. Before the first run of part 2, one check step of 8 calls ran on this machine in subtask S4. The mapping of the logical processors 0, 2 and 4 to physical cores was not measured. Before each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading). Before the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading). Before the run part2-w1-p1-run-1, the free physical memory was 2368252 KiB (n = 1 reading). Before the run part2-w1-p2-run-1, the free physical memory was 1285980 KiB (n = 1 reading). Before the run part2-w2-p3-run-1, the free physical memory was 920104 KiB (n = 1 reading). Before the run part2-w0-p1-run-2, the free physical memory was 1490276 KiB (n = 1 reading). Before the run part2-w1-p1-run-2, the free physical memory was 356584 KiB (n = 1 reading). Before the run part2-w1-p2-run-2, the free physical memory was 1285224 KiB (n = 1 reading). Before the run part2-w2-p3-run-2, the free physical memory was 1156024 KiB (n = 1 reading). Before the run part2-w0-p1-run-3, the free physical memory was 989456 KiB (n = 1 reading). Before the run part2-w1-p1-run-3, the free physical memory was 997424 KiB (n = 1 reading). Before the run part2-w1-p2-run-3, the free physical memory was 1142812 KiB (n = 1 reading). Before the run part2-w2-p3-run-3, the free physical memory was 1985752 KiB (n = 1 reading).
