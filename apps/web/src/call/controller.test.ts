@@ -1458,6 +1458,178 @@ describe("VoiceCallController (session token)", () => {
   });
 });
 
+describe("VoiceCallController (turn metrics for the waterfall)", () => {
+  // A full turn_metrics payload: each key of TurnMetricsEventSchema.
+  function turnMetricsPayload(
+    turnId: number,
+    totalMs: number | null,
+  ): Record<string, unknown> {
+    return {
+      type: "turn_metrics",
+      turn_id: turnId,
+      t0_seq: turnId * 5,
+      vad_end_ms: 576,
+      stt_final_ms: 82,
+      llm_first_token_ms: 140,
+      first_sentence_ms: 12,
+      tool_ms: null,
+      ack_audio_ms: null,
+      tts_first_audio_ms: 95,
+      total_ms: totalMs,
+      total_client_ms: null,
+      client_latency_source: null,
+      detect_to_stop_ms: null,
+      llm_provider: "fake-qwen",
+      outcome: "ok",
+      interrupted: false,
+    };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps each turn_metrics event in arrival sequence", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    const turn1 = turnMetricsPayload(1, 900);
+    const turn2 = {
+      ...turnMetricsPayload(2, 1400),
+      tool_ms: 310,
+      ack_audio_ms: 60,
+      llm_provider: null,
+      outcome: "interrupted",
+      interrupted: true,
+      detect_to_stop_ms: 45,
+    };
+    sendServerJson(ws, turn1);
+    sendServerJson(ws, turn2);
+
+    expect(ctrl.getSnapshot().turnMetrics).toEqual([turn1, turn2]);
+    expect(Object.keys(ctrl.getSnapshot().turnMetrics[1]!)).toHaveLength(17);
+
+    ctrl.unmount();
+  });
+
+  it("replaces the event of a turn that sends turn_metrics again", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    const turn1 = turnMetricsPayload(1, 900);
+    const turn2 = turnMetricsPayload(2, 1100);
+    const turn1Again = turnMetricsPayload(1, 950);
+    sendServerJson(ws, turn1);
+    sendServerJson(ws, turn2);
+    sendServerJson(ws, turn1Again);
+
+    const list = ctrl.getSnapshot().turnMetrics;
+    expect(list).toHaveLength(2);
+    expect(list[0]).toEqual(turn1Again);
+    expect(list[1]).toEqual(turn2);
+
+    ctrl.unmount();
+  });
+
+  it("keeps the event as the server sent it", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+
+    const ws = harness.sockets[0]!;
+    const captureNode = harness.workletNodes.find(
+      (n) => n.name === "capture-processor",
+    )!;
+    harness.audioContexts[1]!.outputLatency = 0.025; // 25 ms
+
+    // The mic frames and the reply audio of the Q7 test.
+    captureNode.port.onmessage?.({
+      data: { type: "frame", seq: 0, pcm16Le: new Uint8Array(MIC_FRAME_BYTES) },
+    } as MessageEvent<unknown>);
+    readySocket(ws);
+    vi.setSystemTime(1000);
+    captureNode.port.onmessage?.({
+      data: { type: "frame", seq: 1, pcm16Le: new Uint8Array(MIC_FRAME_BYTES) },
+    } as MessageEvent<unknown>);
+    vi.advanceTimersByTime(20);
+    captureNode.port.onmessage?.({
+      data: { type: "frame", seq: 2, pcm16Le: new Uint8Array(MIC_FRAME_BYTES) },
+    } as MessageEvent<unknown>);
+    vi.advanceTimersByTime(100);
+    sendServerJson(ws, { type: "audio_start", turn_id: 1, kind: "ack", seq: 0 });
+    const ackFrame = encodeAgentAudioFrame(
+      { kind: AGENT_AUDIO_KIND, version: PROTOCOL_VERSION, turn_id: 1, seq: 0 },
+      new Uint8Array(960),
+    );
+    ws.onmessage?.({ data: ackFrame.buffer.slice(0) } as MessageEvent<unknown>);
+    vi.advanceTimersByTime(200);
+    sendServerJson(ws, { type: "audio_start", turn_id: 1, kind: "reply", seq: 1 });
+    const replyFrame = encodeAgentAudioFrame(
+      { kind: AGENT_AUDIO_KIND, version: PROTOCOL_VERSION, turn_id: 1, seq: 1 },
+      new Uint8Array(960),
+    );
+    ws.onmessage?.({ data: replyFrame.buffer.slice(0) } as MessageEvent<unknown>);
+
+    const sent = { ...turnMetricsPayload(1, 300), t0_seq: 1, ack_audio_ms: 100 };
+    sendServerJson(ws, sent);
+
+    const snapshot = ctrl.getSnapshot();
+    expect(typeof snapshot.turnLatencies[0]!.totalClientMs).toBe("number");
+    expect(snapshot.turnMetrics[0]!.total_client_ms).toBeNull();
+    expect(snapshot.turnMetrics[0]!.client_latency_source).toBeNull();
+    expect(snapshot.turnMetrics[0]).toEqual(sent);
+
+    ctrl.unmount();
+  });
+
+  it("clears the turn metrics when a new call starts", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    expect(ctrl.getSnapshot().turnMetrics).toEqual([]);
+
+    await ctrl.startCall();
+    readySocket(harness.sockets[0]!);
+    sendServerJson(harness.sockets[0]!, turnMetricsPayload(1, 900));
+    expect(ctrl.getSnapshot().turnMetrics).toHaveLength(1);
+
+    ctrl.endCall();
+    vi.advanceTimersByTime(300);
+    await ctrl.startCall();
+
+    expect(harness.sockets).toHaveLength(2);
+    expect(ctrl.getSnapshot().turnMetrics).toEqual([]);
+
+    ctrl.unmount();
+  });
+
+  it("ignores a turn_metrics event that fails the schema", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    sendServerJson(ws, { ...turnMetricsPayload(1, 900), vad_end_ms: -1 });
+
+    expect(ctrl.getSnapshot().turnMetrics).toEqual([]);
+    expect(ctrl.getSnapshot().turnLatencies).toEqual([]);
+
+    ctrl.unmount();
+  });
+});
+
 describe("VoiceCallController (the key summary of GET /sessions/<id>)", () => {
   const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 

@@ -50,6 +50,17 @@ const CLICK_TIMEOUT_MS = 30000;
 // the run checks that the client sends it. With no flag, the token is off,
 // and the run checks that no URL has a token.
 const TOKEN_MODE = process.argv.slice(2).includes("--token");
+// With --waterfall-shot=<file>, the run saves a screenshot of the latency
+// waterfall to that file. With no option, the value is null, and the run
+// saves no screenshot.
+const WATERFALL_SHOT_FLAG = "--waterfall-shot=";
+const WATERFALL_SHOT: string | null =
+  process.argv
+    .slice(2)
+    .find((arg) => arg.startsWith(WATERFALL_SHOT_FLAG))
+    ?.slice(WATERFALL_SHOT_FLAG.length) || null;
+// The waterfall shows each turn when its turn_metrics event arrives.
+const WATERFALL_TIMEOUT_MS = 10000;
 // A secret of this test only (32 characters or more). Not for a deployment.
 const E2E_TOKEN_SECRET = "agent-e2e-session-token-secret-of-the-test";
 
@@ -648,6 +659,51 @@ async function main(): Promise<void> {
           },
       );
 
+      // The latency waterfall: one waterfall-turn element for each
+      // turn_metrics event of the call, with the total_ms text of the turn.
+      await page.waitForFunction(
+        (expected: number) =>
+          document.querySelectorAll('[data-testid="waterfall-turn"]').length ===
+          expected,
+        EXPECTED_TURNS,
+        { timeout: WATERFALL_TIMEOUT_MS, polling: 100 },
+      );
+      const waterfallTurns = await page.evaluate(() =>
+        Array.from(
+          document.querySelectorAll('[data-testid="waterfall-turn"]'),
+          (el) => {
+            const totalRow = el.querySelector('[data-stage="total"]');
+            return {
+              turnId: el.getAttribute("data-turn-id"),
+              totalText:
+                totalRow === null
+                  ? null
+                  : (totalRow
+                      .querySelector('[data-testid="waterfall-value"]')
+                      ?.textContent?.trim() ?? ""),
+            };
+          },
+        ),
+      );
+      if (WATERFALL_SHOT !== null) {
+        await page.evaluate(() => {
+          document
+            .querySelectorAll('[data-testid="latency-waterfall"] details')
+            .forEach((el) => {
+              (el as HTMLDetailsElement).open = true;
+            });
+        });
+        // The page header is fixed. On a waterfall taller than the viewport,
+        // it covers a part of the image, so the screenshot hides it. The open
+        // details elements start the bar animation again, so the screenshot
+        // ends each animation first and shows the final bar lengths.
+        await page.getByTestId("latency-waterfall").screenshot({
+          path: path.resolve(WATERFALL_SHOT),
+          animations: "disabled",
+          style: "#root > div > header { visibility: hidden; }",
+        });
+      }
+
       await clickWhenEnabled(page, "end-call-btn");
       await page.waitForSelector(
         '[data-testid="connection-status"][data-status="disconnected"]',
@@ -812,6 +868,40 @@ async function main(): Promise<void> {
           `Expected persisted total_client_ms and client_latency_source for turn ${m.turn_id}, got ${JSON.stringify(m)}`,
         );
       }
+      assert(
+        waterfallTurns.length === EXPECTED_TURNS,
+        `Expected ${EXPECTED_TURNS} waterfall turns, got ${waterfallTurns.length}`,
+      );
+      const waterfallTurnIds = new Set(waterfallTurns.map((t) => t.turnId));
+      assert(
+        waterfallTurnIds.size === waterfallTurns.length,
+        `Expected distinct waterfall turn ids, got ${JSON.stringify(waterfallTurns)}`,
+      );
+      for (const m of sessionJson.metrics) {
+        const turn = waterfallTurns.find(
+          (t) => t.turnId === String(m.turn_id),
+        );
+        assert(
+          turn !== undefined,
+          `Expected a waterfall turn for turn ${m.turn_id}, got ${JSON.stringify(waterfallTurns)}`,
+        );
+        if (m.total_ms === null) {
+          assert(
+            turn.totalText === null,
+            `Expected no total row in the waterfall of turn ${m.turn_id} (total_ms null), got "${turn.totalText}"`,
+          );
+        } else {
+          const expectedTotal = `${m.total_ms.toFixed(1)} ms`;
+          assert(
+            turn.totalText === expectedTotal,
+            `Expected the waterfall total "${expectedTotal}" for turn ${m.turn_id}, got "${turn.totalText}"`,
+          );
+        }
+      }
+      assert(
+        sessionJson.metrics.some((m) => m.total_ms !== null),
+        "Expected at least 1 metrics row with a total_ms that is not null",
+      );
 
       console.log("=== Web Client Agent E2E Report ===");
       console.log("Status:             PASS");
@@ -824,6 +914,9 @@ async function main(): Promise<void> {
       );
       console.log(`GET /sessions/:id:  ${sessionJson.transcript.length} turns`);
       console.log(`Metrics rows:       ${sessionJson.metrics.length}`);
+      console.log(
+        `Waterfall turns:    ${waterfallTurns.length} (total_ms equal to GET /sessions/:id)`,
+      );
       console.log(
         `Client latencies:   ${sessionJson.metrics.map((m) => `t${m.turn_id}=${m.total_client_ms?.toFixed(1)}ms(${m.client_latency_source})`).join(", ")}`,
       );
