@@ -332,6 +332,20 @@ export function createEventFactory(initialAt = 1000, step = 10) {
         detectToStopMs: opts.detectToStopMs ?? 40,
       };
     },
+    resume(opts: {
+      readonly turnId: number;
+      readonly playedMs: number;
+      readonly pausedMs: number;
+      readonly at?: number;
+    }): Extract<ReducerEvent, { readonly type: "RESUME" }> {
+      return {
+        type: "RESUME",
+        at: nextAt(opts.at),
+        turnId: opts.turnId,
+        playedMs: opts.playedMs,
+        pausedMs: opts.pausedMs,
+      };
+    },
     timeout(opts: {
       readonly key: TimeoutKey;
       readonly gen: number;
