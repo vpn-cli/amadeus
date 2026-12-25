@@ -68,7 +68,11 @@ A run also stops at its time limit.
 A probe in the server process measures the event-loop lag, the memory, the CPU time and the ELU.
 The probe sends these numbers to the script through the IPC channel of the child process, one time each second.
 The server has no new HTTP route for the probe.
-Before the calls start, the script limits the server process to one logical processor. The Core limit row of each run tells how.
+Before the calls start, the script limits the server process to one logical processor, or to the logical processors of the option `--cpus`.
+The Core limit row of each run tells how.
+The option `--vad-workers` sets the variable `VAD_WORKERS` of the server process.
+With 0, the Silero inference runs on the main thread of the server.
+With 1 or more, the inference runs in that number of worker threads.
 
 Run `pnpm load-test --help` for the options of the script.
 
@@ -76,7 +80,8 @@ Run `pnpm load-test --help` for the options of the script.
 
 Result: 121 concurrent calls on one core.
 
-This number is the minimum of the results of the runs below. Each run had the core limit.
+This number is the minimum of the results of the runs with 0 VAD workers.
+Each of these runs had a limit of one logical processor.
 
 | Run | Date (UTC) | Core limit | Largest N that passes | Smallest N that fails | Stop reason |
 | --- | --- | --- | --- | --- | --- |
@@ -87,11 +92,23 @@ The stop reason resolved tells that the search found the smallest N that fails.
 The stop reason max_reached tells that each step up to the maximum N passed.
 The stop reason time_limit tells that the time limit stopped the search.
 
+The next table gives the result of each config.
+A config is the number of VAD workers and the number of logical processors of the core limit.
+
+| VAD workers | Logical processors | Runs (n) | Run numbers | Result (calls) | Result of each run (calls) |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 1 | 2 | 1, 2 | 121 | 121, 122 |
+
+The result of a config is the minimum of the results of its runs.
+The value n is the number of runs of the config.
+
 ## 5. Runs
 
 Each run has a table of facts, table A and table B. Each table has one row for each step, in the sequence of the run.
 
 ### Run 1
+
+Config of this run: 0 VAD workers, one logical processor.
 
 | Item | Value |
 | --- | --- |
@@ -143,6 +160,8 @@ Table B gives the numbers of the server process for each step.
 | 121 | 0.5 | 20.4 | 1267 | 412.7 | 119.7 | 30 | 97.2 | 0.982 | 862.2 | 696.8 |
 
 ### Run 2
+
+Config of this run: 0 VAD workers, one logical processor.
 
 | Item | Value |
 | --- | --- |
@@ -203,7 +222,10 @@ Table B gives the numbers of the server process for each step.
 - Each step has one window only, and the window is short.
 - The search assumes that each N above an N that fails also fails.
 - On Windows, a timer of an idle Node.js process can be late by approximately 16 ms. Thus the event-loop lag of an idle server is not 0.
-- The method does not measure the Silero worker pool, real adapters or the memory growth in a long call.
+- The method does not measure real adapters or the memory growth in a long call.
+- The event-loop lag and the ELU are values of the main thread. They do not show the load of a VAD worker thread.
+- The CPU value is the sum of all threads of the server process. Thus it can be more than 100 % with VAD workers.
+- Two logical processors can be the two hardware threads of one core. The Core limit row of each run gives the indexes.
 
 The conditions of each run follow. The note of a run comes from the note file of its command.
 

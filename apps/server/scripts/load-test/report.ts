@@ -5,7 +5,7 @@
  */
 import { isDeepStrictEqual } from "node:util";
 import { NOMINAL_RESPONSE_MS, PASS_RULE, type PassRule, describeRule } from "./rule.js";
-import { LoadTestInputError, type LoadTestRun } from "./run-file.js";
+import { LoadTestInputError, type LoadTestRun, limitedProcessorsOf, vadWorkersOf } from "./run-file.js";
 import { round1 } from "./stats.js";
 import type { AffinityResult } from "./types.js";
 
@@ -24,11 +24,21 @@ export type Headline =
   | { readonly kind: "no_one_core_claim" }
   | { readonly kind: "no_measurement" };
 
-/** No run: no_measurement. Each run had the core limit: one_core with the minimum result. If not: no_one_core_claim. */
+/** The number of logical processors of the core limit of a run, or null for a run with no core limit. */
+function processorCountOf(run: LoadTestRun): number | null {
+  return limitedProcessorsOf(run)?.length ?? null;
+}
+
+/**
+ * No run: no_measurement. If not, only the runs with 0 VAD workers count.
+ * One or more such runs, each with a limit of exactly one logical processor: one_core with the minimum result.
+ * If not: no_one_core_claim.
+ */
 export function headlineOf(runs: readonly LoadTestRun[]): Headline {
   if (runs.length === 0) return { kind: "no_measurement" };
-  if (!runs.every((run) => run.affinity.limited)) return { kind: "no_one_core_claim" };
-  return { kind: "one_core", calls: Math.min(...runs.map((run) => run.result.maxPassingCalls)) };
+  const mainThread = runs.filter((run) => vadWorkersOf(run) === 0);
+  if (mainThread.length === 0 || !mainThread.every((run) => processorCountOf(run) === 1)) return { kind: "no_one_core_claim" };
+  return { kind: "one_core", calls: Math.min(...mainThread.map((run) => run.result.maxPassingCalls)) };
 }
 
 export function resultLine(headline: Headline): string {
@@ -45,6 +55,7 @@ export function resultLine(headline: Headline): string {
 const HEADER_MEASURES = "| Measure | Unit | Definition |";
 const HEADER_RESULT = "| Run | Date (UTC) | Core limit | Largest N that passes | Smallest N that fails | Stop reason |";
 const HEADER_FACTS = "| Item | Value |";
+export const HEADER_CONFIG = "| VAD workers | Logical processors | Runs (n) | Run numbers | Result (calls) | Result of each run (calls) |";
 const HEADER_A =
   "| Calls | Verdict | Failed rules | Turns (n) | Response time p50 (ms) | Response time p95 (ms) | Mic frame lateness p99 (ms) | Mic frames (n) |";
 const HEADER_B =
@@ -84,6 +95,55 @@ function sortRuns(runs: readonly LoadTestRun[]): LoadTestRun[] {
     if (a.name !== b.name) return a.name < b.name ? -1 : 1;
     return 0;
   });
+}
+
+/** The result of one config: a number of VAD workers and a number of logical processors of the core limit. */
+export interface ConfigResult {
+  readonly vadWorkers: number;
+  /** The number of logical processors of the core limit, or null for no core limit. */
+  readonly processors: number | null;
+  /** The numbers of the runs of the config in the report, in rising sequence. */
+  readonly runNumbers: readonly number[];
+  /** result.maxPassingCalls of each run, in the sequence of runNumbers. */
+  readonly runResults: readonly number[];
+  /** The minimum of runResults. */
+  readonly calls: number;
+}
+
+/** Sorts by processors in rising sequence, with null last. */
+function compareProcessors(a: number | null, b: number | null): number {
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return a - b;
+}
+
+/**
+ * The result of each config of these runs. The runs have the numbers of the report (sorted by startedAt, then by name).
+ * The configs are sorted by vadWorkers, then by processors, with null last.
+ */
+export function configResultsOf(runs: readonly LoadTestRun[]): readonly ConfigResult[] {
+  const groups: { vadWorkers: number; processors: number | null; runNumbers: number[]; runResults: number[] }[] = [];
+  sortRuns(runs).forEach((run, i) => {
+    const vadWorkers = vadWorkersOf(run);
+    const processors = processorCountOf(run);
+    let group = groups.find((entry) => entry.vadWorkers === vadWorkers && entry.processors === processors);
+    if (group === undefined) {
+      group = { vadWorkers, processors, runNumbers: [], runResults: [] };
+      groups.push(group);
+    }
+    group.runNumbers.push(i + 1);
+    group.runResults.push(run.result.maxPassingCalls);
+  });
+  return groups
+    .sort((a, b) => a.vadWorkers - b.vadWorkers || compareProcessors(a.processors, b.processors))
+    .map((group) => ({
+      vadWorkers: group.vadWorkers,
+      processors: group.processors,
+      runNumbers: group.runNumbers,
+      runResults: group.runResults,
+      calls: Math.min(...group.runResults),
+    }));
 }
 
 /** The rule of all runs. Runs with rules that are not equal cannot go in one report. */
@@ -196,7 +256,11 @@ function methodSection(): string[] {
     "A probe in the server process measures the event-loop lag, the memory, the CPU time and the ELU.",
     "The probe sends these numbers to the script through the IPC channel of the child process, one time each second.",
     "The server has no new HTTP route for the probe.",
-    "Before the calls start, the script limits the server process to one logical processor. The Core limit row of each run tells how.",
+    "Before the calls start, the script limits the server process to one logical processor, or to the logical processors of the option `--cpus`.",
+    "The Core limit row of each run tells how.",
+    "The option `--vad-workers` sets the variable `VAD_WORKERS` of the server process.",
+    "With 0, the Silero inference runs on the main thread of the server.",
+    "With 1 or more, the inference runs in that number of worker threads.",
     "",
     "Run `pnpm load-test --help` for the options of the script.",
   ];
@@ -229,9 +293,15 @@ function resultSection(runs: readonly LoadTestRun[]): string[] {
   const headline = headlineOf(runs);
   const lines = [REPORT_HEADINGS[4] ?? "", "", resultLine(headline), ""];
   if (headline.kind === "one_core") {
-    lines.push("This number is the minimum of the results of the runs below. Each run had the core limit.");
+    lines.push(
+      "This number is the minimum of the results of the runs with 0 VAD workers.",
+      "Each of these runs had a limit of one logical processor.",
+    );
   } else if (headline.kind === "no_one_core_claim") {
-    lines.push("One or more runs had no core limit, so this report claims no result for one core.");
+    lines.push(
+      "This report claims no result for one core.",
+      "A run with 0 VAD workers had no limit of one logical processor, or no such run exists.",
+    );
   } else {
     lines.push("This report has no run file.");
     return lines;
@@ -242,7 +312,7 @@ function resultSection(runs: readonly LoadTestRun[]): string[] {
       row([
         String(i + 1),
         dateUtc(run.startedAt),
-        run.affinity.limited ? "one core" : "none",
+        coreLimitCell(run),
         String(run.result.maxPassingCalls),
         run.result.firstFailingCalls === null ? "none" : String(run.result.firstFailingCalls),
         STOP_REASON_TEXT[run.result.stopReason],
@@ -255,13 +325,63 @@ function resultSection(runs: readonly LoadTestRun[]): string[] {
     "The stop reason max_reached tells that each step up to the maximum N passed.",
     "The stop reason time_limit tells that the time limit stopped the search.",
   );
+  lines.push(
+    "",
+    "The next table gives the result of each config.",
+    "A config is the number of VAD workers and the number of logical processors of the core limit.",
+    "",
+    HEADER_CONFIG,
+    separatorOf(HEADER_CONFIG),
+    ...configResultsOf(runs).map((config) =>
+      row([
+        String(config.vadWorkers),
+        config.processors === null ? "none" : String(config.processors),
+        String(config.runNumbers.length),
+        config.runNumbers.join(", "),
+        String(config.calls),
+        config.runResults.join(", "),
+      ]),
+    ),
+    "",
+    "The result of a config is the minimum of the results of its runs.",
+    "The value n is the number of runs of the config.",
+  );
   const lower = runs.flatMap((run, i) => lowerLimitSentences(run, i + 1));
   if (lower.length > 0) lines.push("", ...lower);
   return lines;
 }
 
+/** The Core limit cell of the table of the runs. */
+function coreLimitCell(run: LoadTestRun): string {
+  const count = processorCountOf(run);
+  if (count === null) return run.affinity.limited ? "one core" : "none";
+  return count === 1 ? "one core" : `${count} logical processors`;
+}
+
+/** "0", "0 and 2" or "0, 2 and 4". */
+function listText(values: readonly number[]): string {
+  const texts = values.map(String);
+  if (texts.length <= 1) return texts.join("");
+  return `${texts.slice(0, -1).join(", ")} and ${texts[texts.length - 1] ?? ""}`;
+}
+
+/** The processors of a core limit: "logical processor 0", or "logical processors 0, 2 and 4" for 2 or more. */
+function processorText(affinity: AffinityResult): string {
+  const indexes = affinity.cpuIndexes === undefined ? [] : [...affinity.cpuIndexes].sort((a, b) => a - b);
+  if (indexes.length >= 2) return `logical processors ${listText(indexes)}`;
+  return `logical processor ${affinity.cpuIndex === null ? "unknown" : String(affinity.cpuIndex)}`;
+}
+
+/** The config of a run, for example "0 VAD workers, one logical processor". */
+function configText(run: LoadTestRun): string {
+  const workers = vadWorkersOf(run);
+  const count = processorCountOf(run);
+  const processors = count === null ? "no core limit" : count === 1 ? "one logical processor" : `${count} logical processors`;
+  return `${workers} VAD ${workers === 1 ? "worker" : "workers"}, ${processors}`;
+}
+
 function coreLimitText(affinity: AffinityResult): string {
-  const processor = `logical processor ${affinity.cpuIndex === null ? "unknown" : String(affinity.cpuIndex)}`;
+  const processor = processorText(affinity);
   if (!affinity.limited) return `None. The script did not limit the server process. Reason: ${affinity.detail}`;
   if (affinity.method === "windows-processor-affinity") {
     return `Windows processor affinity. The script set the affinity of the server process to ${processor}, and it read the value back. ${affinity.detail}`;
@@ -294,7 +414,7 @@ function runSection(run: LoadTestRun, k: number): string[] {
       `start ${plan.start}, factor ${plan.factor}, maximum ${plan.max}, resolution ${plan.resolution}, time limit ${seconds(config.timeLimitMs)}`,
     ],
   ];
-  const lines = [`### Run ${k}`, "", HEADER_FACTS, separatorOf(HEADER_FACTS), ...facts.map((values) => row(values)), ""];
+  const lines = [`### Run ${k}`, "", `Config of this run: ${configText(run)}.`, "", HEADER_FACTS, separatorOf(HEADER_FACTS), ...facts.map((values) => row(values)), ""];
   lines.push("Table A gives the numbers of the pass rule for each step.", "", HEADER_A, separatorOf(HEADER_A));
   for (const step of run.steps) {
     const s = step.stats;
@@ -365,7 +485,10 @@ function limitsSection(runs: readonly LoadTestRun[]): string[] {
     "- Each step has one window only, and the window is short.",
     "- The search assumes that each N above an N that fails also fails.",
     "- On Windows, a timer of an idle Node.js process can be late by approximately 16 ms. Thus the event-loop lag of an idle server is not 0.",
-    "- The method does not measure the Silero worker pool, real adapters or the memory growth in a long call.",
+    "- The method does not measure real adapters or the memory growth in a long call.",
+    "- The event-loop lag and the ELU are values of the main thread. They do not show the load of a VAD worker thread.",
+    "- The CPU value is the sum of all threads of the server process. Thus it can be more than 100 % with VAD workers.",
+    "- Two logical processors can be the two hardware threads of one core. The Core limit row of each run gives the indexes.",
   ];
   if (runs.length > 0) {
     lines.push("", "The conditions of each run follow. The note of a run comes from the note file of its command.", "");
