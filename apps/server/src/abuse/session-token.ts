@@ -38,6 +38,13 @@ export interface CheckSessionTokenInput {
   readonly nowMs: number;
 }
 
+export interface CheckSessionDataTokenInput extends CheckSessionTokenInput {
+  /** SESSION_CONNECT_TTL_MS: the life that POST /sessions adds to its time to make <E>. */
+  readonly connectTtlMs: number;
+  /** SESSION_DATA_TTL_MS: the life of the token for a read of call data, from the computed start time. */
+  readonly dataTtlMs: number;
+}
+
 /** The form of a token text. Group 1 is <E>, group 2 is <S>. */
 const TOKEN_FORM = /^v1\.(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{43})$/;
 
@@ -67,12 +74,13 @@ export function createSessionToken(input: CreateSessionTokenInput): string {
 }
 
 /**
- * Examines a token for one session at the time nowMs. The checks come in this
- * sequence: absent, malformed, bad_signature, expired. The signature check comes
- * before the expiry check. The function does not throw.
+ * Examines the form and the signature of a token for one session, but not its life.
+ * The checks come in this sequence: absent, malformed, bad_signature. It does not throw.
  */
-export function checkSessionToken(input: CheckSessionTokenInput): SessionTokenCheck {
-  const { secret, sessionId, token, nowMs } = input;
+function checkSignedToken(
+  input: Omit<CheckSessionTokenInput, "nowMs">,
+): SessionTokenCheck {
+  const { secret, sessionId, token } = input;
   if (token === undefined) {
     return { ok: false, reason: "absent" };
   }
@@ -99,8 +107,45 @@ export function checkSessionToken(input: CheckSessionTokenInput): SessionTokenCh
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
     return { ok: false, reason: "bad_signature" };
   }
-  if (nowMs >= expiresAtMs) {
+  return { ok: true, expiresAtMs };
+}
+
+/**
+ * Examines a token for one session at the time nowMs, for the /ws/voice upgrade.
+ * The checks come in this sequence: absent, malformed, bad_signature, expired. The
+ * signature check comes before the expiry check. The token is valid while
+ * nowMs < <E>. The function does not throw.
+ */
+export function checkSessionToken(input: CheckSessionTokenInput): SessionTokenCheck {
+  const signed = checkSignedToken(input);
+  if (!signed.ok) {
+    return signed;
+  }
+  if (input.nowMs >= signed.expiresAtMs) {
     return { ok: false, reason: "expired" };
   }
-  return { ok: true, expiresAtMs };
+  return signed;
+}
+
+/**
+ * Examines a token for one session at the time nowMs, for a route that returns call
+ * data. The form and signature checks are the same as in checkSessionToken, and they
+ * come first. The computed start time of the token is <E> - connectTtlMs. The token
+ * is valid while nowMs <= <E> - connectTtlMs + dataTtlMs.
+ *
+ * The token text has no start time. Thus a change of connectTtlMs after the token
+ * was made moves the computed start time of that token, and the end of its read life.
+ * A time or a life that is not a finite number gives expired. The function does not throw.
+ */
+export function checkSessionDataToken(input: CheckSessionDataTokenInput): SessionTokenCheck {
+  const signed = checkSignedToken(input);
+  if (!signed.ok) {
+    return signed;
+  }
+  const readEndMs = signed.expiresAtMs - input.connectTtlMs + input.dataTtlMs;
+  // The negated form also refuses NaN: a comparison with NaN is always false.
+  if (!Number.isFinite(readEndMs) || !(input.nowMs <= readEndMs)) {
+    return { ok: false, reason: "expired" };
+  }
+  return signed;
 }

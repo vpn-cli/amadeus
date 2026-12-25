@@ -16,10 +16,13 @@ The server reads the variables from the environment when it starts. A variable t
 | `DAILY_CALL_LIMIT` | The maximum number of sessions that `POST /sessions` makes in one UTC day. | An integer of 1 or more. | Off |
 | `TRUSTED_PROXY_HOPS` | The number of trusted proxies in front of the server. The rate limit uses it to find the client address. | An integer of 0 or more. | 0 (off: the client address is the socket address) |
 | `SESSION_TOKEN_SECRET` | The secret that signs the session token. | A text of 32 characters or more. | Off |
+| `SESSION_DATA_TTL_MS` | The data life of the session token: the life at the 5 routes that return call data. | An integer in ms, equal to or larger than `SESSION_CONNECT_TTL_MS`. | 86400000 (24 h) |
 
 An integer value has only digits. Thus `1.5`, `-1` and `1e2` are wrong values. For `ALLOWED_ORIGINS`, these are wrong values: a list with no origin, an origin that is not `http` or `https`, and an origin with a path, a query or a fragment.
 
 The server removes the spaces at the start and at the end of `SESSION_TOKEN_SECRET`. If the value has less than 32 characters, the server does not start. The error message names the variable, but it does not show the value.
+
+`SESSION_DATA_TTL_MS` is not a limit, and it has an effect only when the token is on. With no value, the server uses the default of 86400000 ms (24 h). If the value is not an integer, the server does not start. If the value is smaller than `SESSION_CONNECT_TTL_MS`, the server also does not start. The error message names the variable. If you set `SESSION_CONNECT_TTL_MS` to more than 86400000, also set `SESSION_DATA_TTL_MS`.
 
 ## Refusals
 
@@ -127,7 +130,7 @@ The token is off when `SESSION_TOKEN_SECRET` has no value. Then the response of 
 
 ### Token on
 
-With a secret, the response of `POST /sessions` also has `token` and `token_expires_at`. The value of `token_expires_at` is an epoch time in ms. It is the time of the server clock plus `SESSION_CONNECT_TTL_MS` (default 60000 ms). Thus the life of the token is `SESSION_CONNECT_TTL_MS`. The token is valid when the server time is less than `token_expires_at`.
+With a secret, the response of `POST /sessions` also has `token` and `token_expires_at`. The value of `token_expires_at` is an epoch time in ms. It is the time of the server clock plus `SESSION_CONNECT_TTL_MS` (default 60000 ms). The token has 2 lives: the connect life at the upgrade, and the data life at a read of call data. See "Life of the token".
 
 The token text has the form `v1.<token_expires_at>.<signature>`. The signature is an HMAC-SHA256 of the text `v1.<token_expires_at>.<session_id>`, with the secret as the key. It has 43 base64url characters. Each character of the token is safe in a URL. A token has a maximum of 512 characters.
 
@@ -140,17 +143,36 @@ The client sends the token as the query parameter `token`:
 
 ### Check of the token
 
-The server makes the signature again from the session ID and `token_expires_at` of the token. At the upgrade, the session ID is the `session_id` of the query. At a route that returns call data, it is the ID of the path. The server compares the 2 signatures in constant time with `timingSafeEqual` of `node:crypto`. Then it compares `token_expires_at` with the server time.
+The server makes the signature again from the session ID and `token_expires_at` of the token. At the upgrade, the session ID is the `session_id` of the query. At a route that returns call data, it is the ID of the path. The server compares the 2 signatures in constant time with `timingSafeEqual` of `node:crypto`. Then it compares the server time with the end of the life of the token. The life depends on the route. See "Life of the token".
 
 The 401 `invalid_session_token` is the same for each cause. These causes give the same 401:
 
 - an absent token or an empty token;
 - a token with a wrong form or with more than 512 characters;
-- an expired token;
+- a token after the end of its life for the route;
 - a wrong signature, a token of a different secret or a token of a different session;
 - 2 `token` parameters in one query.
 
-A refused upgrade does not use the session. After a 401, the client can open the WebSocket with the correct token in the life of the token.
+A refused upgrade does not use the session. After a 401, the client can open the WebSocket with the correct token in the connect life of the token.
+
+### Life of the token
+
+The token has 2 lives. The token text has no start time. It has only `token_expires_at`.
+
+- The connect life applies at the upgrade of `/ws/voice`. The token is valid when the server time is less than `token_expires_at`. Thus the connect life is `SESSION_CONNECT_TTL_MS`.
+- The data life applies at the 5 routes that return call data. The computed start time of the token is `token_expires_at - SESSION_CONNECT_TTL_MS`. The data life is `SESSION_DATA_TTL_MS` from the computed start time.
+
+Thus a route that returns call data accepts a token when its signature is valid for the session ID, and when this rule is true:
+
+```text
+now <= token_expires_at - SESSION_CONNECT_TTL_MS + SESSION_DATA_TTL_MS
+```
+
+In the rule, `now` is the server time in ms. With the defaults, a client can open the WebSocket for 60 s after `POST /sessions`. It can read the call data for 24 h after `POST /sessions`.
+
+The rule uses the value of `SESSION_CONNECT_TTL_MS` at the time of the read, not at the time of `POST /sessions`. Thus a change of `SESSION_CONNECT_TTL_MS` after a token was made moves the computed start time of that token. For example, a token was made with 60000 ms, and then the server starts again with 30000 ms. Then the computed start time is 30000 ms later, and the data life ends 30000 ms later. A larger value moves the end of the data life earlier.
+
+The rule needs no new field and no new token form. Thus `packages/protocol` does not change. Vipin selected this rule on 2026-12-24 (step 3 of "Human steps").
 
 ### Routes that return call data
 
@@ -164,11 +186,11 @@ With a secret, these 5 routes have the token check:
 
 The 3 record routes exist only when `CALL_RECORD` is `on`. The token check comes before each read of the database or of the disk. Thus the 401 is the same for a known and an unknown session ID, and a refusal does not show if a session exists.
 
-A read of call data is possible only in the life of the token. After `token_expires_at`, each of the 5 routes gives 401. The decision for a read after the life of the token is open. See step 3 of "Human steps".
+These routes use the data life of the token, and the upgrade of `/ws/voice` uses the connect life. Thus a client can read the call data after the end of the call. After the data life, each of the 5 routes gives 401. See "Life of the token".
 
 ### Log lines
 
-The server replaces the value of `token` with `[redacted]` in each URL that it logs. No log line has the secret. When the token is on, the server writes the log line `session_token_on` at the start. The line has the life of the token in ms (`ttl_ms`), and not the secret.
+The server replaces the value of `token` with `[redacted]` in each URL that it logs. No log line has the secret. When the token is on, the server writes the log line `session_token_on` at the start. The line has the connect life in ms (`ttl_ms`) and the data life in ms (`data_ttl_ms`). It does not have the secret.
 
 The token is in the URL. Thus a proxy in front of the server can write the token in its own log.
 
@@ -210,7 +232,32 @@ curl -s -i http://127.0.0.1:8787/sessions/00000000-0000-4000-8000-000000000000
 
 The response has the status 401 and a JSON body with the error `invalid_session_token`. The session ID of this command is a fixed UUID. The token check comes before the read of the database, so the 401 needs no stored session. With no secret, the same command gives 404 `not_found`.
 
-In Windows PowerShell, `curl` is an alias of `Invoke-WebRequest`. There, the command name is `curl.exe`. Write `curl.exe` in place of `curl` in the 2 commands.
+#### Read after the connect life
+
+To examine the 2 lives, stop the server. Then start it again with a short connect life and a short data life. The values below are for a local check only.
+
+In PowerShell:
+
+```powershell
+$env:SESSION_TOKEN_SECRET="local-check-secret-of-32-characters"; $env:SESSION_CONNECT_TTL_MS="5000"; $env:SESSION_DATA_TTL_MS="60000"; pnpm -C apps/server start
+```
+
+In a POSIX shell:
+
+```sh
+SESSION_TOKEN_SECRET=local-check-secret-of-32-characters SESSION_CONNECT_TTL_MS=5000 SESSION_DATA_TTL_MS=60000 pnpm -C apps/server start
+```
+
+The log line `session_token_on` has `"ttl_ms":5000` and `"data_ttl_ms":60000`. Send `POST /sessions` with the command above. Copy `session_id` and `token` from the response. Wait 10 s. Then read the session with the token, and send a request to `/ws/voice` with the same token:
+
+```sh
+curl -s -i "http://127.0.0.1:8787/sessions/<session_id>?token=<token>"
+curl -s -i "http://127.0.0.1:8787/ws/voice?session_id=<session_id>&token=<token>"
+```
+
+The read gives 404 `not_found`, not 401. Thus the server accepted the token after the connect life. The session has no stored call, so the result is 404. The request to `/ws/voice` gives 401 `invalid_session_token`, because the connect life ended. After 60 s from `POST /sessions`, the read also gives 401 `invalid_session_token`.
+
+In Windows PowerShell, `curl` is an alias of `Invoke-WebRequest`. There, the command name is `curl.exe`. Write `curl.exe` in place of `curl` in each command of "Check with no UI".
 
 ## Routes with no limit
 
@@ -224,13 +271,14 @@ The limits do not apply to the messages and the audio frames of an open call.
 - Each IPv6 address has its own count. The server does not make groups of addresses with the same IPv6 prefix.
 - A script can send a false `Origin` header. The origin check does not stop a script.
 - The web client and the scripts send no session token. See step 2 of "Human steps".
-- A read of call data after the life of the token is not possible. See step 3 of "Human steps".
 - The token is in the URL, so a proxy in front of the server can write it in its own log.
+- A token gives a read of the call data for the data life (default 24 h). If a person gets a token from a log, that person can read the call data until the data life ends. If 24 h is too long, set a smaller `SESSION_DATA_TTL_MS`.
+- The computed start time of a token uses the value of `SESSION_CONNECT_TTL_MS` at the time of the read. A change of that value moves the end of the data life of each token that the server made before the change.
 - The limit values of the public demo are not selected. See step 1 of "Human steps".
 
 ## Human steps
 
-1. Vipin selects the values of the 5 variables for the public demo: `ALLOWED_ORIGINS`, `RATE_LIMIT_PER_MINUTE`, `MAX_CONCURRENT_SESSIONS`, `DAILY_CALL_LIMIT` and `TRUSTED_PROXY_HOPS`. This doc gives no value. The values depend on the host, its proxies and the cost of the providers.
+1. Vipin selects the values of the 5 variables for the public demo: `ALLOWED_ORIGINS`, `RATE_LIMIT_PER_MINUTE`, `MAX_CONCURRENT_SESSIONS`, `DAILY_CALL_LIMIT` and `TRUSTED_PROXY_HOPS`. This doc gives no value. The values depend on the host, its proxies and the cost of the providers. [deploy-railway.md](deploy-railway.md) gives a proposal of the values for Railway Free, with the arithmetic.
 2. Decision: Vipin approved the contract change for the signed session token on 2026-12-24. The change is in `packages/protocol/src/events.ts`, a human-owned contract. The approved text is below.
 
    ```ts
@@ -266,10 +314,6 @@ The limits do not apply to the messages and the audio frames of an open call.
    - Round-trip tests of the 2 new schemas in `packages/protocol/src/events.test.ts`.
 
    Status on 2026-12-24: the server part is done. This doc describes it in "Signed session token". The change in `apps/web` (task `tokweb`) is not done. Until it is done, do not set `SESSION_TOKEN_SECRET` on a public demo.
-3. Decision: Vipin selects the rule for a read of call data after the life of the token. Today, a read of call data is possible only in the life of the token. The approved contract gives one life for the token and no rule for a later read. The options are:
+3. Decision: on 2026-12-24, Vipin selected the rule for a read of call data after the connect life (item token-2, option a). The routes that return call data accept the token for a longer life. The new variable `SESSION_DATA_TTL_MS` gives this life, with a default of 24 h. The connect life `SESSION_CONNECT_TTL_MS` does not change. The rule needs no contract change.
 
-   - a longer life of the token;
-   - no expiry check on the routes that return call data;
-   - a second token for the routes that return call data, which needs a new contract line in `packages/protocol`.
-
-   This doc selects no option.
+   Status on 2026-12-25: done. This doc describes the rule in "Life of the token".

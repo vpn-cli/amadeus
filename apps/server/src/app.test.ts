@@ -149,6 +149,7 @@ describe("server config and /ws/voice echo integration", () => {
       host: "127.0.0.1",
       logLevel: "info",
       sessionConnectTtlMs: 60_000,
+      sessionDataTtlMs: 86_400_000,
     });
   });
 

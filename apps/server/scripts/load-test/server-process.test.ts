@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { SERVER_ENV_FIXED, affinityCommands, buildServerEnv, parseAffinityReadback } from "./server-process.js";
 
 describe("SERVER_ENV_FIXED", () => {
-  it("has exactly the 17 fixed server variables", () => {
+  it("has exactly the 18 fixed server variables", () => {
     expect(SERVER_ENV_FIXED).toEqual({
       VOICE_MODE: "agent",
       VOICE_ADAPTERS: "fake",
@@ -23,8 +23,9 @@ describe("SERVER_ENV_FIXED", () => {
       TRUSTED_PROXY_HOPS: "",
       SHUTDOWN_DRAIN_MS: "",
       SESSION_CONNECT_TTL_MS: "",
+      SESSION_DATA_TTL_MS: "",
     });
-    expect(Object.keys(SERVER_ENV_FIXED)).toHaveLength(17);
+    expect(Object.keys(SERVER_ENV_FIXED)).toHaveLength(18);
   });
 });
 
