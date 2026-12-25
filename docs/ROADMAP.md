@@ -212,6 +212,7 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | Other | Room-noise agent e2e test | Draft pull request #24. STOP: the test finds a false turn. It waits for a raw clip from Vipin. |
 | Other | Contract proposals (section 11) | Done: [contract-proposals.md](contract-proposals.md) gives the exact text of the 4 changes of section 11. Not done: the decisions of Vipin, the changes to the contract files, and the code of each change. The `TurnDetector` text is from pull request #35, which is not merged. |
 | Other | Live call 1 findings | Done: the cause, a keyless test and a fix for the TTS timeout after a pause in a sentence, and one rule for `played_ms`. Also done: the selection of the fallback clip by the stage of the error. See [live-call-1.md](live-call-1.md). Not done: the audio file of the new clip, which needs a live TTS request, and a second live call. They need Vipin. |
+| Other | End reason after a user end | Done (branch `fix/end-call-reason`): after a user end, `apps/web/src/call/controller.ts` sets the end reason to `user_end_call` when the socket closes and no `call_ended` arrived. See section 15.3. One human step is open: a call in Chrome that the user ends, with a look at the end state. |
 
 ### 15.2 Critical path
 
@@ -229,7 +230,7 @@ Pull request #5 is the only open pull request with app code. The open app fix of
 ### 15.3 Follow-up work from pull request #18
 
 - Load the Silero runner when the server starts. Done (pull request #23). The server loads the model before it listens. In the agent e2e test, the median time from the mic open to `session_ready` went from 727.5 ms to 549.5 ms (n = 10 runs each, exact Mann-Whitney p = 0.00013).
-- `apps/web/src/call/controller.ts` closes the socket 300 ms after `end_call`. If `call_ended` arrives later, the client loses it. On a close after a user end, set the end reason locally. Not done. Do it after the merge of #5, because #5 also changes this file.
+- `apps/web/src/call/controller.ts` closes the socket 300 ms after `end_call`. If `call_ended` arrives later, the client loses it. On a close after a user end, set the end reason locally. Done (branch `fix/end-call-reason`). If the socket closes after a user end and no `call_ended` arrived, the controller sets the end reason to `user_end_call`. A `call_ended` that arrives before the close gives the end reason, as before. A `call_ended` that arrives after that close has no effect. One human step is open: a call in Chrome that the user ends, with a look at the end state.
 - Add a test that sends only room noise through the Chromium audio filters in agent mode. The expected result is 0 turns. Draft pull request #24, with a STOP:
   - In most runs, one false turn starts when louder noise follows a quiet period.
   - The fixtures were recorded with the Chromium processing on. Thus the test processes the noise two times, and a real mic does it one time.
