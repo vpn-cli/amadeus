@@ -74,7 +74,7 @@ The policy sweep is also an offline replay. It uses the label text as the transc
 
 - The semantic detector is a plan, not a result. [Section 7 of the roadmap](ROADMAP.md#7-phase-3-turn-taking) plans a spike of three candidates. The first is Pipecat Smart Turn, an open-source audio model in ONNX. The second is the turn events of Deepgram Flux. The third is a text rule as the baseline.
 - The plan puts the winner behind a new `TurnDetector` interface. A pure policy function then makes the decision, and the fixed wait stays as the fallback. The target is a median `total_ms` of `1000 ms` or less, and this target is not measured ([docs/ROADMAP.md](ROADMAP.md#7-phase-3-turn-taking)).
-- The `TurnDetector` interface is a change to the human-owned contract `apps/server/src/adapters/types.ts`. It is not in the code, and it waits for a decision ([docs/contract-proposals.md](contract-proposals.md#2-turndetector-interface)).
+- The `TurnDetector` interface is a change to the human-owned contract `apps/server/src/adapters/types.ts`. Vipin approved it on 2026-12-24 ([docs/contract-proposals.md](contract-proposals.md#2-turndetector-interface)). The interface, a text-rule detector and a fake detector are in the code, but no runtime module calls them ([docs/turn-policy.md](turn-policy.md#turn-detectors)).
 - Pipecat Smart Turn v3.2 has the licence BSD-2-Clause. Its inference time in the spike has a median of 86.2 ms (n = 140 runs). The detector is not in the runtime ([spikes/smart-turn/README.md](../spikes/smart-turn/README.md#time)).
 - The spike for Deepgram Flux is not done ([docs/turn-policy.md](turn-policy.md#work-that-is-not-done)).
 
