@@ -8,6 +8,7 @@
     "start": "tsx src/main.ts",
     "smoke:echo": "tsx src/echo/smoke.ts",
     "smoke:live": "tsx scripts/smoke-live.ts",
+    "smoke:vad-pool": "tsx scripts/vad-pool-smoke.ts",
     "gen:clips": "tsx scripts/gen-clips.ts",
     "gen:bench": "tsx --env-file-if-exists=../../.env scripts/gen-bench-fixture.ts",
     "bench:gate": "tsx scripts/latency-gate.ts",
