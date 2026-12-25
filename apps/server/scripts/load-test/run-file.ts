@@ -48,6 +48,8 @@ export interface LoadTestRun {
     readonly timeLimitMs: number;
     readonly plan: StepPlanConfig;
     readonly serverEnv: Readonly<Record<string, string>>;
+    /** The value of VAD_WORKERS in the server process of each step. Absent in the run files of part 1 (0 workers). */
+    readonly vadWorkers?: number | undefined;
   };
   readonly rule: PassRule;
   readonly steps: readonly LoadTestStep[];
@@ -129,6 +131,7 @@ const AffinitySchema = z.strictObject({
   limited: z.boolean(),
   method: z.enum(["windows-processor-affinity", "linux-taskset", "none"]),
   cpuIndex: z.number().int().nonnegative().nullable(),
+  cpuIndexes: z.array(z.number().int().nonnegative()).min(1).optional(),
   detail: z.string(),
 });
 
@@ -170,6 +173,7 @@ export const LoadTestRunSchema = z.strictObject({
     timeLimitMs: nonNegative,
     plan: StepPlanSchema,
     serverEnv: z.record(z.string(), z.string()),
+    vadWorkers: count.optional(),
   }),
   rule: PassRuleSchema,
   steps: z.array(StepSchema),
@@ -209,6 +213,21 @@ export function parseLoadTestRun(raw: unknown, source?: string): LoadTestRun {
 /** The text of a run file: JSON with 2 spaces and one last line feed. */
 export function serializeLoadTestRun(run: LoadTestRun): string {
   return `${JSON.stringify(run, null, 2)}\n`;
+}
+
+/** The number of VAD workers of a run: config.vadWorkers, or 0 for a run file of part 1. */
+export function vadWorkersOf(run: LoadTestRun): number {
+  return run.config.vadWorkers ?? 0;
+}
+
+/**
+ * The sorted list of the logical processors of the core limit of a run.
+ * Null if the run had no core limit, or if the run file gives no processor.
+ */
+export function limitedProcessorsOf(run: LoadTestRun): readonly number[] | null {
+  if (!run.affinity.limited) return null;
+  if (run.affinity.cpuIndexes !== undefined) return [...run.affinity.cpuIndexes].sort((a, b) => a - b);
+  return run.affinity.cpuIndex === null ? null : [run.affinity.cpuIndex];
 }
 
 const pad2 = (value: number): string => String(value).padStart(2, "0");

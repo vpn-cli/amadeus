@@ -1,7 +1,8 @@
 /**
  * The server child process of the load test: the real server (src/main.ts) with the fake STT, LLM and TTS adapters
- * and the real Silero VAD. It can limit the process to one logical processor, and it gives the probe messages
- * of the process (probe.ts) through the IPC channel.
+ * and the real Silero VAD. It can limit the process to one logical processor or to a list of logical processors,
+ * it sets the number of Silero VAD workers (VAD_WORKERS), and it gives the probe messages of the process (probe.ts)
+ * through the IPC channel.
  */
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -40,12 +41,14 @@ const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD/i;
 
 /**
  * The environment of the server process. It copies each variable of base that has a value and whose name
- * does not contain KEY, TOKEN, SECRET or PASSWORD. Then it sets the fixed values, PORT and DATABASE_PATH.
+ * does not contain KEY, TOKEN, SECRET or PASSWORD. Then it sets the fixed values, PORT, DATABASE_PATH and
+ * VAD_WORKERS. VAD_WORKERS always comes from vadWorkers (default 0), not from base.
  */
 export function buildServerEnv(
   base: Readonly<Record<string, string | undefined>>,
   port: number,
   databasePath: string,
+  vadWorkers = 0,
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(base)) {
@@ -55,6 +58,7 @@ export function buildServerEnv(
   Object.assign(env, SERVER_ENV_FIXED);
   env.PORT = String(port);
   env.DATABASE_PATH = databasePath;
+  env.VAD_WORKERS = String(vadWorkers);
   return env;
 }
 
@@ -112,6 +116,93 @@ export function parseAffinityReadback(platform: NodeJS.Platform, stdout: string,
   return false;
 }
 
+/**
+ * The sorted copy of a list of logical processors.
+ * @throws RangeError for an empty list, an index that is not an integer from 0 to 30, or the same index 2 times.
+ */
+function sortedCpuList(cpuIndexes: readonly number[]): number[] {
+  if (cpuIndexes.length === 0) throw new RangeError("the list of logical processors is empty");
+  for (const index of cpuIndexes) checkCpuIndex(index);
+  const sorted = [...cpuIndexes].sort((a, b) => a - b);
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (sorted[i] === sorted[i - 1]) throw new RangeError(`the list of logical processors has the index ${sorted[i]} 2 times`);
+  }
+  return sorted;
+}
+
+/** The affinity mask of a list of logical processors: the sum of 2 ** index. [0, 2, 4] gives 21. */
+export function affinityMask(cpuIndexes: readonly number[]): number {
+  return sortedCpuList(cpuIndexes).reduce((mask, index) => mask + 2 ** index, 0);
+}
+
+/**
+ * The commands that limit the process pid to the list of logical processors. The stdout of the last command is
+ * the read-back. Null if the platform has no method. For one index the result is equal to affinityCommands.
+ * @throws RangeError for a list that is not valid (see sortedCpuList), or if pid is not a positive integer.
+ */
+export function affinityCommandsForList(
+  platform: NodeJS.Platform,
+  pid: number,
+  cpuIndexes: readonly number[],
+): readonly AffinityCommand[] | null {
+  const sorted = sortedCpuList(cpuIndexes);
+  if (!Number.isInteger(pid) || pid <= 0) {
+    throw new RangeError(`affinityCommandsForList: pid must be a positive integer, got ${pid}`);
+  }
+  const mask = String(affinityMask(sorted));
+  if (platform === "win32") {
+    return [
+      {
+        file: "powershell.exe",
+        args: [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `$p = Get-Process -Id ${pid}; $p.ProcessorAffinity = [IntPtr]${mask}; (Get-Process -Id ${pid}).ProcessorAffinity.ToInt64()`,
+        ],
+      },
+    ];
+  }
+  if (platform === "linux") {
+    return [
+      { file: "taskset", args: ["-a", "-cp", sorted.join(","), String(pid)] },
+      { file: "taskset", args: ["-cp", String(pid)] },
+    ];
+  }
+  return null;
+}
+
+/** The indexes of a Linux CPU list such as "0-2,4", or null if the text is not a CPU list. */
+function parseLinuxCpuList(text: string): Set<number> | null {
+  const indexes = new Set<number>();
+  for (const part of text.split(",")) {
+    const match = /^(\d+)(?:-(\d+))?$/.exec(part);
+    if (match === null) return null;
+    const first = Number(match[1]);
+    const last = match[2] === undefined ? first : Number(match[2]);
+    if (last < first || last > 4095) return null;
+    for (let index = first; index <= last; index += 1) indexes.add(index);
+  }
+  return indexes;
+}
+
+/**
+ * True if the read-back shows that the process runs on exactly the list of logical processors.
+ * win32: the trimmed text is the mask. linux: the list after "current affinity list: " is the same set.
+ * @throws RangeError for a list that is not valid (see sortedCpuList).
+ */
+export function parseAffinityReadbackForList(platform: NodeJS.Platform, stdout: string, cpuIndexes: readonly number[]): boolean {
+  const sorted = sortedCpuList(cpuIndexes);
+  if (platform === "win32") return stdout.trim() === String(affinityMask(sorted));
+  if (platform === "linux") {
+    const match = /current affinity list: (\S+)/.exec(stdout);
+    if (match?.[1] === undefined) return false;
+    const read = parseLinuxCpuList(match[1]);
+    return read !== null && read.size === sorted.length && sorted.every((index) => read.has(index));
+  }
+  return false;
+}
+
 export class LoadServerError extends Error {
   constructor(message: string) {
     super(message);
@@ -131,6 +222,10 @@ export interface LoadServer {
 export interface StartLoadServerOptions {
   readonly affinity: "one-core" | "none";
   readonly cpuIndex: number;
+  /** The logical processors of the core limit (default: [cpuIndex]). */
+  readonly cpuIndexes?: readonly number[];
+  /** The value of VAD_WORKERS in the server process (default: 0). */
+  readonly vadWorkers?: number;
   readonly onProbe: (message: ProbeMessage) => void;
   readonly startTimeoutMs?: number;
 }
@@ -211,10 +306,10 @@ class ServerChild {
   private exitedFlag = false;
   readonly exited: Promise<void>;
 
-  constructor(port: number, databasePath: string, onProbe: (message: ProbeMessage) => void) {
+  constructor(port: number, databasePath: string, vadWorkers: number, onProbe: (message: ProbeMessage) => void) {
     this.child = spawn(process.execPath, [...ENTRY_ARGS], {
       cwd: SERVER_DIR,
-      env: buildServerEnv(process.env, port, databasePath),
+      env: buildServerEnv(process.env, port, databasePath, vadWorkers),
       stdio: ["ignore", "pipe", "pipe", "ipc"],
       windowsHide: true,
     });
@@ -304,6 +399,38 @@ async function removeDir(dir: string): Promise<void> {
 
 type AffinityOutcome = { readonly ok: true; readonly result: AffinityResult } | { readonly ok: false; readonly reason: string };
 
+/** The sorted list of logical processors of the core limit: options.cpuIndexes, or [options.cpuIndex]. */
+function limitList(options: StartLoadServerOptions): number[] {
+  return sortedCpuList(options.cpuIndexes ?? [options.cpuIndex]);
+}
+
+/** "logical processor 2", or "logical processors 0, 2 and 4". */
+function processorsText(cpuIndexes: readonly number[]): string {
+  if (cpuIndexes.length === 1) return `logical processor ${String(cpuIndexes[0])}`;
+  return `logical processors ${cpuIndexes.slice(0, -1).join(", ")} and ${String(cpuIndexes[cpuIndexes.length - 1])}`;
+}
+
+/** The result of a real core limit. For one processor it is the result of part 1, with no cpuIndexes. */
+function limitedResult(
+  method: "windows-processor-affinity" | "linux-taskset",
+  cpuIndexes: readonly number[],
+  readback: string,
+): AffinityResult {
+  const lowest = cpuIndexes[0] ?? 0;
+  if (cpuIndexes.length === 1) {
+    const detail =
+      method === "windows-processor-affinity"
+        ? `ProcessorAffinity of the process set to the mask ${2 ** lowest} (logical processor ${lowest}); read-back ${readback}`
+        : `taskset -a -cp ${lowest} on all threads of the process; read-back '${readback}'`;
+    return { requested: "one-core", limited: true, method, cpuIndex: lowest, detail };
+  }
+  const detail =
+    method === "windows-processor-affinity"
+      ? `ProcessorAffinity of the process set to the mask ${affinityMask(cpuIndexes)} (${processorsText(cpuIndexes)}); read-back ${readback}`
+      : `taskset -a -cp ${cpuIndexes.join(",")} on all threads of the process (${processorsText(cpuIndexes)}); read-back '${readback}'`;
+  return { requested: "one-core", limited: true, method, cpuIndex: lowest, cpuIndexes: [...cpuIndexes], detail };
+}
+
 async function applyAffinity(server: ServerChild, options: StartLoadServerOptions): Promise<AffinityOutcome> {
   if (options.affinity === "none") {
     return { ok: true, result: { requested: "none", limited: false, method: "none", cpuIndex: null, detail: "not requested" } };
@@ -312,7 +439,8 @@ async function applyAffinity(server: ServerChild, options: StartLoadServerOption
     await server.exited;
     return { ok: false, reason: "the server process did not start" };
   }
-  const commands = affinityCommands(process.platform, server.pid, options.cpuIndex);
+  const cpuIndexes = limitList(options);
+  const commands = affinityCommandsForList(process.platform, server.pid, cpuIndexes);
   if (commands === null) {
     return {
       ok: true,
@@ -332,14 +460,10 @@ async function applyAffinity(server: ServerChild, options: StartLoadServerOption
       let stdout = "";
       for (const command of commands) stdout = await runCommand(command);
       const readback = stdout.trim();
-      if (parseAffinityReadback(process.platform, stdout, options.cpuIndex)) {
-        const detail =
-          method === "windows-processor-affinity"
-            ? `ProcessorAffinity of the process set to the mask ${2 ** options.cpuIndex} (logical processor ${options.cpuIndex}); read-back ${readback}`
-            : `taskset -a -cp ${options.cpuIndex} on all threads of the process; read-back '${readback}'`;
-        return { ok: true, result: { requested: "one-core", limited: true, method, cpuIndex: options.cpuIndex, detail } };
+      if (parseAffinityReadbackForList(process.platform, stdout, cpuIndexes)) {
+        return { ok: true, result: limitedResult(method, cpuIndexes, readback) };
       }
-      reason = `the read-back '${readback}' does not show logical processor ${options.cpuIndex} only`;
+      reason = `the read-back '${readback}' does not show ${processorsText(cpuIndexes)} only`;
     } catch (error) {
       reason = error instanceof Error ? error.message : String(error);
     }
@@ -368,12 +492,20 @@ function tailText(server: ServerChild): string {
 }
 
 /**
- * Starts the server child process, limits it to one logical processor if options.affinity is "one-core",
+ * Starts the server child process, limits it to its logical processors (options.cpuIndexes, or the one processor
+ * options.cpuIndex) if options.affinity is "one-core",
  * and waits until GET /readyz gives status 200. If the child exits before it is ready, it starts it one more time.
  * @throws LoadServerError if the core limit fails, or if the server does not get ready.
  */
 export async function startLoadServer(options: StartLoadServerOptions): Promise<LoadServer> {
-  if (options.affinity === "one-core") checkCpuIndex(options.cpuIndex);
+  if (options.affinity === "one-core") {
+    checkCpuIndex(options.cpuIndex);
+    limitList(options);
+  }
+  const vadWorkers = options.vadWorkers ?? 0;
+  if (!Number.isInteger(vadWorkers) || vadWorkers < 0) {
+    throw new RangeError(`vadWorkers must be an integer of 0 or more, got ${vadWorkers}`);
+  }
   addExitHandler();
   const startTimeoutMs = options.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS;
   const dir = await mkdtemp(path.join(os.tmpdir(), "amadeus-load-test-"));
@@ -382,7 +514,7 @@ export async function startLoadServer(options: StartLoadServerOptions): Promise<
   try {
     for (let start = 1; start <= 2; start += 1) {
       const port = await freePort();
-      const server = new ServerChild(port, databasePath, options.onProbe);
+      const server = new ServerChild(port, databasePath, vadWorkers, options.onProbe);
       const affinity = await applyAffinity(server, options);
       if (!affinity.ok) {
         const exited = server.hasExited();
@@ -392,7 +524,7 @@ export async function startLoadServer(options: StartLoadServerOptions): Promise<
           continue;
         }
         throw new LoadServerError(
-          `Cannot limit the server process to logical processor ${options.cpuIndex} (2 tries): ${affinity.reason}. ${AFFINITY_HINT}`,
+          `Cannot limit the server process to ${processorsText(limitList(options))} (2 tries): ${affinity.reason}. ${AFFINITY_HINT}`,
         );
       }
       const ready = await waitReady(server, port, startTimeoutMs);
