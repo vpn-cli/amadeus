@@ -611,6 +611,100 @@ describe("protocol JSON event schemas", () => {
   });
 });
 
+describe("GetSessionResponseSchema: the field summary", () => {
+  type SessionSummary = NonNullable<GetSessionResponse["summary"]>;
+
+  const base: GetSessionResponse = {
+    session: {
+      id: "22222222-2222-4222-8222-222222222222",
+      started_at: 1700000000000,
+      ended_at: 1700000010000,
+      end_reason: "user_end_call",
+      timezone: "UTC",
+      config: {},
+    },
+    transcript: [],
+    metrics: [],
+    errors: [],
+  };
+
+  const okSummary: SessionSummary = {
+    status: "ok",
+    intent: "Check two orders",
+    orders: [
+      { order_id: "1042", status: "shipped" },
+      { order_id: "2077", status: null },
+    ],
+    result: "The agent gave the status of order 1042.",
+    follow_up: "Send the tracking link of order 2077.",
+    model: "openai/gpt-oss-20b",
+    prompt_version: "summary-v1",
+    reason: null,
+    created_at: 1700000011000,
+  };
+
+  function notOk(
+    status: "failed" | "skipped",
+    reason: NonNullable<SessionSummary["reason"]>,
+  ): SessionSummary {
+    return {
+      status,
+      intent: null,
+      orders: null,
+      result: null,
+      follow_up: null,
+      model: "openai/gpt-oss-20b",
+      prompt_version: "summary-v1",
+      reason,
+      created_at: 1700000011000,
+    };
+  }
+
+  it.each([
+    { name: "null", summary: null },
+    { name: "an ok summary with 2 orders", summary: okSummary },
+    { name: "failed / invalid_reply", summary: notOk("failed", "invalid_reply") },
+    { name: "failed / llm_error", summary: notOk("failed", "llm_error") },
+    { name: "failed / timeout", summary: notOk("failed", "timeout") },
+    { name: "failed / shutdown", summary: notOk("failed", "shutdown") },
+    { name: "skipped / no_user_turn", summary: notOk("skipped", "no_user_turn") },
+  ])("round-trips the summary value: $name", ({ summary }) => {
+    const response: GetSessionResponse = { ...base, summary };
+    const parsed = GetSessionResponseSchema.safeParse(jsonRoundTrip(response));
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data).toEqual(response);
+      expect("summary" in parsed.data).toBe(true);
+      expect(parsed.data.summary).toEqual(summary);
+    }
+  });
+
+  it("rejects a summary with a wrong status", () => {
+    const parsed = GetSessionResponseSchema.safeParse({
+      ...base,
+      summary: { ...okSummary, status: "done" },
+    });
+    expect(parsed.success).toBe(false);
+  });
+
+  it("rejects a summary with a wrong reason", () => {
+    const parsed = GetSessionResponseSchema.safeParse({
+      ...base,
+      summary: { ...notOk("failed", "llm_error"), reason: "rate_limited" },
+    });
+    expect(parsed.success).toBe(false);
+  });
+
+  it("accepts an object with no key summary, because the field is optional", () => {
+    const parsed = GetSessionResponseSchema.safeParse(jsonRoundTrip(base));
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data).toEqual(base);
+      expect("summary" in parsed.data).toBe(false);
+    }
+  });
+});
+
 describe("session token schemas", () => {
   const token = "a".repeat(64);
 

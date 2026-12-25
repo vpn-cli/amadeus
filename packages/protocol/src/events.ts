@@ -255,6 +255,23 @@ export const GetSessionResponseSchema = z.object({
       at: z.number().nonnegative(),
     }),
   ),
+  summary: z
+    .object({
+      status: z.enum(["ok", "failed", "skipped"]),
+      intent: z.string().nullable(),
+      orders: z
+        .array(z.object({ order_id: z.string().min(1), status: z.string().nullable() }))
+        .nullable(),
+      result: z.string().nullable(),
+      follow_up: z.string().nullable(),
+      model: z.string().min(1),
+      prompt_version: z.string().min(1),
+      reason: z
+        .enum(["no_user_turn", "invalid_reply", "llm_error", "timeout", "shutdown"])
+        .nullable(),
+      created_at: z.number().nonnegative(),
+    })
+    .nullable().optional(),
 });
 
 // --- Inferred Types ---
