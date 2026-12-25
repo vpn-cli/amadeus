@@ -26,7 +26,9 @@ interface WaterfallRowProps {
 
 function WaterfallRow({ bar, scaleMs, reducedMotion }: WaterfallRowProps) {
   const placed = bar.startMs !== null;
-  const shape = placed ? "bg-accent" : "border border-accent";
+  // The total is the sum of the stages, not a stage: it takes a neutral step, so the stages lead.
+  const fill = bar.stage === "total" ? "bg-muted" : "bg-accent";
+  const shape = placed ? fill : "border border-accent";
   const motion = reducedMotion ? "" : " waterfall-grow";
   return (
     <tr
@@ -36,7 +38,7 @@ function WaterfallRow({ bar, scaleMs, reducedMotion }: WaterfallRowProps) {
       data-placed={placed ? "true" : "false"}
       className="border-t border-line"
     >
-      <th scope="row" className="py-1.5 pr-3 text-left align-middle font-normal whitespace-nowrap">
+      <th scope="row" className="py-2 pr-3 text-left align-middle font-normal whitespace-nowrap">
         <span data-testid="waterfall-label" className="block text-sm text-text">
           {bar.label}
         </span>
@@ -46,22 +48,22 @@ function WaterfallRow({ bar, scaleMs, reducedMotion }: WaterfallRowProps) {
       </th>
       <td
         data-testid="waterfall-start"
-        className="hidden py-1.5 pr-3 text-right align-middle font-mono text-xs whitespace-nowrap text-muted tabular-nums sm:table-cell"
+        className="hidden py-2 pr-3 text-right align-middle font-mono text-xs whitespace-nowrap text-muted tabular-nums sm:table-cell"
       >
         {bar.startMs === null ? "not in the event" : formatMs(bar.startMs)}
       </td>
       <td
         data-testid="waterfall-value"
-        className="py-1.5 pr-3 text-right align-middle font-mono text-xs whitespace-nowrap text-text tabular-nums"
+        className="py-2 pr-3 text-right align-middle font-mono text-xs whitespace-nowrap text-text tabular-nums"
       >
         {formatMs(bar.valueMs)}
       </td>
-      <td className="w-full py-1.5 align-middle">
-        <div aria-hidden="true" className="relative h-3 w-full min-w-30 rounded-sm bg-raised">
+      <td className="w-full py-2 align-middle">
+        <div aria-hidden="true" className="relative h-3 w-full min-w-30 bg-raised">
           <div
             data-testid="waterfall-fill"
             data-waterfall-bar={bar.field}
-            className={`absolute inset-y-0 min-w-0.5 rounded-sm ${shape}${motion}`}
+            className={`absolute inset-y-0 min-w-0.5 ${shape}${motion}`}
             style={{
               left: `${toPercent(bar.startMs ?? 0, scaleMs)}%`,
               width: `${toPercent(bar.valueMs, scaleMs)}%`,
@@ -167,8 +169,9 @@ function WaterfallTurn({ event, reducedMotion }: WaterfallTurnProps) {
  * - The only data is the turn_metrics events. The component computes no stage time:
  *   each bar comes from buildTurnWaterfall, each time text from formatMs and each
  *   position from toPercent, on the scale of its own turn.
- * - One series colour (the accent). The shape tells the bars apart: a solid bar has a
- *   start on the time axis, an outlined bar gives only the length of a stage.
+ * - One series colour (the accent) for the stages. The total bar takes the neutral muted step.
+ *   The shape tells the bars apart: a solid bar has a start on the time axis, an outlined
+ *   bar gives only the length of a stage. The bars have square ends, so a short bar is not a dot.
  * - Each value is text in a table (the row label, the start and the time). The track and
  *   the fill are aria-hidden, so a screen reader reads the table only.
  * - The latest turn is first. The earlier turns are in a closed details element.
@@ -192,21 +195,27 @@ export function LatencyWaterfall({ turns }: LatencyWaterfallProps) {
         <h2 id="latency-waterfall-heading" className="font-mono text-xs text-muted">
           Latency waterfall
         </h2>
-        <p data-testid="waterfall-legend" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+        <p data-testid="waterfall-legend" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
           <span>Time 0 is the end of your speech, on the server clock.</span>{" "}
-          <span aria-hidden="true" className="inline-block h-3 w-4 rounded-sm bg-accent" />
-          <span>A solid bar shows when a stage ran.</span>{" "}
-          <span aria-hidden="true" className="inline-block h-3 w-4 rounded-sm border border-accent" />
-          <span>An outlined bar shows only how long a stage took.</span>
+          <span className="inline-flex items-center gap-2">
+            <span aria-hidden="true" className="inline-block h-3 w-4 shrink-0 bg-accent" />
+            <span>A solid bar shows when a stage ran.</span>
+          </span>{" "}
+          <span className="inline-flex items-center gap-2">
+            <span aria-hidden="true" className="inline-block h-3 w-4 shrink-0 border border-accent" />
+            <span>An outlined bar shows only how long a stage took.</span>
+          </span>
         </p>
       </div>
       <WaterfallTurn key={`${latest.turn_id}-latest`} event={latest} reducedMotion={reducedMotion} />
       {earlier.length > 0 && (
         <details data-testid="waterfall-earlier" className="border-t border-line pt-4">
-          <summary className="font-mono text-xs text-muted">Earlier turns ({earlier.length})</summary>
+          <summary className="cursor-pointer font-mono text-xs text-muted hover:text-text">Earlier turns ({earlier.length})</summary>
           <div className="mt-4 space-y-6">
             {earlier.map((event, index) => (
-              <WaterfallTurn key={`${event.turn_id}-${index}`} event={event} reducedMotion={reducedMotion} />
+              // The key uses the arrival index, not the index in this list. Thus a new turn does not
+              // change the key of an earlier turn, and React does not mount it again and replay the motion.
+              <WaterfallTurn key={`${event.turn_id}-${earlier.length - 1 - index}`} event={event} reducedMotion={reducedMotion} />
             ))}
           </div>
         </details>
