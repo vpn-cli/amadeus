@@ -185,7 +185,7 @@ The job uses no secret and no API key. It pushes no image.
 - CI builds the image for linux/amd64 only.
 - The container has no HTTPS. A browser gives the mic only to http://127.0.0.1, http://localhost or an HTTPS page.
 - No image is pushed to a registry.
-- The session token and the host of the public demo are not part of this work.
+- The session token and the host of the public demo are not part of this work. [deploy-railway.md](deploy-railway.md) gives the steps to deploy the image to Railway Free.
 
 ## Human steps
 

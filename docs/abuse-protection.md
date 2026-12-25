@@ -230,7 +230,7 @@ The limits do not apply to the messages and the audio frames of an open call.
 
 ## Human steps
 
-1. Vipin selects the values of the 5 variables for the public demo: `ALLOWED_ORIGINS`, `RATE_LIMIT_PER_MINUTE`, `MAX_CONCURRENT_SESSIONS`, `DAILY_CALL_LIMIT` and `TRUSTED_PROXY_HOPS`. This doc gives no value. The values depend on the host, its proxies and the cost of the providers.
+1. Vipin selects the values of the 5 variables for the public demo: `ALLOWED_ORIGINS`, `RATE_LIMIT_PER_MINUTE`, `MAX_CONCURRENT_SESSIONS`, `DAILY_CALL_LIMIT` and `TRUSTED_PROXY_HOPS`. This doc gives no value. The values depend on the host, its proxies and the cost of the providers. [deploy-railway.md](deploy-railway.md) gives a proposal of the values for Railway Free, with the arithmetic.
 2. Decision: Vipin approved the contract change for the signed session token on 2026-12-24. The change is in `packages/protocol/src/events.ts`, a human-owned contract. The approved text is below.
 
    ```ts
