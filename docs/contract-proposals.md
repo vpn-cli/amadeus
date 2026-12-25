@@ -17,7 +17,7 @@ To decide, Vipin replaces the text of the part `Decision` with `Approved` or `Re
 | # | Proposal | Contract file | Roadmap phase | Source of the text | Decision |
 | --- | --- | --- | --- | --- | --- |
 | 1 | [Usage fields on the STT and TTS results](#1-usage-fields-on-the-stt-and-tts-results) | `apps/server/src/adapters/types.ts` | 2 | New in this doc | Approved on 2026-12-24 |
-| 2 | [TurnDetector interface](#2-turndetector-interface) | `apps/server/src/adapters/types.ts` | 3 | `docs/turn-policy.md`, from pull request #35, not merged | Waits for Vipin |
+| 2 | [TurnDetector interface](#2-turndetector-interface) | `apps/server/src/adapters/types.ts` | 3 | `docs/turn-policy.md`, from pull request #35, not merged | Approved on 2026-12-24, as written |
 | 3 | [Resume event for false interrupts](#3-resume-event-for-false-interrupts) | `packages/protocol/src/events.ts` | 3 | New in this doc | Waits for Vipin |
 | 4 | [Session token in the WebSocket URL](#4-session-token-in-the-websocket-url) | `packages/protocol/src/events.ts` | 5 | `docs/abuse-protection.md`, on `main` | Approved on 2026-12-24 |
 
@@ -295,7 +295,7 @@ Add these tests after the approval. They are not in this task.
 
 ### Decision
 
-Waits for Vipin.
+Approved by Vipin on 2026-12-24, as written. `open()` and `close()` get no `AbortSignal` parameter.
 
 ## 3. Resume event for false interrupts
 

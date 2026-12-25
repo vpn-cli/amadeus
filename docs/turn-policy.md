@@ -154,7 +154,7 @@ The tests of the option:
 
 ## Human step: the TurnDetector interface
 
-This change is not in the code. It needs approval from Vipin.
+Decision: Vipin approved this change on 2026-12-24, as written (contract proposal 2 in `docs/contract-proposals.md`). `open()` and `close()` get no `AbortSignal` parameter.
 
 A detector in the runtime needs a new `TurnDetector` interface in `apps/server/src/adapters/types.ts`. That file is a human-owned contract. Roadmap section 11 lists this change for Phase 3. Vipin must approve the change before a detector goes into the runtime.
 
