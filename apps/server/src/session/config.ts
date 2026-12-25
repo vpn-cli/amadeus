@@ -130,6 +130,7 @@ export function createInitialContext(
     modelAckText: null,
     ackAudioMs: null,
     firstAckByteAt: null,
+    ackPausedMs: 0,
     fallbackPending: false,
     fallbackDeferredSource: null,
     speakableChars: 0,

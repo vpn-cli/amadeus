@@ -163,6 +163,7 @@ export function handleEchoVoiceConnection(
         return;
       }
       case "interrupt":
+      case "resume":
       case "playback_done": {
         return;
       }

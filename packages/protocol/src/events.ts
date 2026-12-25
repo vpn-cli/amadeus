@@ -85,9 +85,17 @@ export const EndCallEventSchema = z.object({
   type: z.literal("end_call"),
 });
 
+export const ResumeEventSchema = z.object({
+  type: z.literal("resume"),
+  turn_id: z.number().int().positive(),
+  played_ms: z.number().nonnegative(),
+  paused_ms: z.number().nonnegative(),
+});
+
 export const ClientJsonEventSchema = z.discriminatedUnion("type", [
   SessionStartEventSchema,
   InterruptEventSchema,
+  ResumeEventSchema,
   PlaybackDoneEventSchema,
   ClientTurnMetricsEventSchema,
   EndCallEventSchema,
@@ -259,6 +267,7 @@ export type EndReason = z.infer<typeof EndReasonSchema>;
 
 export type SessionStartEvent = z.infer<typeof SessionStartEventSchema>;
 export type InterruptEvent = z.infer<typeof InterruptEventSchema>;
+export type ResumeEvent = z.infer<typeof ResumeEventSchema>;
 export type ClientLatencySource = z.infer<typeof ClientLatencySourceSchema>;
 export type PlaybackDoneEvent = z.infer<typeof PlaybackDoneEventSchema>;
 export type ClientTurnMetricsEvent = z.infer<
