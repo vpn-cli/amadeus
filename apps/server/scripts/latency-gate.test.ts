@@ -275,6 +275,29 @@ describe("bench:gate comparison", () => {
     expect(io.writes).toEqual([]);
   });
 
+  it("reads stored artifacts with no key summary as before, and gives the same output for summary null", async () => {
+    // The stored artifacts of pnpm bench have no key summary: the field is optional.
+    for (const run of NORMAL_RUNS) {
+      expect("summary" in run.session).toBe(false);
+    }
+    const before = memoryIo(standardFiles());
+    expect(await runLatencyGateCli([], before)).toBe(0);
+    expect(before.out.join("\n")).toContain("Latency gate: PASS (13 checks: 13 pass");
+
+    const withNull = (run: BenchRunArtifact): string =>
+      text({ ...run, session: { ...run.session, summary: null } });
+    const after = memoryIo(
+      standardFiles({
+        [path.join(OUT_DIR, "latency-bench-2026-12-01T10-00-00-000Z.json")]: withNull(RUN_A),
+        [path.join(OUT_DIR, "latency-bench-2026-12-02T10-00-00-000Z.json")]: withNull(RUN_B),
+        [path.join(OUT_DIR, "latency-bench-2026-12-03T10-00-00-000Z.json")]: withNull(RUN_C),
+      }),
+    );
+    expect(await runLatencyGateCli([], after)).toBe(0);
+    expect(after.out).toEqual(before.out);
+    expect(after.err).toEqual(before.err);
+  });
+
   it("exits 1 for 3 artifacts with every total_ms + 300 ms", async () => {
     const slow = (runId: string) => text(artifact(runId, { session: slower(makeSession(), 300) }));
     const io = memoryIo(

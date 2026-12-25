@@ -1,4 +1,5 @@
 import { encodePcm16Wav, parseWav } from "@amadeus/audio";
+import { GetSessionResponseSchema } from "@amadeus/protocol";
 import { describe, expect, it } from "vitest";
 import { buildPooledBenchReport, type BenchRunArtifact } from "../../server/src/metrics/bench-report.js";
 import {
@@ -137,5 +138,71 @@ describe("bench-helpers", () => {
     expect(md).toContain("aura-2-apollo-en");
     expect(md).toContain("Known Limits");
     expect(md).toContain("tool execution plus follow-up LLM first token");
+  });
+
+  it("reads a stored artifact with no key summary as before (the field summary is optional)", () => {
+    const manifest = parseBenchManifest(makeValidManifestJson());
+    const artifact: BenchRunArtifact = {
+      version: 1,
+      runId: "run-old",
+      timestampIso: "2026-12-09T09:46:22.658Z",
+      sessionId: "00000000-0000-4000-8000-000000000002",
+      endReason: "user_end_call",
+      bargeInCount: 0,
+      manifest,
+      session: {
+        session: {
+          id: "00000000-0000-4000-8000-000000000002",
+          started_at: 1000,
+          ended_at: 9000,
+          end_reason: "user_end_call",
+          timezone: "UTC",
+          config: {},
+        },
+        transcript: [],
+        metrics: [
+          {
+            turn_id: 1,
+            t0_seq: 100,
+            vad_end_ms: 576,
+            stt_final_ms: 120,
+            llm_first_token_ms: 390,
+            first_sentence_ms: 0,
+            tool_ms: null,
+            ack_audio_ms: null,
+            tts_first_audio_ms: 100,
+            total_ms: 1190,
+            total_client_ms: 1300,
+            client_latency_source: "outputLatency",
+            detect_to_stop_ms: null,
+            llm_provider: "groq",
+            outcome: "ok",
+          },
+        ],
+        errors: [],
+      },
+      groqQueueTimesByTurn: {},
+    };
+    // The text of an artifact that pnpm bench wrote before the field summary existed.
+    const stored = JSON.parse(JSON.stringify(artifact)) as BenchRunArtifact;
+    expect("summary" in stored.session).toBe(false);
+
+    const parsed = GetSessionResponseSchema.safeParse(stored.session);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect("summary" in parsed.data).toBe(false);
+      expect(parsed.data).toEqual(stored.session);
+    }
+
+    const pooled = buildPooledBenchReport([stored]);
+    expect(pooled.totalTurns).toBe(1);
+    const withNullSummary: BenchRunArtifact = {
+      ...stored,
+      session: { ...stored.session, summary: null },
+    };
+    expect(buildPooledBenchReport([withNullSummary])).toEqual(pooled);
+    expect(buildDocsLatencyReportMarkdown(buildPooledBenchReport([withNullSummary]))).toBe(
+      buildDocsLatencyReportMarkdown(pooled),
+    );
   });
 });

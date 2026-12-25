@@ -2,6 +2,7 @@ import {
   CreateSessionBodySchema,
   VoiceWsQuerySchema,
   type CreateSessionResponse,
+  type GetSessionResponse,
   type SessionMode,
 } from "@amadeus/protocol";
 import websocket from "@fastify/websocket";
@@ -58,6 +59,7 @@ import { registerCallRecordRoutes } from "./record/routes.js";
 import { CallRecordRegistry, type CallRecordAppOptions } from "./record/registry.js";
 import { loadSummaryConfig, type SummaryConfig } from "./summary/config.js";
 import { SUMMARY_PROMPT_VERSION } from "./summary/prompt.js";
+import { toSessionSummaryField } from "./summary/session-field.js";
 import { CallSummarizer } from "./summary/summarizer.js";
 import { indexWebClientDir, registerWebClient } from "./static/web-client.js";
 
@@ -565,7 +567,12 @@ export async function buildApp(
           message: "Session not found",
         });
       }
-      return reply.code(200).send(record);
+      // The body always has the key summary: the stored summary of the session, or null.
+      const body: GetSessionResponse = {
+        ...record,
+        summary: toSessionSummaryField(callSummaries.get(parsed.data.id)),
+      };
+      return reply.code(200).send(body);
     },
   );
 
