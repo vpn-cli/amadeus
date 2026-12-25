@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "demoData": true,
+  "note": "Demo data for the help search of the voice agent. The shop, its rules, its times and its prices are invented for this repo. They are not the rules of a real shop.",
+  "articles": [
+    {
+      "id": "delivery-time",
+      "title": "How long delivery takes",
+      "body": "The shop ships each order from its warehouse within 1 working day. Delivery to a metro city takes 2 to 4 working days after dispatch. Delivery to other towns takes 4 to 7 working days. An order that you place on a Sunday or a public holiday leaves the warehouse on the next working day. The dispatch message gives the expected delivery date of your order."
+    },
+    {
+      "id": "courier-partners",
+      "title": "Courier partners that deliver your order",
+      "body": "The shop sends orders with 2 courier partners, BlueDart and Delhivery. The shop picks the courier for each order by your pin code, so you cannot choose the courier. The name of the courier and the tracking number are in the dispatch message that you get by SMS and by email."
+    },
+    {
+      "id": "delivery-charges",
+      "title": "Delivery charges and free delivery",
+      "body": "Delivery is free for each order of 499 rupees or more. For an order below 499 rupees, the shop adds a delivery fee of 49 rupees at checkout. Cash on delivery has no extra fee. The payment page shows the fee before you pay, and the shop refunds the fee if it cancels the order."
+    },
+    {
+      "id": "order-tracking",
+      "title": "Track an order after dispatch",
+      "body": "When your order leaves the warehouse, the shop sends a dispatch message by SMS and by email. The message has the tracking number and a tracking link of BlueDart or Delhivery. The courier can take up to 24 hours to show the first scan. You can also ask the voice agent for the status of an order with the order number."
+    },
+    {
+      "id": "address-change",
+      "title": "Change the delivery address",
+      "body": "You can change the delivery address only before the order leaves the warehouse. Call or chat with support and give the order number and the new address with its pin code. After dispatch, the shop cannot change the address. In that case, you can refuse the parcel at the door and place a new order to the correct address."
+    },
+    {
+      "id": "order-cancellation",
+      "title": "Cancel an order",
+      "body": "You can cancel an order at no cost before it leaves the warehouse. Open the order in your account and choose cancel, or ask support. The full amount goes back to the original payment method. After dispatch, you cannot cancel the order, but you can refuse the parcel at the door or return it within the return window of 10 days."
+    },
+    {
+      "id": "return-window",
+      "title": "Return window for products",
+      "body": "You can return a product within 10 days of delivery. The product must be unused and in its original box with all its parts, such as cables and ear tips. You can return used headphones only if they are faulty. Start the return from the order page in your account, or ask support. After 10 days, only a warranty claim is possible."
+    },
+    {
+      "id": "return-pickup",
+      "title": "Return pickup by the courier",
+      "body": "After the shop approves a return, a courier comes to your address to collect the parcel within 2 working days. You do not need to go to a courier office. Pack the product in its original box. The courier gives you a pickup receipt. If you miss the pickup, the courier tries one more time on the next working day."
+    },
+    {
+      "id": "refund-time",
+      "title": "When a refund reaches you",
+      "body": "The shop starts the refund when the returned product reaches the warehouse and passes a check. The money reaches the original payment method in 5 to 7 working days. For a cash on delivery order, the refund goes to a bank account or a UPI id that you give to support. The shop sends an email when it starts the refund."
+    },
+    {
+      "id": "damaged-or-wrong-item",
+      "title": "Damaged or wrong item received",
+      "body": "If the parcel arrives damaged or has the wrong product, tell support within 48 hours of delivery. Send photos of the box, the label and the product. The shop sends a replacement at no cost, or gives a full refund if the product is out of stock. Keep the product and the box until the courier collects them."
+    },
+    {
+      "id": "payment-methods",
+      "title": "Payment options at checkout",
+      "body": "At checkout you can pay with UPI, a credit card, a debit card or net banking. Cash on delivery is also available for most pin codes. The shop does not keep your card number. All prices and payments are in Indian rupees. Monthly instalments on a credit card are available for an order of 3000 rupees or more."
+    },
+    {
+      "id": "cash-on-delivery",
+      "title": "Pay with cash on delivery",
+      "body": "With cash on delivery, you pay the courier in cash or by UPI when the parcel arrives. This option is available for an order of up to 10000 rupees and for most pin codes. There is no extra fee for this option. Keep the exact amount ready, because the courier may not have change."
+    },
+    {
+      "id": "failed-payment",
+      "title": "Payment failed but money deducted",
+      "body": "Sometimes the bank takes the money but the order is not placed, for example when the network drops during the payment. In that case, the bank sends the money back to your account in 5 to 7 working days. You do not need to do anything. If the money does not come back after 7 working days, contact support with the bank reference number."
+    },
+    {
+      "id": "tax-invoice",
+      "title": "Get a GST tax invoice",
+      "body": "The shop sends a GST tax invoice by email when the order leaves the warehouse. You can also download the invoice from the order page in your account. For a business invoice with your GST number, add the number at checkout before you pay. The shop cannot add a GST number after the order is placed."
+    },
+    {
+      "id": "headphones-warranty",
+      "title": "Warranty for wireless headphones",
+      "body": "Wireless headphones from the shop have a warranty of 1 year from the date of delivery. The warranty covers faults of the battery, the charging port, the sound and the Bluetooth connection. It does not cover damage from water, from a fall or from a cut cable. Keep the tax invoice, because the shop asks for it in a claim."
+    },
+    {
+      "id": "charger-warranty",
+      "title": "Warranty for USB-C chargers",
+      "body": "A USB-C charger from the shop has a warranty of 2 years from the date of delivery. The warranty covers a charger that stops charging, gets very hot or charges too slowly. It does not cover a bent pin, a broken case or damage from a power surge. The shop replaces a faulty charger with a new one. It does not repair chargers."
+    },
+    {
+      "id": "keyboard-warranty",
+      "title": "Warranty for mechanical keyboards",
+      "body": "A mechanical keyboard from the shop has a warranty of 1 year from the date of delivery. The warranty covers keys and switches that stop working, keys that repeat, and a faulty cable or USB port. It does not cover keycaps that wear with use, or damage from a spilled drink. The shop repairs or replaces a faulty keyboard."
+    },
+    {
+      "id": "warranty-claim",
+      "title": "Make a warranty claim",
+      "body": "For a warranty claim, contact support with the order number and a short video that shows the fault. The shop examines the video within 2 working days. If the shop approves the claim, a courier collects the product at no cost, and the shop sends a repaired or a new product within 10 working days."
+    },
+    {
+      "id": "account-password",
+      "title": "Reset your account password",
+      "body": "To reset your password, open the sign in page and choose forgot password. Enter the mobile number or the email address of your account. The shop sends a one time code that is valid for 10 minutes. Enter the code and make a new password. Support cannot see your password and cannot tell it to you."
+    },
+    {
+      "id": "support-hours",
+      "title": "Customer support hours",
+      "body": "Support is open every day from 9 AM to 9 PM, also on Sundays and public holidays. You can talk to support by phone or by chat, and you can talk to this voice agent at any time. For a question about an order, keep the order number ready. Support answers an email within 1 working day."
+    },
+    {
+      "id": "missed-delivery",
+      "title": "Missed delivery and redelivery attempts",
+      "body": "If you are not at home, the courier tries to deliver again on the next working day. The courier makes 3 attempts in total and sends an SMS before each attempt. After 3 failed attempts, the parcel goes back to the shop, and you get a full refund. You can also ask the courier to leave the parcel with a neighbour."
+    }
+  ]
+}
