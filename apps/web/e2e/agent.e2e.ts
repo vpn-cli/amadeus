@@ -46,8 +46,15 @@ const SESSION_READY_MARGIN_MS = 200;
 const PAGE_READ_TIMEOUT_MS = 5000;
 // The same limit as the default timeout of locator.click.
 const CLICK_TIMEOUT_MS = 30000;
+// With --token, the server signs a session token with E2E_TOKEN_SECRET, and
+// the run checks that the client sends it. With no flag, the token is off,
+// and the run checks that no URL has a token.
+const TOKEN_MODE = process.argv.slice(2).includes("--token");
+// A secret of this test only (32 characters or more). Not for a deployment.
+const E2E_TOKEN_SECRET = "agent-e2e-session-token-secret-of-the-test";
 
 interface E2eProbe {
+  wsUrls: string[];
   visitedStates: string[];
   playbackDoneEvents: Array<{ turn_id: number; played_ms: number }>;
   micOpenedAtMs: number | null;
@@ -351,6 +358,8 @@ async function main(): Promise<void> {
         VOICE_ADAPTERS: "fake",
         VAD_PROVIDER: "silero",
         DATABASE_PATH: dbPath,
+        // An empty value turns the token off, also when the shell has a value.
+        SESSION_TOKEN_SECRET: TOKEN_MODE ? E2E_TOKEN_SECRET : "",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -406,11 +415,13 @@ async function main(): Promise<void> {
       const page = await context.newPage();
       pageForDiagnostics = page;
       const browserErrors: string[] = [];
+      const consoleTexts: string[] = [];
 
       page.on("pageerror", (err) => {
         browserErrors.push(`pageerror: ${err.message}`);
       });
       page.on("console", (msg) => {
+        consoleTexts.push(msg.text());
         if (msg.type() === "error") {
           browserErrors.push(`console.error: ${msg.text()}`);
         }
@@ -418,6 +429,7 @@ async function main(): Promise<void> {
 
       await page.addInitScript(`(() => {
         const probe = {
+          wsUrls: [],
           visitedStates: [],
           playbackDoneEvents: [],
           micOpenedAtMs: null,
@@ -458,6 +470,7 @@ async function main(): Promise<void> {
             } else {
               super(url);
             }
+            probe.wsUrls.push(String(url));
             this.addEventListener("message", (event) => {
               if (typeof event.data === "string") {
                 try {
@@ -626,6 +639,7 @@ async function main(): Promise<void> {
       const probe = await page.evaluate(
         (): E2eProbe =>
           (window as unknown as { __amadeusE2e?: E2eProbe }).__amadeusE2e ?? {
+            wsUrls: [],
             visitedStates: [],
             playbackDoneEvents: [],
             micOpenedAtMs: null,
@@ -647,7 +661,15 @@ async function main(): Promise<void> {
         await page.getByTestId("end-reason").textContent()
       )?.trim();
 
+      const sessionPath = `/sessions/${encodeURIComponent(sessionId!)}`;
+      const transcriptResponsePromise = page.waitForResponse(
+        (res) =>
+          res.request().method() === "GET" &&
+          new URL(res.url()).pathname === sessionPath,
+        { timeout: 10000 },
+      );
       await clickWhenEnabled(page, "view-transcript-btn");
+      const transcriptResponse = await transcriptResponsePromise;
       await page.waitForFunction(
         () =>
           document.querySelectorAll('[data-testid="session-transcript-item"]')
@@ -663,9 +685,75 @@ async function main(): Promise<void> {
         .getByTestId("session-metrics-row")
         .count();
 
-      const sessionRes = await fetch(
-        `${serverUrl}/sessions/${encodeURIComponent(sessionId!)}`,
+      // The session token: the WebSocket URL and the transcript request of
+      // the page. With --token, both carry the token, and the server gives 401
+      // with no token. With no flag, both are the URLs of a server with no secret.
+      assert(
+        probe.wsUrls.length === 1,
+        `Expected 1 WebSocket, got ${probe.wsUrls.length}`,
       );
+      const wsQuery = new URL(probe.wsUrls[0]!).searchParams;
+      const transcriptQuery = new URL(transcriptResponse.url()).searchParams;
+      assert(
+        transcriptResponse.status() === 200,
+        `Expected 200 for the GET ${sessionPath} of the page, got ${transcriptResponse.status()}`,
+      );
+      assert(
+        wsQuery.get("session_id") === sessionId,
+        `Expected session_id ${sessionId} in the WebSocket URL, got ${wsQuery.get("session_id")}`,
+      );
+      let sessionToken: string | null = null;
+      if (TOKEN_MODE) {
+        sessionToken = wsQuery.get("token");
+        assert(
+          sessionToken !== null && sessionToken.length > 0,
+          "Expected a token in the WebSocket URL",
+        );
+        assert(
+          [...wsQuery.keys()].join(",") === "session_id,token",
+          `Expected the WebSocket query keys session_id,token, got ${[...wsQuery.keys()].join(",")}`,
+        );
+        assert(
+          [...transcriptQuery.keys()].join(",") === "token" &&
+            transcriptQuery.get("token") === sessionToken,
+          "Expected the token of the WebSocket URL as the only query value of the transcript request",
+        );
+        const noTokenRes = await fetch(`${serverUrl}${sessionPath}`);
+        assert(
+          noTokenRes.status === 401,
+          `Expected 401 for GET ${sessionPath} with no token, got ${noTokenRes.status}`,
+        );
+        const pageStore = await page.evaluate(() => ({
+          href: window.location.href,
+          cookie: document.cookie,
+          local: JSON.stringify(Object.entries(window.localStorage)),
+          session: JSON.stringify(Object.entries(window.sessionStorage)),
+        }));
+        for (const [where, text] of [
+          ...Object.entries(pageStore),
+          ["console", consoleTexts.join("\n")],
+        ] as const) {
+          assert(
+            !text.includes(sessionToken),
+            `Expected no token in ${where} of the page`,
+          );
+        }
+      } else {
+        assert(
+          [...wsQuery.keys()].join(",") === "session_id",
+          `Expected only session_id in the WebSocket URL, got ${[...wsQuery.keys()].join(",")}`,
+        );
+        assert(
+          [...transcriptQuery.keys()].length === 0,
+          `Expected no query in the transcript request, got ${[...transcriptQuery.keys()].join(",")}`,
+        );
+      }
+
+      const dataQuery =
+        sessionToken === null
+          ? ""
+          : `?token=${encodeURIComponent(sessionToken)}`;
+      const sessionRes = await fetch(`${serverUrl}${sessionPath}${dataQuery}`);
       assert(
         sessionRes.status === 200,
         `Expected GET /sessions/${sessionId} 200, got ${sessionRes.status}`,
@@ -742,6 +830,11 @@ async function main(): Promise<void> {
       console.log(`End reason:         ${endReasonText}`);
       console.log(
         `session_ready:      ${sessionReadyDelayMs.toFixed(0)} ms after the mic opened (first clip at ${firstClipStartMs} ms)`,
+      );
+      console.log(
+        TOKEN_MODE
+          ? "Session token:      on (WebSocket URL and GET /sessions/:id 200 with the token; 401 with no token; not in the page URL, storage, cookie or console)"
+          : "Session token:      off (no token in the WebSocket URL or GET /sessions/:id)",
       );
 
       if (serverStderr.trim().length > 0) {
