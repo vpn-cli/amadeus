@@ -1,11 +1,19 @@
 import type { FastifyBaseLogger } from "fastify";
 import { z } from "zod";
 import type { Clock } from "../runtime/clock.js";
-import { DEFAULT_PROMPT_VERSION } from "../runtime/executors/context.js";
 import type { TimerScheduler } from "../runtime/timers.js";
 import { DEFAULT_LLM_MODELS, DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import type { SessionConfig } from "../session/types.js";
-import { AppToolExecutor } from "../tools/registry.js";
+import { selectSystemPrompt } from "../pipeline/prompt.js";
+import { loadHelpSearchConfig } from "../tools/help/config.js";
+import { loadHelpCorpus } from "../tools/help/corpus.js";
+import { createLexicalHelpRetriever } from "../tools/help/lexical-retriever.js";
+import type { HelpRetriever } from "../tools/help/retriever.js";
+import {
+  AppToolExecutor,
+  TOOLS_V4_HELP_DEFINITIONS,
+  toolSchemaVersionOf,
+} from "../tools/registry.js";
 import { FileClipSource, loadAgentErrorClip } from "./clips/file.js";
 import { ToneClipSource } from "./fakes/clip-source.js";
 import { FakeLlmAdapter } from "./fakes/fake-llm.js";
@@ -71,6 +79,13 @@ export interface AgentAdaptersBundle {
   readonly toolExecutor: ToolExecutor;
   readonly clipSource?: ClipSource;
   /**
+   * The base system prompt of the call. Not given: the runtime uses its default
+   * prompt, as on main.
+   */
+  readonly systemPrompt?: string;
+  /** The version label of systemPrompt, for the session record. Not given: the default version. */
+  readonly promptVersion?: string;
+  /**
    * The audio of the agent error clip (24 kHz mono PCM16LE). It is set only
    * when the TTS provider is Deepgram and the clip file is in the repo.
    */
@@ -95,6 +110,15 @@ export interface PreparedAgentAdapters {
    * it loads the ONNX model. It gives the names of the loaded models.
    */
   readonly preloadModels: () => Promise<readonly string[]>;
+  /**
+   * true only when HELP_SEARCH is "on" and the LLM is a real provider. Then each
+   * call gets the tool search_help and the help paragraph of the system prompt.
+   */
+  readonly helpSearch: boolean;
+  /** The base system prompt of each call (selectSystemPrompt). */
+  readonly systemPrompt: string;
+  /** The version label of systemPrompt. */
+  readonly promptVersion: string;
 }
 
 function emptyToUndefined(value: string | undefined): string | undefined {
@@ -177,6 +201,7 @@ export function prepareAgentAdapters(options: {
   const env = options.env ?? process.env;
   const selection = resolveAdapterSelection(env);
   const ttsVoice = resolveTtsVoice(env);
+  const helpSearchConfig = loadHelpSearchConfig(env);
   const defaultSttFinalMs =
     selection.stt === "groq-whisper" ? 2500 : DEFAULT_SESSION_CONFIG.sttFinalMs;
   const rawConfig: SessionConfig = {
@@ -234,10 +259,34 @@ export function prepareAgentAdapters(options: {
       ? { modelCache: options.sileroModelCache }
       : {};
 
+  // The help search needs a real LLM. With the fake LLM, the fake tools and the default prompt stay.
+  const helpSearch = helpSearchConfig.enabled && selection.llm !== "fake";
+  if (helpSearchConfig.enabled && !helpSearch) {
+    options.logger?.warn({ llm: selection.llm }, "help_search_needs_real_llm");
+  }
+  const { systemPrompt, promptVersion } = selectSystemPrompt({ helpSearch });
+  let helpRetriever: HelpRetriever | undefined;
+  if (helpSearch) {
+    const corpus = loadHelpCorpus();
+    helpRetriever = createLexicalHelpRetriever(corpus.articles);
+    options.logger?.info(
+      {
+        articles: corpus.articles.length,
+        retriever: helpRetriever.name,
+        prompt_version: promptVersion,
+        tool_schema_version: toolSchemaVersionOf(TOOLS_V4_HELP_DEFINITIONS),
+      },
+      "help_search_on",
+    );
+  }
+
   return {
     selection,
     ttsVoice,
     sessionConfig,
+    helpSearch,
+    systemPrompt,
+    promptVersion,
     createAdapters: (ctx: AdapterFactoryContext): AgentAdaptersBundle => {
       const vadAdapter: VadSegmenterAdapter =
         selection.vad === "fake"
@@ -267,7 +316,7 @@ export function prepareAgentAdapters(options: {
                   apiKey: groqApiKey!,
                   model: entry.model,
                   reasoningEffort: entry.reasoningEffort,
-                  promptVersion: DEFAULT_PROMPT_VERSION,
+                  promptVersion,
                   ...(entry.reasoningFormat !== undefined
                     ? { reasoningFormat: entry.reasoningFormat }
                     : {}),
@@ -301,8 +350,12 @@ export function prepareAgentAdapters(options: {
         toolExecutor:
           selection.llm === "fake"
             ? new FakeToolExecutor({ scheduler: ctx.scheduler })
-            : new AppToolExecutor(),
+            : helpRetriever !== undefined
+              ? new AppToolExecutor({ helpRetriever })
+              : new AppToolExecutor(),
         clipSource: fileClipSource ?? new ToneClipSource(ctx.config.clips),
+        systemPrompt,
+        promptVersion,
         ...(agentErrorClip !== undefined ? { agentErrorClip } : {}),
       };
     },

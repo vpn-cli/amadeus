@@ -20,6 +20,7 @@ import { createSessionToken } from "./session-token.js";
 
 const ENV_NAMES = [
   "SESSION_TOKEN_SECRET",
+  "SESSION_DATA_TTL_MS",
   "ALLOWED_ORIGINS",
   "RATE_LIMIT_PER_MINUTE",
   "MAX_CONCURRENT_SESSIONS",
@@ -338,7 +339,7 @@ describe("the session token at the 5 routes that return call data", () => {
     expect(res.json<{ error: string }>().error).toBe("not_found");
   });
 
-  it("accepts a read only in the life of the token", async () => {
+  it("accepts a read after the connect life and refuses it after the data life (default 86 400 000 ms)", async () => {
     const clock = new VirtualClock();
     const dir = await tempDir();
     const { app, wsUrl } = await startTokenApp(dir, { clock });
@@ -349,6 +350,9 @@ describe("the session token at the 5 routes that return call data", () => {
     expect((await app.inject({ method: "GET", url: sessionUrl })).statusCode).toBe(200);
     expect((await app.inject({ method: "GET", url: recordUrl })).statusCode).toBe(200);
     clock.advance(60_000);
+    expect((await app.inject({ method: "GET", url: sessionUrl })).statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: recordUrl })).statusCode).toBe(200);
+    clock.advance(86_400_000 - 60_000 + 1);
     assert401(await app.inject({ method: "GET", url: sessionUrl }));
     assert401(await app.inject({ method: "GET", url: recordUrl }));
   });

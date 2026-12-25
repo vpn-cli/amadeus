@@ -12,6 +12,7 @@ import {
   type RecordLive,
   withoutKey,
 } from "../cli-shared.js";
+import { RECORD_MIN_REQUEST_INTERVAL_MS, RECORD_RATE_LIMIT_MAX_RETRIES } from "../record/request-pacing.js";
 import { callerSuite } from "./caller-suite.js";
 import { resolveCallerRecordingsDir, resolvePersonasDir } from "./cli-options.js";
 import { type CallerConfig, CallerConfigError, resolveCallerConfig } from "./config.js";
@@ -158,6 +159,11 @@ async function readRemaining(live: RecordLive, apiKey: string, model: string): P
  * caller model), or a selection with no call, gives exit code 7. Only then does it record the
  * selected calls (`recordCallerCalls`). A selected call with no recording gives exit code 8. No
  * output line holds the key.
+ *
+ * The record run waits `RECORD_MIN_REQUEST_INTERVAL_MS` between the starts of any 2 requests, of
+ * the caller model or of the agent model. After an HTTP 429, it prints a line and sends the same
+ * request again, a maximum of `RECORD_RATE_LIMIT_MAX_RETRIES` times. The request totals that it
+ * prints include each retry.
  */
 export async function runCallerRecordCommand(argv: readonly string[], io: CliIo): Promise<number> {
   const args = parseCallerRecordArgs(argv);
@@ -265,6 +271,13 @@ export async function runCallerRecordCommand(argv: readonly string[], io: CliIo)
       recordedAt: () => (io.now ?? realNow)().toISOString(),
       pacing: live.pacing,
       ...(io.sleep === undefined ? {} : { sleep: io.sleep }),
+      minRequestIntervalMs: RECORD_MIN_REQUEST_INTERVAL_MS,
+      maxRateLimitRetries: RECORD_RATE_LIMIT_MAX_RETRIES,
+      onRateLimitRetry: ({ personaId, model, waitMs, retry }) => {
+        stderr(
+          `Persona ${personaId}: ${model} gave HTTP 429. The run waits ${waitMs} ms and sends the request again (retry ${retry} of ${RECORD_RATE_LIMIT_MAX_RETRIES}).`,
+        );
+      },
       onCall: (callResult) => {
         const output = callOutput(callResult);
         if (output.stream === "stdout") {

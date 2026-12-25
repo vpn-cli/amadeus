@@ -9,3 +9,7 @@ An architecture decision record (ADR) describes one main design decision of this
 | 0003 | [Functional core and imperative shell for the session](0003-pure-session-reducer.md) | Accepted | 2026-12-23 |
 | 0004 | [Sentence chunks into a pre-warmed TTS socket, with provider hosts in India](0004-sentence-tts-prewarm.md) | Accepted | 2026-12-23 |
 | 0005 | [Text-level evals through the real runtime, with record and replay of LLM responses](0005-evals-record-replay.md) | Accepted | 2026-12-23 |
+
+## Technical article
+
+The article [Three hard problems of a real-time voice agent](../article-hard-problems.md) explains end-of-turn detection, barge-in with heard-text truncation and the claimed-check defect. Each number in the article has a link to its source file in this repo.

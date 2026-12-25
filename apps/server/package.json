@@ -13,6 +13,7 @@
     "bench:gate": "tsx scripts/latency-gate.ts",
     "cost": "tsx scripts/call-cost.ts",
     "load-test": "tsx scripts/load-test.ts",
+    "help-search-report": "tsx scripts/help-search-report.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

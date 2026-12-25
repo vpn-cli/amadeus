@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   BASE_SYSTEM_PROMPT_V3,
+  HELP_SEARCH_PROMPT_PARAGRAPH,
+  HELP_SEARCH_PROMPT_VERSION,
   PROMPT_VERSION,
+  selectSystemPrompt,
   buildSystemPromptWithTime,
   formatCurrentLocalTimeLine,
   resolveValidTimeZone,
@@ -95,5 +98,37 @@ describe("pipeline/prompt (G19/G20/G23 voice-v3.3)", () => {
         "Current local time: Thursday, 3 December 2026, 5:35 AM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042, 2099.",
       ),
     ).toBe(true);
+  });
+});
+
+describe("pipeline/prompt selectSystemPrompt (help-v1)", () => {
+  it("gives the base prompt and the base version with the help search off", () => {
+    expect(selectSystemPrompt({ helpSearch: false })).toEqual({
+      systemPrompt: BASE_SYSTEM_PROMPT_V3,
+      promptVersion: PROMPT_VERSION,
+    });
+    expect(selectSystemPrompt({ helpSearch: false }).systemPrompt).toBe(BASE_SYSTEM_PROMPT_V3);
+  });
+
+  it("adds the help paragraph as the last of 6 paragraphs with the help search on", () => {
+    const on = selectSystemPrompt({ helpSearch: true });
+    expect(on.promptVersion).toBe(HELP_SEARCH_PROMPT_VERSION);
+    expect(HELP_SEARCH_PROMPT_VERSION).toBe("voice-v3.3+help-v1");
+    expect(on.systemPrompt).toBe(`${BASE_SYSTEM_PROMPT_V3}\n\n${HELP_SEARCH_PROMPT_PARAGRAPH}`);
+    const paragraphs = on.systemPrompt.split("\n\n");
+    expect(paragraphs).toHaveLength(6);
+    expect(paragraphs[5]).toBe(HELP_SEARCH_PROMPT_PARAGRAPH);
+    expect(HELP_SEARCH_PROMPT_PARAGRAPH).toHaveLength(321);
+    expect(HELP_SEARCH_PROMPT_PARAGRAPH).not.toContain("\n");
+    expect(HELP_SEARCH_PROMPT_PARAGRAPH).toContain("call search_help");
+  });
+
+  it("puts the time line after the help paragraph", () => {
+    const prompt = buildSystemPromptWithTime(
+      selectSystemPrompt({ helpSearch: true }).systemPrompt,
+      "UTC",
+      Date.UTC(2026, 11, 3, 0, 5),
+    );
+    expect(prompt.startsWith(`${BASE_SYSTEM_PROMPT_V3}\n\n${HELP_SEARCH_PROMPT_PARAGRAPH}\n\nCurrent local time:`)).toBe(true);
   });
 });
