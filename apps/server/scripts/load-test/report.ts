@@ -20,7 +20,7 @@ export const REPORT_HEADINGS: readonly string[] = Object.freeze([
 ]);
 
 export type Headline =
-  | { readonly kind: "one_core"; readonly calls: number }
+  | { readonly kind: "one_core"; readonly calls: number; readonly runs: number }
   | { readonly kind: "no_one_core_claim" }
   | { readonly kind: "no_measurement" };
 
@@ -31,25 +31,36 @@ function processorCountOf(run: LoadTestRun): number | null {
 
 /**
  * No run: no_measurement. If not, only the runs with 0 VAD workers count.
- * One or more such runs, each with a limit of exactly one logical processor: one_core with the minimum result.
+ * One or more such runs, each with a limit of exactly one logical processor: one_core with the minimum result
+ * and the number of these runs.
  * If not: no_one_core_claim.
  */
 export function headlineOf(runs: readonly LoadTestRun[]): Headline {
   if (runs.length === 0) return { kind: "no_measurement" };
   const mainThread = runs.filter((run) => vadWorkersOf(run) === 0);
   if (mainThread.length === 0 || !mainThread.every((run) => processorCountOf(run) === 1)) return { kind: "no_one_core_claim" };
-  return { kind: "one_core", calls: Math.min(...mainThread.map((run) => run.result.maxPassingCalls)) };
+  return { kind: "one_core", calls: Math.min(...mainThread.map((run) => run.result.maxPassingCalls)), runs: mainThread.length };
 }
 
 export function resultLine(headline: Headline): string {
   switch (headline.kind) {
     case "one_core":
-      return `Result: ${headline.calls} concurrent calls on one core.`;
+      return `Result: ${headline.calls} concurrent calls on one core ${nText(headline.runs)}.`;
     case "no_one_core_claim":
       return "Result: no result for one core.";
     case "no_measurement":
       return "Result: no measurement.";
   }
+}
+
+/** "(n = 1 run)" or "(n = <k> runs)". */
+function nText(runs: number): string {
+  return `(n = ${runs} ${runs === 1 ? "run" : "runs"})`;
+}
+
+/** "1 call" or "<k> calls". */
+function callsText(calls: number): string {
+  return `${calls} ${calls === 1 ? "call" : "calls"}`;
 }
 
 const HEADER_MEASURES = "| Measure | Unit | Definition |";
@@ -144,6 +155,56 @@ export function configResultsOf(runs: readonly LoadTestRun[]): readonly ConfigRe
       runResults: group.runResults,
       calls: Math.min(...group.runResults),
     }));
+}
+
+const COMPARISON_INTRO =
+  "The next sentences compare each config that has VAD workers with the config that has 0 VAD workers and one logical processor.";
+const COMPARISON_NO_BASE =
+  "This report compares no config, because no run has 0 VAD workers and a limit of one logical processor.";
+
+/** "1 VAD worker and 2 logical processors", or "2 VAD workers and no core limit". */
+function configPhrase(config: ConfigResult): string {
+  const workers = `${config.vadWorkers} VAD ${config.vadWorkers === 1 ? "worker" : "workers"}`;
+  const processors =
+    config.processors === null
+      ? "no core limit"
+      : `${config.processors} ${config.processors === 1 ? "logical processor" : "logical processors"}`;
+  return `${workers} and ${processors}`;
+}
+
+/** True if the ranges from the minimum to the maximum of the 2 result lists have one or more common values. */
+function resultsOverlap(a: readonly number[], b: readonly number[]): boolean {
+  return Math.max(Math.min(...a), Math.min(...b)) <= Math.min(Math.max(...a), Math.max(...b));
+}
+
+/**
+ * The sentences that compare each config with VAD workers (a pool config) with the config
+ * of 0 VAD workers and one logical processor (the base config). The input is the output of configResultsOf.
+ * No pool config: no sentence. Pool configs and no base config: one sentence that tells this.
+ */
+export function comparisonSentencesOf(configs: readonly ConfigResult[]): readonly string[] {
+  const pools = configs.filter((config) => config.vadWorkers >= 1);
+  if (pools.length === 0) return [];
+  const base = configs.find((config) => config.vadWorkers === 0 && config.processors === 1);
+  if (base === undefined) return [COMPARISON_NO_BASE];
+  const b = base.calls;
+  const baseText = `the ${callsText(b)} with 0 VAD workers ${nText(base.runResults.length)}`;
+  const sentences = [COMPARISON_INTRO];
+  for (const pool of pools) {
+    const c = pool.calls;
+    sentences.push(`The config with ${configPhrase(pool)} has a result of ${callsText(c)} ${nText(pool.runResults.length)}.`);
+    if (c > b) sentences.push(`That is ${callsText(c - b)} more than ${baseText}: a gain.`);
+    else if (c < b) sentences.push(`That is ${callsText(b - c)} fewer than ${baseText}: a loss.`);
+    else sentences.push(`That is equal to ${baseText}: no gain.`);
+    if (c !== b) {
+      sentences.push(
+        resultsOverlap(pool.runResults, base.runResults)
+          ? "The results of the runs of the two configs overlap, so the load of the machine can be the cause of the difference."
+          : "The results of the runs of the two configs do not overlap.",
+      );
+    }
+  }
+  return sentences;
 }
 
 /** The rule of all runs. Runs with rules that are not equal cannot go in one report. */
@@ -274,16 +335,16 @@ const STOP_REASON_TEXT = {
 
 function lowerLimitSentences(run: LoadTestRun, k: number): string[] {
   const sentences: string[] = [];
-  const n = run.result.maxPassingCalls;
+  const limit = `${callsText(run.result.maxPassingCalls)} ${nText(1)}`;
   if (run.result.stopReason === "max_reached") {
-    sentences.push(`Run ${k}: each step up to the maximum N of the step plan passed, so ${n} is a lower limit of the capacity.`);
+    sentences.push(`Run ${k}: each step up to the maximum N of the step plan passed. Thus ${limit} is a lower limit of the capacity.`);
   }
   if (run.result.stopReason === "time_limit") {
-    sentences.push(`Run ${k}: the time limit stopped the search before its end, so ${n} is a lower limit of the capacity.`);
+    sentences.push(`Run ${k}: the time limit stopped the search before its end. Thus ${limit} is a lower limit of the capacity.`);
   }
   if (run.result.generatorLimited) {
     sentences.push(
-      `Run ${k}: at the smallest N that fails, only condition 11 (mic frame lateness) failed. The load generator was late, so ${n} is a lower limit of the capacity.`,
+      `Run ${k}: at the smallest N that fails, only condition 11 (mic frame lateness) failed. The load generator was late. Thus ${limit} is a lower limit of the capacity.`,
     );
   }
   return sentences;
@@ -306,7 +367,7 @@ function resultSection(runs: readonly LoadTestRun[]): string[] {
     lines.push("This report has no run file.");
     return lines;
   }
-  lines.push("", HEADER_RESULT, separatorOf(HEADER_RESULT));
+  lines.push("", "Each row of the next table gives the result of one run (n = 1 run).", "", HEADER_RESULT, separatorOf(HEADER_RESULT));
   runs.forEach((run, i) => {
     lines.push(
       row([
@@ -325,6 +386,7 @@ function resultSection(runs: readonly LoadTestRun[]): string[] {
     "The stop reason max_reached tells that each step up to the maximum N passed.",
     "The stop reason time_limit tells that the time limit stopped the search.",
   );
+  const configs = configResultsOf(runs);
   lines.push(
     "",
     "The next table gives the result of each config.",
@@ -332,7 +394,7 @@ function resultSection(runs: readonly LoadTestRun[]): string[] {
     "",
     HEADER_CONFIG,
     separatorOf(HEADER_CONFIG),
-    ...configResultsOf(runs).map((config) =>
+    ...configs.map((config) =>
       row([
         String(config.vadWorkers),
         config.processors === null ? "none" : String(config.processors),
@@ -345,7 +407,11 @@ function resultSection(runs: readonly LoadTestRun[]): string[] {
     "",
     "The result of a config is the minimum of the results of its runs.",
     "The value n is the number of runs of the config.",
+    "The default core limit of the load test is one logical processor.",
+    "A command with no `--cpus` option uses this default.",
   );
+  const comparison = comparisonSentencesOf(configs);
+  if (comparison.length > 0) lines.push("", ...comparison);
   const lower = runs.flatMap((run, i) => lowerLimitSentences(run, i + 1));
   if (lower.length > 0) lines.push("", ...lower);
   return lines;
@@ -489,6 +555,9 @@ function limitsSection(runs: readonly LoadTestRun[]): string[] {
     "- The event-loop lag and the ELU are values of the main thread. They do not show the load of a VAD worker thread.",
     "- The CPU value is the sum of all threads of the server process. Thus it can be more than 100 % with VAD workers.",
     "- Two logical processors can be the two hardware threads of one core. The Core limit row of each run gives the indexes.",
+    "- The script reads the run files of one directory only. It does not read a directory below that directory.",
+    "- A comparison of two configs uses the minimum result of each config. With a small n, a difference can come from the load of the machine.",
+    "- A config with more logical processors gives more CPU time to all threads of the server process. Thus a gain does not prove that the VAD workers are the cause.",
   ];
   if (runs.length > 0) {
     lines.push("", "The conditions of each run follow. The note of a run comes from the note file of its command.", "");

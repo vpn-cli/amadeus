@@ -78,10 +78,12 @@ Run `pnpm load-test --help` for the options of the script.
 
 ## 4. Result
 
-Result: 7 concurrent calls on one core.
+Result: 7 concurrent calls on one core (n = 5 runs).
 
 This number is the minimum of the results of the runs with 0 VAD workers.
 Each of these runs had a limit of one logical processor.
+
+Each row of the next table gives the result of one run (n = 1 run).
 
 | Run | Date (UTC) | Core limit | Largest N that passes | Smallest N that fails | Stop reason |
 | --- | --- | --- | --- | --- | --- |
@@ -116,6 +118,19 @@ A config is the number of VAD workers and the number of logical processors of th
 
 The result of a config is the minimum of the results of its runs.
 The value n is the number of runs of the config.
+The default core limit of the load test is one logical processor.
+A command with no `--cpus` option uses this default.
+
+The next sentences compare each config that has VAD workers with the config that has 0 VAD workers and one logical processor.
+The config with 1 VAD worker and 1 logical processor has a result of 39 calls (n = 3 runs).
+That is 32 calls more than the 7 calls with 0 VAD workers (n = 5 runs): a gain.
+The results of the runs of the two configs overlap, so the load of the machine can be the cause of the difference.
+The config with 1 VAD worker and 2 logical processors has a result of 0 calls (n = 3 runs).
+That is 7 calls fewer than the 7 calls with 0 VAD workers (n = 5 runs): a loss.
+The results of the runs of the two configs overlap, so the load of the machine can be the cause of the difference.
+The config with 2 VAD workers and 3 logical processors has a result of 15 calls (n = 3 runs).
+That is 8 calls more than the 7 calls with 0 VAD workers (n = 5 runs): a gain.
+The results of the runs of the two configs overlap, so the load of the machine can be the cause of the difference.
 
 ## 5. Runs
 
@@ -805,6 +820,9 @@ Table B gives the numbers of the server process for each step.
 - The event-loop lag and the ELU are values of the main thread. They do not show the load of a VAD worker thread.
 - The CPU value is the sum of all threads of the server process. Thus it can be more than 100 % with VAD workers.
 - Two logical processors can be the two hardware threads of one core. The Core limit row of each run gives the indexes.
+- The script reads the run files of one directory only. It does not read a directory below that directory.
+- A comparison of two configs uses the minimum result of each config. With a small n, a difference can come from the load of the machine.
+- A config with more logical processors gives more CPU time to all threads of the server process. Thus a gain does not prove that the VAD workers are the cause.
 
 The conditions of each run follow. The note of a run comes from the note file of its command.
 

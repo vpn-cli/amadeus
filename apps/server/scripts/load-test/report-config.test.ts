@@ -186,9 +186,9 @@ describe("capacity report: results by config", () => {
       configRun("run-c", 2, 0, [0], 96),
       configRun("run-d", 3, 2, [0, 2, 4], 240),
     ];
-    expect(headlineOf(runs)).toEqual({ kind: "one_core", calls: 96 });
+    expect(headlineOf(runs)).toEqual({ kind: "one_core", calls: 96, runs: 2 });
     const lines = renderCapacityReport(runs).split("\n");
-    expect(lines.filter((line) => line.startsWith("Result:"))).toEqual(["Result: 96 concurrent calls on one core."]);
+    expect(lines.filter((line) => line.startsWith("Result:"))).toEqual(["Result: 96 concurrent calls on one core (n = 2 runs)."]);
     expect(lines).toContain("This number is the minimum of the results of the runs with 0 VAD workers.");
     expect(lines).toContain("Each of these runs had a limit of one logical processor.");
   });

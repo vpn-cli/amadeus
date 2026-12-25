@@ -257,7 +257,7 @@ describe("measurement", () => {
 
     const report = io.files.get(REPORT);
     expect(report).toBeDefined();
-    expect((report ?? "").split("\n")).toContain("Result: 106 concurrent calls on one core.");
+    expect((report ?? "").split("\n")).toContain("Result: 106 concurrent calls on one core (n = 1 run).");
   });
 
   it("claims no result for one core if one step had no core limit", async () => {
@@ -301,7 +301,7 @@ describe("--report-only", () => {
     const report = io.files.get(REPORT) ?? "";
     expect(report).toContain("### Run 1");
     expect(report).toContain("### Run 2");
-    expect(report.split("\n")).toContain("Result: 16 concurrent calls on one core.");
+    expect(report.split("\n")).toContain("Result: 16 concurrent calls on one core (n = 2 runs).");
     expect(io.stdoutLines().some((line) => line.startsWith("Wrote "))).toBe(true);
   });
 
