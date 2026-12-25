@@ -1057,3 +1057,135 @@ describe("VoiceCallController (agent mode, captions, state)", () => {
     ctrl.unmount();
   });
 });
+
+describe("VoiceCallController (end reason after a user end)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("sets endReason user_end_call when the socket closes after end_call with no call_ended", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    ctrl.endCall();
+    expect(ws.sent).toContain(JSON.stringify({ type: "end_call" }));
+
+    vi.advanceTimersByTime(299);
+    expect(ws.close).toHaveBeenCalledTimes(0);
+    expect(ctrl.getSnapshot().endReason).toBeNull();
+
+    vi.advanceTimersByTime(1);
+    expect(ws.close).toHaveBeenCalledWith(1000, "user_end_call");
+    const snap = ctrl.getSnapshot();
+    expect(snap.endReason).toBe("user_end_call");
+    expect(snap.connectionStatus).toBe("disconnected");
+    expect(snap.serverState).toBe("ENDED");
+    expect(snap.errorMessage).toBeNull();
+
+    ctrl.unmount();
+  });
+
+  it("sets endReason user_end_call when the socket closes before the 300 ms timer after end_call", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    ctrl.endCall();
+    vi.advanceTimersByTime(100);
+    ws.readyState = 3;
+    ws.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+
+    const snap = ctrl.getSnapshot();
+    expect(snap.endReason).toBe("user_end_call");
+    expect(snap.connectionStatus).toBe("disconnected");
+    expect(snap.serverState).toBe("ENDED");
+
+    vi.advanceTimersByTime(300);
+    expect(ws.close).toHaveBeenCalledTimes(0);
+
+    ctrl.unmount();
+  });
+
+  it("keeps the reason of a call_ended that arrives after end_call and before the close", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    ctrl.endCall();
+    sendServerJson(ws, { type: "call_ended", reason: "max_duration" });
+    expect(ctrl.getSnapshot().endReason).toBe("max_duration");
+
+    vi.advanceTimersByTime(300);
+    expect(ws.close).toHaveBeenCalledWith(1000, "user_end_call");
+    const snap = ctrl.getSnapshot();
+    expect(snap.endReason).toBe("max_duration");
+    expect(snap.connectionStatus).toBe("disconnected");
+    expect(snap.serverState).toBe("ENDED");
+
+    ctrl.unmount();
+  });
+
+  it("leaves endReason null and sets disconnected when the socket drops in the middle of a call", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    ws.readyState = 3;
+    ws.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+
+    const snap = ctrl.getSnapshot();
+    expect(snap.connectionStatus).toBe("disconnected");
+    expect(snap.serverState).toBe("ENDED");
+    expect(snap.endReason).toBeNull();
+    expect(snap.errorMessage).toBeNull();
+
+    ctrl.endCall();
+    vi.advanceTimersByTime(300);
+    expect(ctrl.getSnapshot().endReason).toBeNull();
+    expect(ws.close).toHaveBeenCalledTimes(0);
+
+    ctrl.unmount();
+  });
+
+  it("ignores a call_ended that arrives after the local close and throws no error", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    ctrl.endCall();
+    vi.advanceTimersByTime(300);
+    expect(ctrl.getSnapshot().endReason).toBe("user_end_call");
+
+    const before = ctrl.getSnapshot();
+    const listener = vi.fn();
+    ctrl.subscribe(listener);
+
+    expect(() =>
+      sendServerJson(ws, { type: "call_ended", reason: "internal_error" }),
+    ).not.toThrow();
+
+    expect(ctrl.getSnapshot()).toBe(before);
+    expect(listener).toHaveBeenCalledTimes(0);
+    expect(ctrl.getSnapshot().endReason).toBe("user_end_call");
+    expect(ctrl.getSnapshot().errorMessage).toBeNull();
+
+    ctrl.unmount();
+  });
+});
