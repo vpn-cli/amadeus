@@ -1457,3 +1457,97 @@ describe("VoiceCallController (session token)", () => {
     ctrl.unmount();
   });
 });
+
+describe("VoiceCallController (the key summary of GET /sessions/<id>)", () => {
+  const SESSION_ID = "11111111-1111-4111-8111-111111111111";
+
+  const BODY_WITH_NO_SUMMARY = {
+    session: {
+      id: SESSION_ID,
+      started_at: 1000,
+      ended_at: 5000,
+      end_reason: "user_end_call",
+      timezone: "UTC",
+      config: {},
+    },
+    transcript: [],
+    metrics: [],
+    errors: [],
+  };
+
+  const OK_SUMMARY = {
+    status: "ok",
+    intent: "Check two orders",
+    orders: [
+      { order_id: "1042", status: "shipped" },
+      { order_id: "2077", status: null },
+    ],
+    result: "The agent gave the status of order 1042.",
+    follow_up: null,
+    model: "openai/gpt-oss-20b",
+    prompt_version: "summary-v1",
+    reason: null,
+    created_at: 6000,
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  async function loadWithBody(body: unknown) {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    readySocket(harness.sockets[0]!);
+    sendServerJson(harness.sockets[0]!, {
+      type: "call_ended",
+      reason: "user_end_call",
+    });
+    harness.fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => body,
+    });
+    await ctrl.loadTranscript();
+    expect(harness.fetchMock).toHaveBeenLastCalledWith(`/sessions/${SESSION_ID}`);
+    const snapshot = ctrl.getSnapshot();
+    ctrl.unmount();
+    return snapshot;
+  }
+
+  it("loads a response with an ok summary and keeps the summary in transcriptData", async () => {
+    const snap = await loadWithBody({ ...BODY_WITH_NO_SUMMARY, summary: OK_SUMMARY });
+    expect(snap.transcriptStatus).toBe("loaded");
+    expect(snap.transcriptError).toBeNull();
+    expect(snap.transcriptData?.summary).toEqual(OK_SUMMARY);
+  });
+
+  it("loads a response with summary null", async () => {
+    const snap = await loadWithBody({ ...BODY_WITH_NO_SUMMARY, summary: null });
+    expect(snap.transcriptStatus).toBe("loaded");
+    expect(snap.transcriptData?.summary).toBeNull();
+  });
+
+  it("loads a response with no key summary, because the field is optional", async () => {
+    const snap = await loadWithBody(BODY_WITH_NO_SUMMARY);
+    expect(snap.transcriptStatus).toBe("loaded");
+    expect(snap.transcriptData).not.toBeNull();
+    expect("summary" in (snap.transcriptData ?? {})).toBe(false);
+  });
+
+  it("shows the error of today for a summary with a wrong status", async () => {
+    const snap = await loadWithBody({
+      ...BODY_WITH_NO_SUMMARY,
+      summary: { ...OK_SUMMARY, status: "done" },
+    });
+    expect(snap.transcriptStatus).toBe("error");
+    expect(snap.transcriptError).toBe("Invalid session transcript response.");
+    expect(snap.transcriptData).toBeNull();
+  });
+});
