@@ -1252,6 +1252,10 @@ export class VoiceCallController {
             return;
           }
           case "call_ended": {
+            // After a user end, the close handler already set the end reason.
+            if (rt.userEnded && rt.ws !== ws) {
+              return;
+            }
             if (this.#mounted) {
               const failedBeforeReady =
                 !rt.sessionReady && msg.reason === "internal_error";
@@ -1304,6 +1308,9 @@ export class VoiceCallController {
                 connectionStatus: "disconnected",
                 serverState: "ENDED",
                 activeTool: null,
+                ...(rt.userEnded && this.#snapshot.endReason === null
+                  ? { endReason: "user_end_call" as const }
+                  : {}),
               }
             : undefined,
         );
