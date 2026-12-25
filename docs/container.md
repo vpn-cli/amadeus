@@ -50,6 +50,7 @@ The stage `runtime` starts again from `FROM node:${NODE_VERSION}-bookworm-slim`.
 - It copies no file directly from the build context. It copies files only from the stages `server-deps` and `build`.
 - The image has no `.env` file.
 - The `USER node` instruction makes the server run as the user node, not as root.
+- It has no `VOLUME` instruction, because Railway does not build a Dockerfile with this instruction. A test makes sure that the instruction stays out.
 - The command is `CMD ["node", "--import", "tsx", "src/main.ts"]` in the folder /app/apps/server.
 
 There is no compiled build of the server. tsx runs the TypeScript source.
@@ -117,6 +118,8 @@ The database is in the folder `/data` of the container. The `compose.yaml` file 
 - The database file is `/data/amadeus.db`.
 - SQLite also writes the files `/data/amadeus.db-wal` and `/data/amadeus.db-shm` there.
 - The user of the `USER node` instruction owns the folder `/data`.
+
+The image has no `VOLUME` instruction. When Docker mounts a new empty named volume, it copies the folder `/data` of the image and its owner into the volume. Thus the user node can write to the volume `amadeus-data`. The CI job `container` starts the server with this volume. A container with no volume keeps the database in its own file system. Then `docker rm` removes the database.
 
 `docker compose down` keeps the volume and the database. This command removes the volume and the database:
 
