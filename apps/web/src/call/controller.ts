@@ -9,6 +9,7 @@ import {
   type SessionMode,
   type SessionState,
   type ToolStatusEvent,
+  type TurnMetricsEvent,
   type TurnOutcome,
 } from "@amadeus/protocol";
 import {
@@ -127,6 +128,8 @@ export interface VoiceCallSnapshot {
   readonly captions: readonly CaptionItem[];
   readonly activeTool: ActiveToolStatus | null;
   readonly turnLatencies: readonly TurnLatencyEntry[];
+  /** Each turn_metrics event of the call, as the server sent it (one per turn_id). */
+  readonly turnMetrics: readonly TurnMetricsEvent[];
   readonly transcriptStatus: TranscriptLoadStatus;
   readonly transcriptData: GetSessionResponse | null;
   readonly transcriptError: string | null;
@@ -534,6 +537,7 @@ export class VoiceCallController {
       captions: [],
       activeTool: null,
       turnLatencies: [],
+      turnMetrics: [],
       transcriptStatus: "idle",
       transcriptData: null,
       transcriptError: null,
@@ -726,6 +730,7 @@ export class VoiceCallController {
       captions: [],
       activeTool: null,
       turnLatencies: [],
+      turnMetrics: [],
       transcriptStatus: "idle",
       transcriptData: null,
       transcriptError: null,
@@ -1249,6 +1254,16 @@ export class VoiceCallController {
                       idx === existingIdx ? entry : item,
                     )
                   : [...this.#snapshot.turnLatencies, entry];
+              // Keep the parsed event with no changed field (the waterfall reads it).
+              const metricsIdx = this.#snapshot.turnMetrics.findIndex(
+                (item) => item.turn_id === msg.turn_id,
+              );
+              const nextMetrics =
+                metricsIdx >= 0
+                  ? this.#snapshot.turnMetrics.map((item, idx) =>
+                      idx === metricsIdx ? msg : item,
+                    )
+                  : [...this.#snapshot.turnMetrics, msg];
               const nextCaptions =
                 msg.interrupted || msg.outcome === "interrupted"
                   ? markAgentCaptionInterrupted(
@@ -1258,6 +1273,7 @@ export class VoiceCallController {
                   : this.#snapshot.captions;
               this.#setSnapshot({
                 turnLatencies: nextLatencies,
+                turnMetrics: nextMetrics,
                 ...(nextCaptions !== this.#snapshot.captions
                   ? { captions: nextCaptions }
                   : {}),
