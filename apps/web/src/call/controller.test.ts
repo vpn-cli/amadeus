@@ -1189,3 +1189,271 @@ describe("VoiceCallController (end reason after a user end)", () => {
     ctrl.unmount();
   });
 });
+
+describe("VoiceCallController (session token)", () => {
+  const SESSION_ID = "11111111-1111-4111-8111-111111111111";
+  // A token with characters that a URL query must encode.
+  const TOKEN = "v1.1767225600000.Ab+c/d=e&f?g#h";
+  const ENCODED_TOKEN = "v1.1767225600000.Ab%2Bc%2Fd%3De%26f%3Fg%23h";
+  const INVALID_RESPONSE_MESSAGE = "POST /sessions returned an invalid session_id";
+
+  function mockCreateSession(
+    harness: ControllerTestHarness,
+    body: unknown,
+  ): void {
+    harness.fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 201,
+      json: async () => body,
+    });
+  }
+
+  function mockTranscript(
+    harness: ControllerTestHarness,
+    status: number,
+    body: unknown,
+  ): void {
+    harness.fetchMock.mockResolvedValueOnce({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    });
+  }
+
+  const TRANSCRIPT_BODY = {
+    session: {
+      id: SESSION_ID,
+      started_at: 1000,
+      ended_at: 5000,
+      end_reason: "user_end_call",
+      timezone: "UTC",
+      config: {},
+    },
+    transcript: [],
+    metrics: [],
+    errors: [],
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("adds the token of POST /sessions to the WebSocket URL with each value encoded", async () => {
+    const harness = setupMocks();
+    mockCreateSession(harness, {
+      session_id: SESSION_ID,
+      token: TOKEN,
+      token_expires_at: 1767225600000,
+    });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+
+    expect(harness.sockets).toHaveLength(1);
+    const wsUrl = new URL(harness.sockets[0]!.url);
+    expect(wsUrl.pathname).toBe("/ws/voice");
+    expect(wsUrl.search).toBe(
+      `?session_id=${SESSION_ID}&token=${ENCODED_TOKEN}`,
+    );
+    expect(wsUrl.searchParams.get("token")).toBe(TOKEN);
+    expect(ctrl.getSnapshot().sessionId).toBe(SESSION_ID);
+    expect(ctrl.getSnapshot().errorMessage).toBeNull();
+
+    ctrl.unmount();
+  });
+
+  it("keeps the WebSocket URL and GET /sessions/<id> of today when the response has no token", async () => {
+    const harness = setupMocks();
+    mockCreateSession(harness, { session_id: SESSION_ID });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+
+    const wsUrl = new URL(harness.sockets[0]!.url);
+    expect(wsUrl.pathname).toBe("/ws/voice");
+    expect(wsUrl.search).toBe(`?session_id=${SESSION_ID}`);
+    expect(harness.sockets[0]!.url).not.toContain("token");
+
+    readySocket(harness.sockets[0]!);
+    sendServerJson(harness.sockets[0]!, {
+      type: "call_ended",
+      reason: "user_end_call",
+    });
+    mockTranscript(harness, 200, TRANSCRIPT_BODY);
+    await ctrl.loadTranscript();
+
+    const lastCall = harness.fetchMock.mock.calls.at(-1)!;
+    expect(lastCall).toEqual([`/sessions/${SESSION_ID}`]);
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+
+    ctrl.unmount();
+  });
+
+  it.each([
+    ["an empty session_id (the case of today)", { session_id: "" }],
+    ["an empty token", { session_id: SESSION_ID, token: "" }],
+    ["a token that is a number", { session_id: SESSION_ID, token: 123 }],
+    ["a token that is null", { session_id: SESSION_ID, token: null }],
+    [
+      "a token of 513 characters",
+      { session_id: SESSION_ID, token: "a".repeat(513) },
+    ],
+    [
+      "a token_expires_at that is not an integer",
+      { session_id: SESSION_ID, token: TOKEN, token_expires_at: "soon" },
+    ],
+  ])(
+    "does not start the call and shows the error of an invalid session_id for %s",
+    async (_name, body) => {
+      const harness = setupMocks();
+      mockCreateSession(harness, body);
+      const ctrl = new VoiceCallController();
+      await ctrl.startCall();
+
+      expect(harness.sockets).toHaveLength(0);
+      const snap = ctrl.getSnapshot();
+      expect(snap.connectionStatus).toBe("disconnected");
+      expect(snap.errorMessage).toBe(INVALID_RESPONSE_MESSAGE);
+      expect(snap.errorRecoverable).toBe(false);
+      expect(snap.sessionId).toBeNull();
+      expect(harness.fetchMock).toHaveBeenCalledTimes(1);
+
+      ctrl.unmount();
+    },
+  );
+
+  it("adds the token to GET /sessions/<id> and loads the transcript", async () => {
+    const harness = setupMocks();
+    mockCreateSession(harness, {
+      session_id: SESSION_ID,
+      token: TOKEN,
+      token_expires_at: 1767225600000,
+    });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    readySocket(harness.sockets[0]!);
+    sendServerJson(harness.sockets[0]!, {
+      type: "call_ended",
+      reason: "user_end_call",
+    });
+
+    mockTranscript(harness, 200, TRANSCRIPT_BODY);
+    await ctrl.loadTranscript();
+
+    const lastCall = harness.fetchMock.mock.calls.at(-1)!;
+    expect(lastCall).toEqual([`/sessions/${SESSION_ID}?token=${ENCODED_TOKEN}`]);
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+    expect(ctrl.getSnapshot().transcriptError).toBeNull();
+
+    ctrl.unmount();
+  });
+
+  it("shows the transcript error of today when GET /sessions/<id> with the token gets 401", async () => {
+    const harness = setupMocks();
+    mockCreateSession(harness, { session_id: SESSION_ID, token: TOKEN });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    readySocket(harness.sockets[0]!);
+
+    mockTranscript(harness, 401, {
+      error: "invalid_session_token",
+      message: "The session token is not valid.",
+    });
+    await ctrl.loadTranscript();
+
+    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([
+      `/sessions/${SESSION_ID}?token=${ENCODED_TOKEN}`,
+    ]);
+    const snap = ctrl.getSnapshot();
+    expect(snap.transcriptStatus).toBe("error");
+    expect(snap.transcriptError).toBe("Failed to load transcript (HTTP 401).");
+    expect(snap.transcriptData).toBeNull();
+
+    ctrl.unmount();
+  });
+
+  it("sends no token of an earlier call when the next POST /sessions has no token", async () => {
+    const harness = setupMocks();
+    mockCreateSession(harness, { session_id: SESSION_ID, token: TOKEN });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    readySocket(harness.sockets[0]!);
+    ctrl.endCall();
+    vi.advanceTimersByTime(300);
+
+    const secondId = "22222222-2222-4222-8222-222222222222";
+    mockCreateSession(harness, { session_id: secondId });
+    await ctrl.startCall();
+
+    expect(harness.sockets).toHaveLength(2);
+    expect(new URL(harness.sockets[1]!.url).search).toBe(
+      `?session_id=${secondId}`,
+    );
+    readySocket(harness.sockets[1]!);
+    mockTranscript(harness, 200, {
+      ...TRANSCRIPT_BODY,
+      session: { ...TRANSCRIPT_BODY.session, id: secondId },
+    });
+    await ctrl.loadTranscript();
+    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([
+      `/sessions/${secondId}`,
+    ]);
+
+    ctrl.unmount();
+  });
+
+  it("keeps the token out of storage, cookies, the console, the page URL and the snapshot", async () => {
+    const harness = setupMocks();
+    const consoleSpies = (
+      ["log", "info", "warn", "error", "debug", "trace"] as const
+    ).map((method) => vi.spyOn(console, method).mockImplementation(() => {}));
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const pushStateSpy = vi.spyOn(window.history, "pushState");
+    const replaceStateSpy = vi.spyOn(window.history, "replaceState");
+    const pageUrlBefore = window.location.href;
+
+    mockCreateSession(harness, {
+      session_id: SESSION_ID,
+      token: TOKEN,
+      token_expires_at: 1767225600000,
+    });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+    ws.onerror?.(new Event("error"));
+    sendServerJson(ws, { type: "call_ended", reason: "user_end_call" });
+
+    mockTranscript(harness, 401, { error: "invalid_session_token" });
+    await ctrl.loadTranscript();
+    mockTranscript(harness, 200, TRANSCRIPT_BODY);
+    await ctrl.loadTranscript();
+    harness.fetchMock.mockRejectedValueOnce(new Error("network down"));
+    await ctrl.loadTranscript();
+
+    const leaks = (value: unknown): boolean =>
+      JSON.stringify(value ?? null).includes("Ab+c") ||
+      JSON.stringify(value ?? null).includes("Ab%2Bc");
+    for (const spy of consoleSpies) {
+      expect(spy.mock.calls.some((args) => leaks(args))).toBe(false);
+    }
+    expect(setItemSpy.mock.calls.some((args) => leaks(args))).toBe(false);
+    expect(leaks({ ...localStorage })).toBe(false);
+    expect(leaks({ ...sessionStorage })).toBe(false);
+    expect(leaks(document.cookie)).toBe(false);
+    expect(pushStateSpy).not.toHaveBeenCalled();
+    expect(replaceStateSpy).not.toHaveBeenCalled();
+    expect(window.location.href).toBe(pageUrlBefore);
+    expect(leaks(ctrl.getSnapshot())).toBe(false);
+    // Control: the token is in the WebSocket URL, so the check can find it.
+    expect(leaks(ws.url)).toBe(true);
+
+    ctrl.unmount();
+  });
+});
