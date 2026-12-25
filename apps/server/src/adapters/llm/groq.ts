@@ -446,13 +446,27 @@ class IncrementalSseParser {
   }
 }
 
+const THINK_OPEN = "<think>";
+const THINK_CLOSE = "</think>";
+
 /**
  * Strips `<think>...</think>` inline reasoning blocks across streamed token deltas.
+ *
+ * G26 (stray close tag): a `</think>` with no open tag before it is removed. If visible text was
+ * sent before it, the text after it is held. A held text that repeats the sent text is dropped;
+ * a different held text is sent unchanged. Text sent before the stray tag cannot be taken back.
  */
 class ThinkTagFilter {
   #inThink = false;
   #carry = "";
   #strippedChars = 0;
+  /** All visible text sent so far (G26 compares the text after a stray tag with it). */
+  #sent = "";
+  /** G26: true while the text after a stray tag can still be a repeat of the sent text. */
+  #holding = false;
+  #held = "";
+  /** G26: the sent text at the stray tag, with no white space at its start and end. */
+  #first = "";
 
   get strippedChars(): number {
     return this.#strippedChars;
@@ -465,34 +479,45 @@ class ThinkTagFilter {
 
     while (text.length > 0) {
       if (this.#inThink) {
-        const closeIdx = text.indexOf("</think>");
+        const closeIdx = text.indexOf(THINK_CLOSE);
         if (closeIdx === -1) {
-          const keep = Math.min(text.length, 7);
+          const keep = Math.min(text.length, THINK_CLOSE.length - 1);
           this.#strippedChars += text.length - keep;
           this.#carry = text.slice(text.length - keep);
           return out;
         }
-        this.#strippedChars += closeIdx + "</think>".length;
-        text = text.slice(closeIdx + "</think>".length);
+        this.#strippedChars += closeIdx + THINK_CLOSE.length;
+        text = text.slice(closeIdx + THINK_CLOSE.length);
         this.#inThink = false;
         continue;
       }
 
-      const openIdx = text.indexOf("<think>");
-      if (openIdx === -1) {
+      const openIdx = text.indexOf(THINK_OPEN);
+      const strayIdx = text.indexOf(THINK_CLOSE);
+      if (openIdx === -1 && strayIdx === -1) {
         const lastLt = text.lastIndexOf("<");
-        if (lastLt !== -1 && "<think>".startsWith(text.slice(lastLt))) {
-          out += text.slice(0, lastLt);
-          this.#carry = text.slice(lastLt);
+        const tail = text.slice(lastLt);
+        if (lastLt !== -1 && (THINK_OPEN.startsWith(tail) || THINK_CLOSE.startsWith(tail))) {
+          out += this.#emit(text.slice(0, lastLt));
+          this.#carry = tail;
         } else {
-          out += text;
+          out += this.#emit(text);
         }
         return out;
       }
 
-      out += text.slice(0, openIdx);
-      this.#strippedChars += "<think>".length;
-      text = text.slice(openIdx + "<think>".length);
+      if (strayIdx !== -1 && (openIdx === -1 || strayIdx < openIdx)) {
+        // G26: a close tag outside a think block is a stray tag.
+        out += this.#emit(text.slice(0, strayIdx));
+        this.#strippedChars += THINK_CLOSE.length;
+        text = text.slice(strayIdx + THINK_CLOSE.length);
+        this.#startHold();
+        continue;
+      }
+
+      out += this.#emit(text.slice(0, openIdx));
+      this.#strippedChars += THINK_OPEN.length;
+      text = text.slice(openIdx + THINK_OPEN.length);
       this.#inThink = true;
     }
 
@@ -505,9 +530,54 @@ class ThinkTagFilter {
       this.#carry = "";
       return "";
     }
-    const rest = this.#carry;
+    const rest = this.#emit(this.#carry);
     this.#carry = "";
+    if (this.#holding) {
+      // G26 (4): a held text that is only a shorter start of the first text is dropped.
+      this.#strippedChars += this.#held.length;
+      this.#held = "";
+      this.#holding = false;
+    }
     return rest;
+  }
+
+  /** G26 (2) and (3): hold the later text only if visible text was sent before the stray tag. */
+  #startHold(): void {
+    if (this.#holding) {
+      return;
+    }
+    const first = this.#sent.trim();
+    if (first.length > 0) {
+      this.#holding = true;
+      this.#held = "";
+      this.#first = first;
+    }
+  }
+
+  /** Returns the part of the visible text `visible` to send now. */
+  #emit(visible: string): string {
+    if (!this.#holding) {
+      this.#sent += visible;
+      return visible;
+    }
+    const heldText = this.#held + visible;
+    const trimmed = heldText.trimStart();
+    if (trimmed.length < this.#first.length && this.#first.startsWith(trimmed)) {
+      // G26 (3a): the held text can still become a repeat of the first text.
+      this.#held = heldText;
+      return "";
+    }
+    this.#holding = false;
+    this.#held = "";
+    let out = heldText;
+    if (trimmed.startsWith(this.#first)) {
+      // G26 (3b): drop the repeated part and the white space before it.
+      out = trimmed.slice(this.#first.length);
+      this.#strippedChars += heldText.length - out.length;
+    }
+    // G26 (3c): else a different text is sent unchanged.
+    this.#sent += out;
+    return out;
   }
 }
 

@@ -64,14 +64,14 @@ describe("summarizeSpeechResults", () => {
     });
   });
 
-  it("gives WER 1/6 and app ID accuracy 0 when the app misses the spaced digits", () => {
+  it("gives WER 1/6 and app ID accuracy 1 when the app joins the spaced digits", () => {
     const noisy = summarizeSpeechResults(ROWS)[1];
     expect(noisy?.key).toBe("white-5db");
     expect(noisy?.errors).toBe(1);
     expect(noisy?.corpusWer).toBeCloseTo(1 / 6, 12);
     expect(noisy?.exactClips).toBe(1);
     expect(noisy?.idAccuracy).toBe(1);
-    expect(noisy?.appIdAccuracy).toBe(0);
+    expect(noisy?.appIdAccuracy).toBe(1);
   });
 
   it("counts wrong, missed and spurious IDs", () => {

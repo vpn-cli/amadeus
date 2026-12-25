@@ -59,3 +59,18 @@ describe("SentenceSplitter", () => {
     expect(splitter.flush()).toEqual(["Next step."]);
   });
 });
+
+describe("SentenceSplitter.pendingText (G29)", () => {
+  it("gives the buffer text that is not yet a returned sentence", () => {
+    const splitter = new SentenceSplitter();
+    expect(splitter.pendingText).toBe("");
+    expect(splitter.push("No worries!")).toEqual([]);
+    expect(splitter.pendingText).toBe("No worries!");
+    expect(splitter.push(" Let")).toEqual(["No worries!"]);
+    expect(splitter.pendingText).toBe("Let");
+    expect(splitter.push(" me pull")).toEqual([]);
+    expect(splitter.pendingText).toBe("Let me pull");
+    splitter.reset();
+    expect(splitter.pendingText).toBe("");
+  });
+});

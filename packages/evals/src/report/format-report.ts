@@ -20,13 +20,22 @@ import {
   notSentText,
 } from "../judge/summary.js";
 import type { ToolCallRecord } from "../turn-result.js";
-import { type GateResult, statusText, updateBaselineHint } from "./baseline.js";
+import {
+  type Baseline,
+  type BaselineScenario,
+  checkKey,
+  type GateResult,
+  statusText,
+  updateBaselineHint,
+} from "./baseline.js";
 import {
   CHECK_TYPES,
   type CheckCounts,
   countScenarioChecks,
+  countSuiteChecks,
   scenarioRan,
   type ScenarioStatus,
+  type ScenarioSummary,
   type SuiteSummary,
 } from "./run-suite.js";
 
@@ -592,17 +601,119 @@ function gateSection(suite: SuiteSummary, gate: GateResult): string[] {
   return lines;
 }
 
+/** The check set of a scenario: for each turn, in sequence, the `checkKey` of each check, in sequence. */
+type CheckSet = readonly (readonly string[])[];
+
+function runCheckSet(scenario: ScenarioSummary): CheckSet {
+  return scenario.turns.map((turn) => turn.checks.map((check) => checkKey(check.check)));
+}
+
+function baselineCheckSet(scenario: BaselineScenario): CheckSet {
+  return scenario.turns.map((turn) => turn.checks.map((check) => checkKey(check.check)));
+}
+
+function sameCheckSet(a: CheckSet, b: CheckSet): boolean {
+  return (
+    a.length === b.length &&
+    a.every((turn, index) => {
+      const other = b[index];
+      return other !== undefined && turn.length === other.length && turn.every((key, keyIndex) => key === other[keyIndex]);
+    })
+  );
+}
+
+function countBaselineScenario(scenario: BaselineScenario): CheckCounts {
+  const checks = scenario.turns.flatMap((turn) => turn.checks);
+  return { total: checks.length, passed: checks.filter((check) => check.pass).length };
+}
+
+/** `equal`, `+<n>` or `-<n>`: the checks that pass now, minus the checks that passed before. */
+function formatChange(before: CheckCounts, now: CheckCounts): string {
+  const difference = now.passed - before.passed;
+  return difference === 0 ? "equal" : difference > 0 ? `+${difference}` : `-${difference * -1}`;
+}
+
+/**
+ * The section that compares each scenario of a run with the first baseline: the result of the
+ * first record run of the conversation set. The gate does not use it. Each cell gives the checks
+ * that pass, the count of checks and the pass rate. A scenario that did not run to its end has no
+ * result, and its checks count as failed in the total of the run. The rows are sorted by ID.
+ */
+export function firstBaselineSection(suite: SuiteSummary, first: Baseline): string[] {
+  const runById = new Map(suite.scenarios.map((scenario) => [scenario.id, scenario]));
+  const firstById = new Map(first.scenarios.map((scenario) => [scenario.id, scenario]));
+  const ids = [...new Set([...runById.keys(), ...firstById.keys()])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  let sameSet = true;
+  let firstTotal = NO_CHECKS;
+  const rows = ids.map((id) => {
+    const scenario = runById.get(id);
+    const base = firstById.get(id);
+    const baseCounts = base === undefined ? null : countBaselineScenario(base);
+    if (baseCounts !== null) {
+      firstTotal = addCounts(firstTotal, baseCounts);
+    }
+    const ran = scenario !== undefined && scenarioRan(scenario.status);
+    const runCell =
+      scenario === undefined
+        ? "absent"
+        : ran
+          ? formatCounts(countScenarioChecks(scenario))
+          : `no result (${statusText(scenario.status)})`;
+    let change: string;
+    if (scenario === undefined || base === undefined || baseCounts === null) {
+      sameSet = false;
+      change = "no comparison";
+    } else if (!sameCheckSet(runCheckSet(scenario), baselineCheckSet(base))) {
+      sameSet = false;
+      change = "different check set";
+    } else if (!ran) {
+      change = "no result";
+    } else {
+      change = formatChange(baseCounts, countScenarioChecks(scenario));
+    }
+    return [codeSpan(id), baseCounts === null ? "absent" : formatCounts(baseCounts), runCell, change];
+  });
+
+  const runTotal = countSuiteChecks(suite);
+  const notRun = suite.scenarios.filter((scenario) => !scenarioRan(scenario.status)).length;
+  const totalChange = !sameSet ? "different check set" : notRun > 0 ? "no result" : formatChange(firstTotal, runTotal);
+
+  const lines: string[] = [
+    "## Comparison with the first baseline",
+    "",
+    "The first baseline is the result of the first record run of the conversation set.",
+    "Each cell gives the checks that pass, the count of checks and the pass rate.",
+    sameSet
+      ? `The run and the first baseline have the same check set: ${runTotal.total} checks in ${suite.scenarios.length} scenarios.`
+      : "The run and the first baseline do not have the same check set.",
+    "",
+    ...table(
+      ["Scenario", "First baseline", "This run", "Change"],
+      ["left", "right", "right", "left"],
+      [...rows, ["Total", formatCounts(firstTotal), formatCounts(runTotal), totalChange]],
+    ),
+  ];
+  if (notRun > 0) {
+    lines.push("", `Scenarios with no result in this run: ${notRun}. Their checks count as failed in the total of this run.`);
+  }
+  return lines;
+}
+
 /**
  * The Markdown report of a suite run. Equal input gives equal text. With no faithfulness summary, or
  * with a summary of a run that did not use the judge, the faithfulness section tells that the judge
  * was not run. The section of the simulated caller is in the report only if there is a caller
  * summary. A summary with no call gives the not-run text. The gate does not use the simulated caller.
+ * With a first baseline, the last section compares the run with it (`firstBaselineSection`). With
+ * no first baseline (`undefined` or `null`), the report has no such section.
  */
 export function formatReport(
   suite: SuiteSummary,
   gate: GateResult,
   faithfulness?: FaithfulnessSummary,
   caller?: CallerSummary,
+  firstBaseline?: Baseline | null,
 ): string {
   const sections: string[][] = [
     [
@@ -622,6 +733,7 @@ export function formatReport(
     failedCheckSection(suite),
     problemSection(suite),
     gateSection(suite, gate),
+    ...(firstBaseline === undefined || firstBaseline === null ? [] : [firstBaselineSection(suite, firstBaseline)]),
   ];
   return `${sections.map((section) => section.join("\n")).join("\n\n")}\n`;
 }
