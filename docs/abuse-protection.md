@@ -360,16 +360,16 @@ The limits do not apply to the messages and the audio frames of an open call.
    Status on 2026-12-25: done. This doc describes the rule in "Life of the token".
 4. Vipin makes one call in Chrome with a server that has a secret. This step is open.
 
-   1. Start the server and the web client from the repo root with a secret. The value below is an example for a local check only. In PowerShell:
+   1. Start the server and the web client from the repo root with a secret and the fake adapters. The fake adapters need no API key. The secret below is an example for a local check only. In PowerShell:
 
       ```powershell
-      $env:SESSION_TOKEN_SECRET="local-check-secret-of-32-characters"; pnpm dev
+      $env:SESSION_TOKEN_SECRET="local-check-secret-of-32-characters"; $env:VOICE_ADAPTERS="fake"; $env:VOICE_MODE="agent"; pnpm dev
       ```
 
       In a POSIX shell:
 
       ```sh
-      SESSION_TOKEN_SECRET=local-check-secret-of-32-characters pnpm dev
+      SESSION_TOKEN_SECRET=local-check-secret-of-32-characters VOICE_ADAPTERS=fake VOICE_MODE=agent pnpm dev
       ```
 
    2. Open `http://127.0.0.1:5173` in Chrome. Open the DevTools, and select the "Network" tab.
