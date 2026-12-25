@@ -314,6 +314,9 @@ export function handleAgentVoiceConnection(
           event.detect_to_stop_ms,
         );
         return;
+      case "resume":
+        runtime.handleResume(event.turn_id, event.played_ms, event.paused_ms);
+        return;
       case "client_turn_metrics":
         runtime.handleClientTurnMetrics(
           event.turn_id,
