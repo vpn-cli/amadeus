@@ -18,7 +18,7 @@ import {
   type TurnStore,
 } from "../runtime/turn-store.js";
 import type { SessionConfig } from "../session/types.js";
-import { TOOL_SCHEMA_VERSION } from "../tools/registry.js";
+import { TOOL_SCHEMA_VERSION, toolSchemaVersionOf } from "../tools/registry.js";
 import { UsageAccumulator } from "../usage/accumulator.js";
 import type { TurnUsageRow, UsageDelta } from "../usage/types.js";
 import { DEFAULT_SEGMENTER_CONFIG } from "../vad/segmenter.js";
@@ -66,8 +66,11 @@ export function buildSessionConfigSnapshot(
             : null,
       },
     },
-    prompt_version: DEFAULT_PROMPT_VERSION,
-    tool_schema_version: TOOL_SCHEMA_VERSION,
+    prompt_version: adapters?.promptVersion ?? DEFAULT_PROMPT_VERSION,
+    tool_schema_version:
+      adapters !== undefined
+        ? toolSchemaVersionOf(adapters.toolExecutor.definitions)
+        : TOOL_SCHEMA_VERSION,
     vad: DEFAULT_SEGMENTER_CONFIG,
     timeouts: {
       sttFinalMs: config.sttFinalMs,
