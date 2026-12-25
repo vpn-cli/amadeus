@@ -54,6 +54,17 @@ export const SEEDED_ORDERS: Readonly<Record<string, SeededOrderRecord>> = {
   },
 };
 
+const ORDER_ID_SEPARATOR_RE = /[\s\u002D\u2010-\u2015]/g;
+
+/**
+ * Pure G27 order ID normalizer. It removes the white space at the start and the end,
+ * one `#` at the start, each white-space character, and each hyphen or dash
+ * (U+002D and U+2010 to U+2015). Example: `451 289` gives `451289`.
+ */
+export function normalizeOrderId(raw: string): string {
+  return raw.trim().replace(/^#/, "").replace(ORDER_ID_SEPARATOR_RE, "");
+}
+
 /**
  * Creates the `get_order_status` tool seeded with 3 orders (including "1042").
  * Unknown order IDs return a structured not-found result (never STAGE_ERROR, I13).
@@ -72,15 +83,22 @@ export function createOrderStatusTool(
       }
       const cleanId = args.order_id.replace(/^#/, "").trim();
       const record = orders[cleanId];
-      if (!record) {
-        return {
-          found: false,
-          order_id: cleanId,
-          status: "not_found",
-          message: `Order ${cleanId} was not found.`,
-        };
+      if (record) {
+        return record;
       }
-      return record;
+      // G27: if the ID of today finds no order, look up the normalized ID.
+      const normalizedId = normalizeOrderId(args.order_id);
+      const normalizedRecord = orders[normalizedId];
+      if (normalizedRecord) {
+        return normalizedRecord;
+      }
+      const notFoundId = normalizedId.length > 0 ? normalizedId : cleanId;
+      return {
+        found: false,
+        order_id: notFoundId,
+        status: "not_found",
+        message: `Order ${notFoundId} was not found.`,
+      };
     },
   };
 }
