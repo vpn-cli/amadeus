@@ -11,6 +11,8 @@ import {
   buildBaseline,
   checkGate,
   DEFAULT_BASELINE_FILE,
+  FIRST_BASELINE_FILE_NAME,
+  firstBaselineFileFor,
   formatCheck,
   parseBaseline,
   readBaseline,
@@ -976,5 +978,27 @@ describe("checkGate with a real replay run", () => {
       ),
       "The pass rate is lower than the baseline: 15 of 18 checks pass now, and 18 of 18 passed in the baseline.",
     ]);
+  });
+});
+
+describe("firstBaselineFileFor", () => {
+  it("(g) gives the file baseline-first.json in the directory of the baseline file", () => {
+    const dir = path.resolve("a", "b");
+
+    expect(firstBaselineFileFor(path.join(dir, "baseline.json"))).toBe(path.join(dir, FIRST_BASELINE_FILE_NAME));
+    expect(firstBaselineFileFor(path.join(dir, "nested", "other-name.json"))).toBe(
+      path.join(dir, "nested", "baseline-first.json"),
+    );
+    expect(firstBaselineFileFor("baseline.json")).toBe("baseline-first.json");
+  });
+
+  it("gives the first baseline file of the package beside the default baseline file, and that file is valid", async () => {
+    const file = firstBaselineFileFor(DEFAULT_BASELINE_FILE);
+
+    expect(path.dirname(file)).toBe(path.dirname(DEFAULT_BASELINE_FILE));
+    expect(path.basename(file)).toBe("baseline-first.json");
+    const first = await readBaseline(file);
+    expect(first?.version).toBe(BASELINE_VERSION);
+    expect(first?.checks).toEqual({ total: 221, passed: 211 });
   });
 });

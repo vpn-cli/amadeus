@@ -3,8 +3,23 @@ const CHECK_WORD_RE =
   /\b(?:check|status|where|track|update|again|arrive|when|eta)\b/i;
 const ORDER_DIGITS_TEST_RE =
   /\border\b(?:\s+(?:number|no\.?|id))?(?:\s+is|'s)?(?:\s*[:#])?\s*\d+\b/i;
+// G27: the capture also takes each later digit run that exactly one space or one hyphen separates.
 const ORDER_DIGITS_EXTRACT_RE =
-  /\border\b(?:\s+(?:number|no\.?|id))?(?:\s+is|'s)?(?:\s*[:#])?\s*(\d+)\b/gi;
+  /\border\b(?:\s+(?:number|no\.?|id))?(?:\s+is|'s)?(?:\s*[:#])?\s*(\d+(?:[ -]\d+)*)\b/gi;
+const DIGIT_GROUP_SEPARATOR_RE = /[ -]/;
+const MAX_DIGITS_IN_GROUP = 3;
+
+/**
+ * G27: joins the digit runs into one ID when there are 2 or more runs and each
+ * run has a maximum of 3 digits. In all other cases, the ID is the first run.
+ */
+function joinDigitGroups(captured: string): string {
+  const runs = captured.split(DIGIT_GROUP_SEPARATOR_RE);
+  if (runs.length >= 2 && runs.every((run) => run.length <= MAX_DIGITS_IN_GROUP)) {
+    return runs.join("");
+  }
+  return runs[0] ?? "";
+}
 
 /**
  * Pure G20 order-intent detector.
@@ -20,12 +35,14 @@ export function detectOrderIntent(userText: string): boolean {
 
 /**
  * Extracts deduped order IDs mentioned as `"order"` plus digits in user text.
+ * G27: digit groups such as `451 289`, `451-289` or `1 0 8 9` give one joined ID.
  */
 export function extractOrderIdsFromUserText(userText: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const match of userText.matchAll(ORDER_DIGITS_EXTRACT_RE)) {
-    const id = match[1]?.trim();
+    const captured = match[1];
+    const id = captured === undefined ? undefined : joinDigitGroups(captured);
     if (id && !seen.has(id)) {
       seen.add(id);
       out.push(id);

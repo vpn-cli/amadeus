@@ -134,15 +134,18 @@ const ORDER_RECORD_FIELDS = {
 const EXPECTED_REQUEST_PLAN = {
   turns: 77,
   expected: 40,
-  forced: 1,
+  forced: 0,
   possible: 14,
-  none: 22,
-  minRequests: 118,
-  maxRequests: 132,
+  none: 23,
+  minRequests: 117,
+  maxRequests: 131,
 };
 
-/** The turns of the `forced` class. Rule G21 is the known gap of this scenario. */
-const FORCED_TOOL_TURNS = ["goodbye-mentions-order turn 2"];
+/**
+ * The turns of the `forced` class. Rule G28 gives `tool_choice: "auto"` on a goodbye turn, so
+ * goodbye-mentions-order turn 2 is not forced and no turn is in this list.
+ */
+const FORCED_TOOL_TURNS: readonly string[] = [];
 
 /** The live record runs on the free tier on 2 days. This is the limit for the full set. */
 const LIVE_BUDGET_REQUESTS = 170;
@@ -341,7 +344,7 @@ describe("the conversation set", () => {
     expect(customOrders.flatMap(([orderId, record]) => orderShapeProblems(orderId, record))).toEqual([]);
   });
 
-  it("plans 118 to 132 LLM requests for a live record, inside the live budget", async () => {
+  it("plans 117 to 131 LLM requests for a live record, inside the live budget", async () => {
     const set = await loadConversationSet();
     const turnClasses = set.flatMap(({ scenario }) =>
       toolTurnClassesOf(scenario).map((toolTurnClass, turnIndex) => ({

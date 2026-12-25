@@ -85,9 +85,17 @@ export const EndCallEventSchema = z.object({
   type: z.literal("end_call"),
 });
 
+export const ResumeEventSchema = z.object({
+  type: z.literal("resume"),
+  turn_id: z.number().int().positive(),
+  played_ms: z.number().nonnegative(),
+  paused_ms: z.number().nonnegative(),
+});
+
 export const ClientJsonEventSchema = z.discriminatedUnion("type", [
   SessionStartEventSchema,
   InterruptEventSchema,
+  ResumeEventSchema,
   PlaybackDoneEventSchema,
   ClientTurnMetricsEventSchema,
   EndCallEventSchema,
@@ -247,6 +255,23 @@ export const GetSessionResponseSchema = z.object({
       at: z.number().nonnegative(),
     }),
   ),
+  summary: z
+    .object({
+      status: z.enum(["ok", "failed", "skipped"]),
+      intent: z.string().nullable(),
+      orders: z
+        .array(z.object({ order_id: z.string().min(1), status: z.string().nullable() }))
+        .nullable(),
+      result: z.string().nullable(),
+      follow_up: z.string().nullable(),
+      model: z.string().min(1),
+      prompt_version: z.string().min(1),
+      reason: z
+        .enum(["no_user_turn", "invalid_reply", "llm_error", "timeout", "shutdown"])
+        .nullable(),
+      created_at: z.number().nonnegative(),
+    })
+    .nullable().optional(),
 });
 
 // --- Inferred Types ---
@@ -259,6 +284,7 @@ export type EndReason = z.infer<typeof EndReasonSchema>;
 
 export type SessionStartEvent = z.infer<typeof SessionStartEventSchema>;
 export type InterruptEvent = z.infer<typeof InterruptEventSchema>;
+export type ResumeEvent = z.infer<typeof ResumeEventSchema>;
 export type ClientLatencySource = z.infer<typeof ClientLatencySourceSchema>;
 export type PlaybackDoneEvent = z.infer<typeof PlaybackDoneEventSchema>;
 export type ClientTurnMetricsEvent = z.infer<

@@ -14,6 +14,7 @@ import {
   isToolScopeOpen,
   joinTextParts,
 } from "./reducer-helpers.js";
+import { RESUME_PAUSED_MS_MAX } from "./reducer.js";
 import type {
   Effect,
   ReducerEvent,
@@ -49,6 +50,7 @@ interface StepSpec {
   readonly preFirstToken: boolean;
   readonly errorCode: "llm_tool_use_failed" | "llm_rate_limit" | "stt_error";
   readonly audioMs: number;
+  readonly pausedMs: number;
 }
 
 /** The 8 bad pre-tool texts of the spike R4 report (handoff/out/claimed-check-r4-pretool.txt). */
@@ -108,6 +110,7 @@ const stepSpecArb: fc.Arbitrary<StepSpec> = fc.record({
     "llm_tool_use_failed" | "llm_rate_limit" | "stt_error"
   >("llm_tool_use_failed", "llm_rate_limit", "stt_error"),
   audioMs: fc.constantFrom(400, 1200),
+  pausedMs: fc.constantFrom(0, 180, 900, 20_000),
 });
 
 function deepFreeze<T>(value: T): T {
@@ -248,8 +251,16 @@ function materializeEvent(
         event = { type: "STT_DROP", at, code: "stt_drop", message: "drop" };
       } else if (c < 972) {
         event = { type: "TTS_DROP", at, code: "tts_drop", message: "drop" };
-      } else if (c < 990) {
+      } else if (c < 984) {
         event = { type: "TTS_FLUSH_WARNING", at };
+      } else if (c < 990) {
+        event = {
+          type: "RESUME",
+          at,
+          turnId: Math.max(1, state.nextTurnId - 1),
+          playedMs: spec.playedMs,
+          pausedMs: spec.pausedMs,
+        };
       } else if (c < 995) {
         event = { type: "END_CALL", at };
       } else {
@@ -407,13 +418,21 @@ function materializeEvent(
         event = pickTimeout("ack_end");
       } else if (c < 850) {
         event = { type: "VAD_SPEECH_CONFIRM", at };
-      } else if (c < 900 && state.ackSentForTurn) {
+      } else if (c < 875 && state.ackSentForTurn) {
         event = {
           type: "INTERRUPT",
           at,
           turnId,
           playedMs: spec.playedMs,
           detectToStopMs: 35,
+        };
+      } else if (c < 900) {
+        event = {
+          type: "RESUME",
+          at,
+          turnId,
+          playedMs: spec.playedMs,
+          pausedMs: spec.pausedMs,
         };
       } else if (c < 945 && state.captureTurnId !== null) {
         event = {
@@ -510,6 +529,14 @@ function materializeEvent(
       event = pickTimeout("llm_first_token");
     } else if (c < 885 && liveTimers.has("llm_budget")) {
       event = pickTimeout("llm_budget");
+    } else if (c < 900 && state.ackSentForTurn) {
+      event = {
+        type: "RESUME",
+        at,
+        turnId,
+        playedMs: spec.playedMs,
+        pausedMs: spec.pausedMs,
+      };
     } else if (c < 915 && liveTimers.has("ack_end")) {
       event = pickTimeout("ack_end");
     } else if (c < 935 && state.captureTurnId !== null && state.echoSuspect) {
@@ -610,13 +637,21 @@ function materializeEvent(
           playedMs: spec.playedMs,
           wsRttMs: spec.wsRttMs,
         };
-      } else if (c < 750) {
+      } else if (c < 720) {
         event = {
           type: "INTERRUPT",
           at,
           turnId,
           playedMs: spec.playedMs,
           detectToStopMs: 40,
+        };
+      } else if (c < 750) {
+        event = {
+          type: "RESUME",
+          at,
+          turnId,
+          playedMs: spec.playedMs,
+          pausedMs: spec.pausedMs,
         };
       } else if (c < 870) {
         event = { type: "VAD_SPEECH_CONFIRM", at };
@@ -667,13 +702,21 @@ function materializeEvent(
           playedMs: spec.playedMs,
           wsRttMs: spec.wsRttMs,
         };
-      } else if (c < 700) {
+      } else if (c < 670) {
         event = {
           type: "INTERRUPT",
           at,
           turnId,
           playedMs: spec.playedMs,
           detectToStopMs: 40,
+        };
+      } else if (c < 700) {
+        event = {
+          type: "RESUME",
+          at,
+          turnId,
+          playedMs: spec.playedMs,
+          pausedMs: spec.pausedMs,
         };
       } else if (c < 850) {
         event = { type: "VAD_SPEECH_CONFIRM", at };
@@ -722,8 +765,10 @@ function materializeEvent(
       event = { type: "WS_CLOSE", at };
     } else if (c < 600) {
       event = { type: "VAD_SPEECH_CONFIRM", at };
-    } else if (c < 800) {
+    } else if (c < 700) {
       event = { type: "TIMEOUT", at, key: "silence", gen: 1 };
+    } else if (c < 800) {
+      event = { type: "RESUME", at, turnId: 1, playedMs: 0, pausedMs: 0 };
     } else {
       event = {
         type: "SESSION_START",
@@ -758,6 +803,7 @@ function materializeEvent(
       case "STT_FINAL":
       case "PLAYBACK_DONE":
       case "INTERRUPT":
+      case "RESUME":
         event = { ...event, turnId: event.turnId + spec.staleOffset };
         wasPerturbedStale = true;
         break;
@@ -869,6 +915,8 @@ function classifyRow(prev: SessionContext, event: ReducerEvent): number {
       return 26;
     case "INTERRUPT":
       return 27;
+    case "RESUME":
+      return 45;
     case "TIMEOUT":
       switch (event.key) {
         case "stt_final":
@@ -966,6 +1014,7 @@ describe("session reducer — property invariants (G9)", () => {
   const reachedStates = new Map<SessionState, number>();
   const reachedRows = new Map<number, number>();
   const reachedCells = new Map<string, number>();
+  const resumeCounts: Record<string, number> = {};
   let totalSteps = 0;
   let staleCount = 0;
   const branchCounts = {
@@ -1009,14 +1058,15 @@ describe("session reducer — property invariants (G9)", () => {
     }
     expect(reachedCells.size).toBe(Object.keys(cellsObj).length);
     console.log(
-      `[property-summary] seed=${FC_SEED_VALUE} runs=${FC_RUNS_VALUE} totalSteps=${totalSteps} staleEvents=${staleCount} states=${JSON.stringify(statesObj)} rowsReached=${reachedRows.size}/44 rows=${JSON.stringify(rowsObj)} cellsReached=${reachedCells.size} lowHitCells=${JSON.stringify(lowHitCellsObj)} cells=${JSON.stringify(cellsObj)}`,
+      `[property-summary] seed=${FC_SEED_VALUE} runs=${FC_RUNS_VALUE} totalSteps=${totalSteps} staleEvents=${staleCount} states=${JSON.stringify(statesObj)} rowsReached=${reachedRows.size}/45 rows=${JSON.stringify(rowsObj)} cellsReached=${reachedCells.size} lowHitCells=${JSON.stringify(lowHitCellsObj)} cells=${JSON.stringify(cellsObj)}`,
     );
     console.log(
       `[property-branches] seed=${FC_SEED_VALUE} ${JSON.stringify(branchCounts)}`,
     );
+    console.log(`[property-resume] ${JSON.stringify(resumeCounts)}`);
   });
 
-  it("holds all 16 reducer invariants across state-aware random runs", () => {
+  it("holds all 18 reducer invariants across state-aware random runs", () => {
     fc.assert(
       fc.property(
         fc.array(stepSpecArb, { minLength: 20, maxLength: 60 }),
@@ -1247,6 +1297,42 @@ describe("session reducer — property invariants (G9)", () => {
               expect(
                 res1.state.sttTurnOpen || res1.state.speechInProgress,
               ).toBe(true);
+            }
+
+            // Invariant 17: 0 <= ackPausedMs <= RESUME_PAUSED_MS_MAX, and ackPausedMs is 0 when no ack plays
+            expect(res1.state.ackPausedMs).toBeGreaterThanOrEqual(0);
+            expect(res1.state.ackPausedMs).toBeLessThanOrEqual(RESUME_PAUSED_MS_MAX);
+            if (!res1.state.ackPlaying) {
+              expect(res1.state.ackPausedMs).toBe(0);
+            }
+
+            // Invariant 18: RESUME keeps state, activeTurnId, reqGen and nextTurnId, and gives only log effects
+            if (event.type === "RESUME") {
+              expect(res1.state.state).toBe(prevState.state);
+              expect(res1.state.activeTurnId).toBe(prevState.activeTurnId);
+              expect(res1.state.reqGen).toBe(prevState.reqGen);
+              expect(res1.state.nextTurnId).toBe(prevState.nextTurnId);
+              for (const e of res1.effects) {
+                expect(e.type === "log").toBe(true);
+              }
+              resumeCounts[prevState.state] = (resumeCounts[prevState.state] ?? 0) + 1;
+              if (res1.effects.some((e) => e.type === "log" && e.event === "false_interrupt")) {
+                resumeCounts.falseInterrupt = (resumeCounts.falseInterrupt ?? 0) + 1;
+              }
+              if (res1.state.ackPausedMs > prevState.ackPausedMs) {
+                resumeCounts.ackDebtAdded = (resumeCounts.ackDebtAdded ?? 0) + 1;
+              }
+              if (prevState.captureTurnId !== null && res1.state.captureTurnId === null) {
+                resumeCounts.captureDiscarded = (resumeCounts.captureDiscarded ?? 0) + 1;
+              }
+            }
+            if (
+              event.type === "TIMEOUT" &&
+              event.key === "ack_end" &&
+              prevState.ackPausedMs > 0 &&
+              res1.effects.some((e) => e.type === "schedule_timeout" && e.key === "ack_end")
+            ) {
+              resumeCounts.ackEndMoved = (resumeCounts.ackEndMoved ?? 0) + 1;
             }
 
             // G24 (U9): a bad pre-tool text is never spoken as the model ack.

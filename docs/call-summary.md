@@ -6,6 +6,7 @@ This document tells how the server writes a summary of each call. It also tells 
 
 After a call ends, the server makes one LLM request in the background. The reply gives 4 fields: the intent, the orders, the result and the follow-up of the call.
 The server stores the outcome of the request in the SQLite table `call_summaries`. The read-only route `GET /sessions/:id/summary` gives the stored summary.
+`GET /sessions/:id` also gives the stored summary, in the key `summary`.
 The summary is off by default.
 
 The code is in `apps/server/src/summary/`. The table is in `apps/server/src/db/schema.ts` and `apps/server/src/db/summary-repo.ts`. The route is in `apps/server/src/app.ts`.
@@ -28,6 +29,8 @@ Examples of wrong values are `CALL_SUMMARY=yes`, `CALL_SUMMARY_TIMEOUT_MS=500` a
 The summary uses the LLM provider of the adapter selection (`LLM_PROVIDER` or `VOICE_ADAPTERS`). With the fake provider, the server reads no key.
 With the groq provider, the server reads `GROQ_API_KEY`. If the key is absent and `CALL_SUMMARY` is on, the server does not start.
 The Groq adapter of the summary has `maxTokens` 1024 and `temperature` 0.
+
+Decision summary-4 of Vipin (2026-12-24): with `CALL_SUMMARY=on`, the call text can go to Groq, also for calls of other persons.
 
 When the summary is on, the server writes the log line `call_summary_on` at the start. It gives the model, the prompt version and the timeout.
 
@@ -172,7 +175,40 @@ The body of a 200 response has these fields:
 - `reason`: null for `ok`, else the reason.
 - `created_at`: epoch ms.
 
-`GetSessionResponseSchema` of `packages/protocol` has no summary field. Thus `GET /sessions/:id` does not give the summary.
+### Key summary of GET /sessions/:id
+
+`GET /sessions/:id` also gives the summary, in the key `summary`. The field is in `GetSessionResponseSchema` of `packages/protocol` (see "Human steps", step 3).
+
+- A 200 body always has the key `summary`. It is the last key of the body.
+- The value is null when the table `call_summaries` has no row for the session. Examples: `CALL_SUMMARY` was off at the end of the call, or the request is open.
+- Else the value has the fields of the 200 body of `GET /sessions/:id/summary`, with no `session_id`.
+- The route only reads the table. It makes no summary request.
+- The token check of `GET /sessions/:id` does not change. A 400, 401 or 404 body has no key `summary`.
+- The other keys of the body do not change. `GET /sessions/:id/summary` does not change.
+
+The field is nullable and optional (decision plan-2). Thus a client accepts a body with no key `summary`.
+An example is a stored bench artifact (`handoff/out/latency-bench-*.json`). `pnpm bench:gate` and `pnpm bench:pool` read these artifacts as before.
+
+The code is `toSessionSummaryField` in `apps/server/src/summary/session-field.ts`. The tests are in `apps/server/src/summary/session-field.test.ts`.
+
+#### Check with no UI
+
+You can examine the key with `curl` and with no browser. Start the server and make a call, for example with the steps of the live check. The server writes the call to its SQLite file.
+
+To find the session ID of the latest call, run this command from the repo root. The first line of the output is `Session: <session_id>`.
+
+```sh
+pnpm -C apps/server cost --last
+```
+
+Then read the session. Replace `<session_id>` with the session ID:
+
+```sh
+curl -s http://127.0.0.1:8787/sessions/<session_id>
+```
+
+The body is JSON, and its last key is `summary`. If `SESSION_TOKEN_SECRET` has a value, add `?token=<token>` to the URL.
+In Windows PowerShell, `curl` is an alias of `Invoke-WebRequest`. There, write `curl.exe` in place of `curl`.
 
 To run the tests of the summary from the repo root, use `pnpm -C apps/server exec vitest run src/summary`. The tests use `FakeLlmAdapter` and need no API key.
 
@@ -194,6 +230,7 @@ These steps need Vipin. An agent must not do them.
 1. The live check with real keys. It uses 1 request of the daily limit of the summary model, in addition to the requests of the call.
 2. The decision about the default. The default is off. A change to on uses 1 request of the daily limit for each call.
 3. The contract proposal for `GetSessionResponseSchema`. The change is below.
+   Decision: Vipin approved the text below on 2026-12-24 (card summary-3). Decision plan-2 of Vipin (2026-12-24) adds `.optional()` to the last line, thus the field is nullable and optional. The change is on the branch `feat/session-summary-field`. The merge into `main` waits for Vipin, because `packages/protocol` is a human-owned contract.
 
 Steps of the live check:
 
@@ -211,7 +248,7 @@ Steps of the live check:
 7. Open `http://127.0.0.1:8787/sessions/<sessionId>/summary`. The port 8787 is the default `PORT` of the server.
 8. Make sure that the status is `ok`. Make sure that the 4 fields agree with the call.
 
-The proposed change of the contract is in `packages/protocol/src/events.ts`. Add the field `summary` to `GetSessionResponseSchema`, with this form:
+The approved change of the contract is in `packages/protocol/src/events.ts`. It adds the field `summary` to `GetSessionResponseSchema`, after the key `errors`, with this form. Decision plan-2 changes the last line to `.nullable().optional(),`.
 
 ```ts
 summary: z
@@ -233,4 +270,4 @@ summary: z
   .nullable(),
 ```
 
-The value is null when no summary is stored. After this change, `GET /sessions/:id` can give the summary, and the web client can show it.
+The value is null when no summary is stored. With this change, `GET /sessions/:id` gives the summary (see "Key summary of GET /sessions/:id"). The web client does not show it yet.

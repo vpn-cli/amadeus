@@ -511,3 +511,40 @@ describe("fake adapters: usage reports by option", () => {
     expect(received.filter((c) => c.type === "flushed")).toStrictEqual([]);
   });
 });
+
+describe("FakeLlm preToolTokens (G29)", () => {
+  it("sends one token event for each preToolTokens entry before the tool call, and not preToolText", async () => {
+    const scheduler = new TestScheduler();
+    const llm = new FakeLlmAdapter({
+      scheduler,
+      defaultLatencyMs: 0,
+      responses: [
+        {
+          kind: "tool_call",
+          preToolTokens: ["No", " worries", "!", " Let", " me", " pull", " that", " up", " for", " you", ".", "\n\n"],
+          preToolText: "This text is not sent.",
+          calls: [{ id: "call_t3", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' }],
+        },
+      ],
+    });
+
+    const events: LlmStreamEvent[] = [];
+    for await (const ev of llm.stream([{ role: "user", content: "Where is my order?" }], [], new AbortController().signal)) {
+      events.push(ev);
+    }
+
+    expect(events.filter((ev) => ev.type === "token")).toEqual(
+      ["No", " worries", "!", " Let", " me", " pull", " that", " up", " for", " you", ".", "\n\n"].map((text) => ({
+        type: "token",
+        text,
+      })),
+    );
+    expect(events.slice(12).map((ev) => ev.type)).toEqual(["tool_call", "done"]);
+    expect(events[12]).toEqual({
+      type: "tool_call",
+      id: "call_t3",
+      name: "get_order_status",
+      argumentsJson: '{"order_id":"1042"}',
+    });
+  });
+});

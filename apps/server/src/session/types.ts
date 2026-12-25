@@ -120,6 +120,7 @@ export interface SessionContext {
   readonly modelAckText: string | null;
   readonly ackAudioMs: number | null;
   readonly firstAckByteAt: number | null;
+  readonly ackPausedMs: number;
   readonly fallbackPending: boolean;
   readonly fallbackDeferredSource: FallbackDeferredSource | null;
   readonly speakableChars: number;
@@ -263,6 +264,13 @@ export type ReducerEvent =
       readonly turnId: number;
       readonly playedMs: number;
       readonly detectToStopMs: number;
+    }
+  | {
+      readonly type: "RESUME";
+      readonly at: number;
+      readonly turnId: number;
+      readonly playedMs: number;
+      readonly pausedMs: number;
     }
   | {
       readonly type: "TIMEOUT";
