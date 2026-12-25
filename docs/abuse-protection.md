@@ -1,6 +1,6 @@
 # Abuse protection
 
-The server has 5 protections against abuse of a public deployment. Four are limits: an origin check, a rate limit for each IP address, a maximum of concurrent sessions and a daily call limit. The fifth is the signed session token. Each protection is off when its variable has no value. The 4 limits need no change in the client. The token needs a change in the web client (task `tokweb`).
+The server has 5 protections against abuse of a public deployment. Four are limits: an origin check, a rate limit for each IP address, a maximum of concurrent sessions and a daily call limit. The fifth is the signed session token. Each protection is off when its variable has no value. The 4 limits need no change in the client. The web client sends the token (task `tokweb`). The scripts do not send it.
 
 The code is in `apps/server/src/abuse/`, `apps/server/src/db/daily-call-repo.ts`, `apps/server/src/record/routes.ts` and `apps/server/src/app.ts`.
 
@@ -196,9 +196,48 @@ The token is in the URL. Thus a proxy in front of the server can write the token
 
 ### Clients
 
-The web client of today sends no token. With a secret, it gets 401 at the upgrade of `/ws/voice` and at `GET /sessions/<id>`. The scripts of `apps/server/scripts` and `packages/evals` also send no token.
+#### Web client
 
-Set `SESSION_TOKEN_SECRET` only after the web client sends the token (task `tokweb`). Until then, do not set the secret on a public demo.
+The web client sends the token (task `tokweb`). The code is in `apps/web/src/call/controller.ts`.
+
+1. The client reads the response of `POST /sessions` with `CreateSessionResponseSchema` of `packages/protocol`.
+2. If the response has a token, the client opens `/ws/voice?session_id=<id>&token=<token>`. It encodes each value with `encodeURIComponent`.
+3. When the client loads the saved transcript, it sends `GET /sessions/<id>?token=<token>`.
+
+If the response has no token, the client sends `/ws/voice?session_id=<id>` and `GET /sessions/<id>`. Thus with no secret, each request and each URL is the same as before the token.
+
+If the response does not pass the schema, the call does not start. Examples are an empty token, a token with more than 512 characters and a `token_expires_at` that is not an integer. The client shows the error `POST /sessions returned an invalid session_id`. This is the same error state as for an invalid `session_id`.
+
+If `GET /sessions/<id>` gives 401, the client shows the transcript error `Failed to load transcript (HTTP 401).` This is the same form as for each other HTTP error.
+
+The token stays in the memory of the page. The client does not write it to `localStorage`, `sessionStorage`, a cookie, the console or the URL of the page. The token is not in the snapshot of the controller, so no component can show it. A new call removes the token of the earlier call.
+
+Of the 5 routes that return call data, the web client reads only `GET /sessions/<id>`.
+
+#### Scripts
+
+The scripts of `apps/server/scripts` and `packages/evals` send no token. With a secret, they get 401 at the upgrade of `/ws/voice` and at the routes that return call data. Do not set the secret on a server that a script uses.
+
+#### When to set the secret
+
+The operator can now set `SESSION_TOKEN_SECRET` on a deployment of the web client, for example the public demo. Deploy the new web client before you set the secret. An old web client sends no token, so it gets 401 at each upgrade.
+
+#### Check with the e2e run
+
+`apps/web/e2e/agent.e2e.ts` has a token mode. Run this command from the repo root:
+
+```sh
+pnpm -C apps/web test:e2e:agent --token
+```
+
+The run builds the web client. It starts the server with a secret of the test and the fake adapters, so it needs no API key. It needs the Chromium of Playwright, as the other e2e runs do. In Chromium, it makes a call of 4 turns and then loads the transcript. It checks these results:
+
+- The WebSocket URL has `session_id` and `token`, and the call connects.
+- The page sends `GET /sessions/<id>?token=<token>` with the token of the WebSocket URL, and it gets 200.
+- The same request with no token gets 401.
+- The token is not in the URL of the page, `localStorage`, `sessionStorage`, `document.cookie` or the console.
+
+With no flag, the run starts the server with an empty secret. Then it checks that the WebSocket URL has only `session_id`, and that `GET /sessions/<id>` has no query. CI runs it with no flag (`pnpm --filter @amadeus/web test:e2e:agent`).
 
 ### Check with no UI
 
@@ -270,7 +309,7 @@ The limits do not apply to the messages and the audio frames of an open call.
 - The memory of the rate limit and the count of the sessions are in one process. They are empty after a restart. Two processes do not share them.
 - Each IPv6 address has its own count. The server does not make groups of addresses with the same IPv6 prefix.
 - A script can send a false `Origin` header. The origin check does not stop a script.
-- The web client and the scripts send no session token. See step 2 of "Human steps".
+- The scripts of `apps/server/scripts` and `packages/evals` send no session token. With a secret, they get 401. See "Scripts".
 - The token is in the URL, so a proxy in front of the server can write it in its own log.
 - A token gives a read of the call data for the data life (default 24 h). If a person gets a token from a log, that person can read the call data until the data life ends. If 24 h is too long, set a smaller `SESSION_DATA_TTL_MS`.
 - The computed start time of a token uses the value of `SESSION_CONNECT_TTL_MS` at the time of the read. A change of that value moves the end of the data life of each token that the server made before the change.
@@ -313,7 +352,30 @@ The limits do not apply to the messages and the audio frames of an open call.
    - `apps/web/src/call/controller.ts` reads `token` from the `POST /sessions` response and adds it to the WebSocket URL. This change comes after pull request #5.
    - Round-trip tests of the 2 new schemas in `packages/protocol/src/events.test.ts`.
 
-   Status on 2026-12-24: the server part is done. This doc describes it in "Signed session token". The change in `apps/web` (task `tokweb`) is not done. Until it is done, do not set `SESSION_TOKEN_SECRET` on a public demo.
+   Status on 2026-12-24: the server part is done. This doc describes it in "Signed session token".
+
+   Status on 2026-12-25: the change in `apps/web` (task `tokweb`) is done. See "Web client". The scripts still send no token. See "Scripts".
 3. Decision: on 2026-12-24, Vipin selected the rule for a read of call data after the connect life (item token-2, option a). The routes that return call data accept the token for a longer life. The new variable `SESSION_DATA_TTL_MS` gives this life, with a default of 24 h. The connect life `SESSION_CONNECT_TTL_MS` does not change. The rule needs no contract change.
 
    Status on 2026-12-25: done. This doc describes the rule in "Life of the token".
+4. Vipin makes one call in Chrome with a server that has a secret. This step is open.
+
+   1. Start the server and the web client from the repo root with a secret and the fake adapters. The fake adapters need no API key. The secret below is an example for a local check only. In PowerShell:
+
+      ```powershell
+      $env:SESSION_TOKEN_SECRET="local-check-secret-of-32-characters"; $env:VOICE_ADAPTERS="fake"; $env:VOICE_MODE="agent"; pnpm dev
+      ```
+
+      In a POSIX shell:
+
+      ```sh
+      SESSION_TOKEN_SECRET=local-check-secret-of-32-characters VOICE_ADAPTERS=fake VOICE_MODE=agent pnpm dev
+      ```
+
+   2. Open `http://127.0.0.1:5173` in Chrome. Open the DevTools, and select the "Network" tab.
+   3. Start a call. Speak one sentence. Wait for the answer. Then end the call.
+   4. Click "View transcript". Make sure that the saved transcript shows each turn of the call.
+   5. In the "Network" tab, make sure that `/ws/voice?session_id=<id>&token=<token>` has the status 101.
+   6. Make sure that `/sessions/<id>?token=<token>` has the status 200.
+   7. In the "Application" tab, make sure that "Local storage", "Session storage" and "Cookies" do not have the token.
+   8. In the "Console" tab, make sure that no line has the token.
