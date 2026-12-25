@@ -6,6 +6,7 @@ import {
   EndReasonSchema,
   GetSessionResponseSchema,
   ProtocolVersionSchema,
+  ResumeEventSchema,
   ServerJsonEventSchema,
   SessionModeSchema,
   SessionReadyEventSchema,
@@ -18,6 +19,7 @@ import {
   type ClientJsonEvent,
   type CreateSessionResponse,
   type GetSessionResponse,
+  type ResumeEvent,
   type ServerJsonEvent,
   type TranscriptItem,
   type VoiceWsQuery,
@@ -677,5 +679,67 @@ describe("session token schemas", () => {
       VoiceWsQuerySchema.safeParse({ session_id: "s-1", token: "a".repeat(513) })
         .success,
     ).toBe(false);
+  });
+});
+
+describe("resume event (contract proposal 3)", () => {
+  const validResume: ResumeEvent = {
+    type: "resume",
+    turn_id: 3,
+    played_ms: 420.5,
+    paused_ms: 180,
+  };
+
+  function expectBothSchemasReject(value: unknown): void {
+    expect(ResumeEventSchema.safeParse(value).success).toBe(false);
+    expect(ClientJsonEventSchema.safeParse(value).success).toBe(false);
+  }
+
+  it("round-trips ResumeEventSchema through JSON", () => {
+    const event: ResumeEvent = { ...validResume };
+    expect(ResumeEventSchema.parse(JSON.parse(JSON.stringify(event)))).toEqual(
+      event,
+    );
+  });
+
+  it("ClientJsonEventSchema accepts resume", () => {
+    const result = ClientJsonEventSchema.safeParse(validResume);
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual(validResume);
+  });
+
+  it("accepts resume with played_ms 0 and paused_ms 0", () => {
+    const zero: ResumeEvent = { ...validResume, played_ms: 0, paused_ms: 0 };
+    expect(ResumeEventSchema.safeParse(zero).success).toBe(true);
+    expect(ClientJsonEventSchema.safeParse(zero).success).toBe(true);
+  });
+
+  it("rejects resume with a negative paused_ms", () => {
+    expectBothSchemasReject({ ...validResume, paused_ms: -1 });
+  });
+
+  it("rejects resume with turn_id 0", () => {
+    expectBothSchemasReject({ ...validResume, turn_id: 0 });
+  });
+
+  it("rejects resume with an absent field", () => {
+    const fields = ["turn_id", "played_ms", "paused_ms"] as const;
+    for (const field of fields) {
+      const withoutField = Object.fromEntries(
+        Object.entries(validResume).filter(([key]) => key !== field),
+      );
+      expect(Object.keys(withoutField)).toHaveLength(3);
+      expect(field in withoutField).toBe(false);
+      expectBothSchemasReject(withoutField);
+    }
+  });
+
+  it("rejects resume with a negative played_ms and with a turn_id that is not an integer", () => {
+    expectBothSchemasReject({ ...validResume, played_ms: -1 });
+    expectBothSchemasReject({ ...validResume, turn_id: 1.5 });
+  });
+
+  it("ServerJsonEventSchema rejects resume", () => {
+    expect(ServerJsonEventSchema.safeParse(validResume).success).toBe(false);
   });
 });
