@@ -144,6 +144,11 @@ describe("container image files", () => {
     expect(users[users.length - 1]).toBe("USER node");
   });
 
+  it("has no VOLUME instruction, because Railway does not build a Dockerfile with one", () => {
+    const volumes = dockerfileLines.filter((line) => /^\s*VOLUME\b/i.test(line));
+    expect(volumes).toEqual([]);
+  });
+
   it("starts the server in exec form from /app/apps/server", () => {
     const workdirs = dockerfileLines.filter((line) => line.startsWith("WORKDIR "));
     expect(workdirs.length).toBeGreaterThanOrEqual(1);
