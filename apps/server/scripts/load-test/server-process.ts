@@ -33,6 +33,7 @@ export const SERVER_ENV_FIXED: Readonly<Record<string, string>> = Object.freeze(
   TRUSTED_PROXY_HOPS: "",
   SHUTDOWN_DRAIN_MS: "",
   SESSION_CONNECT_TTL_MS: "",
+  SESSION_DATA_TTL_MS: "",
 });
 
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD/i;
