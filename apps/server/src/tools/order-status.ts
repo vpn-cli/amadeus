@@ -11,7 +11,7 @@ export type OrderStatusArgs = z.infer<typeof OrderStatusArgsSchema>;
 export interface SeededOrderRecord {
   readonly found: true;
   readonly order_id: string;
-  readonly status: "in_transit" | "delivered" | "processing";
+  readonly status: "in_transit" | "delivered" | "processing" | "cancelled";
   readonly item: string;
   readonly carrier: string;
   readonly eta?: string;
