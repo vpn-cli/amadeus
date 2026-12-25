@@ -14,7 +14,7 @@ import {
   TOOLS_V4_HELP_DEFINITIONS,
   toolSchemaVersionOf,
 } from "../tools/registry.js";
-import { FileClipSource } from "./clips/file.js";
+import { FileClipSource, loadAgentErrorClip } from "./clips/file.js";
 import { ToneClipSource } from "./fakes/clip-source.js";
 import { FakeLlmAdapter } from "./fakes/fake-llm.js";
 import { FakeSttAdapter } from "./fakes/fake-stt.js";
@@ -85,6 +85,11 @@ export interface AgentAdaptersBundle {
   readonly systemPrompt?: string;
   /** The version label of systemPrompt, for the session record. Not given: the default version. */
   readonly promptVersion?: string;
+  /**
+   * The audio of the agent error clip (24 kHz mono PCM16LE). It is set only
+   * when the TTS provider is Deepgram and the clip file is in the repo.
+   */
+  readonly agentErrorClip?: Uint8Array;
 }
 
 export interface AdapterFactoryContext {
@@ -247,6 +252,8 @@ export function prepareAgentAdapters(options: {
       : undefined;
   const fileClipSource =
     selection.tts === "deepgram" ? new FileClipSource() : undefined;
+  const agentErrorClip =
+    selection.tts === "deepgram" ? loadAgentErrorClip() : undefined;
   const sileroOptions =
     options.sileroModelCache !== undefined
       ? { modelCache: options.sileroModelCache }
@@ -349,6 +356,7 @@ export function prepareAgentAdapters(options: {
         clipSource: fileClipSource ?? new ToneClipSource(ctx.config.clips),
         systemPrompt,
         promptVersion,
+        ...(agentErrorClip !== undefined ? { agentErrorClip } : {}),
       };
     },
     preloadModels: async (): Promise<readonly string[]> => {

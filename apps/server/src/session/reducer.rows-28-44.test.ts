@@ -169,9 +169,9 @@ describe("session reducer — rows 28–44 and N8", () => {
       },
       { type: "log", level: "warn", event: "stt_timeout", turnId: 1 },
       { type: "flush_turn_metrics", turnId: 1, outcome: "fallback", interrupted: false },
-      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback", fallbackCause: "not_heard" },
       { type: "send_audio_start", turnId: 2, kind: "clip" },
-      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_clip", turnId: 2, clip: "fallback", fallbackCause: "not_heard" },
       { type: "send_agent_audio_end", turnId: 2 },
       { type: "send_state", state: "SPEAKING" },
     ]);
@@ -249,9 +249,9 @@ describe("session reducer — rows 28–44 and N8", () => {
       },
       { type: "log", level: "warn", event: "llm_timeout", turnId: 1 },
       { type: "flush_turn_metrics", turnId: 1, outcome: "fallback", interrupted: false },
-      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback", fallbackCause: "agent_error" },
       { type: "send_audio_start", turnId: 2, kind: "clip" },
-      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_clip", turnId: 2, clip: "fallback", fallbackCause: "agent_error" },
       { type: "send_agent_audio_end", turnId: 2 },
       { type: "send_state", state: "SPEAKING" },
     ]);
@@ -401,9 +401,9 @@ describe("session reducer — rows 28–44 and N8", () => {
       },
       { type: "log", level: "warn", event: "tts_stall", turnId: 1 },
       { type: "flush_turn_metrics", turnId: 1, outcome: "fallback", interrupted: false },
-      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback", fallbackCause: "agent_error" },
       { type: "send_audio_start", turnId: 2, kind: "clip" },
-      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_clip", turnId: 2, clip: "fallback", fallbackCause: "agent_error" },
       { type: "send_agent_audio_end", turnId: 2 },
     ]);
   });
@@ -700,9 +700,9 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(res2.effects).toEqual([
       { type: "record_vad_end", turnId: 1, t0Seq: 10, vadEndMs: 400 },
       { type: "flush_turn_metrics", turnId: 1, outcome: "failed", interrupted: false },
-      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback", fallbackCause: "not_heard" },
       { type: "send_audio_start", turnId: 2, kind: "clip" },
-      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_clip", turnId: 2, clip: "fallback", fallbackCause: "not_heard" },
       { type: "send_agent_audio_end", turnId: 2 },
       { type: "send_state", state: "SPEAKING" },
     ]);
@@ -742,9 +742,9 @@ describe("session reducer — rows 28–44 and N8", () => {
     expect(res2.effects).toEqual([
       { type: "record_vad_end", turnId: 1, t0Seq: 12, vadEndMs: 300 },
       { type: "flush_turn_metrics", turnId: 1, outcome: "failed", interrupted: false },
-      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback", fallbackCause: "not_heard" },
       { type: "send_audio_start", turnId: 2, kind: "clip" },
-      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_clip", turnId: 2, clip: "fallback", fallbackCause: "not_heard" },
       { type: "send_agent_audio_end", turnId: 2 },
       { type: "send_state", state: "SPEAKING" },
     ]);
@@ -771,9 +771,9 @@ describe("session reducer — rows 28–44 and N8", () => {
       { type: "send_error", code: "stt_error", stage: "stt", message: "stt_error", recoverable: true },
       { type: "persist_error", turnId: 1, stage: "stt", code: "stt_error", message: "stt_error", recoverable: true, at: 300 },
       { type: "flush_turn_metrics", turnId: 1, outcome: "failed", interrupted: false, nullT0Seq: true },
-      { type: "store_clip_turn", turnId: 2, clip: "fallback" },
+      { type: "store_clip_turn", turnId: 2, clip: "fallback", fallbackCause: "not_heard" },
       { type: "send_audio_start", turnId: 2, kind: "clip" },
-      { type: "send_clip", turnId: 2, clip: "fallback" },
+      { type: "send_clip", turnId: 2, clip: "fallback", fallbackCause: "not_heard" },
       { type: "send_agent_audio_end", turnId: 2 },
       { type: "send_state", state: "SPEAKING" },
     ]);

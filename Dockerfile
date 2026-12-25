@@ -39,8 +39,9 @@ COPY --from=server-deps /app/packages/protocol ./packages/protocol
 COPY --from=server-deps /app/packages/audio ./packages/audio
 COPY --from=build /app/apps/web/dist ./apps/web/dist
 # The SQLite database is in /data. The user node owns that folder.
+# No VOLUME instruction: Railway does not build a Dockerfile that has one (docs/deploy-railway.md).
+# compose.yaml and docker run --volume mount a volume at /data.
 RUN mkdir /data && chown node:node /data
-VOLUME ["/data"]
 USER node
 WORKDIR /app/apps/server
 EXPOSE 8787

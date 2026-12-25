@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "scenarioId": "near-miss-delivery-area",
+  "recordedAt": "2026-12-24T15:11:38.727Z",
+  "entries": [
+    {
+      "key": "cf080a98a93b003cade62c9fa8f09385bb457a3be9442083d854f2b6a7a48999",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 15 January 2026, 10:00 AM (Asia/Kolkata)."},
+          {"role":"user","content":"Do you deliver to Pune?"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"I"},
+        {"type":"token","text":" don"},
+        {"type":"token","text":"'t"},
+        {"type":"token","text":" have"},
+        {"type":"token","text":" our"},
+        {"type":"token","text":" delivery"},
+        {"type":"token","text":" area"},
+        {"type":"token","text":" list"},
+        {"type":"token","text":" handy"},
+        {"type":"token","text":","},
+        {"type":"token","text":" but"},
+        {"type":"token","text":" I"},
+        {"type":"token","text":" can"},
+        {"type":"token","text":" check"},
+        {"type":"token","text":" your"},
+        {"type":"token","text":" order"},
+        {"type":"token","text":" status"},
+        {"type":"token","text":" if"},
+        {"type":"token","text":" you"},
+        {"type":"token","text":" share"},
+        {"type":"token","text":" the"},
+        {"type":"token","text":" order"},
+        {"type":"token","text":" number"},
+        {"type":"token","text":"."},
+        {"type":"done","finishReason":"stop","usage":{"promptTokens":710,"completionTokens":27,"queueTimeMs":50}}
+      ]
+    }
+  ]
+}

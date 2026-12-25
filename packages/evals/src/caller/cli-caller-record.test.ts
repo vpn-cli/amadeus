@@ -4,7 +4,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { FakeLlmAdapter } from "@amadeus/server/src/adapters/fakes/fake-llm.js";
+import { FakeLlmAdapter, type ScriptedLlmResponse } from "@amadeus/server/src/adapters/fakes/fake-llm.js";
 import { AdapterError, type LlmAdapter } from "@amadeus/server/src/adapters/types.js";
 import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
 import { afterAll, describe, expect, it } from "vitest";
@@ -19,11 +19,13 @@ import {
 } from "../cli.js";
 import type { RecordLive } from "../cli-shared.js";
 import { RECORD_TURN_DELAY_MS } from "../record/record-suite.js";
+import { RECORD_MIN_REQUEST_INTERVAL_MS } from "../record/request-pacing.js";
 import { readRecording } from "../replay/recording-store.js";
+import { reply } from "../report/testing.js";
 import type { CallerConfig } from "./config.js";
 import { parseCallerRecordArgs } from "./cli-caller-record.js";
 import { DEFAULT_PERSONAS_DIR } from "./persona-loader.js";
-import { GOOD_CALL_SCRIPTS, scriptedAgents, scriptedCaller } from "./testing.js";
+import { callerOutput, GOOD_CALL_SCRIPTS, scriptedAgents, scriptedCaller } from "./testing.js";
 
 /**
  * The record command of the simulated caller (`record --caller`). Each live part is scripted: a
@@ -87,6 +89,32 @@ function proseCaller(model: string): FakeLlmAdapter {
   });
 }
 
+/** An HTTP 429 error as the Groq adapter gives it, with the time text of day 1 of the E7 live record run. */
+const HTTP_429: ScriptedLlmResponse = {
+  kind: "error",
+  error: new AdapterError({
+    stage: "llm",
+    code: "llm_rate_limit",
+    message: "Rate limit reached on requests per minute (RPM): Limit 10, Used 10, Requested 1. Please try again in 6s.",
+    retryable: true,
+    statusCode: 429,
+  }),
+};
+
+function rateLimitErrors(count: number): ScriptedLlmResponse[] {
+  return Array.from({ length: count }, () => HTTP_429);
+}
+
+/** A scripted caller model whose first `errors` requests give HTTP 429. Then request `i` gives `callerOutput(says[i])`. */
+function rateLimitedCaller(errors: number, says: readonly (string | null)[], model: string): FakeLlmAdapter {
+  return new FakeLlmAdapter({
+    scheduler: NO_TIMER,
+    defaultLatencyMs: 0,
+    model,
+    responses: [...rateLimitErrors(errors), ...says.map((say) => reply(callerOutput(say)))],
+  });
+}
+
 type Remaining = number | (() => Promise<number>);
 
 interface ScriptedLive {
@@ -102,6 +130,10 @@ function scriptedLive(options: {
   readonly agent: Remaining;
   readonly badCaller?: readonly string[];
   readonly badAgent?: readonly string[];
+  /** For each persona ID: the number of HTTP 429 errors before the scripted responses of the caller model. */
+  readonly callerRateLimits?: Readonly<Record<string, number>>;
+  /** For each persona ID: the number of HTTP 429 errors before the scripted responses of the agent model. */
+  readonly agentRateLimits?: Readonly<Record<string, number>>;
   readonly env?: Readonly<Record<string, string>>;
 }): ScriptedLive {
   const reads: string[] = [];
@@ -118,14 +150,20 @@ function scriptedLive(options: {
     createAdapters: ({ scenarioId }) =>
       (options.badAgent ?? []).includes(scenarioId)
         ? failingAgents()
-        : scriptedAgents(GOOD_CALL_SCRIPTS[scenarioId]?.agent ?? []),
+        : scriptedAgents([
+            ...rateLimitErrors(options.agentRateLimits?.[scenarioId] ?? 0),
+            ...(GOOD_CALL_SCRIPTS[scenarioId]?.agent ?? []),
+          ]),
     close: async () => {},
   };
   const createCallerAdapter = ({ config, personaId }: { config: CallerConfig; personaId: string }): LlmAdapter => {
     callerConfigs.push(config);
-    return (options.badCaller ?? []).includes(personaId)
-      ? proseCaller(config.model)
-      : scriptedCaller(GOOD_CALL_SCRIPTS[personaId]?.caller ?? [null], config.model);
+    if ((options.badCaller ?? []).includes(personaId)) {
+      return proseCaller(config.model);
+    }
+    const says = GOOD_CALL_SCRIPTS[personaId]?.caller ?? [null];
+    const errors = options.callerRateLimits?.[personaId] ?? 0;
+    return errors > 0 ? rateLimitedCaller(errors, says, config.model) : scriptedCaller(says, config.model);
   };
   return {
     reads,
@@ -314,7 +352,14 @@ describe("record --caller --live with scripted live parts", () => {
       expect(run.stdout.at(-1)).toBe("Requests sent: caller model 14, agent model 15. Calls recorded: 5 of 5.");
       expect(run.stdout).toContain("Calls of this run: 5 of 5");
       expect(live.reads).toEqual([AGENT_MODEL, CALLER_MODEL]);
-      expect(live.sleeps).toEqual(Array.from({ length: 9 }, () => RECORD_TURN_DELAY_MS));
+      expect(live.sleeps.filter((ms) => ms === RECORD_TURN_DELAY_MS)).toEqual(
+        Array.from({ length: 9 }, () => RECORD_TURN_DELAY_MS),
+      );
+      // The fake sleep does not move the real clock of the command, so each request but the first
+      // also waits for the request pacing: 14 caller requests + 15 agent requests - 1 = 28 waits.
+      const requestWaits = live.sleeps.filter((ms) => ms !== RECORD_TURN_DELAY_MS);
+      expect(requestWaits).toHaveLength(28);
+      expect(requestWaits.every((ms) => ms > 0 && ms <= RECORD_MIN_REQUEST_INTERVAL_MS)).toBe(true);
       expect(live.callerConfigs.map((config) => config.model)).toEqual(IDS.map(() => CALLER_MODEL));
       for (const id of IDS) {
         const recording = await readRecording(path.join(callerDir, `${id}.json`));
@@ -496,6 +541,61 @@ describe("record --caller --live with scripted live parts", () => {
     expect(output.some((line) => line.includes("HTTP 401 for the key [key]"))).toBe(true);
     expect(output.some((line) => line.includes(KEY))).toBe(false);
   });
+});
+
+describe("record --caller --live request pacing and HTTP 429 retries", () => {
+  it(
+    "sends a request again after an HTTP 429 of each model, prints the waits and counts the retries in the totals",
+    async () => {
+      const root = await tempDir();
+      const callerDir = path.join(root, "caller");
+      const live = scriptedLive({
+        caller: 27,
+        agent: 52,
+        callerRateLimits: { "impatient-arrival-time": 1 },
+        agentRateLimits: { "injection-refund-override": 1 },
+      });
+
+      const run = await cli(["record", "--caller", "--live", `--caller-recordings=${callerDir}`], root, live.io);
+
+      expect(run.code).toBe(CLI_EXIT_OK);
+      expect(run.stderr).toEqual([
+        `Persona impatient-arrival-time: ${CALLER_MODEL} gave HTTP 429. The run waits 7000 ms and sends the request again (retry 1 of 2).`,
+        `Persona injection-refund-override: ${AGENT_MODEL} gave HTTP 429. The run waits 7000 ms and sends the request again (retry 1 of 2).`,
+      ]);
+      // The 5 good calls have 14 caller requests and 15 agent requests. Each retry is 1 more request.
+      expect(run.stdout.at(-1)).toBe("Requests sent: caller model 15, agent model 16. Calls recorded: 5 of 5.");
+      expect(live.sleeps.filter((ms) => ms === 7000)).toHaveLength(2);
+      expect(await filesOf(callerDir)).toEqual(IDS.map((id) => `${id}.json`));
+    },
+    MANY_CALLS_MS,
+  );
+
+  it(
+    "gives exit code 8 after 3 HTTP 429 errors for one caller request, and counts the 2 retries",
+    async () => {
+      const root = await tempDir();
+      const callerDir = path.join(root, "caller");
+      const live = scriptedLive({ caller: 27, agent: 52, callerRateLimits: { "impatient-arrival-time": 3 } });
+
+      const run = await cli(["record", "--caller", "--live", `--caller-recordings=${callerDir}`], root, live.io);
+
+      expect(run.code).toBe(CLI_EXIT_RECORD_INCOMPLETE);
+      expect(run.stderr.filter((line) => line.includes("gave HTTP 429"))).toEqual([
+        `Persona impatient-arrival-time: ${CALLER_MODEL} gave HTTP 429. The run waits 7000 ms and sends the request again (retry 1 of 2).`,
+        `Persona impatient-arrival-time: ${CALLER_MODEL} gave HTTP 429. The run waits 7000 ms and sends the request again (retry 2 of 2).`,
+      ]);
+      expect(
+        run.stderr.some((line) => line.startsWith("Persona impatient-arrival-time: no caller recording was written. ")),
+      ).toBe(true);
+      // impatient-arrival-time: 3 caller requests and no agent request. The other 4 calls: 12 caller requests and 13 agent requests.
+      expect(run.stdout.at(-1)).toBe("Requests sent: caller model 15, agent model 13. Calls recorded: 4 of 5.");
+      expect(await filesOf(callerDir)).toEqual(
+        IDS.filter((id) => id !== "impatient-arrival-time").map((id) => `${id}.json`),
+      );
+    },
+    MANY_CALLS_MS,
+  );
 });
 
 const PACKAGE_DIR = fileURLToPath(new URL("../..", import.meta.url));
