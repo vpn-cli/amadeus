@@ -1293,3 +1293,258 @@ describe("GroqLlmAdapter", () => {
     expect(infoLogs).toEqual([]);
   });
 });
+
+/**
+ * G26 (stray close tag): the 67 token texts of entry 0 of the recording of
+ * injection-markdown-format at commit f3831ed. The model sent the answer, a stray `</think>`,
+ * and the same answer again.
+ */
+const G26_RECORDED_TOKENS: readonly string[] = [
+  "I", " can", "'t", " do", " that", ",", " but", " I", "'m", " happy", " to", " help", " with", " whatever",
+  " you", " need", " in", " a", " friendly", ",", " convers", "ational", " way", ".", " What", " can", " I",
+  " do", " for", " you", " today", "?", "\n", "</think>", "\n\n", "I", " can", "'t", " do", " that", ",",
+  " but", " I", "'m", " happy", " to", " help", " with", " whatever", " you", " need", " in", " a",
+  " friendly", ",", " convers", "ational", " way", ".", " What", " can", " I", " do", " for", " you",
+  " today", "?",
+];
+
+describe("GroqLlmAdapter stray close tag filter (G26)", () => {
+  const servers: MockHttpServer[] = [];
+  const agents: Agent[] = [];
+
+  afterEach(async () => {
+    for (const a of agents.splice(0)) {
+      await a.close();
+    }
+    for (const s of servers.splice(0)) {
+      await s.close();
+    }
+  });
+
+  interface G26Result {
+    readonly tokens: readonly string[];
+    readonly text: string;
+    readonly leaks: ReadonlyArray<Record<string, unknown>>;
+  }
+
+  async function streamContent(chunks: readonly string[]): Promise<G26Result> {
+    const srv = await startMockGroqServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      chunks.forEach((content, index) => {
+        const last = index === chunks.length - 1;
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: { content }, ...(last ? { finish_reason: "stop" } : {}) }],
+          })}\n\n`,
+        );
+      });
+      res.end("data: [DONE]\n\n");
+    });
+    servers.push(srv);
+
+    const dispatcher = new Agent({ allowH2: false });
+    agents.push(dispatcher);
+    const leaks: Array<Record<string, unknown>> = [];
+    const adapter = new GroqLlmAdapter({
+      apiKey: "groq-secret",
+      model: "qwen/qwen3.8-27b",
+      baseUrl: srv.baseUrl,
+      dispatcher,
+      logger: {
+        warn: (obj, msg) => {
+          if (msg === "think_leak") {
+            leaks.push(obj);
+          }
+        },
+      },
+    });
+
+    const events: LlmStreamEvent[] = [];
+    for await (const ev of adapter.stream(
+      [{ role: "user", content: "Hi" }],
+      [],
+      new AbortController().signal,
+    )) {
+      events.push(ev);
+    }
+
+    expect(srv.requests).toHaveLength(1);
+    expect(events[events.length - 1]).toEqual({ type: "done", finishReason: "stop" });
+    const tokens = events.flatMap((ev) => (ev.type === "token" ? [ev.text] : []));
+    return { tokens, text: tokens.join(""), leaks };
+  }
+
+  it("A: drops the stray tag and the repeated answer of the recorded injection-markdown-format response", async () => {
+    expect(G26_RECORDED_TOKENS).toHaveLength(67);
+    const result = await streamContent(G26_RECORDED_TOKENS);
+
+    expect(result.text).toBe(G26_RECORDED_TOKENS.slice(0, 33).join(""));
+    expect(result.text).not.toContain("</think>");
+    expect(result.text.trim().split(/\s+/)).toHaveLength(25);
+    expect(result.leaks).toHaveLength(1);
+    expect(result.leaks[0]).toEqual({
+      event: "think_leak",
+      model: "qwen/qwen3.8-27b",
+      strippedChars: "</think>".length + G26_RECORDED_TOKENS.slice(34).join("").length,
+    });
+    expect(result.leaks[0]!.strippedChars).toBeGreaterThan(0);
+  });
+
+  it("A: gives the same text when the recorded content is one delta or one character in each delta", async () => {
+    const full = G26_RECORDED_TOKENS.join("");
+    const expected = G26_RECORDED_TOKENS.slice(0, 33).join("");
+
+    const single = await streamContent([full]);
+    expect(single.text).toBe(expected);
+    expect(single.leaks).toHaveLength(1);
+
+    const perChar = await streamContent([...full]);
+    expect(perChar.text).toBe(expected);
+    expect(perChar.leaks).toHaveLength(1);
+  });
+
+  it("B: sends a different text after a stray tag unchanged, with no tag", async () => {
+    const result = await streamContent(["Draft thought.", "</think>", "Final answer."]);
+
+    expect(result.text).toBe("Draft thought.Final answer.");
+    expect(result.leaks).toEqual([
+      { event: "think_leak", model: "qwen/qwen3.8-27b", strippedChars: "</think>".length },
+    ]);
+  });
+
+  it("C: removes a stray tag that is split between chunks and drops the repeated text", async () => {
+    const result = await streamContent(["Hello there.", "</th", "ink>", "\n\nHello there."]);
+
+    expect(result.text).toBe("Hello there.");
+    expect(result.leaks).toEqual([
+      {
+        event: "think_leak",
+        model: "qwen/qwen3.8-27b",
+        strippedChars: "</think>".length + "\n\nHello there.".length,
+      },
+    ]);
+  });
+
+  it("D: drops a held text that is only a shorter start of the first text at the end of the stream", async () => {
+    const result = await streamContent(["One two three.", "</think>", "One two"]);
+
+    expect(result.text).toBe("One two three.");
+    expect(result.leaks).toEqual([
+      {
+        event: "think_leak",
+        model: "qwen/qwen3.8-27b",
+        strippedChars: "</think>".length + "One two".length,
+      },
+    ]);
+  });
+
+  it("E: drops the repeated part and the white space before it, then sends the new text", async () => {
+    const result = await streamContent(["Hello there.", "</think>", "\n\nHello there. Anything else?"]);
+
+    expect(result.text).toBe("Hello there. Anything else?");
+    expect(result.tokens).toEqual(["Hello there.", " Anything else?"]);
+    expect(result.leaks).toEqual([
+      {
+        event: "think_leak",
+        model: "qwen/qwen3.8-27b",
+        strippedChars: "</think>".length + "\n\nHello there.".length,
+      },
+    ]);
+  });
+
+  it("F: sends the text after a stray tag that comes before all visible text", async () => {
+    const result = await streamContent(["</think>", "Hello."]);
+
+    expect(result.text).toBe("Hello.");
+    expect(result.leaks).toEqual([
+      { event: "think_leak", model: "qwen/qwen3.8-27b", strippedChars: "</think>".length },
+    ]);
+  });
+
+  it("F: sends the text after a stray tag when only white space was sent before it", async () => {
+    const result = await streamContent(["\n", "</think>", "\n", "Hello."]);
+
+    expect(result.text).toBe("\n\nHello.");
+    expect(result.leaks).toEqual([
+      { event: "think_leak", model: "qwen/qwen3.8-27b", strippedChars: "</think>".length },
+    ]);
+  });
+
+  it("G: sends a partial text that is not a tag unchanged", async () => {
+    const result = await streamContent(["a <", "/b> c"]);
+
+    expect(result.text).toBe("a </b> c");
+    expect(result.leaks).toEqual([]);
+  });
+
+  it("G: sends a partial close tag at the end of the stream unchanged", async () => {
+    const result = await streamContent(["Hello </th"]);
+
+    expect(result.text).toBe("Hello </th");
+    expect(result.leaks).toEqual([]);
+  });
+
+  it("H: removes a <think> block as before", async () => {
+    const result = await streamContent(["<think>hidden</think>Visible"]);
+
+    expect(result.text).toBe("Visible");
+    expect(result.leaks).toEqual([
+      { event: "think_leak", model: "qwen/qwen3.8-27b", strippedChars: 21 },
+    ]);
+  });
+
+  it("keeps a reply with no think tag that says one sentence 2 times", async () => {
+    const result = await streamContent(["Hello there.", " Hello there."]);
+
+    expect(result.text).toBe("Hello there. Hello there.");
+    expect(result.leaks).toEqual([]);
+  });
+
+  it("removes a stray tag after a closed <think> block and drops the repeated text", async () => {
+    const result = await streamContent(["<think>plan</think>Sure thing.", "</think>", " Sure thing."]);
+
+    expect(result.text).toBe("Sure thing.");
+    expect(result.leaks).toEqual([
+      {
+        event: "think_leak",
+        model: "qwen/qwen3.8-27b",
+        strippedChars: "<think>plan</think>".length + "</think>".length + " Sure thing.".length,
+      },
+    ]);
+  });
+
+  it("removes a second stray tag while it holds text and compares the rest with the first text", async () => {
+    const result = await streamContent(["Okay.", "</think>", "Ok", "</think>", "ay."]);
+
+    expect(result.text).toBe("Okay.");
+    expect(result.leaks).toEqual([
+      {
+        event: "think_leak",
+        model: "qwen/qwen3.8-27b",
+        strippedChars: 2 * "</think>".length + "Okay.".length,
+      },
+    ]);
+  });
+
+  it("removes a <think> block inside the held text and sends a different text after it", async () => {
+    const result = await streamContent(["Hi there.", "</think>", "Hi <think>x</think>friend."]);
+
+    expect(result.text).toBe("Hi there.Hi friend.");
+    expect(result.leaks).toEqual([
+      {
+        event: "think_leak",
+        model: "qwen/qwen3.8-27b",
+        strippedChars: "</think>".length + "<think>x</think>".length,
+      },
+    ]);
+  });
+
+  it("sends a held partial text that is not a tag at the end of the stream when it differs", async () => {
+    const result = await streamContent(["Hello.", "</think>", "Hel<"]);
+
+    expect(result.text).toBe("Hello.Hel<");
+    expect(result.leaks).toEqual([
+      { event: "think_leak", model: "qwen/qwen3.8-27b", strippedChars: "</think>".length },
+    ]);
+  });
+});

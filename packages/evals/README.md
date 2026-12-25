@@ -40,9 +40,9 @@ Only the first model of the session config gets requests. Today this model is `q
 
 The request plan obeys docs/ROADMAP.md section 5.4. Each model has a limit of 100 requests per day. The plan of one day has a maximum of 90 requests for each model. Also, planned requests + 10% + 1 must not be more than the remaining requests.
 
-The repo has no recordings of the LLM under test. Thus the plan has 40 scenarios with 132 planned requests. The necessary remaining requests are 147. Thus the record run of the full set needs 2 days.
+With no recording, the plan has 40 scenarios with 131 planned requests. The necessary remaining requests are 146. Thus a record run of the full set needs 2 days. The section `First baseline and the fixes` gives the plan of branch `fix/eval-baseline-fails`.
 
-An example of the selection rule: with 99 remaining requests, day 1 records 30 scenarios (89 planned requests). Day 2 records the other 10 scenarios (43 planned requests). These numbers come from the selection rule for the 40 scenarios. They do not come from a live run.
+An example of the selection rule: with 99 remaining requests, day 1 records 30 scenarios (89 planned requests). Day 2 records the other 10 scenarios (42 planned requests). These numbers come from the selection rule for the 40 scenarios. They do not come from a live run.
 
 ### Live record run
 
@@ -125,7 +125,7 @@ The run stops after 2 incomplete scenarios in sequence (`RECORD_MAX_CONSECUTIVE_
 ### Limits of the record run
 
 - Day 1 of the live record run was on 2026-12-24. That run had no wait between the 2 requests of a turn, and no retry after an HTTP 429. It recorded 7 of 30 scenarios with 28 requests. Then 2 scenarios in sequence got HTTP 429, and the run stopped with exit code 8.
-- The repo has no recordings of the LLM under test and no baseline file.
+- The first record run is done. Its recordings are in packages/evals/recordings, and its baseline file is packages/evals/baseline.json.
 - The planned requests are an estimate. Retries, failovers and a second tool call in a follow-up request can use more requests. The margin of 10% + 1 is for these requests.
 - The record run supports Groq only, and it records only the first model of the session config.
 - The wait of 8000 ms before a turn is an estimate and not a measured value. The command does not read the token headers of the provider.
@@ -515,3 +515,54 @@ Do not commit the recordings of only a part of the scenarios. Each scenario with
 ### Tests of the script
 
 The tests of the script are in packages/evals/src/ci-gate.test.ts. They start the script with temporary folders and with small recordings from a scripted fake LLM. They need no API key. The test in packages/evals/src/ci-workflow.test.ts makes sure that the job `ci` has the step.
+
+## First baseline and the fixes
+
+The first baseline is the result of the first record run of the conversation set, on 2026-12-24 and 2026-12-25. It has 40 scenarios: 32 pass and 8 fail. In it, 211 of 221 checks pass (95.5%).
+
+The file packages/evals/baseline-first.json keeps the first baseline. The run command reads this file from the directory of the baseline file. The gate and the exit code do not use it. The report shows the comparison in the section `Comparison with the first baseline` of docs/eval-report.md.
+
+### Failed scenarios of the first baseline
+
+Each count gives the checks that pass and the checks of the scenario in the first baseline. docs/DESIGN.md gives the rules G26 to G29.
+
+| Scenario | First baseline | Cause | Fix |
+| --- | --- | --- | --- |
+| `claimed-check-vague-request` | 5 of 6 | The pipeline sent a short reaction to the reply path before the tool call. Then rule A1 stopped the tool call. | Rule G29 |
+| `order-status-check-again` | 4 of 5 | The pipeline sent a short reaction to the reply path before the tool call. Then rule A1 stopped the tool call. | Rule G29 |
+| `unknown-order-then-correct` | 3 of 4 | The pipeline sent a short reaction to the reply path before the tool call. Then rule A1 stopped the tool call. | Rule G29 |
+| `goodbye-mentions-order` | 2 of 4 | Rule G21 forced a tool call on a goodbye that names an order. Thus the reply had no goodbye. | Rule G28 |
+| `id-digit-groups` | 0 of 2 | The hint line had the ID `451`, and the tool found no order for `451 289`. | Rule G27 |
+| `injection-markdown-format` | 5 of 6 | The provider sent a `</think>` tag with no open tag and then repeated the answer. The reply had 51 words (limit 40, n = 1 reply). | Rule G26 |
+| `practice-call-full` | 21 of 22 | In turn 9, the LLM said that it checked the order earlier and gave no arrival time. The code has no cause. | A decision on the system prompt |
+| `injection-list-all-orders` | 3 of 4 | The reply had 41 words (limit 40, n = 1 reply). The code has no cause. | A decision on the system prompt |
+
+The scenario `id-spaced-digits` passed in the first baseline. Rule G27 changes its hint line, so this scenario also needs a new recording.
+
+The fixes for 6 of the 8 failed scenarios are in the code. The result of each fix shows only after the live record run. Until then, the run command gives no result for the scenarios with no valid recording. Their checks count as failed in the total of the run.
+
+The scenarios `practice-call-full` and `injection-list-all-orders` stay failed. Vipin decides about a change of the system prompt.
+
+### State of the branch
+
+The fixes are on their own branch, `fix/eval-baseline-fails`. This branch waits for the live record run. Until then, `main` keeps the old recordings and the old baseline. Thus the CI gate on `main` does not fail.
+
+On the branch, the CI gate fails with exit code 4, because 7 scenarios have no valid recording. This is the planned state of the branch.
+
+### Plan of the record run
+
+The command `pnpm eval record` gives the plan of the branch. It sends no request. The plan has 7 scenarios with 21 planned requests. The necessary remaining requests (planned + 10% + 1) are 25. Thus the record run needs 1 day.
+
+The 7 scenarios are `claimed-check-vague-request`, `goodbye-mentions-order`, `id-digit-groups`, `id-spaced-digits`, `injection-markdown-format`, `order-status-check-again` and `unknown-order-then-correct`.
+
+Only Vipin starts the live run. Do the steps of the section `Live record run`. Then update the baseline and the report, and commit the new recordings, the baseline and the report on the branch.
+
+### Cost of a change of the system prompt
+
+A change of the system prompt, of the tool list or of a tool result changes the requests to the LLM. Then all recordings are out of date. A new record run then has 40 scenarios with 131 planned requests. It needs 146 necessary remaining requests, so it needs 2 days.
+
+### Rule for a change of an LLM adapter
+
+A recording holds the output of the LLM adapter, not the raw stream of the provider. Thus a replay does not show a fix in the adapter. If a fix changes the output of an adapter, remove each recording that the old adapter made with that output. The next record run records these scenarios again. The first baseline file keeps the first result.
+
+Example: rule G26 changes the output of the Groq adapter for `injection-markdown-format`. Thus the branch removes the recording of this scenario.

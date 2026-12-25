@@ -41,11 +41,11 @@ const TEXTS = ["Check order 1042.", "What time is it?", "Thanks.", "Check order 
 // clean: errors 0 + 0 + 0 = 0, so 0/8 = 0.0%. bench-01 has the label ID 1042: the transcript has 1042 (1/1 correct,
 //   0/1 wrong, 0/1 missed), and the app function gets 1042 (1/1). human-1 and human-2 have no label ID and no ID (0/2, 0/2).
 // white-10db: errors 0 + 1 + 1 = 2 ("What time is" has 1 deletion, the empty text has 1 deletion of "thanks"),
-//   so 2/8 = 25.0%. "1 0 4 2" normalizes to the token 1042 (1/1 correct), but the app function gets only "1" (0/1 = 0.0%).
+//   so 2/8 = 25.0%. "1 0 4 2" normalizes to the token 1042 (1/1 correct), and the app function joins the digit groups to 1042 (G27, 1/1 = 100.0%).
 // round trip: N = 4 ("Order 1042 is here."), errors 1 (1043 for 1042), so 1/4 = 25.0%. The transcript ID 1043 is
 //   wrong (0/1 correct, 1/1 wrong, 0/1 missed), and the app ID is not correct (0/1). No row without a label ID (n/a).
 const CLEAN_ROW = "| clean | 3 | 0.0% (0/8 words) | 1/1 (100.0%) | 0/1 | 0/1 | 1/1 (100.0%) | 0/2 | 0/2 |";
-const WHITE_ROW = "| white-10db | 3 | 25.0% (2/8 words) | 1/1 (100.0%) | 0/1 | 0/1 | 0/1 (0.0%) | 0/2 | 0/2 |";
+const WHITE_ROW = "| white-10db | 3 | 25.0% (2/8 words) | 1/1 (100.0%) | 0/1 | 0/1 | 1/1 (100.0%) | 0/2 | 0/2 |";
 const ROUND_TRIP_ROW = "| 1 | 25.0% (1/4 words) | 0/1 (0.0%) | 1/1 | 0/1 | 0/1 (0.0%) | n/a | n/a |";
 
 const PLAN_LINE = "- Transcriptions: 7 (6 clips, 1 round-trip rows). In the cache: 0 of 7.";
@@ -275,7 +275,7 @@ describe("runSpeechCommand", () => {
     const report = replay.writes[0]?.text ?? "";
     const lines = report.split("\n");
     expect(lines).toContain("| clean | 3 | 0.0% (0/8 words) | 1/1 (100.0%) | 0/1 | 0/1 | 1/1 (100.0%) | 0/2 | 0/2 |");
-    expect(lines).toContain("| white-10db | 3 | 25.0% (2/8 words) | 1/1 (100.0%) | 0/1 | 0/1 | 0/1 (0.0%) | 0/2 | 0/2 |");
+    expect(lines).toContain("| white-10db | 3 | 25.0% (2/8 words) | 1/1 (100.0%) | 0/1 | 0/1 | 1/1 (100.0%) | 0/2 | 0/2 |");
     expect(lines).toContain("| 1 | 25.0% (1/4 words) | 0/1 (0.0%) | 1/1 | 0/1 | 0/1 (0.0%) | n/a | n/a |");
     expect(report).toContain("Transcripts in the cache: 7 of 7.");
     expect(report).not.toContain("The speech set was not run.");

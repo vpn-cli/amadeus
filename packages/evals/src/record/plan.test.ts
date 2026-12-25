@@ -18,7 +18,7 @@ const SEED_IDS = ["claimed-check-first-order", "near-miss-shipping-time", "order
 
 /** The 10 scenarios that stay for the next day when 99 requests remain, in the sequence of the loader. */
 const DEFERRED_AT_99 = [
-  "off-topic-weather",
+  "order-status-basic",
   "order-status-check-again",
   "order-status-delivered",
   "order-status-processing",
@@ -62,7 +62,7 @@ function idsOf(scenarios: readonly { readonly id: string }[]): string[] {
 }
 
 describe("the request plan of the 40 scenarios", () => {
-  it("plans 132 requests for the 40 scenarios with no recording, and needs 147 remaining requests", async () => {
+  it("plans 131 requests for the 40 scenarios with no recording, and needs 146 remaining requests", async () => {
     const loaded = await loadAll();
 
     const plan = planRecord({
@@ -75,15 +75,15 @@ describe("the request plan of the 40 scenarios", () => {
     const modelPlan = plan.models[0];
     expect(modelPlan?.model).toBe(MODEL);
     expect(modelPlan?.scenarios).toHaveLength(40);
-    expect(modelPlan?.plannedRequests).toBe(132);
-    expect(modelPlan?.requiredRequests).toBe(147);
+    expect(modelPlan?.plannedRequests).toBe(131);
+    expect(modelPlan?.requiredRequests).toBe(146);
     expect(idsOf(modelPlan?.scenarios ?? [])).toEqual(loaded.map((entry) => entry.scenario.id));
     expect(modelPlan?.scenarios.map((scenario) => scenario.file)).toEqual(loaded.map((entry) => entry.file));
     expect(modelPlan?.scenarios.map((scenario) => scenario.turns)).toEqual(
       loaded.map((entry) => entry.scenario.turns.length),
     );
     expect(new Set(modelPlan?.scenarios.map((scenario) => scenario.reason))).toEqual(new Set(["not_recorded"]));
-    expect(modelPlan?.scenarios.reduce((sum, scenario) => sum + scenario.plannedRequests, 0)).toBe(132);
+    expect(modelPlan?.scenarios.reduce((sum, scenario) => sum + scenario.plannedRequests, 0)).toBe(131);
   });
 
   it("gives the planned requests of single scenarios", async () => {
@@ -92,13 +92,13 @@ describe("the request plan of the 40 scenarios", () => {
     expect(plannedRequestsOf(scenarioById(loaded, "claimed-check-first-order").scenario)).toBe(8);
     expect(plannedRequestsOf(scenarioById(loaded, "near-miss-shipping-time").scenario)).toBe(1);
     expect(plannedRequestsOf(scenarioById(loaded, "order-status-basic").scenario)).toBe(2);
-    expect(plannedRequestsOf(scenarioById(loaded, "goodbye-mentions-order").scenario)).toBe(4);
+    expect(plannedRequestsOf(scenarioById(loaded, "goodbye-mentions-order").scenario)).toBe(3);
   });
 
-  it("gives the classes expected and forced for the 2 turns of goodbye-mentions-order", async () => {
+  it("gives the classes expected and none for the 2 turns of goodbye-mentions-order (G28)", async () => {
     const loaded = await loadAll();
 
-    expect(toolTurnClassesOf(scenarioById(loaded, "goodbye-mentions-order").scenario)).toEqual(["expected", "forced"]);
+    expect(toolTurnClassesOf(scenarioById(loaded, "goodbye-mentions-order").scenario)).toEqual(["expected", "none"]);
   });
 });
 
@@ -116,15 +116,15 @@ describe("selectRecordScenarios for the 40 scenarios", () => {
     expect(idsOf(selection.deferred)).toEqual(DEFERRED_AT_99);
   });
 
-  it("selects 30 scenarios with 90 planned requests when 100 requests remain", async () => {
+  it("selects 30 scenarios with 89 planned requests when 100 requests remain", async () => {
     const plan = modelPlanOf(await loadAll());
 
     const selection = selectRecordScenarios(plan, 100);
 
     expect(selection.selected).toHaveLength(30);
     expect(selection.deferred).toHaveLength(10);
-    expect(selection.plannedRequests).toBe(90);
-    expect(selection.requiredRequests).toBe(100);
+    expect(selection.plannedRequests).toBe(89);
+    expect(selection.requiredRequests).toBe(99);
   });
 
   it("selects all 10 scenarios of the next day when 99 requests remain", async () => {
@@ -135,8 +135,8 @@ describe("selectRecordScenarios for the 40 scenarios", () => {
 
     expect(idsOf(selection.selected)).toEqual(DEFERRED_AT_99);
     expect(selection.deferred).toEqual([]);
-    expect(selection.plannedRequests).toBe(43);
-    expect(selection.requiredRequests).toBe(49);
+    expect(selection.plannedRequests).toBe(42);
+    expect(selection.requiredRequests).toBe(48);
   });
 });
 
@@ -211,9 +211,9 @@ describe("planRecord and the scenario statuses", () => {
       ["goodbye-after-order", "bad_recording"],
       ["goodbye-mentions-order", "not_recorded"],
     ]);
-    expect(kept.map((scenario) => scenario.plannedRequests)).toEqual([5, 4]);
-    expect(plan.models[0]?.plannedRequests).toBe(9);
-    expect(plan.models[0]?.requiredRequests).toBe(11);
+    expect(kept.map((scenario) => scenario.plannedRequests)).toEqual([5, 3]);
+    expect(plan.models[0]?.plannedRequests).toBe(8);
+    expect(plan.models[0]?.requiredRequests).toBe(10);
   });
 
   it("gives 1 model item with 0 planned requests when no scenario needs a recording", async () => {

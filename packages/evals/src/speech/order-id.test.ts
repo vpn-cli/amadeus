@@ -40,11 +40,11 @@ describe("scoreOrderId", () => {
     });
   });
 
-  it("gives correct for spaced digits, but the app gets only the first digit (G20 gap)", () => {
+  it("gives correct for spaced digits, and the app gets the ID too", () => {
     const score = scoreOrderId("1042", "check order 1 0 4 2");
     expect(score.outcome).toBe("correct");
-    expect(score.appIds).toEqual(["1"]);
-    expect(score.appCorrect).toBe(false);
+    expect(score.appIds).toEqual(["1042"]);
+    expect(score.appCorrect).toBe(true);
   });
 
   it("gives correct for an ID with no word 'order', but the app gets no ID", () => {

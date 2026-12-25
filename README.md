@@ -480,3 +480,7 @@ The spec names no language. One language from browser to server lets both sides 
 - `fixtures` — `16 kHz` WAV fixtures and Audacity labels for unit, integration, and bench runs
 - `packages` — `packages/protocol` (`@amadeus/protocol`: Zod events, `10 B` audio codec), `packages/audio` (`@amadeus/audio`: resampler, PCM/WAV helpers) and `packages/evals` (`@amadeus/evals`: the eval suite)
 - `spikes` — Phase 0 standalone provider and browser audio spikes
+
+## License
+
+The code is under the MIT License. See [LICENSE](LICENSE).
