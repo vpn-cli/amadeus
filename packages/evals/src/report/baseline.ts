@@ -36,6 +36,17 @@ export const BASELINE_VERSION = 1 as const;
 /** The baseline file of this package. It is committed, so CI can read it. */
 export const DEFAULT_BASELINE_FILE = fileURLToPath(new URL("../../baseline.json", import.meta.url));
 
+/**
+ * The name of the first baseline file: the result of the first record run of the conversation set.
+ * The report compares each run with it. The gate does not use it.
+ */
+export const FIRST_BASELINE_FILE_NAME = "baseline-first.json";
+
+/** The first baseline file: the file `baseline-first.json` in the directory of `baselineFile`. */
+export function firstBaselineFileFor(baselineFile: string): string {
+  return path.join(path.dirname(baselineFile), FIRST_BASELINE_FILE_NAME);
+}
+
 export interface BaselineCheck {
   readonly check: ScenarioCheck;
   readonly pass: boolean;
