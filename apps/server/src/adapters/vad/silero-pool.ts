@@ -7,6 +7,7 @@ import {
   type VadSegmenterAdapter,
   type VadSession,
 } from "../types.js";
+import { disableOrtTelemetry } from "./ort-telemetry.js";
 import {
   DEFAULT_SILERO_MODEL_PATH,
   SILERO_WINDOW_SAMPLES,
@@ -52,8 +53,10 @@ export interface SileroWorkerStats {
   readonly workerSessions: number | null;
 }
 
-const defaultCreateWorker = (file: string, data: SileroWorkerData): SileroWorkerHandle =>
-  new Worker(file, { workerData: data });
+/** Starts a Silero worker thread. The default of the option createWorker. */
+export function createSileroWorker(file: string, data: SileroWorkerData): Worker {
+  return new Worker(file, { workerData: data });
+}
 
 function openFailed(message: string, cause?: unknown): AdapterError {
   return new AdapterError({
@@ -222,9 +225,12 @@ export class SileroWorkerPool implements VadAdapter {
         `The Silero worker pool size must be an integer from 1 to ${MAX_SILERO_WORKERS}, got ${options.size}`,
       );
     }
+    // On the main thread, before a worker starts: a worker gets a copy of process.env,
+    // and a value that only the worker sets has no effect (see ort-telemetry.ts).
+    disableOrtTelemetry();
     this.size = options.size;
     this.#modelPath = options.modelPath ?? DEFAULT_SILERO_MODEL_PATH;
-    this.#createWorker = options.createWorker ?? defaultCreateWorker;
+    this.#createWorker = options.createWorker ?? createSileroWorker;
     this.#closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_POOL_CLOSE_TIMEOUT_MS;
     this.#slots = new Array<WorkerEntry | null>(this.size).fill(null);
   }

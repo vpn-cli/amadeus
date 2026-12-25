@@ -4,7 +4,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Worker } from "node:worker_threads";
 import { parseWav } from "@amadeus/audio";
 import { MIC_FRAME_BYTES } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
@@ -16,12 +15,14 @@ import { NodeTimerScheduler } from "../runtime/timers.js";
 import { InMemoryTurnStore } from "../runtime/turn-store.js";
 import { type AdapterFactoryContext, type PreparedAgentAdapters, prepareAgentAdapters } from "./factory.js";
 import type { VadSegmentEvent } from "./types.js";
-import { SileroPoolVadSegmenterAdapter, SileroWorkerPool } from "./vad/silero-pool.js";
+import { SileroPoolVadSegmenterAdapter, SileroWorkerPool, createSileroWorker } from "./vad/silero-pool.js";
 import { SileroModelCache, SileroVadSegmenterAdapter } from "./vad/silero.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SPEECH_NORMAL = path.resolve(__dirname, "../../../../fixtures/audio/speech-normal.wav");
 const REAL_WORKER_TEST_MS = 60_000;
+
+type PoolWorker = ReturnType<typeof createSileroWorker>;
 
 function speechPcm(): Uint8Array {
   const wav = parseWav(new Uint8Array(readFileSync(SPEECH_NORMAL)));
@@ -56,18 +57,18 @@ function createLogger(): { readonly logger: FastifyBaseLogger; readonly messages
   return { logger, messages: (msg) => entries.filter((entry) => entry.msg === msg) };
 }
 
-/** createSileroPool with real worker threads. workers holds each Worker that a pool started. */
+/** createSileroPool with real worker threads. workers holds each worker that a pool started. */
 function poolSpy(): {
-  readonly workers: Worker[];
+  readonly workers: PoolWorker[];
   readonly createSileroPool: Mock<(size: number) => SileroWorkerPool>;
 } {
-  const workers: Worker[] = [];
+  const workers: PoolWorker[] = [];
   const createSileroPool = vi.fn<(size: number) => SileroWorkerPool>(
     (size) =>
       new SileroWorkerPool({
         size,
         createWorker: (file, data) => {
-          const worker = new Worker(file, { workerData: data });
+          const worker = createSileroWorker(file, data);
           workers.push(worker);
           return worker;
         },
