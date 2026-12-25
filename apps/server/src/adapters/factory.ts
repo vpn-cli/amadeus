@@ -5,13 +5,14 @@ import type { TimerScheduler } from "../runtime/timers.js";
 import { DEFAULT_LLM_MODELS, DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import type { SessionConfig } from "../session/types.js";
 import { selectSystemPrompt } from "../pipeline/prompt.js";
+import { loadActionToolConfig } from "../tools/action-config.js";
 import { loadHelpSearchConfig } from "../tools/help/config.js";
 import { loadHelpCorpus } from "../tools/help/corpus.js";
 import { createLexicalHelpRetriever } from "../tools/help/lexical-retriever.js";
 import type { HelpRetriever } from "../tools/help/retriever.js";
 import {
   AppToolExecutor,
-  TOOLS_V4_HELP_DEFINITIONS,
+  toolDefinitionsFor,
   toolSchemaVersionOf,
 } from "../tools/registry.js";
 import { FileClipSource, loadAgentErrorClip } from "./clips/file.js";
@@ -115,6 +116,11 @@ export interface PreparedAgentAdapters {
    * call gets the tool search_help and the help paragraph of the system prompt.
    */
   readonly helpSearch: boolean;
+  /**
+   * true only when ACTION_TOOL is "on" and the LLM is a real provider. Then each
+   * call gets the tool cancel_order and the action paragraph of the system prompt.
+   */
+  readonly actionTool: boolean;
   /** The base system prompt of each call (selectSystemPrompt). */
   readonly systemPrompt: string;
   /** The version label of systemPrompt. */
@@ -202,6 +208,7 @@ export function prepareAgentAdapters(options: {
   const selection = resolveAdapterSelection(env);
   const ttsVoice = resolveTtsVoice(env);
   const helpSearchConfig = loadHelpSearchConfig(env);
+  const actionToolConfig = loadActionToolConfig(env);
   const defaultSttFinalMs =
     selection.stt === "groq-whisper" ? 2500 : DEFAULT_SESSION_CONFIG.sttFinalMs;
   const rawConfig: SessionConfig = {
@@ -264,7 +271,13 @@ export function prepareAgentAdapters(options: {
   if (helpSearchConfig.enabled && !helpSearch) {
     options.logger?.warn({ llm: selection.llm }, "help_search_needs_real_llm");
   }
-  const { systemPrompt, promptVersion } = selectSystemPrompt({ helpSearch });
+  // The action tool also needs a real LLM. With the fake LLM, the fake tools and the default prompt stay.
+  const actionTool = actionToolConfig.enabled && selection.llm !== "fake";
+  if (actionToolConfig.enabled && !actionTool) {
+    options.logger?.warn({ llm: selection.llm }, "action_tool_needs_real_llm");
+  }
+  const { systemPrompt, promptVersion } = selectSystemPrompt({ helpSearch, actionTool });
+  const toolSchemaVersion = toolSchemaVersionOf(toolDefinitionsFor({ helpSearch, actionTool }));
   let helpRetriever: HelpRetriever | undefined;
   if (helpSearch) {
     const corpus = loadHelpCorpus();
@@ -274,9 +287,19 @@ export function prepareAgentAdapters(options: {
         articles: corpus.articles.length,
         retriever: helpRetriever.name,
         prompt_version: promptVersion,
-        tool_schema_version: toolSchemaVersionOf(TOOLS_V4_HELP_DEFINITIONS),
+        tool_schema_version: toolSchemaVersion,
       },
       "help_search_on",
+    );
+  }
+  if (actionTool) {
+    options.logger?.info(
+      {
+        tool: "cancel_order",
+        prompt_version: promptVersion,
+        tool_schema_version: toolSchemaVersion,
+      },
+      "action_tool_on",
     );
   }
 
@@ -285,6 +308,7 @@ export function prepareAgentAdapters(options: {
     ttsVoice,
     sessionConfig,
     helpSearch,
+    actionTool,
     systemPrompt,
     promptVersion,
     createAdapters: (ctx: AdapterFactoryContext): AgentAdaptersBundle => {
@@ -350,8 +374,11 @@ export function prepareAgentAdapters(options: {
         toolExecutor:
           selection.llm === "fake"
             ? new FakeToolExecutor({ scheduler: ctx.scheduler })
-            : helpRetriever !== undefined
-              ? new AppToolExecutor({ helpRetriever })
+            : helpRetriever !== undefined || actionTool
+              ? new AppToolExecutor({
+                  ...(helpRetriever !== undefined ? { helpRetriever } : {}),
+                  ...(actionTool ? { actionTool: true } : {}),
+                })
               : new AppToolExecutor(),
         clipSource: fileClipSource ?? new ToneClipSource(ctx.config.clips),
         systemPrompt,

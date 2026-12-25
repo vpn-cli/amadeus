@@ -393,6 +393,16 @@ export class SessionRuntime {
     });
   }
 
+  handleResume(turnId: number, playedMs: number, pausedMs: number): void {
+    this.enqueue({
+      type: "RESUME",
+      at: this.#clock.now(),
+      turnId,
+      playedMs,
+      pausedMs,
+    });
+  }
+
   handleEndCall(): void {
     this.enqueue({ type: "END_CALL", at: this.#clock.now() });
   }

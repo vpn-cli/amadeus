@@ -74,7 +74,7 @@ The policy sweep is also an offline replay. It uses the label text as the transc
 
 - The semantic detector is a plan, not a result. [Section 7 of the roadmap](ROADMAP.md#7-phase-3-turn-taking) plans a spike of three candidates. The first is Pipecat Smart Turn, an open-source audio model in ONNX. The second is the turn events of Deepgram Flux. The third is a text rule as the baseline.
 - The plan puts the winner behind a new `TurnDetector` interface. A pure policy function then makes the decision, and the fixed wait stays as the fallback. The target is a median `total_ms` of `1000 ms` or less, and this target is not measured ([docs/ROADMAP.md](ROADMAP.md#7-phase-3-turn-taking)).
-- The `TurnDetector` interface is a change to the human-owned contract `apps/server/src/adapters/types.ts`. It is not in the code, and it waits for a decision ([docs/contract-proposals.md](contract-proposals.md#2-turndetector-interface)).
+- The `TurnDetector` interface is a change to the human-owned contract `apps/server/src/adapters/types.ts`. Vipin approved it on 2026-12-24 ([docs/contract-proposals.md](contract-proposals.md#2-turndetector-interface)). The interface, a text-rule detector and a fake detector are in the code, but no runtime module calls them ([docs/turn-policy.md](turn-policy.md#turn-detectors)).
 - Pipecat Smart Turn v3.2 has the licence BSD-2-Clause. Its inference time in the spike has a median of 86.2 ms (n = 140 runs). The detector is not in the runtime ([spikes/smart-turn/README.md](../spikes/smart-turn/README.md#time)).
 - The spike for Deepgram Flux is not done ([docs/turn-policy.md](turn-policy.md#work-that-is-not-done)).
 
@@ -136,7 +136,7 @@ The tests of [apps/server/src/session/heard.test.ts](../apps/server/src/session/
 - The barge-in test used a fake-mic WAV file, not live speech of a person ([ADR 0002](adr/0002-two-vads.md#consequences)).
 - Echo can cause a false trigger, and double-talk (speech of the caller while the agent speaks) is not tested ([ADR 0002](adr/0002-two-vads.md#consequences)).
 - The heard text can be an estimate with `msPerChar`. Then `heard_estimated` is true ([apps/server/src/session/heard.ts](../apps/server/src/session/heard.ts)).
-- Barge-in in two stages is a plan, and it is not done ([docs/ROADMAP.md](ROADMAP.md#7-phase-3-turn-taking)). Its `resume` event is a change to the human-owned contract `packages/protocol/src/events.ts`. The change waits for a decision ([docs/contract-proposals.md](contract-proposals.md#3-resume-event-for-false-interrupts)).
+- Barge-in in two stages is a plan of roadmap Phase 3 ([docs/ROADMAP.md](ROADMAP.md#7-phase-3-turn-taking)). Vipin approved its `resume` event on 2026-12-24 ([docs/contract-proposals.md](contract-proposals.md#3-resume-event-for-false-interrupts)). The event is in the human-owned contract `packages/protocol/src/events.ts` and the server part is done, but the client part (task `resumeweb`) is not done ([docs/barge-in-two-stage.md](barge-in-two-stage.md)).
 
 ## Part 3: The claimed-check defect
 

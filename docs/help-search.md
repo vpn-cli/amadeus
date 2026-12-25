@@ -133,7 +133,8 @@ The task uses only the dependencies that the repo already has. It adds no new de
 
 ## Not done
 
-- The local embeddings model in ONNX. It needs a spike first.
+- The local embeddings model in ONNX in the server. The spike [spikes/help-embeddings](../spikes/help-embeddings/README.md) measured 3 model files and recommends one.
+  The server part waits for a contract change and a decision of Vipin.
 - New eval scenarios: tool selection, faithfulness to the articles and prompt injection in an article or a query.
 - A live call with the tool. It is a human step.
 - A change of the default. The help search stays off by default.

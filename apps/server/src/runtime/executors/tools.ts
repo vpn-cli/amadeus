@@ -1,12 +1,31 @@
 import { extractKnownIdsFromToolResult } from "../../pipeline/spoken-form.js";
 import type { ToolCallRef } from "../../session/types.js";
 import {
+  isConfirmingToolExecutor,
+  previousAgentReplyOf,
+  type TurnConfirmationInputs,
+} from "../../tools/confirmation.js";
+import {
   getOrCreateAbortController,
   type RuntimeExecutorContext,
 } from "./context.js";
 
 /**
+ * The 2 inputs of the spoken-confirmation guard, read on the runtime side:
+ * the last agent reply of the LLM history and the user text of this turn.
+ */
+export function readTurnConfirmationInputs(
+  ctx: RuntimeExecutorContext,
+): TurnConfirmationInputs {
+  return {
+    previousAgentReply: previousAgentReplyOf(ctx.turnStore.getLlmHistory()),
+    userText: ctx.getState().turnUserText,
+  };
+}
+
+/**
  * Executes pending tool calls for a turn in parallel and emits TOOL_RESULT events.
+ * A call that needs a spoken confirmation goes to executeWithConfirmation with the guard inputs.
  */
 export function runTools(
   ctx: RuntimeExecutorContext,
@@ -17,6 +36,13 @@ export function runTools(
   const ac = getOrCreateAbortController(ctx, turnId, reqGen);
   const toolCtx = ctx.toolContexts.get(turnId);
   const timezone = ctx.getState().timezone || "UTC";
+  const executor = ctx.toolExecutor;
+  const confirming = isConfirmingToolExecutor(executor) ? executor : null;
+  const turnInputs =
+    confirming &&
+    calls.some((call) => confirming.requiresConfirmation(call.name))
+      ? readTurnConfirmationInputs(ctx)
+      : null;
 
   for (const call of calls) {
     const callStart = ctx.clock.now();
@@ -28,11 +54,22 @@ export function runTools(
       let errorMessage: string | undefined;
       let resultPayload: unknown;
       try {
-        resultPayload = await ctx.toolExecutor.execute(call.name, argsJson, {
+        const toolContext = {
           sessionId: ctx.sessionId,
           timezone,
           signal: ac.signal,
-        });
+        };
+        resultPayload =
+          confirming &&
+          turnInputs &&
+          confirming.requiresConfirmation(call.name)
+            ? await confirming.executeWithConfirmation(
+                call.name,
+                argsJson,
+                toolContext,
+                turnInputs,
+              )
+            : await executor.execute(call.name, argsJson, toolContext);
       } catch (err) {
         if (ctx.isClosed() || ac.signal.aborted) {
           return;

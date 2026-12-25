@@ -7,7 +7,10 @@ This doc describes the end-of-turn policy, the text rule and the eval that measu
 - The policy is `decideEndOfTurn` in `apps/server/src/vad/turn-policy.ts`. It is a pure function.
 - The text rule is `scoreTurnText` in `apps/server/src/pipeline/turn-text-rule.ts`. It is a pure function and the baseline detector.
 - The eval is `sweepTurnPolicy` in `packages/evals/src/turn-taking/policy-sweep.ts`.
-- No module of `apps/server/src/runtime`, `apps/server/src/session` or `apps/server/src/adapters` calls the new code.
+- The `TurnDetector` interfaces are in `apps/server/src/adapters/types.ts`. Vipin approved them on 2026-12-24 (contract proposal 2).
+- The text-rule detector and the fake detector implement the interfaces. See the section `Turn detectors`.
+- No module of `apps/server/src/runtime` or `apps/server/src/session` calls the policy, the text rule or a detector. Thus the runtime does not use the 2 detectors.
+- No config value selects a detector.
 - The server uses the fixed wait: `endSilenceMs` 550 of `DEFAULT_SEGMENTER_CONFIG` in `apps/server/src/vad/segmenter.ts`.
 - `SileroVadSegmenter` in `apps/server/src/adapters/vad/silero.ts` drives the segmenter with this fixed wait.
 - No production value is selected.
@@ -141,6 +144,39 @@ The tests of the option:
 
 - `pnpm -C packages/evals exec vitest run src/turn-taking/detector-scores.test.ts src/turn-taking/command.test.ts`
 
+## Turn detectors
+
+The interfaces are `TurnDetectorAdapter`, `TurnDetectorSession`, `TurnDetectorInput` and `TurnDetectorCapabilities` in `apps/server/src/adapters/types.ts`. Two detectors implement them. No runtime module calls them.
+
+| Detector | File | `capabilities.audio` | Score |
+|---|---|---|---|
+| `text-rule` | `apps/server/src/adapters/turn-detector/text-rule.ts` | false | The score of `scoreTurnText` for the `transcript` of the input. |
+| `fake-turn-detector` | `apps/server/src/adapters/fakes/fake-turn-detector.ts` | The option `audio`. The default is false. | The next step of the script `scores`. |
+
+Rules of the text-rule detector:
+
+- It does not read `silenceMs` or `turnId`. The same transcript always gives the same score.
+- It has no `push` method, because it reads no audio.
+- It uses no model and no network. It imports only the text rule, the contract and the error functions. A test examines the imports.
+
+Rules of the fake detector:
+
+- A step of the script is a number, `null`, or an object with the fields `score`, `delayMs` and `error`.
+- Each `score` call takes the next step. After the last step, each call gives `null`.
+- A step with `delayMs` waits on the `AdapterScheduler` of the option `scheduler`.
+- A step with `error` fails the call with that message.
+- The fake records each `startTurn`, `push`, `score` and `close` call in `startedTurnIds`, `pushedFrames`, `scoreInputs` and `closeCount`.
+- The option `openErrors` gives the result of each `open` call.
+
+Errors of the 2 detectors (`apps/server/src/adapters/turn-detector/errors.ts`):
+
+- A detector failure is an `AdapterError` with the stage `vad` and the code `turn_detector_error`. Examples are a `score` call after `close`, a scripted error and an error in the text rule.
+- If the signal aborts, the `score` call stops immediately. It fails with an `AdapterError` with the stage `vad` and the code `aborted`. An abort is not a detector failure.
+
+The tests of the detectors:
+
+- `pnpm -C apps/server exec vitest run src/adapters/turn-detector src/adapters/fakes`
+
 ## Limits
 
 - The label text replaces the partial transcript of a live STT.
@@ -154,14 +190,14 @@ The tests of the option:
 
 ## Human step: the TurnDetector interface
 
-This change is not in the code. It needs approval from Vipin.
+Decision: Vipin approved this change on 2026-12-24, as written (contract proposal 2 in `docs/contract-proposals.md`). `open()` and `close()` get no `AbortSignal` parameter.
 
-A detector in the runtime needs a new `TurnDetector` interface in `apps/server/src/adapters/types.ts`. That file is a human-owned contract. Roadmap section 11 lists this change for Phase 3. Vipin must approve the change before a detector goes into the runtime.
+The change is in `apps/server/src/adapters/types.ts`. That file is a human-owned contract. Roadmap section 11 lists this change for Phase 3. The merge of the change into `main` waits for Vipin (`.agents/rules/git.md`, rule 4).
 
-The proposed change:
+The approved change:
 
 ```ts
-// Proposal for apps/server/src/adapters/types.ts. It is not in the code.
+// Approved on 2026-12-24 (contract proposal 2). It is in apps/server/src/adapters/types.ts.
 
 // In STAGE_ERROR_CODES, below the VAD codes:
 //   TURN_DETECTOR_ERROR: "turn_detector_error",
@@ -200,19 +236,21 @@ export interface TurnDetectorAdapter {
 }
 ```
 
-Rules of the proposal:
+Rules of the change:
 
-- The proposal does not change `AdapterStage`. It does not change `packages/protocol`.
+- The change adds no value to `AdapterStage`. It does not touch `packages/protocol`.
 - A detector error has the stage "vad" and the code "turn_detector_error". The runtime then uses the fixed wait.
 - Each `score` call takes the AbortSignal of the turn. The call stops promptly when the turn aborts.
 - A detector in the runtime is a new pipeline stage. It records a mark in `apps/server/src/metrics/turn-timer.ts`.
 - Vendor code stays in `apps/server/src/adapters/<kind>/<vendor>.ts`. Code outside the adapters will import only the interface.
-- After approval, the runtime will give the result of `score` to `decideEndOfTurn`. The fixed wait stays as the fallback.
+- In a later task, the runtime will give the result of `score` to `decideEndOfTurn`. The fixed wait stays as the fallback.
 
 ## Work that is not done
 
-- The `TurnDetector` interface in the code. It needs approval from Vipin.
-- The policy in the runtime.
+- The merge of the `TurnDetector` interfaces into `main`. It waits for Vipin (`.agents/rules/git.md`, rule 4).
+- The policy and a detector in the runtime.
+- A config value that selects a detector.
+- An adapter for Pipecat Smart Turn behind the interface.
 - The spike for Deepgram Flux.
 - Barge-in in two stages.
 - New labeled clips.

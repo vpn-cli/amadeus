@@ -24,6 +24,13 @@ export const HELP_SEARCH_PROMPT_PARAGRAPH =
 
 export const HELP_SEARCH_PROMPT_VERSION = "voice-v3.3+help-v1" as const;
 
+/** The paragraph of the action tool `cancel_order` (1 line). It is in the system prompt only when the action tool is on. */
+export const ACTION_TOOL_PROMPT_PARAGRAPH =
+  "Cancel an order: You can cancel an order with cancel_order. Before you call cancel_order, say the order ID again and ask the user to say yes, in this form: \"You want to cancel order <order ID>. Say yes to confirm.\" Call cancel_order only when your last reply asked this question for the same order ID and the user then said yes. If the user does not say yes, do not call cancel_order, and tell the user that the order is not cancelled. Say that an order is cancelled only when the tool result says that it is cancelled.";
+
+export const ACTION_TOOL_PROMPT_VERSION = "voice-v3.3+action-v1" as const;
+export const HELP_ACTION_PROMPT_VERSION = "voice-v3.3+help-v1+action-v1" as const;
+
 export interface SystemPromptSelection {
   readonly systemPrompt: string;
   readonly promptVersion: string;
@@ -31,19 +38,24 @@ export interface SystemPromptSelection {
 
 /**
  * Gives the base system prompt and its version. With the help search on, it adds
- * the help paragraph after a blank line, and it gives the help prompt version.
- * With the help search off, the result is byte-identical to the base prompt.
+ * the help paragraph after a blank line. With the action tool on, it adds the action
+ * paragraph after a blank line, after the help paragraph. With both off (or the action
+ * tool not given), the result is byte-identical to the base prompt.
  */
 export function selectSystemPrompt(options: {
   readonly helpSearch: boolean;
+  readonly actionTool?: boolean;
 }): SystemPromptSelection {
-  if (!options.helpSearch) {
+  const action = options.actionTool === true;
+  if (!options.helpSearch && !action) {
     return { systemPrompt: BASE_SYSTEM_PROMPT_V3, promptVersion: PROMPT_VERSION };
   }
-  return {
-    systemPrompt: `${BASE_SYSTEM_PROMPT_V3}\n\n${HELP_SEARCH_PROMPT_PARAGRAPH}`,
-    promptVersion: HELP_SEARCH_PROMPT_VERSION,
-  };
+  const help = options.helpSearch ? `\n\n${HELP_SEARCH_PROMPT_PARAGRAPH}` : "";
+  const actionText = action ? `\n\n${ACTION_TOOL_PROMPT_PARAGRAPH}` : "";
+  const promptVersion = action
+    ? options.helpSearch ? HELP_ACTION_PROMPT_VERSION : ACTION_TOOL_PROMPT_VERSION
+    : HELP_SEARCH_PROMPT_VERSION;
+  return { systemPrompt: `${BASE_SYSTEM_PROMPT_V3}${help}${actionText}`, promptVersion };
 }
 
 /**
