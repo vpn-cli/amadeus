@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { TranscriptToolCall } from "@amadeus/protocol";
 import { WaterfallTable } from "../components/LatencyWaterfall.js";
-import { buttonSecondary } from "../components/ui.js";
+import { buttonQuiet } from "../components/ui.js";
 import { formatMs } from "../waterfall/turn-waterfall.js";
 import type { TurnReplay } from "./call-record.js";
 import type { InspectorTurn } from "./call-turns.js";
@@ -22,13 +22,15 @@ export interface TurnCardProps {
 
 const pill = "rounded-pill border px-2 py-0.5 font-mono text-xs";
 const label = "text-xs text-muted";
+/** The replay buttons stay quiet: they are chrome, and the stage times carry the colour of the turn. */
+const replayButton = `${buttonQuiet} border border-line`;
 
 function ToolCall({ call }: { readonly call: TranscriptToolCall }) {
   return (
     <li
       data-testid="inspector-tool-call"
       data-ok={call.ok ? "true" : "false"}
-      className={`space-y-2 rounded-md border p-3 ${call.ok ? "border-line" : "border-error"}`}
+      className="space-y-2 rounded-md border border-line p-3"
     >
       <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span data-testid="tool-name" className="font-mono text-sm text-text">
@@ -119,7 +121,7 @@ function ReplayButtons({ turn, replay, canPlayMic, canPlayAgent, onPlay }: Repla
             onClick={() => {
               onPlay("mic", mic.startMs);
             }}
-            className={buttonSecondary}
+            className={replayButton}
           >
             Play caller audio
           </button>
@@ -137,7 +139,7 @@ function ReplayButtons({ turn, replay, canPlayMic, canPlayAgent, onPlay }: Repla
             onClick={() => {
               onPlay("agent", agent.startMs);
             }}
-            className={buttonSecondary}
+            className={replayButton}
           >
             Play agent audio
           </button>
@@ -175,12 +177,12 @@ export function TurnCard({ turn, replay, canPlayMic, canPlayAgent, onPlay, error
     >
       <header className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
         <div className="flex flex-wrap items-baseline gap-2">
-          <h3 id={titleId} data-testid="inspector-turn-title" className="text-lg font-semibold text-text">
+          <h3 id={titleId} data-testid="inspector-turn-title" className="text-lg font-medium text-text">
             {`Turn ${turn.turnId}`}
           </h3>
           <span
             data-testid="inspector-outcome"
-            className={`${pill} ${failed ? "border-error text-error" : "border-line text-muted"}`}
+            className={failed ? `${pill} border-error text-error` : "font-mono text-xs text-muted"}
           >
             {outcome}
           </span>
@@ -198,7 +200,7 @@ export function TurnCard({ turn, replay, canPlayMic, canPlayAgent, onPlay, error
         {metrics !== null && metrics.total_ms !== null && (
           <p className="flex items-baseline gap-2">
             <span className={label}>To first audio</span>
-            <span data-testid="inspector-total" className="font-mono text-lg font-semibold text-text tabular-nums">
+            <span data-testid="inspector-total" className="font-mono text-lg font-medium text-text tabular-nums">
               {formatMs(metrics.total_ms)}
             </span>
           </p>

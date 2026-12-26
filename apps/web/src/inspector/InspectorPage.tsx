@@ -27,7 +27,7 @@ function ErrorList({ errors, startedAt }: { readonly errors: readonly StoredCall
           key={`${error.at}-${error.code}-${index}`}
           data-testid="inspector-error"
           data-recoverable={error.recoverable ? "true" : "false"}
-          className="space-y-1 rounded-md border border-error p-3"
+          className="space-y-1 rounded-md border border-line p-3"
         >
           <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 font-mono text-xs">
             <span data-testid="error-time" className="text-muted tabular-nums">
@@ -112,13 +112,13 @@ export function InspectorPage({ sessionId, fetcher, onClose, closeLabel, objectU
   if (session.kind === "loading") {
     body = (
       <p data-testid="inspector-loading" role="status" className="text-sm text-muted">
-        Loading the call.
+        Loading the call
       </p>
     );
   } else if (session.kind === "malformed_id") {
     body = (
       <div data-testid="inspector-malformed-id" className={`${panel} max-w-prose space-y-2 p-5`}>
-        <p className="text-base text-text">This is not a valid session ID.</p>
+        <p className="text-base text-text">This is not a valid session ID</p>
         <p className="text-sm text-muted">
           A session ID has 32 hex digits in 5 groups. Open the inspector from the call screen after a call.
         </p>
@@ -127,7 +127,7 @@ export function InspectorPage({ sessionId, fetcher, onClose, closeLabel, objectU
   } else if (session.kind === "not_found") {
     body = (
       <div data-testid="inspector-not-found" className={`${panel} max-w-prose space-y-2 p-5`}>
-        <p className="text-base text-text">No saved call has this session ID.</p>
+        <p className="text-base text-text">No saved call has this session ID</p>
         <p className="text-sm text-muted">
           The server keeps calls in its own database. A call from a different server is not there.
         </p>
@@ -183,7 +183,7 @@ export function InspectorPage({ sessionId, fetcher, onClose, closeLabel, objectU
         <ReplayError record={record} />
 
         {call.callErrors.length > 0 && (
-          <section data-testid="inspector-call-errors" aria-labelledby="inspector-call-errors-heading" className="space-y-3">
+          <section data-testid="inspector-call-errors" aria-labelledby="inspector-call-errors-heading" className="space-y-4">
             <h2 id="inspector-call-errors-heading" className={eyebrow}>
               Errors with no turn
             </h2>
@@ -191,7 +191,7 @@ export function InspectorPage({ sessionId, fetcher, onClose, closeLabel, objectU
           </section>
         )}
 
-        <section aria-labelledby="inspector-turns-heading" className="space-y-6">
+        <section aria-labelledby="inspector-turns-heading" className="space-y-4">
           <h2 id="inspector-turns-heading" className={eyebrow}>
             Turns
           </h2>
