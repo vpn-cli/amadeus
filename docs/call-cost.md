@@ -111,7 +111,7 @@ TTS fake-tts: 31 characters (source: pipeline), cost 0.000930 USD
   One example is a Deepgram STT turn that stops with no later final event. A second example is a TtsTurn that a barge-in stops before its last flushed chunk.
 - A TTS row with 2 TtsTurns can hold a reported value and a pipeline count. The row then shows the source `adapter`.
   For example, a report of 30 on the ack and no report on the reply give 61 characters: 30 reported and 31 from the pipeline.
-- No live call was made. Thus no report of a real adapter was examined. A human step must make sure that a live call shows `(source: adapter)`.
+- Live call 1 is the only call with the real adapters (n = 1 call). Its STT line and its TTS line show `(source: adapter)`. See the section "Real cost for each minute".
 - An LLM request that ends with no usage report adds no tokens. Examples are an abort at a barge-in, an error and a timeout. The column `llm_requests_without_usage` counts these requests. The provider can bill their tokens.
 - A capture that the runtime discards later (for example, echo) counts, because the runtime sent its audio to STT.
 - If a TtsTurn has no report, the text that the pipeline sent to TTS before a barge-in counts in full.
@@ -191,7 +191,46 @@ If the price table has a number price for a line, the line gives a cost in USD. 
 
 ## Real cost for each minute
 
-The real cost for each minute is not measured. The measurement needs one live call with the real adapters, and a person must do the call. An agent must not make a live call.
+Live call 1 measured the real cost for each minute on 2026-12-24 (n = 1 call). The call used the real adapters on commit `77e1a29`.
+The session ID is `6c7ebd54-3570-4e5f-9a9b-935bca170206`. The call length was 74.991 s (n = 1 call).
+
+The cost script used the price table of commit `7fe05aa`. That table has the standard Nova-3 price of 0.0077 USD for each audio minute.
+The table of commit `77e1a29` had the promo price of 0.0048 USD. These lines are a copy of the cost report:
+
+```
+Session: 6c7ebd54-3570-4e5f-9a9b-935bca170206
+Call duration: 74.991 s
+STT deepgram-nova-3: 27.700 s of audio (source: adapter), cost 0.003555 USD
+LLM groq openai/gpt-oss-20b: 725 prompt tokens, 90 completion tokens, 1 requests, 0 requests with no usage, cost 0.000156 USD
+LLM groq qwen/qwen3.8-27b: 10358 prompt tokens, 269 completion tokens, 12 requests, 1 requests with no usage, cost 0.009362 USD
+TTS deepgram-aura-2: 545 characters (source: adapter), cost 0.016350 USD
+Total usage: 27.700 s of STT audio, 11083 LLM prompt tokens, 359 LLM completion tokens, 545 TTS characters
+Total cost: 0.029423 USD
+Cost for each minute: 0.023541 USD
+```
+
+The cost for each minute was 0.023541 USD at list prices (n = 1 call). The total cost of the call was 0.029423 USD (n = 1 call).
+
+### Price table of the result
+
+The command `git diff --exit-code 7fe05aa 91f123e -- apps/server/config/price-table.json` gave no output and the exit code 0.
+Thus the price table of the result is the same as the price table of main at commit `91f123e`. No price is different.
+
+### Limits of the result
+
+- The sample is 1 call (n = 1 call). A call with different turns, tool calls or text gives a different cost.
+- The costs use the list prices of the price table. The prices were checked on 2026-12-24.
+- The accounts of the project use free plans. Thus the real bill of the call was 0 USD.
+- CALL_SUMMARY was on. Thus the LLM lines include the summary request: 1 request of `openai/gpt-oss-20b`.
+- The line of `qwen/qwen3.8-27b` has 1 request with no usage. Its tokens are not in the cost, but the provider can bill them.
+- The STT line and the TTS line show `(source: adapter)`. No bill of a provider confirmed these quantities.
+
+The values of this section are also in the data file [data/measured-2026-12-24.json](data/measured-2026-12-24.json).
+The keyless test `packages/evals/src/docs/measured-2026-12-24.test.ts` compares the data file with this section.
+
+### Steps for a new measurement
+
+A new measurement needs one live call with the real adapters, and a person must do the call. An agent must not make a live call.
 
 Steps for Vipin:
 
