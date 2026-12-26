@@ -103,6 +103,13 @@ export default defineConfig({
           functions: 91,
           lines: 86,
         },
+        // Embeddings thresholds: measured value (2026-12-26), rounded down, minus 1 point.
+        "src/adapters/embeddings/**/*.ts": {
+          statements: 94,
+          branches: 82,
+          functions: 96,
+          lines: 94,
+        },
         // Lifecycle thresholds: measured value (2026-12-22), rounded down, minus 1 point.
         "src/lifecycle/**/*.ts": {
           statements: 96,
