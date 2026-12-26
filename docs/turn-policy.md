@@ -7,12 +7,12 @@ This doc describes the end-of-turn policy, the text rule and the eval that measu
 - The policy is `decideEndOfTurn` in `apps/server/src/vad/turn-policy.ts`. It is a pure function.
 - The text rule is `scoreTurnText` in `apps/server/src/pipeline/turn-text-rule.ts`. It is a pure function and the baseline detector.
 - The eval is `sweepTurnPolicy` in `packages/evals/src/turn-taking/policy-sweep.ts`.
-- The `TurnDetector` interfaces are in `apps/server/src/adapters/types.ts`. Vipin approved them on 2026-12-24 (contract proposal 2).
+- The `TurnDetector` interfaces are in `apps/server/src/adapters/types.ts`. Vipin approved them on 2026-12-24 (contract proposal 2). They are on `main` from pull request #60 (merge commit 3dd243d).
 - The text-rule detector and the fake detector implement the interfaces. See the section `Turn detectors`.
-- No module of `apps/server/src/runtime` or `apps/server/src/session` calls the policy, the text rule or a detector. Thus the runtime does not use the 2 detectors.
-- No config value selects a detector.
-- The server uses the fixed wait: `endSilenceMs` 550 of `DEFAULT_SEGMENTER_CONFIG` in `apps/server/src/vad/segmenter.ts`.
-- `SileroVadSegmenter` in `apps/server/src/adapters/vad/silero.ts` drives the segmenter with this fixed wait.
+- With `TURN_DETECTOR=text-rule` and the Silero VAD, the runtime applies the policy with the text-rule detector. See the section `Policy in the runtime`.
+- The config value `TURN_DETECTOR` selects the detector. The default is `off`.
+- With the default, the server uses the fixed wait: `endSilenceMs` 550 of `DEFAULT_SEGMENTER_CONFIG` in `apps/server/src/vad/segmenter.ts`.
+- With the default, `SileroVadSegmenter` in `apps/server/src/adapters/vad/silero.ts` drives the segmenter with this fixed wait.
 - No production value is selected.
 - The eval set has 6 turns and 1 labeled pause. This set is too small for a decision.
 - The spike `spikes/smart-turn` gives the scores of Pipecat Smart Turn for the eval. Its results are in `spikes/smart-turn/README.md`.
@@ -146,7 +146,7 @@ The tests of the option:
 
 ## Turn detectors
 
-The interfaces are `TurnDetectorAdapter`, `TurnDetectorSession`, `TurnDetectorInput` and `TurnDetectorCapabilities` in `apps/server/src/adapters/types.ts`. Two detectors implement them. No runtime module calls them.
+The interfaces are `TurnDetectorAdapter`, `TurnDetectorSession`, `TurnDetectorInput` and `TurnDetectorCapabilities` in `apps/server/src/adapters/types.ts`. Two detectors implement them. If `TURN_DETECTOR` is `text-rule`, the runtime uses the text-rule detector. The fake detector is only for tests.
 
 | Detector | File | `capabilities.audio` | Score |
 |---|---|---|---|
@@ -177,6 +177,125 @@ The tests of the detectors:
 
 - `pnpm -C apps/server exec vitest run src/adapters/turn-detector src/adapters/fakes`
 
+## Policy in the runtime
+
+This section describes part 3 of roadmap Phase 3: the end-of-turn policy in the runtime. No production value is selected.
+
+### Config
+
+The server reads 6 variables at the start. Only `loadTurnDetectorConfig` in `apps/server/src/adapters/factory.ts` reads them. `.env.example` lists each variable with no value.
+
+| Variable | Permitted values | Default |
+|---|---|---|
+| `TURN_DETECTOR` | `off` or `text-rule` | `off` |
+| `TURN_COMPLETE_SILENCE_MS` | An integer in ms from 0 to 550, with digits only. It is the wait after a complete score. | 550 |
+| `TURN_INCOMPLETE_SILENCE_MS` | An integer in ms of 550 or more, with digits only. It is the wait after an incomplete score. | 550 |
+| `TURN_COMPLETE_THRESHOLD` | A decimal number from 0 to 1. It must be more than `TURN_INCOMPLETE_THRESHOLD`. | 0.7 |
+| `TURN_INCOMPLETE_THRESHOLD` | A decimal number from 0 to 1. It must be less than `TURN_COMPLETE_THRESHOLD`. | 0.3 |
+| `TURN_DETECTOR_TIMEOUT_MS` | An integer in ms from 1 to 10000. It is the time limit of one score call. | 300 |
+
+Rules of the config:
+
+- No value, an empty value or spaces only give the default.
+- No variable changes `endSilenceMs`. It stays 550.
+- The default of each wait is 550 ms, the value in `DEFAULT_TURN_POLICY_CONFIG`. Thus with the defaults, each score gives the fixed wait.
+- A wrong value or an invalid policy stops the server start. The error names the variable, or it starts with `Invalid turn policy config:`.
+- The server examines each variable also when `TURN_DETECTOR` is `off`.
+- The default time limit of 300 ms is only a safe default.
+- No production value is selected. The selection is decision eot-3, and only Vipin can make it.
+- The tests are in `apps/server/src/adapters/turn-detector/config.test.ts` and `apps/server/src/adapters/factory.turn-detector.test.ts`.
+
+### Default
+
+- The default of `TURN_DETECTOR` is `off`.
+- With `off`, the runtime opens no detector session and makes no score call.
+- The VAD path is the path of today: `SileroVadSegmenter` with the fixed wait of 550 ms.
+- `apps/server/src/adapters/factory.turn-detector.test.ts` shows that the adapters of the call then have no `turnDetection`.
+- `apps/server/src/agent/handler.turn-detector.test.ts` shows that a call with no `turnDetection` opens no detector session.
+
+### Design
+
+The policy needs the silence time at each VAD window. The contract gives no silence time before the `speech_end` event. But `VadSession.probability` gives the probability of each window. Thus a segmenter outside the vendor file can apply the policy at each window.
+
+1. `PolicyVadSegmenter` (`apps/server/src/vad/policy-segmenter.ts`) is the VAD segmenter of a call with a detector.
+2. It gets the probability of each window of 512 samples (32 ms) from `VadSession.probability`.
+3. It gives each probability to the pure segmenter `VadHysteresisSegmenter` in `apps/server/src/vad/segmenter.ts`.
+4. The segmenter has a new optional input, the function `SilenceEndDecider`. The segmenter calls it at each silent window of a user turn.
+5. In `PolicyVadSegmenter`, this function calls `decideEndOfTurn(silenceMs, score, config)`.
+6. `silenceMs` is the time from the end of the last voiced window to the end of this window.
+7. The score is the newest score of the detector for the turn, or null.
+
+With no `SilenceEndDecider`, the segmenter gives the events of today. `apps/server/src/vad/segmenter.property.test.ts` shows this.
+
+`TurnDetectorController` (`apps/server/src/runtime/turn-detector-controller.ts`) uses the detector session of the call:
+
+- The runtime calls `open()` at the start of a call and `close()` at the end of the call.
+- The controller calls `startTurn` at the start of a user turn.
+- It calls `push` for each mic frame of the turn only if `capabilities.audio` is true. The text-rule detector has `capabilities.audio` false.
+- At a silent window, it starts a score call only if no score call is open. Thus a turn has a maximum of 1 open score call.
+- Each score call gets the turn ID, the newest partial transcript and the silence time. The transcript is the finals of the turn, then the newest partial.
+- Each score call gets an `AbortSignal`. The signal aborts at the time limit, at a voiced window, at the end or abort of the turn and at the call end.
+- The frame path never waits for a score call. The segmenter reads the newest stored score, and the result of a call comes later.
+
+The turn stays open in the wait. If the user speaks again in the wait, the segmenter gets a voiced window, and the same turn continues. The turn keeps its turn ID, and the server stores 1 user transcript for it. `apps/server/src/runtime/turn-detection.test.ts` shows this.
+
+The design has no shorter wait in the segmenter with a timer in the runtime. That design can end a turn while the user speaks again at the end of the wait.
+
+Metrics and trace:
+
+- The detector is a new pipeline stage. `TurnTimer.recordTurnDetectorScore` in `apps/server/src/metrics/turn-timer.ts` records the mark of each score call with a result.
+- The trace has the span `turn_detector` with the duration, the score and the number of score calls (`apps/server/src/metrics/turn-spans.ts`).
+- `vad_end_ms` of a turn is the silence time at the end decision.
+- The `turn_metrics` event has no new field.
+
+### Fallbacks
+
+- These 4 failures give 1 stored error: a failed `open`, a rejected score, a score call that throws and an invalid score.
+- The stored error has the stage `vad` and the code `turn_detector_error`.
+- The server also writes 1 warn log line `turn_detector_error`.
+- After this error, the call continues with the fixed wait and no detector. The controller makes no more detector calls.
+- The caller gets no error event.
+- The time limit `TURN_DETECTOR_TIMEOUT_MS` aborts the open score call. A voiced window also aborts it. Then the policy uses no score, and the abort is not an error.
+- A null score gives the fixed wait of 550 ms.
+- If the VAD is not Silero, the server writes the warn line `turn_detector_needs_silero`. Then no detector is on, and the end of turn is the fixed wait.
+
+The tests of the fallbacks:
+
+- `apps/server/src/runtime/turn-detection.test.ts`: a failed open, a rejected score, a score call that throws, a slow detector and a null score.
+- `apps/server/src/runtime/turn-detector-controller.test.ts`: an invalid score, the time limit and the abort by a voiced window.
+- `apps/server/src/adapters/factory.turn-detector.test.ts`: a VAD that is not Silero.
+
+### Limits in the runtime
+
+- The silence time counts in steps of 32 ms, the length of 1 VAD window. Thus a wait ends at the first step that is equal to or more than the wait.
+- A wait of 550 ms ends at a silence of 576 ms. `apps/server/src/vad/policy-segmenter.test.ts` asserts 576 ms.
+- In `apps/server/src/runtime/turn-detection.test.ts`, the assertion for the wait of 550 ms accepts 576 ms to less than 620 ms.
+- A complete score with a wait of 256 ms ends at 256 ms in `apps/server/src/vad/policy-segmenter.test.ts`. In `apps/server/src/runtime/turn-detection.test.ts`, the assertion accepts 256 ms to less than 300 ms.
+- The first score call of a turn starts at the silent window of 32 ms (`apps/server/src/runtime/turn-detection.test.ts`).
+- The segmenter reads the score before it gives the window to the controller. Thus a score applies from the window after its call (`apps/server/src/vad/policy-segmenter.test.ts`).
+- Thus the earliest end with a score is at a silence of 64 ms.
+- The text rule needs partial transcripts. An empty transcript gives no score, and then the policy uses the fixed wait.
+- No live call with the detector was done. No measurement of live partial transcripts was done.
+- The session config and the `turn_metrics` event do not name the detector. The log line `turn_detector_on` and the trace span `turn_detector` show it.
+
+Two human steps are open:
+
+1. Select the production values of the policy and of the time limit (decision eot-3). Only Vipin can make this decision.
+2. Do a live call with `TURN_DETECTOR=text-rule` and real keys. Only Vipin can do this call.
+
+### Check
+
+1. Set `TURN_DETECTOR` to `text-rule` in the environment of the server.
+2. Use the Silero VAD. It is the default with `VOICE_ADAPTERS=real` and with `VOICE_ADAPTERS=demo`.
+3. Start the server.
+4. Find the info log line `turn_detector_on` in the log of the server start.
+
+The line `turn_detector_on` has the detector name and the policy values: `detector`, `end_silence_ms`, `complete_silence_ms`, `incomplete_silence_ms`, `complete_threshold`, `incomplete_threshold` and `score_timeout_ms`.
+
+The tests of the policy in the runtime use fake adapters and need no API key. Run this command from the repo root:
+
+- `pnpm -C apps/server exec vitest run src/runtime/turn-detection.test.ts src/adapters/factory.turn-detector.test.ts`
+
 ## Limits
 
 - The label text replaces the partial transcript of a live STT.
@@ -192,7 +311,7 @@ The tests of the detectors:
 
 Decision: Vipin approved this change on 2026-12-24, as written (contract proposal 2 in `docs/contract-proposals.md`). `open()` and `close()` get no `AbortSignal` parameter.
 
-The change is in `apps/server/src/adapters/types.ts`. That file is a human-owned contract. Roadmap section 11 lists this change for Phase 3. The merge of the change into `main` waits for Vipin (`.agents/rules/git.md`, rule 4).
+The change is in `apps/server/src/adapters/types.ts`. That file is a human-owned contract. Roadmap section 11 lists this change for Phase 3. The change is on `main` from pull request #60 (merge commit 3dd243d).
 
 The approved change:
 
@@ -243,13 +362,11 @@ Rules of the change:
 - Each `score` call takes the AbortSignal of the turn. The call stops promptly when the turn aborts.
 - A detector in the runtime is a new pipeline stage. It records a mark in `apps/server/src/metrics/turn-timer.ts`.
 - Vendor code stays in `apps/server/src/adapters/<kind>/<vendor>.ts`. Code outside the adapters will import only the interface.
-- In a later task, the runtime will give the result of `score` to `decideEndOfTurn`. The fixed wait stays as the fallback.
+- The runtime gives the result of `score` to `decideEndOfTurn`. The fixed wait stays as the fallback. See the section `Policy in the runtime`.
 
 ## Work that is not done
 
-- The merge of the `TurnDetector` interfaces into `main`. It waits for Vipin (`.agents/rules/git.md`, rule 4).
-- The policy and a detector in the runtime.
-- A config value that selects a detector.
+- A live call with the text-rule detector and real keys. It is a human step.
 - An adapter for Pipecat Smart Turn behind the interface.
 - The spike for Deepgram Flux.
 - Barge-in in two stages.
