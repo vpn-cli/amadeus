@@ -50,9 +50,9 @@ export function useLandingMotion(
           for (const el of gsap.utils.toArray<HTMLElement>("[data-reveal]")) {
             gsap.fromTo(
               el,
-              { autoAlpha: 0, y: 32 },
+              { opacity: 0, y: 32 },
               {
-                autoAlpha: 1,
+                opacity: 1,
                 y: 0,
                 duration: 1.1,
                 ease: "expo.out",

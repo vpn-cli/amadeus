@@ -126,3 +126,79 @@ The barge-in measurements before and after the change are in [film-grain.md](fil
 ### Orb face (decision ui5-2)
 
 The orb face has 2 eyes and no mouth. The cheek blush stays (`--color-blush`). This section records the decision only. It proposes no change to the orb.
+
+## Phone check at 390 x 844
+
+This check examines the page on a phone for 2 defects. Rows S1 and S2 of the `/unslop` audit of pull request #5 gave these defects.
+
+- Row S1: a horizontal overflow of the page.
+- Row S2: reveal blocks that are absent from the accessibility tree, so a screen reader cannot read them.
+
+### Command and pass rule
+
+Run `pnpm -C apps/web test:e2e:phone` from the repo root. The command builds apps/web, then runs `apps/web/e2e/phone.e2e.ts`. It prints the 2 results and the status PASS or FAIL.
+
+In CI, `pnpm --filter @amadeus/web test:e2e` runs the same check after the echo check. The exit code is 0 for PASS, 1 for a fail of the pass rule and 2 for an error.
+
+Pass rule: overflow = 0 px in each of the 4 overflow cases, and absent = 0 in each of the 2 reveal cases.
+
+The check needs no API key and makes no live call. The script starts the API server with `VOICE_ADAPTERS=fake` and a vite preview of `apps/web/dist`. Headless Chromium uses a fake microphone.
+
+### What the script measures
+
+- Viewport: 390 x 844.
+- Overflow: `scrollWidth` minus `clientWidth` of the root element, in px. There are 4 cases: the landing first screen and the call screen, each with `?orb=webgl` and `?orb=css`.
+- The call screen is a call in echo mode, at state LISTENING.
+- Reveal blocks: before a scroll, the script examines each `[data-reveal]` block of the landing page. There are 2 cases: reduced motion off and reduced motion on.
+- A block is absent if the Playwright function `locator.ariaSnapshot()` gives an empty text for it.
+- Controls of the method: a temporary 150vw element gives an overflow of 195 px. A block with `visibility: hidden` is absent, and a block with `opacity: 0` is present.
+
+### Results
+
+"Before" is the page of the base commit f1f6ebf, with no correction. "After" is the page with the 2 corrections. Each value comes from one run.
+
+| Case | Before | After | Sample size |
+| --- | --- | --- | --- |
+| Overflow, landing, webgl | 61 px | 0 px | n = 1 run |
+| Overflow, landing, css | 61 px | 0 px | n = 1 run |
+| Overflow, call, webgl | 61 px | 0 px | n = 1 run |
+| Overflow, call, css | 61 px | 0 px | n = 1 run |
+| Reveal, reduced motion off | 11 of 11 blocks absent | 0 of 11 blocks absent | n = 1 run |
+| Reveal, reduced motion on | 0 of 11 blocks absent | 0 of 11 blocks absent | n = 1 run |
+
+Before the corrections, `scrollWidth` was 451 px and `clientWidth` was 390 px in each overflow case (n = 1 run). The elements past the right edge were `.orb-stage` and, with WebGL, the orb canvas.
+
+The status of the script was FAIL before the corrections and PASS after the corrections (n = 1 run each).
+
+### Corrections
+
+1. Overflow (audit row S1): `overflow-x-clip` on the landing hero section and on the call screen, in `apps/web/src/App.tsx`. The orb and its canvas keep their size.
+2. Reveal blocks (audit row S2): the reveal tween in `apps/web/src/landing/useLandingMotion.ts` animates only `opacity` and `y`, in place of `autoAlpha`.
+
+`autoAlpha` also sets `visibility: hidden`, and that removes a block from the accessibility tree. With reduced motion on, the hook loads no motion library, so that page does not change.
+
+The unit tests `apps/web/src/App.test.tsx` and `apps/web/src/landing/useLandingMotion.test.tsx` examine the 2 corrections.
+
+### Screenshot comparison at 1440 x 900
+
+The wide mode of the script takes 4 screenshots at 1440 x 900: landing webgl, landing css, call webgl and call css. The flag `--wide-shots` starts the wide mode.
+
+The screenshots use a paused Playwright clock, a seeded `Math.random` and reduced motion. Thus 2 runs of the same page give the same image.
+
+- Control before the change: 2 runs gave the same SHA-256 for 4 of 4 screenshots (n = 2 runs). A third run gave the same result (n = 1 run).
+- After the overflow correction: 4 of 4 screenshots had the same SHA-256 as before the change (n = 1 run). Thus the orb looks the same at 1440 x 900.
+
+The reveal correction does not change these screenshots. They use reduced motion, and with reduced motion the hook loads no motion library.
+
+### Licence
+
+The check uses Playwright (Apache-2.0), which apps/web already has as a dependency. The task adds no new library.
+
+### Not corrected
+
+This task corrects only audit rows S1 and S2. Audit rows S3 to S26 and R1 to R10 are not corrected.
+
+### Human steps
+
+1. Open the page on a real phone. Make sure that the page has no horizontal scroll and that the orb looks correct.
+2. Do one pass with a screen reader on the landing page. Make sure that it reads each reveal block before a scroll.

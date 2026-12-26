@@ -181,7 +181,7 @@ Telephony, speech-to-speech models, multi-language, WebRTC transport and horizon
 | --- | --- | --- |
 | 0 | Barge-in comparison of `main` and `feat/ui-redesign` | Done. No difference: Mann-Whitney p = 0.510, permutation test p = 0.282 (`main` n = 30 trials, branch n = 40 trials). |
 | 0 | U22 STOP on pull request #5 | Open. It waits for a ruling from Vipin. |
-| 0 | `/unslop` audit of `apps/web` | Not done. |
+| 0 | `/unslop` audit of `apps/web` | Done on 2026-12-24 (35 files, as a report). A phone check at 390 x 844 measured audit rows S1 and S2 (n = 1 run before, n = 1 run after). Overflow before: 61 px in each of 4 cases (first screen and call screen, WebGL orb and CSS orb). Overflow after: 0 px in each of the 4 cases. Reveal blocks absent before: 11 of 11 blocks with reduced motion off, and 0 of 11 blocks with reduced motion on. Reveal blocks absent after: 0 of 11 blocks with reduced motion off, and 0 of 11 blocks with reduced motion on. Corrections: `overflow-x-clip` on the hero and the call screen (3ad0f07), and `opacity` in place of `autoAlpha` for the reveal blocks (703d54d). The 4 screenshots at 1440 x 900 did not change. The `/unslop` audit of the changed files, as a report only, found 2 items and changed no file. Not corrected: audit rows S3 to S26 and R1 to R10. Not done: a look at the page on a real phone and one pass with a screen reader. These 2 items are human steps. See [design-system.md](design-system.md#phone-check-at-390-x-844). |
 | 0 | Practice call with real adapters | Done on 2026-12-17. It is the source of the scenario `practice-call-full`. |
 | 0 | Demo video, README link, tag `v1.0-spec` | Not done. They need Vipin. |
 | 1 | E1 to E5 | Merged (pull requests #7 to #11). |
