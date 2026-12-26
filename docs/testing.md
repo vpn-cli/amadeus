@@ -20,7 +20,8 @@ Start each command from the repo root. No layer needs an API key, except the liv
 
 The CI steps of the layers are in `.github/workflows/ci.yml`:
 
-- The step `Test` of the job `ci` runs the layers of rows 1 to 4 and of row 7.
+- The steps `Test`, `Server coverage`, `Audio coverage` and `Protocol coverage` of the job `ci` run the layers of rows 1 to 4 and of row 7. Each test runs one time.
+- The 3 coverage steps run all tests of `apps/server`, `packages/audio` and `packages/protocol`. The step `Test` runs the tests of the other packages.
 - The steps `E2E (echo mode)` and `E2E (agent mode, fake adapters)` of the job `e2e` run the layer of row 5.
 - The step `Eval gate (replay)` of the job `ci` runs the layer of row 6.
 
@@ -36,7 +37,7 @@ The rules are in `.claude/workflows/orchestrate.js`, at lines 359, 409 and 433:
 - Line 409 is a rule for the worker: "Do not change a locked file".
 - Line 433 is a rule for the check of the verifier: each locked file "must be identical to its copy".
 
-The worker writes its own tests in the `*.test.ts` file next to the locked test. Thus the 2 files test the same module, and the step `Test` runs both.
+The worker writes its own tests in the `*.test.ts` file next to the locked test. Thus the 2 files test the same module, and the job `ci` runs both.
 
 The script does not give the name of a locked test: the verifier selects it. Some locked tests have the name `*.locked.test.ts`. Other locked tests have a first comment line that starts with `Locked test of subtask`.
 
