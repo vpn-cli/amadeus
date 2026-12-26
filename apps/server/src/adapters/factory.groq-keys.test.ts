@@ -39,7 +39,7 @@ const GEMINI = {
   reasoningEffort: "minimal",
 } as const;
 
-const BASE_ENV = { LLM_PROVIDER: "groq", GROQ_API_KEY: KEY_ONE } as const;
+const BASE_ENV = { LLM_PROVIDER: "groq", GROQ_API_KEY: KEY_ONE, PROMPT_VERSION: "voice-v3.3" } as const;
 const KEYS_ENV = {
   ...BASE_ENV,
   GROQ_API_KEY_2: KEY_TWO,

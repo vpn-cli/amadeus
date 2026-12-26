@@ -28,6 +28,7 @@ const BOTH_ON_ENV: Record<string, string | undefined> = {
   GROQ_API_KEY: "test-key",
   HELP_SEARCH: "on",
   ACTION_TOOL: "on",
+  PROMPT_VERSION: "voice-v3.3",
 };
 
 const BOTH_ON = { helpSearch: true, actionTool: true } as const;

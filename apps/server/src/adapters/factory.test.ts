@@ -95,7 +95,7 @@ describe("adapter factory (I9)", () => {
   it("keeps the 3 Groq entries of the default chain and logs no skipped entries", () => {
     const { logger, warnings } = createTestLogger();
     const prepared = prepareAgentAdapters({
-      env: { LLM_PROVIDER: "groq", GROQ_API_KEY: "test-groq-key" },
+      env: { LLM_PROVIDER: "groq", GROQ_API_KEY: "test-groq-key", PROMPT_VERSION: "voice-v3.3" },
       logger,
     });
 
@@ -143,7 +143,7 @@ describe("adapter factory (I9)", () => {
     expect(sttBundle.sttAdapter.name).toBe("deepgram-nova-3");
 
     const llmOnly = prepareAgentAdapters({
-      env: { LLM_PROVIDER: "groq", GROQ_API_KEY: "groq-key" },
+      env: { LLM_PROVIDER: "groq", GROQ_API_KEY: "groq-key", PROMPT_VERSION: "voice-v3.3" },
     });
     const llmBundle = llmOnly.createAdapters({
       sessionId: "s-4",

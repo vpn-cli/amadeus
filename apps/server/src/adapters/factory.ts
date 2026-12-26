@@ -9,7 +9,12 @@ import {
   parseLlmModels,
 } from "../session/config.js";
 import type { LlmModelEntry, LlmProvider, SessionConfig } from "../session/types.js";
-import { selectSystemPrompt } from "../pipeline/prompt.js";
+import { selectSystemPrompt, type ContextPlacement } from "../pipeline/prompt.js";
+import {
+  helpSearchDefaultFor,
+  parsePromptVersion,
+  resolvePromptProfile,
+} from "../agent/prompt-profile.js";
 import {
   DEFAULT_TURN_POLICY_CONFIG,
   requiredSilenceMs,
@@ -186,6 +191,16 @@ export interface AgentAdaptersBundle {
    * selection is "text-rule" and the VAD is Silero. Not set: the fixed wait of the VAD.
    */
   readonly turnDetection?: TurnDetectionOptions;
+  /**
+   * Where the time line and the known order IDs line go in each LLM request (G31).
+   * It is set only with a real LLM, from the prompt version. Not set: "system_end".
+   */
+  readonly contextPlacement?: ContextPlacement;
+  /**
+   * The history cap of each LLM request, in estimated tokens. It is set only with a
+   * real LLM, from the prompt version. Not set: the default cap of the runtime (1500).
+   */
+  readonly historyTokenCap?: number;
 }
 
 export interface AdapterFactoryContext {
@@ -207,7 +222,8 @@ export interface PreparedAgentAdapters {
    */
   readonly preloadModels: () => Promise<readonly string[]>;
   /**
-   * true only when HELP_SEARCH is "on" and the LLM is a real provider. Then each
+   * true only when the LLM is a real provider and the help search is on: HELP_SEARCH
+   * is "on", or HELP_SEARCH has no value and the prompt version is voice-v4. Then each
    * call gets the tool search_help and the help paragraph of the system prompt.
    */
   readonly helpSearch: boolean;
@@ -611,7 +627,16 @@ export function prepareAgentAdapters(options: {
   }
   const requestedVadWorkers = loadVadWorkers(env);
   const ttsVoice = resolveTtsVoice(env);
-  const helpSearchConfig = loadHelpSearchConfig(env);
+  // A wrong PROMPT_VERSION throws here, also with the fake or demo LLM.
+  const promptVersionName = parsePromptVersion(env);
+  // The help search needs a real LLM. With the fake LLM, the fake tools and the default prompt stay.
+  // The demo LLM is not a real LLM either: the demo keeps only get_order_status.
+  const realLlm = selection.llm !== "fake" && selection.llm !== "demo";
+  // With a real LLM, the default of HELP_SEARCH comes from the prompt version (on for voice-v4).
+  // With the fake or demo LLM, the default stays off, as on main.
+  const helpSearchConfig = realLlm
+    ? loadHelpSearchConfig(env, helpSearchDefaultFor(promptVersionName))
+    : loadHelpSearchConfig(env);
   // A wrong value throws here, also when the help search is off.
   const requestedHelpRetriever = loadHelpRetrieverName(env);
   const actionToolConfig = loadActionToolConfig(env);
@@ -774,9 +799,6 @@ export function prepareAgentAdapters(options: {
     );
   }
 
-  // The help search needs a real LLM. With the fake LLM, the fake tools and the default prompt stay.
-  // The demo LLM is not a real LLM either: the demo keeps only get_order_status.
-  const realLlm = selection.llm !== "fake" && selection.llm !== "demo";
   const helpSearch = helpSearchConfig.enabled && realLlm;
   if (helpSearchConfig.enabled && !helpSearch) {
     options.logger?.warn({ llm: selection.llm }, "help_search_needs_real_llm");
@@ -786,8 +808,16 @@ export function prepareAgentAdapters(options: {
   if (actionToolConfig.enabled && !actionTool) {
     options.logger?.warn({ llm: selection.llm }, "action_tool_needs_real_llm");
   }
-  const { systemPrompt, promptVersion } = selectSystemPrompt({ helpSearch, actionTool });
-  const toolSchemaVersion = toolSchemaVersionOf(toolDefinitionsFor({ helpSearch, actionTool }));
+  // With a real LLM, the prompt version gives the prompt, the tools and the request layout.
+  // With the fake or demo LLM, the prompt and the tools stay as on main.
+  const promptProfile = realLlm
+    ? resolvePromptProfile(promptVersionName, { helpSearch, actionTool })
+    : undefined;
+  const { systemPrompt, promptVersion } =
+    promptProfile ?? selectSystemPrompt({ helpSearch, actionTool });
+  const toolSchemaVersion =
+    promptProfile?.toolSchemaVersion ??
+    toolSchemaVersionOf(toolDefinitionsFor({ helpSearch, actionTool }));
   const helpRetrieverName: "off" | HelpRetrieverName = helpSearch ? requestedHelpRetriever : "off";
   if (!helpSearch && requestedHelpRetriever !== "lexical") {
     options.logger?.warn({ retriever: requestedHelpRetriever }, "help_retriever_needs_help_search");
@@ -973,15 +1003,21 @@ export function prepareAgentAdapters(options: {
             ? new AppToolExecutor()
             : selection.llm === "fake"
             ? new FakeToolExecutor({ scheduler: ctx.scheduler })
-            : helpRetriever !== undefined || actionTool
-              ? new AppToolExecutor({
-                  ...(helpRetriever !== undefined ? { helpRetriever } : {}),
-                  ...(actionTool ? { actionTool: true } : {}),
-                })
-              : new AppToolExecutor(),
+            : new AppToolExecutor({
+                ...(helpRetriever !== undefined ? { helpRetriever } : {}),
+                ...(actionTool ? { actionTool: true } : {}),
+                toolsVersion: promptProfile!.toolsVersion,
+              }),
         clipSource: fileClipSource ?? new ToneClipSource(ctx.config.clips),
         systemPrompt,
         promptVersion,
+        // The request layout of the prompt version: only with a real LLM.
+        ...(promptProfile !== undefined
+          ? {
+              contextPlacement: promptProfile.contextPlacement,
+              historyTokenCap: promptProfile.historyTokenCap,
+            }
+          : {}),
         ...(agentErrorClip !== undefined ? { agentErrorClip } : {}),
         ...(turnDetectorOn
           ? {

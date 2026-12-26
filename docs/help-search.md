@@ -10,7 +10,7 @@ The LLM must answer only from the articles in the tool result.
 
 This is part 1 of the help-article search of Phase 4 (docs/ROADMAP.md section 8).
 Part 1 has the corpus, the labeled query set, a lexical retriever with no model, the tool and a measurement command.
-The help search is off by default.
+With a real LLM, the default of `HELP_SEARCH` comes from `PROMPT_VERSION`. The help search is on by default with `voice-v4`, and off by default with `voice-v3.3`.
 Part 3 adds an embeddings retriever with a local model. The lexical retriever stays the default retriever.
 
 The code is in `apps/server/src/tools/search-help.ts` and `apps/server/src/tools/help/`.
@@ -132,8 +132,10 @@ The result uses the key `ref` for the article id, not `id`.
 Reason: `extractKnownIdsFromToolResult` in `apps/server/src/pipeline/spoken-form.ts` reads each key `id`, `*_id` and `*Id` as an order ID.
 
 `AppToolExecutor` in `apps/server/src/tools/registry.ts` adds `search_help` only when it gets a help retriever.
-Then the tool definitions are `TOOLS_V4_HELP_DEFINITIONS`: `get_order_status`, then `search_help`. Their version label is `tools-v4+help-v1`.
+With `PROMPT_VERSION=voice-v3.3`, the tool definitions are `TOOLS_V4_HELP_DEFINITIONS`: `get_order_status`, then `search_help`. Their version label is `tools-v4+help-v1`.
 The system prompt then gets 1 help paragraph after the base prompt. Its version label is `voice-v3.3+help-v1`.
+With `PROMPT_VERSION=voice-v4` (the default), the tool definitions are `TOOLS_V5_HELP_DEFINITIONS`. Their version label is `tools-v5+help-v2`.
+The prompt label is then `voice-v4+help-v2`.
 The session record gets these 2 labels.
 
 The tool `search_help` runs in the tool stage that exists. Thus no new pipeline stage is necessary.
@@ -148,12 +150,14 @@ The server reads 2 variables for the help search. `.env.example` lists them with
 
 | Variable | Permitted values | Default |
 | --- | --- | --- |
-| `HELP_SEARCH` | `on` or `off` | `off` |
+| `HELP_SEARCH` | `on` or `off` | `on` with `PROMPT_VERSION=voice-v4`, `off` with `PROMPT_VERSION=voice-v3.3` |
 | `HELP_RETRIEVER` | `lexical` or `minilm` | `lexical` |
 
-The default is off. Reason: the tool changes the tool list and the system prompt, and then the eval recordings are out of date.
-With the default config, the tool definitions and the system prompt are byte-identical to main.
-The test `apps/server/src/adapters/factory.help.test.ts` shows this.
+The default of `HELP_SEARCH` is a part of the prompt version. `PROMPT_VERSION` has no value by default, so the server uses `voice-v4`.
+With `voice-v4`, the help search is on by default, with the lexical retriever and no model file. `HELP_SEARCH=off` still turns it off.
+With `voice-v3.3`, the help search is off by default. Reason: the eval recordings use `voice-v3.3` with the default tools.
+With `PROMPT_VERSION=voice-v3.3` and no `HELP_SEARCH` value, the tool definitions and the system prompt are byte-identical to the base commit.
+The test `apps/server/src/adapters/factory.help.test.ts` shows this. The test `apps/server/src/adapters/factory.prompt-version.test.ts` shows the `voice-v4` default.
 
 A variable with no value, or with only spaces, gets the default.
 A wrong value stops the server start with an error that names `HELP_SEARCH`. An example of a wrong value is `HELP_SEARCH=yes`.
@@ -165,8 +169,9 @@ With the help search off, the server loads no embeddings model. Then `HELP_RETRI
 With the fake LLM, the help search stays off, and the server loads no embeddings model.
 
 The tool is active only with a real LLM provider. With the fake LLM, the server keeps the default tools and the default system prompt.
-Then it writes the warn log line `help_search_needs_real_llm`.
-With `HELP_SEARCH=on` and a real LLM, the server writes the log line `help_search_on` at the start.
+With the fake or demo LLM, `HELP_SEARCH` has the default `off` for each `PROMPT_VERSION`.
+Only `HELP_SEARCH=on` with the fake or demo LLM gives the warn log line `help_search_needs_real_llm`.
+When the help search is on with a real LLM, the server writes the log line `help_search_on` at the start.
 This line gives the article count, the retriever name, the prompt version and the tool schema version.
 With `HELP_RETRIEVER=minilm`, the retriever name is `minilm-l6-v2-int8`.
 
@@ -234,7 +239,7 @@ The task uses only the dependencies that the repo already has. It adds no new de
 - A CI step that downloads the model. The CI tests use a fake runner and need no model file.
 - A recording of the eval set `agent-tools`, which has turns that need `search_help`. The live record run waits for Vipin. Also not done: scenarios for faithfulness to the articles and for a prompt injection in an article.
 - A live call with the tool. It is a human step.
-- A change of the default. The help search stays off by default.
+- A recording of the eval scenarios with `PROMPT_VERSION=voice-v4` and the help search on. The live record run waits for Vipin.
 - The tool `search_help` with the fake LLM. With the fake LLM, the help search stays off.
 
 ## Human steps
@@ -246,7 +251,7 @@ No live call with the tool was done for this task.
 
 Steps of the live call:
 
-1. Set `HELP_SEARCH=on` and `VOICE_ADAPTERS=real` in `.env` at the repo root.
+1. Set `VOICE_ADAPTERS=real` in `.env` at the repo root. With `PROMPT_VERSION=voice-v3.3`, also set `HELP_SEARCH=on`.
 2. From the repo root, start the app with pnpm dev.
 3. Open the web client and start a call.
 4. Ask 2 questions that an article answers. Ask 1 question that no article answers.

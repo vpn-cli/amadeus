@@ -150,7 +150,10 @@ When the tool is on, the system prompt gets 1 action paragraph after an empty li
 The paragraph tells the model to say the order ID again and to ask the user to say yes.
 With `HELP_SEARCH=on` also, both tools and both paragraphs are present. The help paragraph comes first.
 
-The session record gets the 2 version labels of this table.
+The default of `HELP_SEARCH` comes from `PROMPT_VERSION` (see docs/help-search.md). `PROMPT_VERSION` has no value by default, so the server uses `voice-v4`.
+With `voice-v4`, `HELP_SEARCH` is on by default, and `HELP_SEARCH=off` still turns it off. With `voice-v3.3`, `HELP_SEARCH` is off by default.
+
+The table below is for `PROMPT_VERSION=voice-v3.3`. The session record gets the 2 version labels of this table.
 
 | `HELP_SEARCH` | `ACTION_TOOL` | Prompt label | Tool label | Tools |
 | --- | --- | --- | --- | --- |
@@ -159,7 +162,10 @@ The session record gets the 2 version labels of this table.
 | off | on | `voice-v3.3+action-v1` | `tools-v4+action-v1` | `get_order_status`, `cancel_order` |
 | on | on | `voice-v3.3+help-v1+action-v1` | `tools-v4+help-v1+action-v1` | `get_order_status`, `search_help`, `cancel_order` |
 
-With the default config, the tool definitions and the system prompt are byte-identical to main.
+With `PROMPT_VERSION=voice-v4`, the labels have `voice-v4`, `tools-v5`, `help-v2` and `action-v2` in place of the labels above.
+For example, `HELP_SEARCH=on` and `ACTION_TOOL=on` give `voice-v4+help-v2+action-v2` and `tools-v5+help-v2+action-v2`.
+
+With `PROMPT_VERSION=voice-v3.3` and no `HELP_SEARCH` or `ACTION_TOOL` value, the tool definitions and the system prompt are byte-identical to the base commit.
 The test `apps/server/src/adapters/factory.action.test.ts` shows this with the SHA-256 values of main.
 This branch does not change the SHA-256 tests of the help search, `apps/server/src/adapters/factory.help.test.ts` and `apps/server/src/tools/search-help.test.ts`.
 
