@@ -1725,3 +1725,413 @@ describe("VoiceCallController (the key summary of GET /sessions/<id>)", () => {
     expect(snap.transcriptData).toBeNull();
   });
 });
+
+describe("VoiceCallController (second request for a null summary)", () => {
+  const SESSION_ID = "11111111-1111-4111-8111-111111111111";
+  const NEW_SESSION_ID = "22222222-2222-4222-8222-222222222222";
+  const SESSION_URL = `/sessions/${SESSION_ID}`;
+  const NEW_SESSION_URL = `/sessions/${NEW_SESSION_ID}`;
+  // The value of SUMMARY_REFETCH_DELAY_MS in controller.ts.
+  const DELAY_MS = 3000;
+  const TOKEN = "v1.1767225600000.Ab+c/d=e&f?g#h";
+  const TOKEN_URL = `/sessions/${SESSION_ID}?token=v1.1767225600000.Ab%2Bc%2Fd%3De%26f%3Fg%23h`;
+
+  function bodyFor(sessionId: string): Record<string, unknown> {
+    return {
+      session: {
+        id: sessionId,
+        started_at: 1000,
+        ended_at: 5000,
+        end_reason: "user_end_call",
+        timezone: "UTC",
+        config: {},
+      },
+      transcript: [],
+      metrics: [],
+      errors: [],
+    };
+  }
+
+  const BODY_WITH_NO_SUMMARY = bodyFor(SESSION_ID);
+
+  const OK_SUMMARY = {
+    status: "ok",
+    intent: "Check two orders",
+    orders: [
+      { order_id: "1042", status: "shipped" },
+      { order_id: "2077", status: null },
+    ],
+    result: "The agent gave the status of order 1042.",
+    follow_up: "Send the tracking link of order 2077.",
+    model: "fake:summary",
+    prompt_version: "summary-v1",
+    reason: null,
+    created_at: 6000,
+  };
+
+  const FAILED_SUMMARY = {
+    status: "failed",
+    intent: null,
+    orders: null,
+    result: null,
+    follow_up: null,
+    model: "fake:summary",
+    prompt_version: "summary-v1",
+    reason: "timeout",
+    created_at: 6000,
+  };
+
+  const SKIPPED_SUMMARY = {
+    ...FAILED_SUMMARY,
+    status: "skipped",
+    reason: "no_user_turn",
+  };
+
+  const NULL_BODY = { ...BODY_WITH_NO_SUMMARY, summary: null };
+  const OK_BODY = { ...BODY_WITH_NO_SUMMARY, summary: OK_SUMMARY };
+
+  interface MockResponse {
+    ok: boolean;
+    status: number;
+    json: () => Promise<unknown>;
+  }
+
+  function response(status: number, body: unknown): MockResponse {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    };
+  }
+
+  function mockGet(harness: ControllerTestHarness, status: number, body: unknown): void {
+    harness.fetchMock.mockResolvedValueOnce(response(status, body));
+  }
+
+  function getCount(harness: ControllerTestHarness, url: string): number {
+    return harness.fetchMock.mock.calls.filter((call) => call[0] === url).length;
+  }
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 5; i += 1) {
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  }
+
+  /** Starts a call, ends it and closes its socket. The drift interval of an open call would replace the snapshot. */
+  async function endedCall(
+    harness: ControllerTestHarness,
+    ctrl: VoiceCallController,
+    sessionId: string = SESSION_ID,
+  ): Promise<void> {
+    await ctrl.startCall();
+    const ws = harness.sockets.at(-1)!;
+    ws.readyState = 1;
+    ws.onopen?.(new Event("open"));
+    sendServerJson(ws, {
+      type: "session_ready",
+      session_id: sessionId,
+      protocol_version: PROTOCOL_VERSION,
+      timezone: "UTC",
+    });
+    sendServerJson(ws, { type: "call_ended", reason: "user_end_call" });
+    ws.close(1000, "");
+    await settle();
+  }
+
+  async function manualLoad(
+    harness: ControllerTestHarness,
+    ctrl: VoiceCallController,
+    status: number,
+    body: unknown,
+  ): Promise<void> {
+    mockGet(harness, status, body);
+    await ctrl.loadTranscript();
+    await settle();
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("sends one automatic request after 3000 ms with the session URL as the only argument", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+
+    mockGet(harness, 200, NULL_BODY);
+    await vi.advanceTimersByTimeAsync(DELAY_MS - 1);
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+    expect(harness.fetchMock).toHaveBeenLastCalledWith(SESSION_URL);
+    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([SESSION_URL]);
+
+    ctrl.unmount();
+  });
+
+  it("sends a maximum of one automatic request in each call, also after more manual loads", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+
+    mockGet(harness, 200, NULL_BODY);
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    expect(getCount(harness, SESSION_URL)).toBe(4);
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(4);
+    expect(ctrl.getSnapshot().transcriptData?.summary).toBeNull();
+
+    ctrl.unmount();
+  });
+
+  it("applies a summary object of the automatic response in one update, with no loading state", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+
+    let resolveLate: (value: MockResponse) => void = () => {};
+    harness.fetchMock.mockReturnValueOnce(
+      new Promise<MockResponse>((resolve) => {
+        resolveLate = resolve;
+      }),
+    );
+    const statuses: string[] = [];
+    ctrl.subscribe(() => {
+      statuses.push(ctrl.getSnapshot().transcriptStatus);
+    });
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+    expect(ctrl.getSnapshot().transcriptError).toBeNull();
+    expect(statuses).toEqual([]);
+
+    resolveLate(response(200, OK_BODY));
+    await settle();
+    const snap = ctrl.getSnapshot();
+    expect(snap.transcriptStatus).toBe("loaded");
+    expect(snap.transcriptError).toBeNull();
+    expect(snap.transcriptData).toEqual(OK_BODY);
+    expect(snap.transcriptData?.summary).toEqual(OK_SUMMARY);
+    expect(statuses).toEqual(["loaded"]);
+
+    ctrl.unmount();
+  });
+
+  it.each<[string, () => Promise<MockResponse>]>([
+    ["HTTP 500", async () => response(500, { error: "internal" })],
+    ["a rejected fetch", () => Promise.reject(new Error("network down"))],
+    [
+      "a body that fails the schema",
+      async () =>
+        response(200, {
+          ...BODY_WITH_NO_SUMMARY,
+          summary: { ...OK_SUMMARY, status: "done" },
+        }),
+    ],
+    ["a body with summary null", async () => response(200, NULL_BODY)],
+  ])("keeps the snapshot and the console silent when the automatic request gets %s", async (_name, reply) => {
+    const harness = setupMocks();
+    const consoleSpies = (["log", "info", "warn", "error", "debug"] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+
+    const before = ctrl.getSnapshot();
+    const listener = vi.fn();
+    ctrl.subscribe(listener);
+    for (const spy of consoleSpies) {
+      spy.mockClear();
+    }
+    harness.fetchMock.mockImplementationOnce(reply);
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+    await vi.advanceTimersByTimeAsync(60000);
+
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+    expect(Object.is(ctrl.getSnapshot(), before)).toBe(true);
+    expect(listener).not.toHaveBeenCalled();
+    for (const spy of consoleSpies) {
+      expect(spy).not.toHaveBeenCalled();
+    }
+
+    ctrl.unmount();
+  });
+
+  it.each([
+    ["ok", OK_SUMMARY],
+    ["failed", FAILED_SUMMARY],
+    ["skipped", SKIPPED_SUMMARY],
+  ])("sends no automatic request when the first body has a summary object with status %s", async (_status, summary) => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, { ...BODY_WITH_NO_SUMMARY, summary });
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+
+    ctrl.unmount();
+  });
+
+  it("sends no automatic request when the first body has no key summary", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, BODY_WITH_NO_SUMMARY);
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+
+    ctrl.unmount();
+  });
+
+  it("sends no automatic request after a load error (HTTP 500)", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 500, { error: "internal" });
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("error");
+
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+
+    ctrl.unmount();
+  });
+
+  it("sends the token only in the URL of the automatic request", async () => {
+    const harness = setupMocks();
+    harness.fetchMock.mockResolvedValueOnce(
+      response(201, {
+        session_id: SESSION_ID,
+        token: TOKEN,
+        token_expires_at: 1767225600000,
+      }),
+    );
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    mockGet(harness, 200, NULL_BODY);
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+
+    const getCalls = harness.fetchMock.mock.calls.filter((call) => call[0] !== "/sessions");
+    expect(getCalls).toEqual([[TOKEN_URL], [TOKEN_URL]]);
+
+    ctrl.unmount();
+  });
+
+  it("clears the timer when a new call starts before 3000 ms, and the new call gets its own timer", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    harness.fetchMock.mockResolvedValueOnce(response(201, { session_id: NEW_SESSION_ID }));
+    await endedCall(harness, ctrl, NEW_SESSION_ID);
+    expect(ctrl.getSnapshot().sessionId).toBe(NEW_SESSION_ID);
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("idle");
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+
+    await manualLoad(harness, ctrl, 200, { ...bodyFor(NEW_SESSION_ID), summary: null });
+    mockGet(harness, 200, { ...bodyFor(NEW_SESSION_ID), summary: null });
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+    expect(getCount(harness, NEW_SESSION_URL)).toBe(2);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(getCount(harness, NEW_SESSION_URL)).toBe(2);
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+
+    ctrl.unmount();
+  });
+
+  it("ignores a late automatic response after a new call starts", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+
+    let resolveLate: (value: MockResponse) => void = () => {};
+    harness.fetchMock.mockReturnValueOnce(
+      new Promise<MockResponse>((resolve) => {
+        resolveLate = resolve;
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+
+    harness.fetchMock.mockResolvedValueOnce(response(201, { session_id: NEW_SESSION_ID }));
+    await ctrl.startCall();
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("idle");
+
+    resolveLate(response(200, OK_BODY));
+    await settle();
+    expect(ctrl.getSnapshot().transcriptData).toBeNull();
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("idle");
+
+    ctrl.unmount();
+  });
+
+  it("sends no request after unmount before 3000 ms", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    ctrl.unmount();
+    const fetchCount = harness.fetchMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(harness.fetchMock.mock.calls.length).toBe(fetchCount);
+  });
+
+  it("sends no automatic request when a second manual load before 3000 ms gets a summary object", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    await vi.advanceTimersByTimeAsync(1000);
+    await manualLoad(harness, ctrl, 200, OK_BODY);
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+    expect(ctrl.getSnapshot().transcriptData?.summary).toEqual(OK_SUMMARY);
+
+    ctrl.unmount();
+  });
+});
