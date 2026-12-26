@@ -51,9 +51,20 @@ export function parseResetDurationMs(value: string | null): number | null {
   return Math.round(total);
 }
 
-/** The registry key of one model of one provider endpoint. */
-export function llmRateLimitKey(provider: string, baseUrl: string, model: string): string {
-  return `${provider}|${baseUrl}|${model}`;
+/**
+ * The registry key of one model of one provider endpoint. The optional key alias is
+ * the name of the variable of the API key (for example GROQ_API_KEY_2), never its
+ * value. With an alias, each key of a model has its own state. With no alias, the
+ * key is the same as before.
+ */
+export function llmRateLimitKey(
+  provider: string,
+  baseUrl: string,
+  model: string,
+  keyAlias?: string,
+): string {
+  const key = `${provider}|${baseUrl}|${model}`;
+  return keyAlias === undefined ? key : `${key}|${keyAlias}`;
 }
 
 export interface LlmRateLimitRegistryOptions {

@@ -424,6 +424,110 @@ export function loadLlmModels(
   }
 }
 
+/** The variable of the main Groq key, and the key alias of the first key of each groq entry. */
+export const GROQ_PRIMARY_KEY_VAR = "GROQ_API_KEY";
+
+/** The variable with the names of the fallback Groq keys (docs/llm-failover.md). */
+export const GROQ_KEY_FALLBACKS_VAR = "GROQ_API_KEY_FALLBACKS";
+
+/** A variable name of the list: upper-case letters, digits and "_". A Groq key value has lower-case letters. */
+const ENV_VAR_NAME = /^[A-Z_][A-Z0-9_]*$/;
+
+/**
+ * Reads GROQ_API_KEY_FALLBACKS: a comma-separated list of names of environment
+ * variables, for example GROQ_API_KEY_2,GROQ_API_KEY_3. The list holds names,
+ * never key values. No value, an empty value or spaces only give an empty list:
+ * the fallback is off. Spaces around a name and empty items are ignored.
+ *
+ * An item that is not a variable name (upper-case letters, digits and "_"), the
+ * name GROQ_API_KEY, or a name that is 2 times in the list throws an Error that
+ * starts with "Invalid GROQ_API_KEY_FALLBACKS". The message gives the position
+ * of the item, never its text, because a wrong item can be a key value.
+ */
+export function loadGroqKeyFallbacks(
+  env: Record<string, string | undefined>,
+): readonly string[] {
+  const raw = emptyToUndefined(env[GROQ_KEY_FALLBACKS_VAR]);
+  if (raw === undefined) {
+    return [];
+  }
+  const names: string[] = [];
+  raw.split(",").forEach((item, index) => {
+    const name = item.trim();
+    if (name.length === 0) {
+      return;
+    }
+    const position = index + 1;
+    if (!ENV_VAR_NAME.test(name)) {
+      throw new Error(
+        `Invalid ${GROQ_KEY_FALLBACKS_VAR}: item ${position} is not a variable name. ` +
+          "Give names of variables (upper-case letters, digits and _), for example GROQ_API_KEY_2, never a key value.",
+      );
+    }
+    if (name === GROQ_PRIMARY_KEY_VAR) {
+      throw new Error(
+        `Invalid ${GROQ_KEY_FALLBACKS_VAR}: item ${position} is ${GROQ_PRIMARY_KEY_VAR}. The list holds only the fallback keys.`,
+      );
+    }
+    if (names.includes(name)) {
+      throw new Error(
+        `Invalid ${GROQ_KEY_FALLBACKS_VAR}: item ${position} is a name that is already in the list.`,
+      );
+    }
+    names.push(name);
+  });
+  return names;
+}
+
+/**
+ * Gives the API key of each usable Groq key alias, in chain order: GROQ_API_KEY
+ * first, then each name of GROQ_API_KEY_FALLBACKS in list order. A name whose
+ * variable is empty or missing is skipped with the warn log
+ * groq_key_fallback_missing. A name whose value is the same as the value of an
+ * earlier key is skipped with the warn log groq_key_fallback_same_value. Each log
+ * gives only the name, never a value.
+ */
+function resolveGroqKeys(
+  env: Record<string, string | undefined>,
+  primaryKey: string,
+  logger: FastifyBaseLogger | undefined,
+): ReadonlyMap<string, string> {
+  const keys = new Map<string, string>([[GROQ_PRIMARY_KEY_VAR, primaryKey]]);
+  for (const name of loadGroqKeyFallbacks(env)) {
+    const value = emptyToUndefined(env[name]);
+    if (value === undefined) {
+      logger?.warn({ keyAlias: name }, "groq_key_fallback_missing");
+      continue;
+    }
+    if ([...keys.values()].includes(value)) {
+      logger?.warn({ keyAlias: name }, "groq_key_fallback_same_value");
+      continue;
+    }
+    keys.set(name, value);
+  }
+  return keys;
+}
+
+/**
+ * Expands each groq entry of the chain into one entry for each key alias, in this
+ * order: the model on the first alias, then the same model on each next alias,
+ * then the next entry. Other entries do not change. With 1 alias or less, or with
+ * no groq entry, the function gives the same chain object.
+ */
+export function expandGroqKeyAliases(
+  chain: readonly LlmModelEntry[],
+  keyAliases: readonly string[],
+): readonly LlmModelEntry[] {
+  if (keyAliases.length <= 1 || !chain.some((entry) => entry.provider === "groq")) {
+    return chain;
+  }
+  return chain.flatMap((entry) =>
+    entry.provider === "groq"
+      ? keyAliases.map((keyAlias) => ({ ...entry, keyAlias }))
+      : [entry],
+  );
+}
+
 interface SkippedLlmModel {
   readonly provider: LlmProvider;
   readonly model: string;
@@ -443,7 +547,8 @@ function requireEnvKey(
 
 /**
  * Validates required provider keys, builds the LLM failover chain once (from
- * baseConfig.llmModels, LLM_MODELS or DEFAULT_LLM_MODELS), and returns a
+ * baseConfig.llmModels, LLM_MODELS or DEFAULT_LLM_MODELS), expands each groq
+ * entry for each fallback key of GROQ_API_KEY_FALLBACKS, and returns a
  * per-session adapter factory.
  */
 export function prepareAgentAdapters(options: {
@@ -472,6 +577,11 @@ export function prepareAgentAdapters(options: {
    * Default: one new LlmRateLimitRegistry for this prepareAgentAdapters call.
    */
   readonly llmRateLimits?: LlmRateLimitRegistry;
+  /**
+   * The endpoint of each groq entry of the LLM chain. Default: the Groq endpoint
+   * of groq.ts. Tests give the URL of a local mock server.
+   */
+  readonly groqBaseUrl?: string;
 } = {}): PreparedAgentAdapters {
   const env = options.env ?? process.env;
   const selection = resolveAdapterSelection(env);
@@ -519,6 +629,8 @@ export function prepareAgentAdapters(options: {
   let cloudflareAccountId: string | undefined;
   let cloudflareApiToken: string | undefined;
   let localLlmBaseUrl: string | undefined;
+  // The API key of each Groq key alias of the chain. Empty when the LLM is not groq.
+  let groqKeys: ReadonlyMap<string, string> = new Map();
   if (selection.llm === "groq") {
     // LLM_MODELS is read only for a real LLM. A wrong value throws here, so the server does not start.
     const chain =
@@ -556,7 +668,32 @@ export function prepareAgentAdapters(options: {
       // A wrong LOCAL_LLM_BASE_URL throws here, so the server does not start.
       localLlmBaseUrl = parseLocalLlmBaseUrl(requireEnvKey(env, "LOCAL_LLM_BASE_URL"));
     }
-    effectiveModels = kept;
+    // The Groq key fallback (GROQ_API_KEY_FALLBACKS). With no usable fallback key, the
+    // chain and the logs are as before. A wrong list throws here, so the server does not start.
+    groqKeys = resolveGroqKeys(env, groqApiKey!, options.logger);
+    const expanded = expandGroqKeyAliases(kept, [...groqKeys.keys()]);
+    for (const entry of expanded) {
+      if (entry.provider === "groq" && entry.keyAlias !== undefined && !groqKeys.has(entry.keyAlias)) {
+        throw new Error(
+          `A groq entry of SessionConfig.llmModels has the key alias ${entry.keyAlias}, but no usable key has that alias.`,
+        );
+      }
+    }
+    if (expanded !== kept) {
+      // Variable names only, never a value.
+      options.logger?.info(
+        {
+          keyAliases: [...groqKeys.keys()],
+          chain: expanded.map((entry) => ({
+            provider: entry.provider,
+            model: entry.model,
+            ...(entry.keyAlias !== undefined ? { keyAlias: entry.keyAlias } : {}),
+          })),
+        },
+        "groq_key_fallback_on",
+      );
+    }
+    effectiveModels = expanded;
   }
   const llmRateLimits = options.llmRateLimits ?? new LlmRateLimitRegistry();
 
@@ -712,13 +849,17 @@ export function prepareAgentAdapters(options: {
     };
     switch (entry.provider) {
       case "groq":
+        // A key alias is set only with the key fallback. Its key was read at the start.
         return new GroqLlmAdapter({
-          apiKey: groqApiKey!,
+          apiKey:
+            entry.keyAlias !== undefined ? groqKeys.get(entry.keyAlias)! : groqApiKey!,
+          ...(entry.keyAlias !== undefined ? { keyAlias: entry.keyAlias } : {}),
           model: entry.model,
           reasoningEffort: entry.reasoningEffort,
           ...(entry.reasoningFormat !== undefined
             ? { reasoningFormat: entry.reasoningFormat }
             : {}),
+          ...(options.groqBaseUrl !== undefined ? { baseUrl: options.groqBaseUrl } : {}),
           ...shared,
         });
       case "gemini":

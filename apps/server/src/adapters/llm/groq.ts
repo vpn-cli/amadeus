@@ -327,6 +327,13 @@ export interface GroqLlmAdapterOptions {
   /** The provider name in logs and in the rate-limit key. Default "groq". */
   readonly name?: string;
   /**
+   * The name of the environment variable of apiKey, for example GROQ_API_KEY_2.
+   * Never the key value. When it is set, each log of a request, a prewarm, a
+   * rate-limit record and a skip gives it as keyAlias, and the rate-limit key has
+   * it, so each key of a model has its own limit state. Not set: as before.
+   */
+  readonly keyAlias?: string;
+  /**
    * Process-wide rate-limit memory. When it is set, a model at its limit is skipped
    * with no request. With no registry, each stream sends its request as before.
    */
@@ -786,10 +793,14 @@ export class GroqLlmAdapter implements LlmAdapter {
   /** The endpoint, with no trailing "/". */
   readonly baseUrl: string;
   readonly rateLimits: LlmRateLimitRegistry | undefined;
-  /** The key of this model in the rate-limit registry. */
+  /** The name of the variable of the API key (never the value), or undefined. */
+  readonly keyAlias: string | undefined;
+  /** The key of this model (and of its key alias, if set) in the rate-limit registry. */
   readonly rateLimitKey: string;
 
   readonly #apiKey: string;
+  /** The keyAlias field of each log: empty when no key alias is set, so the logs stay as before. */
+  readonly #keyAliasLog: { readonly keyAlias?: string };
   readonly #reasoningEffort: string | undefined;
   readonly #reasoningFormat: "parsed" | "hidden" | undefined;
   readonly #dispatcher: Dispatcher;
@@ -809,7 +820,15 @@ export class GroqLlmAdapter implements LlmAdapter {
       "",
     );
     this.rateLimits = options.rateLimits;
-    this.rateLimitKey = llmRateLimitKey(this.name, this.baseUrl, this.model);
+    this.keyAlias = options.keyAlias;
+    this.#keyAliasLog =
+      options.keyAlias !== undefined ? { keyAlias: options.keyAlias } : {};
+    this.rateLimitKey = llmRateLimitKey(
+      this.name,
+      this.baseUrl,
+      this.model,
+      this.keyAlias,
+    );
     this.#dispatcher = options.dispatcher ?? createGroqHttpAgent();
     this.#maxTokens = options.maxTokens ?? 512;
     this.#temperature = options.temperature ?? 0.2;
@@ -866,6 +885,7 @@ export class GroqLlmAdapter implements LlmAdapter {
         this.#logger?.info?.(
           {
             event: "llm_prewarm",
+            ...this.#keyAliasLog,
             connection: tracker.connection,
             alpn: tracker.alpn,
             duration_ms: durationMs,
@@ -914,10 +934,12 @@ export class GroqLlmAdapter implements LlmAdapter {
               event: "llm_rate_limit_skip",
               provider: self.name,
               model: self.model,
+              ...self.#keyAliasLog,
               waitMs,
             },
             "llm_rate_limit_skip",
           );
+          // The error message has no key alias: the last error of a turn goes to the client.
           throw new AdapterError({
             stage: "llm",
             code: "llm_rate_limit",
@@ -992,6 +1014,7 @@ export class GroqLlmAdapter implements LlmAdapter {
               event: "llm_rate_limit_noted",
               provider: self.name,
               model: self.model,
+              ...self.#keyAliasLog,
               waitMs,
               status: 429,
             },
@@ -1005,6 +1028,7 @@ export class GroqLlmAdapter implements LlmAdapter {
                 event: "llm_rate_limit_noted",
                 provider: self.name,
                 model: self.model,
+                ...self.#keyAliasLog,
                 waitMs,
                 status: response.status,
               },
@@ -1109,6 +1133,7 @@ export class GroqLlmAdapter implements LlmAdapter {
             tool_choice: resolvedToolChoice,
             prompt_version: self.#promptVersion ?? null,
             model: self.model,
+            ...self.#keyAliasLog,
             reasoning_effort: self.#reasoningEffort ?? null,
             groq_timings: Object.keys(timings).length > 0 ? timings : null,
             connection: tracker.connection,

@@ -44,6 +44,19 @@ const TURN_TIMER_KEYS: ReadonlySet<TimeoutKey> = new Set([
   "ack_end",
 ]);
 
+/**
+ * The keyAlias field of a stage_error log for the LLM chain entry at index. It is
+ * empty when the entry has no key alias, so the log stays as before. The alias is
+ * a variable name, never a key value. Error messages do not get it.
+ */
+function llmKeyAliasField(
+  config: SessionConfig,
+  index: number,
+): { readonly keyAlias?: string } {
+  const keyAlias = config.llmModels[index]?.keyAlias;
+  return keyAlias !== undefined ? { keyAlias } : {};
+}
+
 function duplicateTrigger(
   state: SessionContext,
   eventType: string,
@@ -2387,6 +2400,7 @@ function handleStageError(
               stage: event.stage,
               code: event.code,
               model: currentModel,
+              ...llmKeyAliasField(config, state.llmModelIndex),
               modelIndex: state.llmModelIndex,
               turnId,
               reqGen: currentReqGen,
@@ -2448,6 +2462,7 @@ function handleStageError(
               stage: event.stage,
               code: event.code,
               model: currentModel,
+              ...llmKeyAliasField(config, state.llmModelIndex),
               modelIndex: state.llmModelIndex,
               turnId,
               reqGen: currentReqGen,
@@ -2491,6 +2506,7 @@ function handleStageError(
           ...(event.stage === "llm"
             ? {
                 model: currentModel,
+                ...llmKeyAliasField(config, state.llmModelIndex),
                 modelIndex: state.llmModelIndex,
                 turnId,
                 reqGen: currentReqGen,
@@ -2578,6 +2594,7 @@ function handleStageError(
         ...(event.stage === "llm"
           ? {
               model: config.llmModels[state.llmModelIndex]?.model ?? null,
+              ...llmKeyAliasField(config, state.llmModelIndex),
               modelIndex: state.llmModelIndex,
               turnId,
               reqGen: event.reqGen ?? state.reqGen,
