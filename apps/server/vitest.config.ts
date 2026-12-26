@@ -32,6 +32,7 @@ export default defineConfig({
       exclude: [
         "src/**/*.test.ts",
         "src/session/__test__/**",
+        "src/vad/__test__/**",
         "src/session/types.ts",
       ],
       thresholds: {

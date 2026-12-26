@@ -65,9 +65,10 @@ The entries of `coverage.exclude` in `apps/server/vitest.config.ts` and their re
 
 - `src/**/*.test.ts`: these are the test files. A test file is not code that the tests measure.
 - `src/session/__test__/**`: these are the test helpers of the session tests. Only tests use them.
+- `src/vad/__test__/**`: these are the test helpers of the VAD tests. Only tests use them. `segmenter-base.ts` is a frozen copy of the segmenter, and the property tests compare the segmenter with it. Task turnrt added this entry on 2026-12-26.
 - `src/session/types.ts`: this file has types only. It has no code that runs, so it has no coverage value.
 
-This task added no exclusion. The 3 entries existed before this task.
+Task cihard added no exclusion. The entries for `src/**/*.test.ts`, `src/session/__test__/**` and `src/session/types.ts` existed before task cihard.
 
 The folder `apps/server/src/container` has test files only, so it has no threshold.
 
