@@ -14,6 +14,8 @@ export const PLAIN_TURN: TurnMetricsEvent = {
   llm_first_token_ms: 392.5,
   first_sentence_ms: 0,
   tool_ms: null,
+  first_sentence_start_ms: null,
+  tool_start_ms: null,
   ack_audio_ms: null,
   tts_first_audio_ms: 102,
   total_ms: 1191,
@@ -35,6 +37,8 @@ export const TOOL_TURN: TurnMetricsEvent = {
   llm_first_token_ms: 414.5,
   first_sentence_ms: 0.5,
   tool_ms: 262,
+  first_sentence_start_ms: null,
+  tool_start_ms: null,
   ack_audio_ms: 1104.5,
   tts_first_audio_ms: 104.5,
   total_ms: 1473.5,
@@ -56,6 +60,8 @@ export const INTERRUPTED_TURN: TurnMetricsEvent = {
   llm_first_token_ms: 150,
   first_sentence_ms: 20,
   tool_ms: null,
+  first_sentence_start_ms: null,
+  tool_start_ms: null,
   ack_audio_ms: null,
   tts_first_audio_ms: 90,
   total_ms: 916,
@@ -77,6 +83,8 @@ export const NULL_STAGES_TURN: TurnMetricsEvent = {
   llm_first_token_ms: null,
   first_sentence_ms: null,
   tool_ms: null,
+  first_sentence_start_ms: null,
+  tool_start_ms: null,
   ack_audio_ms: null,
   tts_first_audio_ms: null,
   total_ms: null,
@@ -98,6 +106,8 @@ export const ALL_NULL_TURN: TurnMetricsEvent = {
   llm_first_token_ms: null,
   first_sentence_ms: null,
   tool_ms: null,
+  first_sentence_start_ms: null,
+  tool_start_ms: null,
   ack_audio_ms: null,
   tts_first_audio_ms: null,
   total_ms: null,
@@ -107,4 +117,28 @@ export const ALL_NULL_TURN: TurnMetricsEvent = {
   llm_provider: null,
   outcome: "aborted",
   interrupted: false,
+};
+
+/** PLAIN_TURN with the start offset of the first sentence. It has no tool, so tool_start_ms is null. */
+export const PLAIN_TURN_WITH_OFFSETS: TurnMetricsEvent = {
+  ...PLAIN_TURN,
+  turn_id: 6,
+  first_sentence_start_ms: 1089,
+  tool_start_ms: null,
+};
+
+/** TOOL_TURN with the start offsets of the tool bar and of the first sentence. */
+export const TOOL_TURN_WITH_OFFSETS: TurnMetricsEvent = {
+  ...TOOL_TURN,
+  turn_id: 7,
+  first_sentence_start_ms: 1368.5,
+  tool_start_ms: 1106.5,
+};
+
+/** INTERRUPTED_TURN with the start offset of the first sentence. It has no tool, so tool_start_ms is null. */
+export const INTERRUPTED_TURN_WITH_OFFSETS: TurnMetricsEvent = {
+  ...INTERRUPTED_TURN,
+  turn_id: 8,
+  first_sentence_start_ms: 806,
+  tool_start_ms: null,
 };
