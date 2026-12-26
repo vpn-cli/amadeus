@@ -6,8 +6,8 @@
  * or `null` when the text gives no evidence. The first rule that applies gives
  * the result. The sequence of `TURN_TEXT_RULES` is the sequence of the rules.
  *
- * No runtime module calls this function in this task. A detector in the
- * runtime needs the `TurnDetector` interface (see docs/turn-policy.md).
+ * The runtime calls this function, through the text-rule turn detector, when
+ * TURN_DETECTOR selects a detector (see docs/turn-policy.md).
  */
 
 export const TURN_TEXT_RULES = [
