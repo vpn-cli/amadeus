@@ -12,8 +12,13 @@ import {
   type TurnPolicyConfig,
 } from "../vad/turn-policy.js";
 import { loadActionToolConfig } from "../tools/action-config.js";
-import { loadHelpSearchConfig } from "../tools/help/config.js";
+import {
+  loadHelpRetrieverName,
+  loadHelpSearchConfig,
+  type HelpRetrieverName,
+} from "../tools/help/config.js";
 import { loadHelpCorpus } from "../tools/help/corpus.js";
+import { createEmbeddingHelpRetriever } from "../tools/help/embedding-retriever.js";
 import { createLexicalHelpRetriever } from "../tools/help/lexical-retriever.js";
 import type { HelpRetriever } from "../tools/help/retriever.js";
 import {
@@ -22,6 +27,11 @@ import {
   toolSchemaVersionOf,
 } from "../tools/registry.js";
 import { FileClipSource, loadAgentErrorClip } from "./clips/file.js";
+import { DEFAULT_EMBEDDINGS_MODEL_DIR } from "./embeddings/minilm-files.js";
+import {
+  loadMiniLmOnnxEmbeddingsAdapter,
+  MINILM_ADAPTER_NAME,
+} from "./embeddings/minilm-onnx.js";
 import { ToneClipSource } from "./fakes/clip-source.js";
 import { DemoLlmAdapter } from "./fakes/demo-llm.js";
 import { loadDemoScript } from "./fakes/demo-script.js";
@@ -57,6 +67,7 @@ import {
 import type {
   AdapterScheduler,
   ClipSource,
+  EmbeddingsAdapter,
   LlmAdapter,
   SttAdapter,
   ToolExecutor,
@@ -188,6 +199,11 @@ export interface PreparedAgentAdapters {
    * call gets the tool search_help and the help paragraph of the system prompt.
    */
   readonly helpSearch: boolean;
+  /**
+   * The help retriever of search_help: "lexical" (the default) or "minilm".
+   * "off" when helpSearch is false.
+   */
+  readonly helpRetrieverName: "off" | HelpRetrieverName;
   /**
    * true only when ACTION_TOOL is "on" and the LLM is a real provider. Then each
    * call gets the tool cancel_order and the action paragraph of the system prompt.
@@ -383,6 +399,13 @@ export function prepareAgentAdapters(options: {
   readonly createSileroPool?: (size: number) => SileroWorkerPool;
   /** The demo script file of VOICE_ADAPTERS=demo. Default: DEMO_SCRIPT_PATH. */
   readonly demoScriptPath?: string;
+  /**
+   * Loads the embeddings adapter of the minilm help retriever in preloadModels().
+   * Default: the MiniLM ONNX adapter with the model files of helpEmbeddingsDir.
+   */
+  readonly loadEmbeddingsAdapter?: () => Promise<EmbeddingsAdapter>;
+  /** The folder of the MiniLM model files. Default: DEFAULT_EMBEDDINGS_MODEL_DIR. */
+  readonly helpEmbeddingsDir?: string;
 } = {}): PreparedAgentAdapters {
   const env = options.env ?? process.env;
   const selection = resolveAdapterSelection(env);
@@ -404,6 +427,8 @@ export function prepareAgentAdapters(options: {
   const requestedVadWorkers = loadVadWorkers(env);
   const ttsVoice = resolveTtsVoice(env);
   const helpSearchConfig = loadHelpSearchConfig(env);
+  // A wrong value throws here, also when the help search is off.
+  const requestedHelpRetriever = loadHelpRetrieverName(env);
   const actionToolConfig = loadActionToolConfig(env);
   const defaultSttFinalMs =
     selection.stt === "groq-whisper" ? 2500 : DEFAULT_SESSION_CONFIG.sttFinalMs;
@@ -520,10 +545,50 @@ export function prepareAgentAdapters(options: {
   }
   const { systemPrompt, promptVersion } = selectSystemPrompt({ helpSearch, actionTool });
   const toolSchemaVersion = toolSchemaVersionOf(toolDefinitionsFor({ helpSearch, actionTool }));
+  const helpRetrieverName: "off" | HelpRetrieverName = helpSearch ? requestedHelpRetriever : "off";
+  if (!helpSearch && requestedHelpRetriever !== "lexical") {
+    options.logger?.warn({ retriever: requestedHelpRetriever }, "help_retriever_needs_help_search");
+  }
   let helpRetriever: HelpRetriever | undefined;
+  // The minilm retriever: preloadModels() loads the model and makes the article vectors.
+  let loadEmbeddingRetriever: (() => Promise<void>) | undefined;
   if (helpSearch) {
     const corpus = loadHelpCorpus();
-    helpRetriever = createLexicalHelpRetriever(corpus.articles);
+    if (helpRetrieverName === "minilm") {
+      const loadAdapter =
+        options.loadEmbeddingsAdapter ??
+        (() =>
+          loadMiniLmOnnxEmbeddingsAdapter({
+            modelDir: options.helpEmbeddingsDir ?? DEFAULT_EMBEDDINGS_MODEL_DIR,
+          }));
+      let loaded: HelpRetriever | undefined;
+      let loading: Promise<void> | undefined;
+      loadEmbeddingRetriever = () => {
+        loading ??= (async () => {
+          const adapter = await loadAdapter();
+          // The article vectors are made 1 time, before the first call: no turn signal applies.
+          loaded = await createEmbeddingHelpRetriever(corpus.articles, adapter, {
+            signal: new AbortController().signal,
+          });
+        })().catch((err: unknown) => {
+          // A later call can try again, for example after the download of the model files.
+          loading = undefined;
+          throw err;
+        });
+        return loading;
+      };
+      helpRetriever = {
+        name: MINILM_ADAPTER_NAME,
+        search: (query, searchOptions) =>
+          loaded === undefined
+            ? Promise.reject(
+                new Error("The embeddings help retriever is not loaded. Call preloadModels() first."),
+              )
+            : loaded.search(query, searchOptions),
+      };
+    } else {
+      helpRetriever = createLexicalHelpRetriever(corpus.articles);
+    }
     options.logger?.info(
       {
         articles: corpus.articles.length,
@@ -550,6 +615,7 @@ export function prepareAgentAdapters(options: {
     ttsVoice,
     sessionConfig,
     helpSearch,
+    helpRetrieverName,
     actionTool,
     systemPrompt,
     promptVersion,
@@ -656,16 +722,22 @@ export function prepareAgentAdapters(options: {
       };
     },
     preloadModels: async (): Promise<readonly string[]> => {
-      if (selection.vad !== "silero") {
-        return [];
+      const loadedModels: string[] = [];
+      if (selection.vad === "silero") {
+        if (sileroPool !== null) {
+          // Each worker loads the model in its own thread. The main thread loads no model.
+          await sileroPool.ready();
+        } else {
+          await preloadSileroModel(sileroOptions);
+        }
+        loadedModels.push("silero-vad");
       }
-      if (sileroPool !== null) {
-        // Each worker loads the model in its own thread. The main thread loads no model.
-        await sileroPool.ready();
-      } else {
-        await preloadSileroModel(sileroOptions);
+      if (loadEmbeddingRetriever !== undefined) {
+        // Absent model files reject with MissingEmbeddingsModelError, so the server start stops.
+        await loadEmbeddingRetriever();
+        loadedModels.push(MINILM_ADAPTER_NAME);
       }
-      return ["silero-vad"];
+      return loadedModels;
     },
     close: (): Promise<void> => {
       if (sileroPool === null) {

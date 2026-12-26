@@ -23,6 +23,10 @@ RUN pnpm --filter @amadeus/web build
 # The dev dependencies stay, because tsx (a dev dependency) runs the TypeScript source.
 FROM base AS server-deps
 RUN pnpm install --frozen-lockfile --filter "@amadeus/server..."
+# Optional: the embeddings model of the help search (docs/container.md). The default "off" makes
+# no request to huggingface.co. The ARG comes after the install, so the install layer stays in the cache.
+ARG HELP_EMBEDDINGS=off
+RUN case "$HELP_EMBEDDINGS" in off) ;; minilm) pnpm -C apps/server model:embeddings ;; *) echo "HELP_EMBEDDINGS must be off or minilm" >&2; exit 1 ;; esac
 
 # Stage runtime: no pnpm, no source of apps/web and no file from the build context.
 FROM node:${NODE_VERSION}-bookworm-slim AS runtime

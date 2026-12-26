@@ -2,7 +2,7 @@
 
 This standalone spike runs small embeddings models in ONNX on `onnxruntime-node`.
 It compares them with the lexical retriever of the help search, on the same corpus and the same query set.
-The spike is not a member of the root workspace, and `apps/server` does not use a model.
+The spike is not a member of the root workspace. `apps/server` has its own copy of the MiniLM code, see the section Work that is not done.
 ESLint ignores `spikes/**`, and no CI job runs this spike. Thus CI needs no file from `out/`.
 
 ## Status
@@ -13,7 +13,7 @@ ESLint ignores `spikes/**`, and no CI job runs this spike. Thus CI needs no file
 - The script `start` measures one variant. It makes no network call: it does not download, and `fetch` throws during the run.
 - The section Results has the runs of 2026-12-25.
 - The section Recommendation selects all-MiniLM-L6-v2 with the file `onnx/model_quint8_avx2.onnx`.
-- The server does not use the model. The section Human steps gives the work for the server.
+- The server uses the recommended file with `HELP_RETRIEVER=minilm` (2026-12-26). The default retriever of the server stays `lexical`.
 
 ## Candidates
 
@@ -260,7 +260,7 @@ A server value must come from a larger query set, because this set selected the 
 
 ## Human steps
 
-These steps need Vipin. The server does not use the model until they are done.
+These steps need Vipin. Vipin did steps 1 and 2 on 2026-12-26. Steps 3 and 4 are open.
 
 1. Approve the contract change below in `apps/server/src/adapters/types.ts`. Reason: the file is a human-owned contract.
 2. Select how the model file gets to the server and to CI (decision below).
@@ -308,8 +308,9 @@ With both options, the unit tests in CI use a fake runner. Only a test that load
 
 ## Work that is not done
 
-- The model in the server (the human steps above).
-- The contract change. It waits for the approval of Vipin.
-- A measurement on the CI runner and on the deploy host.
-- An independent query set, and eval scenarios with the model.
+- Vipin approved the contract change (helpemb-1) and option B (helpemb-2) on 2026-12-26. The model files stay out of git.
+- The server has the model now: `HELP_RETRIEVER=minilm` selects the embeddings retriever. See [docs/help-search.md](../../docs/help-search.md).
+- A change of the default retriever of the server. The default stays `lexical`.
+- A measurement on the CI runner and on the deploy host (helpemb-3).
+- An independent query set (helpemb-4), and eval scenarios with the model.
 - A Python run of a model to compare the vectors.
