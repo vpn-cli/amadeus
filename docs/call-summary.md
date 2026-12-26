@@ -1,6 +1,6 @@
 # Call summary
 
-This document tells how the server writes a summary of each call. It also tells how to enable the summary and what is not done.
+This document tells how the server writes a summary of each call. It also tells how to enable the summary, how the web client shows it, and what is not done.
 
 ## What it does
 
@@ -186,8 +186,8 @@ The body of a 200 response has these fields:
 - The token check of `GET /sessions/:id` does not change. A 400, 401 or 404 body has no key `summary`.
 - The other keys of the body do not change. `GET /sessions/:id/summary` does not change.
 
-The field is nullable and optional (decision plan-2). Thus a client accepts a body with no key `summary`.
-An example is a stored bench artifact (`handoff/out/latency-bench-*.json`). `pnpm bench:gate` and `pnpm bench:pool` read these artifacts as before.
+The field is nullable and optional (decision plan-2). Thus a client accepts a body with no key `summary`. Pull request #67 (merge commit `911533f`) put the field on `main`.
+An example is a stored bench artifact, a `latency-bench-*.json` file. These files are local output of the bench, and they are not in the repo. The root scripts `bench:gate` and `bench:pool` read these artifacts as before. [latency-gate.md](latency-gate.md) describes the scripts, and pull request #14 (merge commit `4dab773`) added the gate.
 
 The code is `toSessionSummaryField` in `apps/server/src/summary/session-field.ts`. The tests are in `apps/server/src/summary/session-field.test.ts`.
 
@@ -212,9 +212,77 @@ In Windows PowerShell, `curl` is an alias of `Invoke-WebRequest`. There, write `
 
 To run the tests of the summary from the repo root, use `pnpm -C apps/server exec vitest run src/summary`. The tests use `FakeLlmAdapter` and need no API key.
 
+## Web client
+
+The web client reads the summary only from the key `summary` of `GET /sessions/:id` (`GetSessionResponseSchema`). It does not call `GET /sessions/:id/summary`. The server did not change for the web client.
+The component in `apps/web/src/components/CallSummary.tsx` shows the summary. `apps/web/src/components/TranscriptView.tsx` mounts it above the saved transcript.
+The view shows after a click on 'View transcript'. The section "Unslop audit of the web view" gives the design audit of the view.
+
+### What the view shows
+
+| Value of summary | What the view shows |
+| --- | --- |
+| null, or no key `summary` | Nothing more than before this work. The view is equal to the view of a body with no summary. |
+| Status `ok` | The heading 'Call summary' and one row for each field: the intent, the orders, the result and the follow-up. Each order shows its `order_id` and its status, or 'No status' for a null status. There is no row for a follow-up that is null or for an empty order list. |
+| Status `failed` | One line with the status and the reason, from the table below. The view shows no summary field. |
+| Status `skipped` | One line with the status and the reason, from the table below. The view shows no summary field. |
+
+| Status | Reason | Line in the view |
+| --- | --- | --- |
+| `failed` | `invalid_reply` | Summary failed: the model reply was not valid. |
+| `failed` | `llm_error` | Summary failed: the model gave an error. |
+| `failed` | `timeout` | Summary failed: the model did not reply in time. |
+| `failed` | `shutdown` | Summary failed: the server stopped before the reply. |
+| `skipped` | `no_user_turn` | Summary skipped: the call had no user turn. |
+
+The contract also permits a null reason. For a null reason, the line is 'Summary failed.' or 'Summary skipped.'.
+A field that is null or has only spaces gets no row. An ok summary with only blank fields shows nothing.
+The view does not show the model, the prompt version or the time of the summary.
+
+### Text that is not trusted
+
+The text of a summary comes from an LLM, so it is not trusted. The view shows each value as React text.
+The view does not use `dangerouslySetInnerHTML`. It makes no HTML, no link and no Markdown from the text.
+A test gives a summary with HTML tags and an HTML link, and the view shows that text as plain text.
+
+### Second request for a late summary
+
+The server starts the summary request when the WebSocket of the call closes. It stores the row only after the reply of the LLM.
+Thus a person can open the transcript before the row exists, and then `summary` is null.
+For a null summary, the client sends one automatic `GET /sessions/:id` request 3000 ms after the load.
+The delay is `SUMMARY_REFETCH_DELAY_MS` in `apps/web/src/call/controller.ts`.
+The client sends a maximum of one automatic request for each call.
+It sends no automatic request when the summary is an object, when the body has no key `summary`, or when the load failed.
+
+The automatic request shows no loading state. If it gives a summary object, the view shows that summary.
+If the request fails or gives null again, the view does not change. A summary that the server stores later shows after a second click on 'View transcript'.
+With `CALL_SUMMARY` off, the summary is always null. Thus the client sends 1 more request for each call, and the view does not change.
+
+The value 3000 ms is a design value. It is not measured, because the live check is not done.
+The request runs after the call, so it is not an operation of a turn. It has no AbortSignal of a turn.
+A new call or a close of the page stops the timer of the request.
+
+### Tests and the e2e run
+
+These tests use fixed responses and a mocked fetch. They need no API key.
+
+- `apps/web/src/components/CallSummary.test.tsx`: the view for a null summary, an ok summary, an ok summary with no orders and no follow-up, and a failed or skipped summary.
+- `apps/web/src/components/TranscriptView.summary.test.tsx`: the saved transcript view with the same summaries, and the second request.
+- `apps/web/src/call/controller.test.ts`, the block 'VoiceCallController (second request for a null summary)': the timer and the rules of the second request.
+
+To do the summary e2e run, run `pnpm -C apps/web test:e2e:summary` from the repo root.
+The run starts the server with `CALL_SUMMARY=on` and the fake adapters. Then it makes a call in headless Chromium.
+It makes sure that the view shows the fake summary of the fake LLM provider (`FAKE_SUMMARY_REPLY` in `apps/server/src/adapters/factory.ts`).
+The fake summary has an intent and a result. It has no order and no follow-up.
+The option `--summary-shot=` with a PNG file name saves 3 images of the view.
+The e2e job of CI does not run this command. The default agent e2e run (the script `test:e2e:agent`) makes sure that `summary` is null and that the view has no summary.
+
 ## Limits
 
-- The web client does not show the summary.
+- The web client shows the summary only in the saved transcript view, after a click on 'View transcript'.
+- The web client sends a maximum of one automatic second request for each call.
+- The summary e2e run is not a step of CI.
+- The delay of 3000 ms of the second request is not measured.
 - There is no eval of the summary quality.
 - With the fake LLM provider, the summary adapter gives a fixed fake summary (`FAKE_SUMMARY_REPLY` in `apps/server/src/adapters/factory.ts`).
 - The server does not examine if the order IDs of the reply are in the transcript.
@@ -230,7 +298,8 @@ These steps need Vipin. An agent must not do them.
 1. The live check with real keys. It uses 1 request of the daily limit of the summary model, in addition to the requests of the call.
 2. The decision about the default. The default is off. A change to on uses 1 request of the daily limit for each call.
 3. The contract proposal for `GetSessionResponseSchema`. The change is below.
-   Decision: Vipin approved the text below on 2026-12-24 (card summary-3). Decision plan-2 of Vipin (2026-12-24) adds `.optional()` to the last line, thus the field is nullable and optional. The change is on the branch `feat/session-summary-field`. The merge into `main` waits for Vipin, because `packages/protocol` is a human-owned contract.
+   Decision: Vipin approved the text below on 2026-12-24 (card summary-3). Decision plan-2 of Vipin (2026-12-24) adds `.optional()` to the last line, thus the field is nullable and optional. The change is on `main`: pull request #67, merge commit `911533f`. This step is done.
+4. A look at the summary view in Chrome after a call with `CALL_SUMMARY=on`. The look uses the fake adapters and needs no key. The steps are below.
 
 Steps of the live check:
 
@@ -247,6 +316,22 @@ Steps of the live check:
 6. In the server log, find the line `call_summary_done`. Keep its `sessionId`, `status` and `duration_ms`.
 7. Open `http://127.0.0.1:8787/sessions/<sessionId>/summary`. The port 8787 is the default `PORT` of the server.
 8. Make sure that the status is `ok`. Make sure that the 4 fields agree with the call.
+
+Steps of the look in Chrome:
+
+1. From the repo root, run this line in PowerShell. It starts the server and the web client with the fake adapters and the summary on.
+
+   ```powershell
+   $env:VOICE_ADAPTERS="fake"; $env:VAD_PROVIDER="silero"; $env:VOICE_MODE="agent"; $env:CALL_SUMMARY="on"; pnpm dev
+   ```
+
+2. Open http://127.0.0.1:5173 in Chrome. Start a call.
+3. Say one sentence. Wait for the reply.
+4. End the call. Click 'View transcript'.
+5. Make sure that the section 'Call summary' shows the intent and the result of the fake summary.
+6. Examine the spacing, the type and the line breaks in a narrow window and in a wide window.
+
+The fake summary has no order and no follow-up. The live check (step 1 of the first list) shows a real summary from the model of the summary.
 
 The approved change of the contract is in `packages/protocol/src/events.ts`. It adds the field `summary` to `GetSessionResponseSchema`, after the key `errors`, with this form. Decision plan-2 changes the last line to `.nullable().optional(),`.
 
@@ -270,7 +355,7 @@ summary: z
   .nullable(),
 ```
 
-The value is null when no summary is stored. With this change, `GET /sessions/:id` gives the summary (see "Key summary of GET /sessions/:id"). The web client does not show it yet.
+The value is null when no summary is stored. With this change, `GET /sessions/:id` gives the summary (see "Key summary of GET /sessions/:id"). The web client shows it in the saved transcript view (see "Web client").
 
 ## Unslop audit of the web view
 
