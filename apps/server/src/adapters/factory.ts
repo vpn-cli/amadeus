@@ -31,6 +31,11 @@ import {
   SileroVadSegmenterAdapter,
   type SileroModelCache,
 } from "./vad/silero.js";
+import { loadVadWorkers } from "./vad/pool-config.js";
+import {
+  SileroPoolVadSegmenterAdapter,
+  SileroWorkerPool,
+} from "./vad/silero-pool.js";
 import type {
   AdapterScheduler,
   ClipSource,
@@ -125,6 +130,13 @@ export interface PreparedAgentAdapters {
   readonly systemPrompt: string;
   /** The version label of systemPrompt. */
   readonly promptVersion: string;
+  /**
+   * The number of Silero worker threads (VAD_WORKERS). It is 0 when the inference
+   * runs on the main thread: VAD_WORKERS is 0 or has no value, or the VAD is not Silero.
+   */
+  readonly vadWorkers: number;
+  /** Stops the workers of the Silero pool, if one is in use. A second call resolves. */
+  readonly close: () => Promise<void>;
 }
 
 function emptyToUndefined(value: string | undefined): string | undefined {
@@ -203,9 +215,15 @@ export function prepareAgentAdapters(options: {
   readonly logger?: FastifyBaseLogger;
   /** The Silero model cache. Default: the cache of the process. */
   readonly sileroModelCache?: SileroModelCache;
+  /**
+   * Makes the Silero worker pool when VAD_WORKERS is 1 or more. It must start no
+   * thread. Default: (size) => new SileroWorkerPool({ size }).
+   */
+  readonly createSileroPool?: (size: number) => SileroWorkerPool;
 } = {}): PreparedAgentAdapters {
   const env = options.env ?? process.env;
   const selection = resolveAdapterSelection(env);
+  const requestedVadWorkers = loadVadWorkers(env);
   const ttsVoice = resolveTtsVoice(env);
   const helpSearchConfig = loadHelpSearchConfig(env);
   const actionToolConfig = loadActionToolConfig(env);
@@ -266,6 +284,24 @@ export function prepareAgentAdapters(options: {
       ? { modelCache: options.sileroModelCache }
       : {};
 
+  // The Silero worker pool: only with the Silero VAD and VAD_WORKERS of 1 or more.
+  // The pool starts its threads in preloadModels(), not here.
+  const vadWorkers = selection.vad === "silero" ? requestedVadWorkers : 0;
+  if (requestedVadWorkers > 0 && vadWorkers === 0) {
+    options.logger?.warn(
+      { vad: selection.vad, workers: requestedVadWorkers },
+      "vad_workers_need_silero",
+    );
+  }
+  const createSileroPool =
+    options.createSileroPool ??
+    ((size: number) => new SileroWorkerPool({ size }));
+  const sileroPool = vadWorkers > 0 ? createSileroPool(vadWorkers) : null;
+  if (sileroPool !== null) {
+    options.logger?.info({ workers: vadWorkers }, "vad_worker_pool_on");
+  }
+  let poolClose: Promise<void> | null = null;
+
   // The help search needs a real LLM. With the fake LLM, the fake tools and the default prompt stay.
   const helpSearch = helpSearchConfig.enabled && selection.llm !== "fake";
   if (helpSearchConfig.enabled && !helpSearch) {
@@ -311,11 +347,14 @@ export function prepareAgentAdapters(options: {
     actionTool,
     systemPrompt,
     promptVersion,
+    vadWorkers,
     createAdapters: (ctx: AdapterFactoryContext): AgentAdaptersBundle => {
       const vadAdapter: VadSegmenterAdapter =
         selection.vad === "fake"
           ? new FakeVadAdapter({ labels: [] })
-          : new SileroVadSegmenterAdapter(sileroOptions);
+          : sileroPool !== null
+            ? new SileroPoolVadSegmenterAdapter(sileroPool)
+            : new SileroVadSegmenterAdapter(sileroOptions);
 
       const sttAdapter: SttAdapter =
         selection.stt === "fake"
@@ -390,8 +429,22 @@ export function prepareAgentAdapters(options: {
       if (selection.vad !== "silero") {
         return [];
       }
-      await preloadSileroModel(sileroOptions);
+      if (sileroPool !== null) {
+        // Each worker loads the model in its own thread. The main thread loads no model.
+        await sileroPool.ready();
+      } else {
+        await preloadSileroModel(sileroOptions);
+      }
       return ["silero-vad"];
+    },
+    close: (): Promise<void> => {
+      if (sileroPool === null) {
+        return Promise.resolve();
+      }
+      poolClose ??= sileroPool.close().then(() => {
+        options.logger?.info({ workers: vadWorkers }, "vad_worker_pool_closed");
+      });
+      return poolClose;
     },
   };
 }

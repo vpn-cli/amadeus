@@ -1,0 +1,628 @@
+{
+  "version": 1,
+  "name": "part2-w1-p1-run-1",
+  "startedAt": "2026-12-25T19:31:51.185Z",
+  "durationMs": 340792,
+  "command": "pnpm load-test --name=part2-w1-p1-run-1 --vad-workers=1 --note-file=docs/capacity-runs/conditions-part2.txt",
+  "note": "These are the conditions of the runs of part 2, with the Silero worker pool.\nOther programs ran on this machine during the runs.\nThey included Chrome, Edge, Discord, VS Code, Antigravity IDE and the antivirus program of Windows.\nThe agent processes of the workflow run also ran.\nThe machine was not idle, so the results are for a machine that is not idle.\nEach run of part 2 had the exclusive lock of the check tool.\nThus no other check of this repository ran during a run of part 2.\nThe pass rule of part 1 did not change.\nBefore the first run of part 2, one check step of 8 calls ran on this machine in subtask S4.\nThe mapping of the logical processors 0, 2 and 4 to physical cores was not measured.\nBefore each run, the worker agent read FreePhysicalMemory of Win32_OperatingSystem one time (n = 1 reading).\nBefore the run part2-w0-p1-run-1, the free physical memory was 1652576 KiB (n = 1 reading).\nBefore the run part2-w1-p1-run-1, the free physical memory was 2368252 KiB (n = 1 reading).",
+  "machine": {
+    "cpuModel": "AMD Ryzen 7 6800H with Radeon Graphics",
+    "logicalCores": 16,
+    "os": "Windows_NT 10.0.26300 x64",
+    "nodeVersion": "v24.24.0",
+    "totalMemoryMiB": 15629,
+    "cpuLoadBeforePercent": 12.8
+  },
+  "affinity": {
+    "requested": "one-core",
+    "limited": true,
+    "method": "windows-processor-affinity",
+    "cpuIndex": 0,
+    "detail": "ProcessorAffinity of the process set to the mask 1 (logical processor 0); read-back 1"
+  },
+  "config": {
+    "fixture": "fixtures/audio/speech-normal.wav",
+    "fixtureMs": 13300,
+    "windowMs": 30000,
+    "rampMs": 2000,
+    "settleMs": 3000,
+    "timeLimitMs": 840000,
+    "plan": {
+      "start": 8,
+      "factor": 2,
+      "max": 512,
+      "resolution": 1
+    },
+    "serverEnv": {
+      "VOICE_MODE": "agent",
+      "VOICE_ADAPTERS": "fake",
+      "VAD_PROVIDER": "silero",
+      "STT_PROVIDER": "fake",
+      "LLM_PROVIDER": "fake",
+      "TTS_PROVIDER": "fake",
+      "TTS_VOICE": "",
+      "HOST": "127.0.0.1",
+      "LOG_LEVEL": "warn",
+      "OTEL_TRACES_EXPORTER": "none",
+      "ALLOWED_ORIGINS": "",
+      "RATE_LIMIT_PER_MINUTE": "",
+      "MAX_CONCURRENT_SESSIONS": "",
+      "DAILY_CALL_LIMIT": "",
+      "TRUSTED_PROXY_HOPS": "",
+      "SHUTDOWN_DRAIN_MS": "",
+      "SESSION_CONNECT_TTL_MS": "",
+      "SESSION_DATA_TTL_MS": ""
+    },
+    "vadWorkers": 1
+  },
+  "rule": {
+    "version": 1,
+    "readyTimeoutMs": 5000,
+    "probeSilenceMaxMs": 5000,
+    "lagSampleMaxMs": 1000,
+    "sendBufferMaxBytes": 262144,
+    "minTurnsPerCall": 1,
+    "responseP95MaxMs": 900,
+    "lagP99MaxMs": 50,
+    "sendLatenessP99MaxMs": 10
+  },
+  "steps": [
+    {
+      "calls": 8,
+      "serverPid": 44728,
+      "passed": true,
+      "failures": [],
+      "stats": {
+        "calls": 8,
+        "callsReady": 8,
+        "callsOpenAtEnd": 8,
+        "callsWithTurn": 8,
+        "errorEvents": 0,
+        "audioDefects": 0,
+        "serverExited": false,
+        "windowAborted": false,
+        "turns": 75,
+        "turnsOk": 75,
+        "responseMs": {
+          "n": 75,
+          "p50": 703.5,
+          "p95": 713.9,
+          "p99": 731.7,
+          "max": 731.7
+        },
+        "totalMs": {
+          "n": 75,
+          "p50": 703,
+          "p95": 713.4,
+          "p99": 731.3,
+          "max": 731.3
+        },
+        "vadEndMs": {
+          "n": 75,
+          "p50": 580.7,
+          "p95": 582.2,
+          "p99": 592.2,
+          "max": 592.2
+        },
+        "sendLatenessMs": {
+          "n": 12000,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0.1,
+          "max": 9.8
+        },
+        "lagMs": {
+          "n": 1432,
+          "p50": 0,
+          "p95": 1.9,
+          "p99": 5,
+          "max": 23.2
+        },
+        "rssMaxMiB": 179.9,
+        "heapUsedMaxMiB": 42,
+        "memorySamples": 30,
+        "cpuPercent": 28.3,
+        "eventLoopUtilization": 0.109,
+        "windowMs": 30000
+      }
+    },
+    {
+      "calls": 16,
+      "serverPid": 45860,
+      "passed": true,
+      "failures": [],
+      "stats": {
+        "calls": 16,
+        "callsReady": 16,
+        "callsOpenAtEnd": 16,
+        "callsWithTurn": 16,
+        "errorEvents": 0,
+        "audioDefects": 0,
+        "serverExited": false,
+        "windowAborted": false,
+        "turns": 147,
+        "turnsOk": 147,
+        "responseMs": {
+          "n": 147,
+          "p50": 702.1,
+          "p95": 707.3,
+          "p99": 720.9,
+          "max": 732
+        },
+        "totalMs": {
+          "n": 147,
+          "p50": 701.7,
+          "p95": 707,
+          "p99": 720.6,
+          "max": 731.6
+        },
+        "vadEndMs": {
+          "n": 147,
+          "p50": 580.5,
+          "p95": 582.2,
+          "p99": 599.1,
+          "max": 610.2
+        },
+        "sendLatenessMs": {
+          "n": 24000,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0.1,
+          "max": 12.6
+        },
+        "lagMs": {
+          "n": 1435,
+          "p50": 0,
+          "p95": 0.9,
+          "p99": 4.8,
+          "max": 24.9
+        },
+        "rssMaxMiB": 227,
+        "heapUsedMaxMiB": 57.5,
+        "memorySamples": 30,
+        "cpuPercent": 59.4,
+        "eventLoopUtilization": 0.141,
+        "windowMs": 30000
+      }
+    },
+    {
+      "calls": 32,
+      "serverPid": 51144,
+      "passed": true,
+      "failures": [],
+      "stats": {
+        "calls": 32,
+        "callsReady": 32,
+        "callsOpenAtEnd": 32,
+        "callsWithTurn": 32,
+        "errorEvents": 0,
+        "audioDefects": 0,
+        "serverExited": false,
+        "windowAborted": false,
+        "turns": 298,
+        "turnsOk": 298,
+        "responseMs": {
+          "n": 298,
+          "p50": 701.3,
+          "p95": 752.6,
+          "p99": 909.5,
+          "max": 950.5
+        },
+        "totalMs": {
+          "n": 298,
+          "p50": 700.9,
+          "p95": 752.4,
+          "p99": 909.1,
+          "max": 950.3
+        },
+        "vadEndMs": {
+          "n": 298,
+          "p50": 580.5,
+          "p95": 631.8,
+          "p99": 787.9,
+          "max": 827.7
+        },
+        "sendLatenessMs": {
+          "n": 48002,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0.2,
+          "max": 13.2
+        },
+        "lagMs": {
+          "n": 1438,
+          "p50": 0,
+          "p95": 1,
+          "p99": 3.6,
+          "max": 21.5
+        },
+        "rssMaxMiB": 288.7,
+        "heapUsedMaxMiB": 80.7,
+        "memorySamples": 30,
+        "cpuPercent": 68.1,
+        "eventLoopUtilization": 0.223,
+        "windowMs": 30001
+      }
+    },
+    {
+      "calls": 64,
+      "serverPid": 20212,
+      "passed": false,
+      "failures": [
+        {
+          "code": "response_p95",
+          "message": "response time p95 1390.7 ms (limit 900 ms)"
+        }
+      ],
+      "stats": {
+        "calls": 64,
+        "callsReady": 64,
+        "callsOpenAtEnd": 64,
+        "callsWithTurn": 64,
+        "errorEvents": 0,
+        "audioDefects": 0,
+        "serverExited": false,
+        "windowAborted": false,
+        "turns": 563,
+        "turnsOk": 563,
+        "responseMs": {
+          "n": 563,
+          "p50": 997.1,
+          "p95": 1390.7,
+          "p99": 2562.2,
+          "max": 2577.6
+        },
+        "totalMs": {
+          "n": 563,
+          "p50": 993,
+          "p95": 1390.2,
+          "p99": 2560.8,
+          "max": 2577.4
+        },
+        "vadEndMs": {
+          "n": 563,
+          "p50": 869.6,
+          "p95": 1268.6,
+          "p99": 2440.8,
+          "max": 2457.7
+        },
+        "sendLatenessMs": {
+          "n": 96000,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0.1,
+          "max": 16.8
+        },
+        "lagMs": {
+          "n": 1412,
+          "p50": 0,
+          "p95": 1,
+          "p99": 9.3,
+          "max": 105.5
+        },
+        "rssMaxMiB": 396,
+        "heapUsedMaxMiB": 109.9,
+        "memorySamples": 30,
+        "cpuPercent": 91.4,
+        "eventLoopUtilization": 0.379,
+        "windowMs": 30000
+      }
+    },
+    {
+      "calls": 48,
+      "serverPid": 44512,
+      "passed": true,
+      "failures": [],
+      "stats": {
+        "calls": 48,
+        "callsReady": 48,
+        "callsOpenAtEnd": 48,
+        "callsWithTurn": 48,
+        "errorEvents": 0,
+        "audioDefects": 0,
+        "serverExited": false,
+        "windowAborted": false,
+        "turns": 443,
+        "turnsOk": 443,
+        "responseMs": {
+          "n": 443,
+          "p50": 701.4,
+          "p95": 767.3,
+          "p99": 825.9,
+          "max": 837
+        },
+        "totalMs": {
+          "n": 443,
+          "p50": 700.9,
+          "p95": 766.9,
+          "p99": 825.6,
+          "max": 836.7
+        },
+        "vadEndMs": {
+          "n": 443,
+          "p50": 580.6,
+          "p95": 646.3,
+          "p99": 704.1,
+          "max": 716.3
+        },
+        "sendLatenessMs": {
+          "n": 72002,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0.1,
+          "max": 7.8
+        },
+        "lagMs": {
+          "n": 1439,
+          "p50": 0,
+          "p95": 0.9,
+          "p99": 3,
+          "max": 31.7
+        },
+        "rssMaxMiB": 351.1,
+        "heapUsedMaxMiB": 97.9,
+        "memorySamples": 30,
+        "cpuPercent": 74.2,
+        "eventLoopUtilization": 0.298,
+        "windowMs": 30001
+      }
+    },
+    {
+      "calls": 56,
+      "serverPid": 19336,
+      "passed": false,
+      "failures": [
+        {
+          "code": "response_p95",
+          "message": "response time p95 916.5 ms (limit 900 ms)"
+        }
+      ],
+      "stats": {
+        "calls": 56,
+        "callsReady": 56,
+        "callsOpenAtEnd": 56,
+        "callsWithTurn": 56,
+        "errorEvents": 0,
+        "audioDefects": 0,
+        "serverExited": false,
+        "windowAborted": false,
+        "turns": 513,
+        "turnsOk": 513,
+        "responseMs": {
+          "n": 513,
+          "p50": 702.3,
+          "p95": 916.5,
+          "p99": 948.5,
+          "max": 994.5
+        },
+        "totalMs": {
+          "n": 513,
+          "p50": 701.8,
+          "p95": 916.1,
+          "p99": 947.8,
+          "max": 994.2
+        },
+        "vadEndMs": {
+          "n": 513,
+          "p50": 581,
+          "p95": 796,
+          "p99": 828,
+          "max": 873.8
+        },
+        "sendLatenessMs": {
+          "n": 84002,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0.1,
+          "max": 3.2
+        },
+        "lagMs": {
+          "n": 1427,
+          "p50": 0,
+          "p95": 0.9,
+          "p99": 8.2,
+          "max": 64.7
+        },
+        "rssMaxMiB": 368.8,
+        "heapUsedMaxMiB": 98.8,
+        "memorySamples": 30,
+        "cpuPercent": 84.6,
+        "eventLoopUtilization": 0.335,
+        "windowMs": 30001
+      }
+    },
+    {
+      "calls": 52,
+      "serverPid": 3696,
+      "passed": false,
+      "failures": [
+        {
+          "code": "response_p95",
+          "message": "response time p95 5643.8 ms (limit 900 ms)"
+        }
+      ],
+      "stats": {
+        "calls": 52,
+        "callsReady": 52,
+        "callsOpenAtEnd": 52,
+        "callsWithTurn": 52,
+        "errorEvents": 0,
+        "audioDefects": 0,
+        "serverExited": false,
+        "windowAborted": false,
+        "turns": 418,
+        "turnsOk": 418,
+        "responseMs": {
+          "n": 418,
+          "p50": 2987.3,
+          "p95": 5643.8,
+          "p99": 5696.1,
+          "max": 5700.4
+        },
+        "totalMs": {
+          "n": 418,
+          "p50": 2986.8,
+          "p95": 5643.2,
+          "p99": 5695.8,
+          "max": 5699.8
+        },
+        "vadEndMs": {
+          "n": 418,
+          "p50": 2864.8,
+          "p95": 5523,
+          "p99": 5575.4,
+          "max": 5578.9
+        },
+        "sendLatenessMs": {
+          "n": 78003,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0.2,
+          "max": 15.9
+        },
+        "lagMs": {
+          "n": 1400,
+          "p50": 0,
+          "p95": 1.7,
+          "p99": 21.1,
+          "max": 93.8
+        },
+        "rssMaxMiB": 411.1,
+        "heapUsedMaxMiB": 106.1,
+        "memorySamples": 30,
+        "cpuPercent": 82,
+        "eventLoopUtilization": 0.376,
+        "windowMs": 30001
+      }
+    },
+    {
+      "calls": 50,
+      "serverPid": 38672,
+      "passed": true,
+      "failures": [],
+      "stats": {
+        "calls": 50,
+        "callsReady": 50,
+        "callsOpenAtEnd": 50,
+        "callsWithTurn": 50,
+        "errorEvents": 0,
+        "audioDefects": 0,
+        "serverExited": false,
+        "windowAborted": false,
+        "turns": 458,
+        "turnsOk": 458,
+        "responseMs": {
+          "n": 458,
+          "p50": 702.6,
+          "p95": 861,
+          "p99": 954.2,
+          "max": 1017.2
+        },
+        "totalMs": {
+          "n": 458,
+          "p50": 702.2,
+          "p95": 854.2,
+          "p99": 954,
+          "max": 1016.9
+        },
+        "vadEndMs": {
+          "n": 458,
+          "p50": 581.2,
+          "p95": 710.8,
+          "p99": 833,
+          "max": 895.8
+        },
+        "sendLatenessMs": {
+          "n": 75002,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0.1,
+          "max": 7.9
+        },
+        "lagMs": {
+          "n": 1409,
+          "p50": 0,
+          "p95": 1.2,
+          "p99": 14.2,
+          "max": 127
+        },
+        "rssMaxMiB": 350.5,
+        "heapUsedMaxMiB": 96.4,
+        "memorySamples": 30,
+        "cpuPercent": 84.8,
+        "eventLoopUtilization": 0.336,
+        "windowMs": 30001
+      }
+    },
+    {
+      "calls": 51,
+      "serverPid": 46788,
+      "passed": false,
+      "failures": [
+        {
+          "code": "response_p95",
+          "message": "response time p95 1500.8 ms (limit 900 ms)"
+        }
+      ],
+      "stats": {
+        "calls": 51,
+        "callsReady": 51,
+        "callsOpenAtEnd": 51,
+        "callsWithTurn": 51,
+        "errorEvents": 0,
+        "audioDefects": 0,
+        "serverExited": false,
+        "windowAborted": false,
+        "turns": 471,
+        "turnsOk": 471,
+        "responseMs": {
+          "n": 471,
+          "p50": 1004.1,
+          "p95": 1500.8,
+          "p99": 1526.6,
+          "max": 1529.2
+        },
+        "totalMs": {
+          "n": 471,
+          "p50": 1003.9,
+          "p95": 1497.6,
+          "p99": 1526.3,
+          "max": 1528.9
+        },
+        "vadEndMs": {
+          "n": 471,
+          "p50": 878.7,
+          "p95": 1375.8,
+          "p99": 1405.9,
+          "max": 1408.6
+        },
+        "sendLatenessMs": {
+          "n": 76502,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0.1,
+          "max": 9.1
+        },
+        "lagMs": {
+          "n": 1409,
+          "p50": 0,
+          "p95": 1.2,
+          "p99": 19,
+          "max": 61.6
+        },
+        "rssMaxMiB": 346.1,
+        "heapUsedMaxMiB": 88.6,
+        "memorySamples": 30,
+        "cpuPercent": 78.8,
+        "eventLoopUtilization": 0.345,
+        "windowMs": 30001
+      }
+    }
+  ],
+  "result": {
+    "maxPassingCalls": 50,
+    "firstFailingCalls": 51,
+    "stopReason": "resolved",
+    "generatorLimited": false
+  }
+}

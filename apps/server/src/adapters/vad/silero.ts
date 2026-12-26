@@ -14,6 +14,7 @@ import {
   type VadSegmenterAdapter,
   type VadSession,
 } from "../types.js";
+import { disableOrtTelemetry } from "./ort-telemetry.js";
 
 export const SILERO_SAMPLE_RATE = 16_000;
 export const SILERO_WINDOW_SAMPLES = 512;
@@ -39,12 +40,15 @@ export interface SileroInferenceRunner {
 /** Loads the Silero ONNX model from a file. */
 export type SileroModelLoader = (modelPath: string) => Promise<SileroInferenceRunner>;
 
-const loadOnnxModel: SileroModelLoader = (modelPath) =>
-  ort.InferenceSession.create(modelPath, {
+const loadOnnxModel: SileroModelLoader = (modelPath) => {
+  // Before the first session of the process: a later value has no effect (see ort-telemetry.ts).
+  disableOrtTelemetry();
+  return ort.InferenceSession.create(modelPath, {
     executionProviders: ["cpu"],
     intraOpNumThreads: 1,
     interOpNumThreads: 1,
   });
+};
 
 /**
  * Keeps one loaded model for each model path. All calls share it, because a

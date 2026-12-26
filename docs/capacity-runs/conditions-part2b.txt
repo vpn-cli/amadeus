@@ -1,0 +1,15 @@
+These are the conditions of the runs of part 2b, with the Silero worker pool.
+The runs of part 2b give the core limit with the number form of the option `--cpus`.
+Other programs ran on this machine during the runs.
+They included Chrome, Edge, Notion, Discord, VS Code, Antigravity IDE, PostgreSQL, Java and the antivirus program of Windows.
+The agent processes of the workflow run and other Node.js processes also ran.
+The machine was not idle, so the results are for a machine that is not idle.
+Each run of part 2b had the exclusive lock of the check tool.
+Thus no other check of this repository ran during a run of part 2b.
+The pass rule of part 1 did not change.
+The option `--cpus=2` gives the logical processors 0 and 1.
+The option `--cpus=3` gives the logical processors 0, 1 and 2.
+The mapping of these logical processors to physical cores was not measured.
+Before each run, the worker agent read the mean CPU load of the machine with typeperf.
+Each mean came from 6 samples of 5 s of the counter Processor(_Total).
+After a mean of 30 % or more, the worker agent waited and read again, with a maximum of 10 tries.

@@ -128,6 +128,10 @@ jobs:
           echo "found=[$found]"
           test -z "$found"
 
+      # The Silero worker pool: the smoke script is in the image, and its worker threads start there.
+      - name: Silero worker pool starts in the image
+        run: docker run --rm --entrypoint node amadeus:local --import tsx scripts/vad-pool-smoke.ts --workers=2
+
       - name: Start the container (fake adapters)
         run: docker compose up --detach --no-build --wait --wait-timeout 120
 
