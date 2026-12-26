@@ -8,7 +8,7 @@ One container image runs the server. The server gives the API, the WebSocket `/w
 | --- | --- |
 | `Dockerfile` | Builds the image in 4 stages. |
 | `.dockerignore` | Keeps secrets, dependencies, local databases and private notes out of the build context. |
-| `compose.yaml` | Starts the image with fake adapters, a volume and a health check. |
+| `compose.yaml` | Starts the image with the keyless demo adapters, a volume and a health check. |
 | `scripts/container-smoke.sh` | Sends requests to a server that runs, and prints one line for each check. |
 | `.github/workflows/ci.yml` | The job `container` builds the image and starts a container on each pull request. |
 | `apps/server/src/static/web-client.ts` | Gives the files of the built web client from the folder in `WEB_CLIENT_DIR`. |
@@ -59,7 +59,7 @@ The `.dockerignore` file excludes `.env` files at each level, node_modules, hand
 
 ## Run
 
-The file `compose.yaml` starts the image with fake STT, LLM and TTS adapters and the local Silero VAD model. The run needs no API key. The file has no variable substitution and no env_file, so a local `.env` file changes nothing.
+The file `compose.yaml` starts the image with the keyless demo adapters for STT, LLM and TTS, and the local Silero VAD model. Each user turn gets the next line of a fixed demo script, not the text that the person speaks. The run needs no API key. The file has no variable substitution and no env_file, so a local `.env` file changes nothing.
 
 Start the container from the repo root:
 
@@ -97,7 +97,7 @@ Other commands:
 | `DATABASE_PATH` | `/data/amadeus.db` | image | The SQLite database file in the volume. |
 | `WEB_CLIENT_DIR` | `/app/apps/web/dist` | image | The folder of the built web client. |
 | `VOICE_MODE` | `agent` | compose.yaml | The server runs the voice agent. |
-| `VOICE_ADAPTERS` | `fake` | compose.yaml | Fake STT, LLM and TTS adapters. They make no provider call. |
+| `VOICE_ADAPTERS` | `demo` | compose.yaml | The keyless demo adapters for STT, LLM and TTS. They make no provider call. |
 | `VAD_PROVIDER` | `silero` | compose.yaml | The local Silero VAD model. |
 | `SHUTDOWN_DRAIN_MS` | `15000` | compose.yaml | The maximum wait in ms for the open calls after SIGTERM. |
 
@@ -200,7 +200,7 @@ The job uses no secret and no API key. It pushes no image.
    docker compose down
    ```
 
-   Expected: the smoke script prints `SMOKE PASS` as its last line. Before the stop, open http://127.0.0.1:8787 and make a call. The fake agent answers with a short tone. After the stop, `docker compose ps --all` shows `Exited (0)`. Reason: the Docker daemon of the development machine does not run, and only a human can listen.
+   Expected: the smoke script prints `SMOKE PASS` as its last line. Before the stop, open http://127.0.0.1:8787 and make a call. The demo agent answers with a caption and a tone. After the stop, `docker compose ps --all` shows `Exited (0)`. Reason: the Docker daemon of the development machine does not run, and only a human can listen.
 2. A run with real adapters. The image `amadeus:local` from step 1 is necessary. Set `DEEPGRAM_API_KEY` and `GROQ_API_KEY` in the shell. Then run this command:
 
    ```bash
