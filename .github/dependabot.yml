@@ -1,0 +1,41 @@
+# Dependabot version updates (free on GitHub) for the npm packages and the GitHub Actions.
+# Each ecosystem has one group that holds its updates, so it opens a maximum of
+# 1 pull request for version updates each week. The limit is 2 for each ecosystem.
+# The npm group holds only minor and patch updates, and Dependabot ignores npm major updates.
+# Reason: a major update of a tool (TypeScript, Vitest, Vite, ESLint) needs its own migration.
+# Do a major update as a planned task, not as a weekly bot pull request.
+# The github-actions group keeps major updates: such a change is small, and CI tests it.
+# A Dependabot pull request follows .agents/rules/git.md rule 4: it is merged with a
+# merge commit only when CI passes, no STOP rule is open and no human-owned contract changes.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      npm:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
