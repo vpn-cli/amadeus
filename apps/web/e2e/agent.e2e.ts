@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -7,12 +7,22 @@ import { fileURLToPath } from "node:url";
 import {
   createResampler,
   encodePcm16Wav,
+  encodePcm16WavHeader,
   float32ToInt16,
   int16ToFloat32,
   parseWav,
 } from "@amadeus/audio";
-import { GetSessionResponseSchema } from "@amadeus/protocol";
-import { chromium, type Page } from "playwright";
+import { GetSessionResponseSchema, type GetSessionResponse } from "@amadeus/protocol";
+import { chromium, type BrowserContext, type Page, type Response } from "playwright";
+import {
+  parseCallRecordManifest,
+  type CallRecordManifest,
+} from "../src/inspector/call-record.js";
+import {
+  INSPECTOR_RECORD,
+  INSPECTOR_SESSION,
+  INSPECTOR_SESSION_ID,
+} from "../src/inspector/fixtures.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, "..");
@@ -61,6 +71,30 @@ const WATERFALL_SHOT: string | null =
     ?.slice(WATERFALL_SHOT_FLAG.length) || null;
 // The waterfall shows each turn when its turn_metrics event arrives.
 const WATERFALL_TIMEOUT_MS = 10000;
+// With --inspector-shot=<file>, the run saves a full-page image of the call
+// inspector of this call to <file>, and an image of the inspector with the
+// fixed data of src/inspector/fixtures.ts to the fixture file (see
+// inspectorFixtureShotPath). With no option, the run saves no image.
+const INSPECTOR_SHOT_FLAG = "--inspector-shot=";
+const INSPECTOR_SHOT: string | null =
+  process.argv
+    .slice(2)
+    .find((arg) => arg.startsWith(INSPECTOR_SHOT_FLAG))
+    ?.slice(INSPECTOR_SHOT_FLAG.length) || null;
+// The server writes the JSON file of the audio record after the call ended.
+const RECORD_POLL_TIMEOUT_MS = 10000;
+// The limits of the inspector waits in the page.
+const INSPECTOR_TIMEOUT_MS = 10000;
+// The duration of an audio element and duration_ms of the JSON file can
+// differ by this value (ms).
+const RECORD_DURATION_TOLERANCE_MS = 50;
+// A seek sets currentTime to start_ms / 1000; this is the margin (s).
+const SEEK_TOLERANCE_S = 0.05;
+// The silent WAV files of the fixture image: the data byte counts of
+// INSPECTOR_RECORD (65 s of 16 kHz caller audio, 15.4 s of 24 kHz agent audio).
+const FIXTURE_MIC_WAV = { sampleRate: 16000, dataBytes: 2080000 } as const;
+const FIXTURE_AGENT_WAV = { sampleRate: 24000, dataBytes: 739200 } as const;
+const FIXTURE_TURNS = 6;
 // A secret of this test only (32 characters or more). Not for a deployment.
 const E2E_TOKEN_SECRET = "agent-e2e-session-token-secret-of-the-test";
 
@@ -169,6 +203,87 @@ async function clickWhenEnabled(page: Page, testId: string): Promise<void> {
     timeout: CLICK_TIMEOUT_MS,
   });
   await page.getByTestId(testId).dispatchEvent("click");
+}
+
+// The fixture file name: <file> with the end ".png" changed to
+// ".fixture.png". If <file> does not end with ".png", ".fixture.png" is added.
+function inspectorFixtureShotPath(file: string): string {
+  const resolved = path.resolve(file);
+  return resolved.toLowerCase().endsWith(".png")
+    ? `${resolved.slice(0, -".png".length)}.fixture.png`
+    : `${resolved}.fixture.png`;
+}
+
+// A silent PCM16 mono WAV file with a 44-byte header.
+function silentWav(sampleRate: number, dataBytes: number): Buffer {
+  const header = encodePcm16WavHeader(dataBytes, sampleRate, 1);
+  assert(header.length === 44, `Expected a 44-byte WAV header, got ${header.length}`);
+  return Buffer.concat([Buffer.from(header), Buffer.alloc(dataBytes)]);
+}
+
+// The turn IDs of a saved session, as the inspector page groups them: the
+// turn IDs of the transcript, the metrics and the errors.
+function sessionTurnIds(session: GetSessionResponse): number[] {
+  const ids = new Set<number>();
+  for (const item of session.transcript) {
+    ids.add(item.turn_id);
+  }
+  for (const row of session.metrics) {
+    ids.add(row.turn_id);
+  }
+  for (const error of session.errors) {
+    if (error.turn_id !== null) {
+      ids.add(error.turn_id);
+    }
+  }
+  return [...ids].sort((a, b) => a - b);
+}
+
+// Polls the JSON file of the audio record from Node until the server gives 200.
+async function pollCallRecord(url: string): Promise<CallRecordManifest> {
+  const deadline = Date.now() + RECORD_POLL_TIMEOUT_MS;
+  let last = "no answer";
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.status === 200) {
+        const manifest = parseCallRecordManifest(await res.json());
+        assert(manifest !== null, `Expected a valid JSON file of the audio record from ${url}`);
+        return manifest;
+      }
+      last = `HTTP ${res.status}`;
+    } catch (err) {
+      last = String(err);
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(
+    `Expected 200 for the JSON file of the audio record within ${RECORD_POLL_TIMEOUT_MS} ms (${url}), last: ${last}`,
+  );
+}
+
+// Opens a new page of the context with its own list of browser errors.
+async function newPageWithErrors(
+  context: BrowserContext,
+): Promise<{ page: Page; errors: string[] }> {
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (err) => {
+    errors.push(`pageerror: ${err.message}`);
+  });
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      errors.push(`console.error: ${msg.text()}`);
+    }
+  });
+  return { page, errors };
+}
+
+async function waitForInspectorState(page: Page, state: string): Promise<void> {
+  await page.waitForSelector(
+    `[data-testid="inspector-page"][data-state="${state}"]`,
+    { state: "attached", timeout: INSPECTOR_TIMEOUT_MS },
+  );
 }
 
 async function waitForHttpOk(
@@ -357,6 +472,10 @@ async function main(): Promise<void> {
     const serverUrl = `http://127.0.0.1:${serverPort}`;
     const previewUrl = `http://127.0.0.1:${previewPort}`;
 
+    // The local audio record of the call, for the replay of the inspector.
+    const callRecordDir = path.join(tempDir, "call-records");
+    await mkdir(callRecordDir, { recursive: true });
+
     const tsxCli = path.join(WEB_ROOT, "node_modules/tsx/dist/cli.mjs");
     serverProc = spawn(process.execPath, [tsxCli, "src/main.ts"], {
       cwd: SERVER_ROOT,
@@ -371,6 +490,8 @@ async function main(): Promise<void> {
         DATABASE_PATH: dbPath,
         // An empty value turns the token off, also when the shell has a value.
         SESSION_TOKEN_SECRET: TOKEN_MODE ? E2E_TOKEN_SECRET : "",
+        CALL_RECORD: "on",
+        CALL_RECORD_DIR: callRecordDir,
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -903,6 +1024,334 @@ async function main(): Promise<void> {
         "Expected at least 1 metrics row with a total_ms that is not null",
       );
 
+      // The call inspector (ENTRY B, the call screen). A 404 of the page
+      // makes a console error in Chromium, so Node first waits until the
+      // server has the JSON file of the audio record.
+      const manifest = await pollCallRecord(
+        `${serverUrl}${sessionPath}/record${dataQuery}`,
+      );
+      const inspectorPaths = [
+        sessionPath,
+        `${sessionPath}/record`,
+        `${sessionPath}/record/mic.wav`,
+        `${sessionPath}/record/agent.wav`,
+      ];
+      const inspectorResponsePromises = inspectorPaths.map((dataPath) =>
+        page.waitForResponse(
+          (res) =>
+            res.request().method() === "GET" &&
+            new URL(res.url()).pathname === dataPath,
+          { timeout: INSPECTOR_TIMEOUT_MS },
+        ),
+      );
+      await clickWhenEnabled(page, "open-inspector-btn");
+      const inspectorResponses: Response[] = await Promise.all(
+        inspectorResponsePromises,
+      );
+      for (const [index, res] of inspectorResponses.entries()) {
+        const dataPath = inspectorPaths[index]!;
+        assert(
+          res.status() === 200,
+          `Expected 200 for the GET ${dataPath} of the inspector, got ${res.status()}`,
+        );
+        const query = new URL(res.url()).searchParams;
+        if (sessionToken !== null) {
+          assert(
+            [...query.keys()].join(",") === "token" &&
+              query.get("token") === sessionToken,
+            `Expected the session token as the only query value of the GET ${dataPath} of the inspector`,
+          );
+        } else {
+          assert(
+            [...query.keys()].length === 0,
+            `Expected no query in the GET ${dataPath} of the inspector, got ${[...query.keys()].join(",")}`,
+          );
+        }
+      }
+
+      await waitForInspectorState(page, "loaded");
+      const expectedTurnIds = sessionTurnIds(sessionJson);
+      const inspectorTurns = await page.evaluate(() =>
+        Array.from(
+          document.querySelectorAll('[data-testid="inspector-turn"]'),
+          (el) => ({
+            turnId: el.getAttribute("data-turn-id"),
+            totalText:
+              el
+                .querySelector('[data-testid="inspector-total"]')
+                ?.textContent?.trim() ?? null,
+            userText:
+              el.querySelector('[data-testid="inspector-user-text"]')
+                ?.textContent ?? null,
+            agentText:
+              el.querySelector('[data-testid="inspector-agent-text"]')
+                ?.textContent ?? null,
+          }),
+        ),
+      );
+      assert(
+        inspectorTurns.length === expectedTurnIds.length,
+        `Expected ${expectedTurnIds.length} inspector turns (the turn IDs of GET /sessions/:id), got ${inspectorTurns.length}`,
+      );
+      for (const m of sessionJson.metrics) {
+        if (m.total_ms === null) {
+          continue;
+        }
+        const turn = inspectorTurns.find((t) => t.turnId === String(m.turn_id));
+        const expectedTotal = `${m.total_ms.toFixed(1)} ms`;
+        assert(
+          turn !== undefined && turn.totalText === expectedTotal,
+          `Expected the inspector total "${expectedTotal}" for turn ${m.turn_id}, got ${JSON.stringify(turn)}`,
+        );
+      }
+      for (const turnId of expectedTurnIds) {
+        const turn = inspectorTurns.find((t) => t.turnId === String(turnId));
+        const items = sessionJson.transcript.filter((i) => i.turn_id === turnId);
+        const expectedUser =
+          items.find((i) => i.role === "user")?.text ?? "No user text";
+        const expectedAgent =
+          items.find((i) => i.role === "agent")?.text ?? "No agent text";
+        assert(
+          turn !== undefined &&
+            turn.userText === expectedUser &&
+            turn.agentText === expectedAgent,
+          `Expected the texts of turn ${turnId} of GET /sessions/:id in the inspector (user "${expectedUser}", agent "${expectedAgent}"), got ${JSON.stringify(turn)}`,
+        );
+      }
+
+      // The 2 players play the WAV files from blob URLs.
+      for (const file of ["mic", "agent"] as const) {
+        const src = await page
+          .getByTestId(`replay-audio-${file}`)
+          .getAttribute("src");
+        assert(
+          src !== null && src.startsWith("blob:"),
+          `Expected a blob: URL as the src of the ${file} player, got ${String(src)}`,
+        );
+      }
+      await page.waitForFunction(
+        () =>
+          ["mic", "agent"].every((file) => {
+            const el = document.querySelector(
+              `[data-testid="replay-audio-${file}"]`,
+            ) as HTMLAudioElement | null;
+            return el !== null && el.readyState >= 1;
+          }),
+        undefined,
+        { timeout: INSPECTOR_TIMEOUT_MS, polling: 100 },
+      );
+      // No named function inside page.evaluate: tsx adds a __name helper to
+      // it, and the page has no such helper.
+      const playerDurationsMs = await page.evaluate(() => {
+        const [mic, agent] = ["mic", "agent"].map(
+          (file) =>
+            (
+              document.querySelector(
+                `[data-testid="replay-audio-${file}"]`,
+              ) as HTMLAudioElement
+            ).duration * 1000,
+        );
+        return { mic: mic!, agent: agent! };
+      });
+      for (const file of ["mic", "agent"] as const) {
+        const diff = Math.abs(
+          playerDurationsMs[file] - manifest[file].duration_ms,
+        );
+        assert(
+          diff <= RECORD_DURATION_TOLERANCE_MS,
+          `Expected the ${file} player duration ${playerDurationsMs[file]} ms within ${RECORD_DURATION_TOLERANCE_MS} ms of duration_ms ${manifest[file].duration_ms}`,
+        );
+      }
+
+      // The turn jumps: the caller audio of turn 2, then the agent audio of turn 3.
+      await page.evaluate(() => {
+        const plays = { mic: 0, agent: 0 };
+        (window as unknown as { __inspectorPlays?: typeof plays }).__inspectorPlays = plays;
+        for (const file of ["mic", "agent"] as const) {
+          document
+            .querySelector(`[data-testid="replay-audio-${file}"]`)
+            ?.addEventListener("play", () => {
+              plays[file] += 1;
+            });
+        }
+      });
+      const jumpChecks = [
+        { file: "mic", turnId: 2 },
+        { file: "agent", turnId: 3 },
+      ] as const;
+      for (const { file, turnId } of jumpChecks) {
+        const startMs = manifest.turns.find((t) => t.turn_id === turnId)?.[file]
+          ?.start_ms;
+        assert(
+          startMs !== undefined,
+          `Expected a ${file} range of turn ${turnId} in the JSON file of the audio record`,
+        );
+        const button = page.locator(
+          `[data-testid="inspector-turn"][data-turn-id="${turnId}"] [data-testid="replay-turn-${file}"]`,
+        );
+        await button.waitFor({ state: "visible", timeout: INSPECTOR_TIMEOUT_MS });
+        await button.dispatchEvent("click");
+        await page.waitForFunction(
+          (which: string) =>
+            ((window as unknown as { __inspectorPlays?: Record<string, number> })
+              .__inspectorPlays?.[which] ?? 0) >= 1,
+          file,
+          { timeout: INSPECTOR_TIMEOUT_MS, polling: 50 },
+        );
+        const media = await page.evaluate(() => {
+          const mic = document.querySelector(
+            '[data-testid="replay-audio-mic"]',
+          ) as HTMLAudioElement;
+          const agent = document.querySelector(
+            '[data-testid="replay-audio-agent"]',
+          ) as HTMLAudioElement;
+          return {
+            micTime: mic.currentTime,
+            micPaused: mic.paused,
+            agentTime: agent.currentTime,
+          };
+        });
+        const currentTime = file === "mic" ? media.micTime : media.agentTime;
+        assert(
+          currentTime >= startMs / 1000 - SEEK_TOLERANCE_S,
+          `Expected the ${file} player at ${startMs / 1000} s or later after the jump to turn ${turnId}, got ${currentTime} s`,
+        );
+        if (file === "agent") {
+          assert(
+            media.micPaused,
+            "Expected the mic player to pause when the agent player plays",
+          );
+        }
+      }
+
+      assert(
+        !page.url().includes("token"),
+        `Expected no token in the page URL, got ${page.url()}`,
+      );
+      if (sessionToken !== null) {
+        const html = await page.evaluate(
+          () => document.documentElement.outerHTML,
+        );
+        for (const text of [sessionToken, encodeURIComponent(sessionToken)]) {
+          assert(
+            !html.includes(text),
+            "Expected no session token in the document of the inspector",
+          );
+        }
+      }
+      assert(
+        browserErrors.length === 0,
+        `Browser errors after the inspector:\n${browserErrors.join("\n")}`,
+      );
+
+      let inspectorShot: string | null = null;
+      let inspectorFixtureShot: string | null = null;
+      if (INSPECTOR_SHOT !== null) {
+        inspectorShot = path.resolve(INSPECTOR_SHOT);
+        await page.screenshot({
+          path: inspectorShot,
+          fullPage: true,
+          animations: "disabled",
+        });
+      }
+
+      await clickWhenEnabled(page, "inspector-close-btn");
+      await page.waitForSelector('[data-testid="inspector-page"]', {
+        state: "detached",
+        timeout: INSPECTOR_TIMEOUT_MS,
+      });
+      for (const testId of ["open-inspector-btn", "transcript-section"]) {
+        await page.waitForSelector(`[data-testid="${testId}"]`, {
+          state: "visible",
+          timeout: INSPECTOR_TIMEOUT_MS,
+        });
+      }
+      assert(
+        (await page.getByTestId("inspector-page").count()) === 0,
+        "Expected no inspector page after the close",
+      );
+
+      // ENTRY A, the page link /?session=<id>. It has no token, so with a
+      // server secret the server gives 401 and the page shows the error.
+      {
+        const link = await newPageWithErrors(context);
+        await link.page.goto(
+          `${previewUrl}/?session=${encodeURIComponent(sessionId!)}`,
+        );
+        if (sessionToken === null) {
+          await waitForInspectorState(link.page, "loaded");
+          const linkTurns = await link.page.getByTestId("inspector-turn").count();
+          assert(
+            linkTurns === inspectorTurns.length,
+            `Expected ${inspectorTurns.length} turns on the page link, got ${linkTurns}`,
+          );
+          assert(
+            link.errors.length === 0,
+            `Browser errors of the page link:\n${link.errors.join("\n")}`,
+          );
+        } else {
+          await waitForInspectorState(link.page, "error");
+          const errorText =
+            (await link.page.getByTestId("inspector-load-error").textContent()) ??
+            "";
+          assert(
+            errorText.includes("session token"),
+            `Expected the load error of the page link to name the session token, got "${errorText}"`,
+          );
+          const audioCount = await link.page.locator("audio").count();
+          assert(
+            audioCount === 0,
+            `Expected no audio element on the page link, got ${audioCount}`,
+          );
+        }
+        assert(
+          !link.page.url().includes("token"),
+          `Expected no token in the URL of the page link, got ${link.page.url()}`,
+        );
+        await link.page.close();
+      }
+
+      // The image of the inspector with the fixed data of the component tests.
+      if (INSPECTOR_SHOT !== null) {
+        inspectorFixtureShot = inspectorFixtureShotPath(INSPECTOR_SHOT);
+        const fixture = await newPageWithErrors(context);
+        const fixturePath = `/sessions/${INSPECTOR_SESSION_ID}`;
+        const fixtureBodies = new Map<string, { contentType: string; body: Buffer }>([
+          [fixturePath, { contentType: "application/json", body: Buffer.from(JSON.stringify(INSPECTOR_SESSION)) }],
+          [`${fixturePath}/record`, { contentType: "application/json", body: Buffer.from(JSON.stringify(INSPECTOR_RECORD)) }],
+          [`${fixturePath}/record/mic.wav`, { contentType: "audio/wav", body: silentWav(FIXTURE_MIC_WAV.sampleRate, FIXTURE_MIC_WAV.dataBytes) }],
+          [`${fixturePath}/record/agent.wav`, { contentType: "audio/wav", body: silentWav(FIXTURE_AGENT_WAV.sampleRate, FIXTURE_AGENT_WAV.dataBytes) }],
+        ]);
+        await fixture.page.route(
+          (url) => fixtureBodies.has(url.pathname),
+          async (route) => {
+            const answer = fixtureBodies.get(new URL(route.request().url()).pathname)!;
+            await route.fulfill({
+              status: 200,
+              contentType: answer.contentType,
+              body: answer.body,
+            });
+          },
+        );
+        await fixture.page.goto(
+          `${previewUrl}/?session=${INSPECTOR_SESSION_ID}`,
+        );
+        await waitForInspectorState(fixture.page, "loaded");
+        const fixtureTurns = await fixture.page
+          .getByTestId("inspector-turn")
+          .count();
+        assert(
+          fixtureTurns === FIXTURE_TURNS,
+          `Expected ${FIXTURE_TURNS} turns on the fixture page, got ${fixtureTurns}`,
+        );
+        await fixture.page.screenshot({
+          path: inspectorFixtureShot,
+          fullPage: true,
+          animations: "disabled",
+        });
+        await fixture.page.close();
+      }
+
       console.log("=== Web Client Agent E2E Report ===");
       console.log("Status:             PASS");
       console.log(`Session ID:         ${sessionId}`);
@@ -929,6 +1378,12 @@ async function main(): Promise<void> {
           ? "Session token:      on (WebSocket URL and GET /sessions/:id 200 with the token; 401 with no token; not in the page URL, storage, cookie or console)"
           : "Session token:      off (no token in the WebSocket URL or GET /sessions/:id)",
       );
+      console.log(
+        `Call inspector:     ${inspectorTurns.length} turns, audio record: mic ${manifest.mic.duration_ms} ms, agent ${manifest.agent.duration_ms} ms`,
+      );
+      if (inspectorShot !== null && inspectorFixtureShot !== null) {
+        console.log(`Inspector shots:    ${inspectorShot}, ${inspectorFixtureShot}`);
+      }
 
       if (serverStderr.trim().length > 0) {
         console.warn("Server stderr:", serverStderr.trim());
