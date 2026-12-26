@@ -198,7 +198,7 @@ The token is in the URL. Thus a proxy in front of the server can write the token
 
 #### Web client
 
-The web client sends the token (task `tokweb`). The code is in `apps/web/src/call/controller.ts`.
+The web client sends the token (pull request #59, merge commit `377db10`). The code is in `apps/web/src/call/controller.ts`.
 
 1. The client reads the response of `POST /sessions` with `CreateSessionResponseSchema` of `packages/protocol`.
 2. If the response has a token, the client opens `/ws/voice?session_id=<id>&token=<token>`. It encodes each value with `encodeURIComponent`.
@@ -354,7 +354,7 @@ The limits do not apply to the messages and the audio frames of an open call.
 
    Status on 2026-12-24: the server part is done. This doc describes it in "Signed session token".
 
-   Status on 2026-12-25: the change in `apps/web` (task `tokweb`) is done. See "Web client". The scripts still send no token. See "Scripts".
+   Status on 2026-12-25: the change in `apps/web` is done (pull request #59, merge commit `377db10`). See "Web client". The scripts still send no token. See "Scripts".
 3. Decision: on 2026-12-24, Vipin selected the rule for a read of call data after the connect life (item token-2, option a). The routes that return call data accept the token for a longer life. The new variable `SESSION_DATA_TTL_MS` gives this life, with a default of 24 h. The connect life `SESSION_CONNECT_TTL_MS` does not change. The rule needs no contract change.
 
    Status on 2026-12-25: done. This doc describes the rule in "Life of the token".
