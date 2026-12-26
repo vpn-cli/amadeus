@@ -1,6 +1,6 @@
 # Abuse protection
 
-The server has 5 protections against abuse of a public deployment. Four are limits: an origin check, a rate limit for each IP address, a maximum of concurrent sessions and a daily call limit. The fifth is the signed session token. Each protection is off when its variable has no value. The 4 limits need no change in the client. The web client sends the token (task `tokweb`). The scripts do not send it.
+The server has 5 protections against abuse of a public deployment. Four are limits: an origin check, a rate limit for each IP address, a maximum of concurrent sessions and a daily call limit. The fifth is the signed session token. Each protection is off when its variable has no value. The 4 limits need no change in the client. The web client sends the token (pull request #59, merge commit `377db10`). The scripts do not send it.
 
 The code is in `apps/server/src/abuse/`, `apps/server/src/db/daily-call-repo.ts`, `apps/server/src/record/routes.ts` and `apps/server/src/app.ts`.
 
