@@ -66,7 +66,7 @@ Each vendor URL is in its own file: `apps/server/src/adapters/llm/gemini.ts`, `a
 
 ## 3. Rate-limit memory
 
-The rate-limit memory is one `LlmRateLimitRegistry` for the server process. All calls of the process share it. The key of a model is its provider, its endpoint and its model id. The code is in `apps/server/src/adapters/llm/rate-limits.ts`.
+The rate-limit memory is one `LlmRateLimitRegistry` for the server process. All calls of the process share it. The key of a model is its provider, its endpoint and its model id. With the Groq key fallback (section 4), the key also has the key alias. The code is in `apps/server/src/adapters/llm/rate-limits.ts`.
 
 The adapter records a limit in these 2 cases:
 
@@ -79,11 +79,11 @@ A reset header can be bare seconds or a duration such as `2m59.56s`. The values 
 - The maximum wait is 86,400,000 ms, which is 24 h (`LLM_RATE_LIMIT_MAX_WAIT_MS`).
 - A new record never makes a wait shorter than the wait that is already set.
 
-When the adapter records a wait, it logs the event `llm_rate_limit_noted` with `provider`, `model`, `waitMs` and `status`.
+When the adapter records a wait, it logs the event `llm_rate_limit_noted` with `provider`, `model`, `waitMs` and `status`. With the Groq key fallback, the log also has `keyAlias`.
 
 Before each request, the adapter reads the wait of its model. If the wait is above 0, the adapter does these steps:
 
-1. It logs the event `llm_rate_limit_skip` with `provider`, `model` and `waitMs` (the time left in ms).
+1. It logs the event `llm_rate_limit_skip` with `provider`, `model` and `waitMs` (the time left in ms). With the Groq key fallback, the log also has `keyAlias`.
 2. It throws the error `llm_rate_limit` at once, with no request, no wait and no timer.
 3. The runtime starts the next model of the chain.
 
@@ -91,7 +91,77 @@ The logs never hold a key. After the reset time, the wait is 0 and the adapter s
 
 The skip obeys the `AbortSignal` of the turn. If the signal is aborted before the request, the adapter stops with `finishReason` `abort` and does not read the memory. The skip itself has no timer, so it cannot delay an abort.
 
-## 4. Data use of each provider
+## 4. Groq key fallback
+
+The Groq key fallback gives each Groq model of the chain more than one API key. If a model is at its rate limit on one key, the chain tries the same model on the next key.
+
+The fallback is off by default. If `GROQ_API_KEY_FALLBACKS` has no value, the chain and the logs are the same as before.
+
+**Warning:** Read the terms of Groq before you use the fallback. Each key of a different Groq organization has its own quota. The terms of Groq forbid "orchestrating usage between multiple organizations". Vipin accepted this risk on 2026-12-27 with the words "doesnt matter just apply the fallback".
+
+### How to use the fallback
+
+1. Put each extra Groq key in its own variable in `.env`, for example `GROQ_API_KEY_2` and `GROQ_API_KEY_3`.
+2. Set `GROQ_API_KEY_FALLBACKS` to the names of these variables, with a comma between 2 names.
+3. Start the server again.
+
+Example: `GROQ_API_KEY_FALLBACKS=GROQ_API_KEY_2,GROQ_API_KEY_3`.
+
+Rules of the list:
+
+- The list holds names of variables, never key values. A name has only upper-case letters, digits and `_`.
+- If an item is not a name, the server does not start. The error message gives the position of the item, not its text.
+- If an item is `GROQ_API_KEY`, or if a name is 2 times in the list, the server does not start.
+- If the variable of a name is empty or absent, the server skips the name. It logs `groq_key_fallback_missing` with the name only.
+- If the value of a name is the same as the value of an earlier key, the server skips the name. It logs `groq_key_fallback_same_value` with the name only.
+- If no fallback name is left, the fallback stays off.
+- The server reads the list only when the LLM provider is `groq`.
+
+### The chain order
+
+The key alias of a key is the name of its variable, for example `GROQ_API_KEY_2`. The factory makes one chain entry for each key alias of each `groq` entry, in this order:
+
+1. The model on `GROQ_API_KEY`.
+2. The same model on each fallback key, in the order of the list.
+3. The next entry of the chain.
+
+Gemini, Cloudflare and local entries do not change. This example has the chain `groq` model A, `gemini` model G and `groq` model B, with 2 fallback keys:
+
+| Index | Provider | Model | Key alias |
+|---|---|---|---|
+| 0 | `groq` | A | `GROQ_API_KEY` |
+| 1 | `groq` | A | `GROQ_API_KEY_2` |
+| 2 | `groq` | A | `GROQ_API_KEY_3` |
+| 3 | `gemini` | G | none |
+| 4 | `groq` | B | `GROQ_API_KEY` |
+| 5 | `groq` | B | `GROQ_API_KEY_2` |
+| 6 | `groq` | B | `GROQ_API_KEY_3` |
+
+With the default chain of 3 Groq models and 2 fallback keys, the chain has 9 entries. The `llm_budget` of 3,500 ms does not change. A skipped entry uses no time.
+
+The rate-limit memory keeps one state for each key alias and model (section 3). Thus a limit on `GROQ_API_KEY` does not skip the same model on `GROQ_API_KEY_2`.
+
+### Logs and records
+
+- At the start, the server logs `groq_key_fallback_on` with `keyAliases` and the chain, as names only.
+- The logs `llm_request_summary`, `llm_prewarm`, `llm_rate_limit_noted` and `llm_rate_limit_skip` have `keyAlias`.
+- The `stage_error` log of a failover, a retry or a fallback has the `keyAlias` of the entry that failed.
+- The session record (`config_json`) keeps the chain with the key aliases. It holds names only.
+- No log, error message, metric or database row holds a key value.
+- The error messages do not hold the key alias, because the last error of a turn goes to the client.
+- The usage rows and the turn metrics give the provider and the model, not the key alias.
+
+These parts do not change:
+
+- The call summary uses only `GROQ_API_KEY`.
+- The evals use `GROQ_API_KEY_2` by default, with their own adapter. They do not read `GROQ_API_KEY_FALLBACKS`.
+- If `GROQ_API_KEY_2` is a fallback key, the server and the evals use the same quota.
+- The Railway deploy uses one key ([deploy-railway.md](deploy-railway.md)). Do not set `GROQ_API_KEY_FALLBACKS` there.
+- The Groq Whisper STT uses only `GROQ_API_KEY`.
+
+The code is in `apps/server/src/adapters/factory.ts`. The tests are in `apps/server/src/adapters/factory.groq-keys.test.ts`, and they use fake keys and a local mock server.
+
+## 5. Data use of each provider
 
 Read these rules before you put a provider in the chain. The speech of a caller can contain personal data.
 
@@ -102,7 +172,7 @@ Read these rules before you put a provider in the chain. The speech of a caller 
 
 If the data rule is more important than the capacity, put the Cloudflare entry before the Gemini entry. For a public demo, tell callers not to say personal data.
 
-## 5. Free limits
+## 6. Free limits
 
 These are the free limits on 2026-12-26. The providers can change them without notice.
 
@@ -117,7 +187,7 @@ RPM is requests each minute. RPD is requests each day. TPM is tokens each minute
 
 The Groq RPD was 1,000 on 2026-11-28 and 100 on 2026-12-21 (repo probes, n = 1 request for each model). The Gemini RPD resets at midnight Pacific time. The Cloudflare neurons reset at 00:00 UTC.
 
-## 6. Measured numbers
+## 7. Measured numbers
 
 The script `pnpm -C apps/server llm-failover-cost` measures the cost of a first model at its limit. It uses no key and no network outside the computer. A local mock server serves 2 models:
 
@@ -143,9 +213,11 @@ The results are:
 
 The mock times are not live times. In live call 3 of 2026-12-26, Groq refused a model 19 times from turn 8. The median `llm_first_token_ms` went from 390.8 ms (n = 7 turns) to 859.7 ms (n = 7 turns). On 2 turns, all 3 models were refused, and the fallback clip played.
 
-## 7. Open items for Vipin
+## 8. Open items for Vipin
 
-- Decide about the extra keys `GROQ_API_KEY_2`, `GROQ_API_KEY_3` and `GEMINI_API_KEY_2` to `GEMINI_API_KEY_4`. The terms of Groq and Google forbid more accounts or projects to get more limit (terms risk). This change does not use these keys.
+- Decide about the extra keys `GEMINI_API_KEY_2` to `GEMINI_API_KEY_4`. The terms of Google forbid more projects to get more limit (terms risk). The server does not use these keys.
+- The extra Groq keys `GROQ_API_KEY_2` and `GROQ_API_KEY_3` are decided: Vipin accepted the terms risk on 2026-12-27 (section 4). Set `GROQ_API_KEY_FALLBACKS` in `.env` to use them.
+- Do a live call with `GROQ_API_KEY_FALLBACKS` set. Make sure that a 429 on one key goes to the next key. The tests use a mock server only.
 - Get a free Gemini key and a free Cloudflare account and API token, if you want those entries. The Gemini key needs no payment card. The research found no card rule for the Workers Free plan of Cloudflare.
 - Do a first-token test of Gemini and Cloudflare from India with real keys (n = 20 requests or more for each model). Then fix their order in the chain.
 - Run the eval sets of `packages/evals` for each new model before it goes into the chain. The tool-call quality changes from model to model.

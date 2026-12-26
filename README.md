@@ -121,7 +121,8 @@ VOICE_ADAPTERS=real VOICE_MODE=agent pnpm dev
 | `CALL_RECORD_DIR` | `apps/server/data/call-records` | Folder of the call records, resolved from the repo root |
 | `DEEPGRAM_API_KEY` | None | Deepgram API key, required when `STT_PROVIDER=deepgram` or `TTS_PROVIDER=deepgram` |
 | `GROQ_API_KEY` | None | Groq API key, required when `LLM_PROVIDER=groq` or `STT_PROVIDER=groq-whisper` |
-| `GROQ_API_KEY_2`, `GROQ_API_KEY_3` | None | Extra Groq API keys in `.env.example` for `spikes/groq-llm` only |
+| `GROQ_API_KEY_2`, `GROQ_API_KEY_3` | None | Extra Groq API keys for `spikes/groq-llm`, the evals, and the fallback keys of `GROQ_API_KEY_FALLBACKS` |
+| `GROQ_API_KEY_FALLBACKS` | None (off) | Comma-separated names (not values) of fallback Groq key variables, for example `GROQ_API_KEY_2,GROQ_API_KEY_3`. Read the terms warning in [docs/llm-failover.md](docs/llm-failover.md) section 4 |
 | `GROQ_MODEL_FAST`, `GROQ_MODEL_RELIABLE`, `GROQ_MODEL_NOREASON` | None | Optional model overrides in `.env.example` for `spikes/groq-llm` only |
 | `GROQ_FAST_REASONING_EFFORT`, `GROQ_RELIABLE_REASONING_EFFORT`, `GROQ_NOREASON_REASONING_EFFORT` | None | Optional effort overrides in `.env.example` for `spikes/groq-llm` only |
 | `LLM_MODELS` | The 3 Groq models | JSON array that replaces the LLM failover chain when `LLM_PROVIDER=groq`. See [docs/llm-failover.md](docs/llm-failover.md) |
