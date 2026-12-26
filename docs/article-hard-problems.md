@@ -136,7 +136,7 @@ The tests of [apps/server/src/session/heard.test.ts](../apps/server/src/session/
 - The barge-in test used a fake-mic WAV file, not live speech of a person ([ADR 0002](adr/0002-two-vads.md#consequences)).
 - Echo can cause a false trigger, and double-talk (speech of the caller while the agent speaks) is not tested ([ADR 0002](adr/0002-two-vads.md#consequences)).
 - The heard text can be an estimate with `msPerChar`. Then `heard_estimated` is true ([apps/server/src/session/heard.ts](../apps/server/src/session/heard.ts)).
-- Barge-in in two stages is a plan of roadmap Phase 3 ([docs/ROADMAP.md](ROADMAP.md#7-phase-3-turn-taking)). Vipin approved its `resume` event on 2026-12-24 ([docs/contract-proposals.md](contract-proposals.md#3-resume-event-for-false-interrupts)). The event is in the human-owned contract `packages/protocol/src/events.ts` and the server part is done, but the client part (task `resumeweb`) is not done ([docs/barge-in-two-stage.md](barge-in-two-stage.md)).
+- Barge-in in two stages is a plan of roadmap Phase 3 ([docs/ROADMAP.md](ROADMAP.md#7-phase-3-turn-taking)). Vipin approved its `resume` event on 2026-12-24 ([docs/contract-proposals.md](contract-proposals.md#3-resume-event-for-false-interrupts)). The event is in the human-owned contract `packages/protocol/src/events.ts`. The server part is done (pull request #64, merge commit `cf906c1`). The client part in `apps/web` is not done, and it has no pull request yet ([docs/barge-in-two-stage.md](barge-in-two-stage.md)).
 
 ## Part 3: The claimed-check defect
 
@@ -197,5 +197,5 @@ These results come from the spike, not from the eval suite ([README.md](../READM
 
 - Run B is a regression run of the base probes with the full fix. Run B is not done ([spikes/groq-llm/README.md](../spikes/groq-llm/README.md#claimed-check-defect-2026-12-17), [README.md](../README.md#claimed-check-defect-and-fix-g23-g24-g25)).
 - Probes T9 and T10 test the recovery after an earlier claimed check. This recovery is not measured with G25 ([README.md](../README.md#known-limits)). With G23 and a text-only history, T9 was correct in 1/10 replies and T10 in 0/10 (n = 10) ([spikes/groq-llm/README.md](../spikes/groq-llm/README.md#claimed-check-defect-2026-12-17)).
-- The live record run of the eval set is not done. Thus `main` has no recording, no baseline and no eval report ([README.md](../README.md#eval-suite), [ADR 0005](adr/0005-evals-record-replay.md)). The checks of this part run only on scripted replies in the tests.
+- The live record run of the eval set is done. `main` has the recordings, the baseline and the [eval report](eval-report.md) (pull requests #53 and #62, merge commits `f3831ed` and `38a000a`). The checks of this part also run on these recorded replies.
 - Judgement: the patterns find only known wordings. A claimed check with a new wording can pass the checks.

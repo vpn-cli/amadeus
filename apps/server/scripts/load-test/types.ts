@@ -74,11 +74,16 @@ export interface MachineInfo {
 
 export type AffinityMethod = "windows-processor-affinity" | "linux-taskset" | "none";
 
-/** How the server process was limited to one core, or why it was not. */
+/**
+ * How the server process was limited to one core or to a list of logical processors, or why it was not.
+ * requested "one-core" means that a core limit was requested. cpuIndex is the lowest index of the limit.
+ */
 export interface AffinityResult {
   readonly requested: "one-core" | "none";
   readonly limited: boolean;
   readonly method: AffinityMethod;
   readonly cpuIndex: number | null;
+  /** The sorted list of the logical processors of a limit to 2 or more processors. Absent in the run files of part 1. */
+  readonly cpuIndexes?: readonly number[] | undefined;
   readonly detail: string;
 }

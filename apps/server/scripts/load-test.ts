@@ -48,6 +48,9 @@ export const DEFAULT_FIXTURE = "fixtures/audio/speech-normal.wav";
 export const DEFAULT_WINDOW_MS = 30000;
 
 const MAX_CPU_INDEX = 30;
+/** The largest number of logical processors of --cpus, and the largest value of --vad-workers. */
+const MAX_CPU_COUNT = 16;
+const MAX_VAD_WORKERS = 16;
 
 export const LOAD_TEST_USAGE = [
   "Usage: pnpm load-test [options]",
@@ -74,6 +77,11 @@ export const LOAD_TEST_USAGE = [
   `  --window-ms=<n>        The measurement window of each step, not shorter than the fixture (default: ${DEFAULT_WINDOW_MS}).`,
   "  --affinity=one-core|none  Limit the server process to one logical processor, or not (default: one-core).",
   `  --cpu=<index>          The logical processor of the core limit, 0 to ${MAX_CPU_INDEX} (default: 0).`,
+  `  --cpus=<list|n>        The logical processors of the core limit, in place of --cpu. A list with commas gives`,
+  `                         1 to ${MAX_CPU_COUNT} different indexes from 0 to ${MAX_CPU_INDEX} (for example 0,2,4). A number n with no comma`,
+  `                         gives the n logical processors 0 to n-1 (1 to ${MAX_CPU_COUNT}). Not with --cpu or --affinity=none.`,
+  `  --vad-workers=<n>      The number of Silero VAD workers of the server (VAD_WORKERS), 0 to ${MAX_VAD_WORKERS} (default: 0).`,
+  "                         With 0 the inference is on the main thread of the server.",
   `  --time-limit-ms=<n>    The time limit of the run. A step starts only if it can end in the limit (default and maximum: ${DEFAULT_TIME_LIMIT_MS}).`,
   "",
   "Exit codes:",
@@ -117,7 +125,11 @@ interface CliOptions {
   readonly plan: StepPlanConfig;
   readonly windowMs: number;
   readonly affinity: "one-core" | "none";
+  /** The lowest index of cpuIndexes. */
   readonly cpuIndex: number;
+  /** The sorted logical processors of the core limit: the list of --cpus, or [--cpu]. */
+  readonly cpuIndexes: readonly number[];
+  readonly vadWorkers: number;
   readonly timeLimitMs: number;
 }
 
@@ -135,6 +147,8 @@ const VALUE_OPTIONS = new Set([
   "--window-ms",
   "--affinity",
   "--cpu",
+  "--cpus",
+  "--vad-workers",
   "--time-limit-ms",
 ]);
 
@@ -143,6 +157,32 @@ function integerOf(option: string, text: string): number {
   const value = Number(text);
   if (!Number.isSafeInteger(value)) throw new UsageError(`${option} must be an integer, got '${text}'.`);
   return value;
+}
+
+/**
+ * The sorted logical processors of a --cpus value. A list with commas gives its indexes. A number n with no comma
+ * gives the processors 0 to n-1.
+ */
+function cpuListOf(text: string): number[] {
+  if (!text.includes(",")) {
+    if (!/^\d+$/.test(text)) throw new UsageError(`--cpus must be a list of processor indexes or a number of processors, got '${text}'.`);
+    const n = Number(text);
+    if (n < 1 || n > MAX_CPU_COUNT) {
+      throw new UsageError(`--cpus=<n> must be a number of logical processors from 1 to ${MAX_CPU_COUNT}, got ${text}.`);
+    }
+    return Array.from({ length: n }, (_, index) => index);
+  }
+  const parts = text.split(",");
+  if (parts.length > MAX_CPU_COUNT) throw new UsageError(`--cpus must list ${MAX_CPU_COUNT} processors or less, got ${parts.length}.`);
+  const indexes: number[] = [];
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) throw new UsageError(`--cpus must be a list of integers with commas, got '${text}'.`);
+    const index = Number(part);
+    if (index > MAX_CPU_INDEX) throw new UsageError(`Each index of --cpus must be from 0 to ${MAX_CPU_INDEX}, got ${part}.`);
+    if (indexes.includes(index)) throw new UsageError(`--cpus has the index ${index} 2 times.`);
+    indexes.push(index);
+  }
+  return indexes.sort((a, b) => a - b);
 }
 
 function parseArgs(argv: readonly string[]): CliOptions {
@@ -187,6 +227,15 @@ function parseArgs(argv: readonly string[]): CliOptions {
   }
   const cpuIndex = intOr("--cpu", 0);
   if (cpuIndex < 0 || cpuIndex > MAX_CPU_INDEX) throw new UsageError(`--cpu must be from 0 to ${MAX_CPU_INDEX}, got ${cpuIndex}.`);
+  const cpusText = values.get("--cpus");
+  if (cpusText !== undefined && values.has("--cpu")) throw new UsageError("Give --cpus or --cpu, not both.");
+  if (cpusText !== undefined && affinityText === "none") throw new UsageError("--cpus needs a core limit: do not give it with --affinity=none.");
+  const cpuIndexes = cpusText === undefined ? [cpuIndex] : cpuListOf(cpusText);
+
+  const vadWorkers = intOr("--vad-workers", 0);
+  if (vadWorkers < 0 || vadWorkers > MAX_VAD_WORKERS) {
+    throw new UsageError(`--vad-workers must be from 0 to ${MAX_VAD_WORKERS}, got ${vadWorkers}.`);
+  }
 
   const windowMs = intOr("--window-ms", DEFAULT_WINDOW_MS);
   if (windowMs < 1) throw new UsageError(`--window-ms must be 1 or more, got ${windowMs}.`);
@@ -207,7 +256,9 @@ function parseArgs(argv: readonly string[]): CliOptions {
     plan,
     windowMs,
     affinity: affinityText,
-    cpuIndex,
+    cpuIndex: cpuIndexes[0] ?? cpuIndex,
+    cpuIndexes,
+    vadWorkers,
     timeLimitMs,
   };
 }
@@ -344,6 +395,8 @@ async function measure(argv: readonly string[], options: CliOptions, io: LoadTes
         windowMs: options.windowMs,
         affinity: options.affinity,
         cpuIndex: options.cpuIndex,
+        cpuIndexes: options.cpuIndexes,
+        vadWorkers: options.vadWorkers,
         rule: PASS_RULE,
       });
     } catch (error) {
@@ -376,6 +429,7 @@ async function measure(argv: readonly string[], options: CliOptions, io: LoadTes
       timeLimitMs: options.timeLimitMs,
       plan: options.plan,
       serverEnv: SERVER_ENV_FIXED,
+      vadWorkers: options.vadWorkers,
     },
     rule: PASS_RULE,
     steps,

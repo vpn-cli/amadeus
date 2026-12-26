@@ -170,11 +170,12 @@ The job `container` in `.github/workflows/ci.yml` runs on each pull request and 
 3. Build the image with `docker build --tag amadeus:local .`.
 4. Make sure that the user of the image is not root.
 5. Make sure that the image has no `.env` file below /app and /data.
-6. Start the container with `docker compose up --detach --no-build --wait --wait-timeout 120`.
-7. Run `bash scripts/container-smoke.sh http://127.0.0.1:8787`.
-8. Stop the container with `docker compose stop` and make sure that its exit code is 0.
-9. Show the log of the container, also after a failure.
-10. Remove the container and the volume with `docker compose down --volumes`, also after a failure.
+6. Run the smoke script of the Silero worker pool in the image with `docker run --rm --entrypoint node amadeus:local --import tsx scripts/vad-pool-smoke.ts --workers=2`.
+7. Start the container with `docker compose up --detach --no-build --wait --wait-timeout 120`.
+8. Run `bash scripts/container-smoke.sh http://127.0.0.1:8787`.
+9. Stop the container with `docker compose stop` and make sure that its exit code is 0.
+10. Show the log of the container, also after a failure.
+11. Remove the container and the volume with `docker compose down --volumes`, also after a failure.
 
 The job uses no secret and no API key. It pushes no image.
 

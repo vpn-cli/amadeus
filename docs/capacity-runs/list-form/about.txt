@@ -1,0 +1,35 @@
+This folder holds 6 run files of the load test of 2026-12-25 with the Silero worker pool.
+Each of these runs gave the core limit as a list of processor indexes: `--cpus=0,2` or `--cpus=0,2,4`.
+The report groups a config by the number of VAD workers and the number form of `--cpus`, for example `--cpus=2`.
+The script of the report reads only the JSON files at the top level of docs/capacity-runs.
+Thus the report does not read this folder, and these runs are not in docs/capacity-report.md.
+The files were moved to this folder with no change. Git has their earlier copies in docs/capacity-runs.
+
+Config 1: 1 VAD worker with the list `--cpus=0,2` (n = 3 runs).
+Config 2: 2 VAD workers with the list `--cpus=0,2,4` (n = 3 runs).
+
+The next lines give the command field and result.maxPassingCalls of each file, copied with a command.
+
+part2-w1-p2-run-1.json
+  Command: pnpm load-test --name=part2-w1-p2-run-1 --vad-workers=1 --cpus=0,2 --note-file=docs/capacity-runs/conditions-part2.txt
+  Result (result.maxPassingCalls): 0 calls
+
+part2-w1-p2-run-2.json
+  Command: pnpm load-test --name=part2-w1-p2-run-2 --vad-workers=1 --cpus=0,2 --note-file=docs/capacity-runs/conditions-part2.txt
+  Result (result.maxPassingCalls): 47 calls
+
+part2-w1-p2-run-3.json
+  Command: pnpm load-test --name=part2-w1-p2-run-3 --vad-workers=1 --cpus=0,2 --note-file=docs/capacity-runs/conditions-part2.txt
+  Result (result.maxPassingCalls): 31 calls
+
+part2-w2-p3-run-1.json
+  Command: pnpm load-test --name=part2-w2-p3-run-1 --vad-workers=2 --cpus=0,2,4 --note-file=docs/capacity-runs/conditions-part2.txt
+  Result (result.maxPassingCalls): 59 calls
+
+part2-w2-p3-run-2.json
+  Command: pnpm load-test --name=part2-w2-p3-run-2 --vad-workers=2 --cpus=0,2,4 --note-file=docs/capacity-runs/conditions-part2.txt
+  Result (result.maxPassingCalls): 15 calls
+
+part2-w2-p3-run-3.json
+  Command: pnpm load-test --name=part2-w2-p3-run-3 --vad-workers=2 --cpus=0,2,4 --note-file=docs/capacity-runs/conditions-part2.txt
+  Result (result.maxPassingCalls): 160 calls

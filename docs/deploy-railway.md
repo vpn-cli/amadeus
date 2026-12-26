@@ -6,8 +6,8 @@ No agent made a Railway account, a deploy or a CLI login. Each step of the deplo
 
 ## Status
 
-- Do not deploy before task `tokweb` is on main. Reason: a public host needs `SESSION_TOKEN_SECRET`, and the web client of today sends no token. With a secret, each call of the present web client gets 401 at the upgrade of `/ws/voice` ([abuse-protection.md](abuse-protection.md), section "Clients").
-- Task `tokdata` is also open. Until it is on main, each read of call data later than 60 s after `POST /sessions` gives 401. See [abuse-protection.md](abuse-protection.md), human step 3.
+- The web client sends the session token. Pull request #59 (merge commit `377db10`) added this. Thus a public host can set `SESSION_TOKEN_SECRET` ([abuse-protection.md](abuse-protection.md), section "Clients").
+- The routes that return call data accept the token for `SESSION_DATA_TTL_MS` (default 24 h). Pull request #57 (merge commit `0c4e1df`) added this. See [abuse-protection.md](abuse-protection.md), human step 3.
 - Decisions of the owner on 2026-12-24: the host is Railway Free. The demo uses Groq key alias 3, and the eval runs use key alias 2. `CALL_RECORD` is never on for the public demo. `CALL_SUMMARY` stays off.
 
 ## Sources
@@ -113,7 +113,7 @@ The `Dockerfile` has no `VOLUME` instruction. The reason is F1 and F2. The test 
 
 ## Steps for the owner
 
-1. Wait until task `tokweb` is on main and the CI of main passes.
+1. Make sure that the CI of main passes. The session token of the web client is on main (pull request #59, merge commit `377db10`).
 2. Make a Railway account on the Free plan. Do not add a payment card.
 3. Connect the GitHub account to Railway for the verification. Reason: with no verification, the outbound network is restricted (R13), and the calls to Deepgram and Groq can fail.
 4. In the dashboard, click New Project, and then select GitHub repo (R16).
@@ -141,7 +141,7 @@ Set these variables on the service. Write only the values below or your own secr
 | `VOICE_ADAPTERS` | `real` | Deepgram STT and TTS, Groq LLM and Silero VAD (`apps/server/src/adapters/factory.ts`). |
 | `DEEPGRAM_API_KEY` | The Deepgram key of the owner. Seal it. | STT and TTS need it. |
 | `GROQ_API_KEY` | The value of Groq key alias 3. Seal it. | Decision of 2026-12-24. The server reads only `GROQ_API_KEY`, not `GROQ_API_KEY_3`. |
-| `SESSION_TOKEN_SECRET` | A random text of 32 characters or more. Seal it. | [abuse-protection.md](abuse-protection.md). Set it only when task `tokweb` is on main. |
+| `SESSION_TOKEN_SECRET` | A random text of 32 characters or more. Seal it. | [abuse-protection.md](abuse-protection.md). The web client sends the token (pull request #59, merge commit `377db10`). |
 | `ALLOWED_ORIGINS` | `https://` and the generated domain, for example `https://<name>.up.railway.app` | Section "ALLOWED_ORIGINS". |
 | `RATE_LIMIT_PER_MINUTE` | `4` | Section "RATE_LIMIT_PER_MINUTE". |
 | `MAX_CONCURRENT_SESSIONS` | `1` | Section "MAX_CONCURRENT_SESSIONS". |
@@ -305,7 +305,7 @@ Do not send `POST /sessions` with the correct origin in a check. Each such reque
 
 ## Human steps
 
-1. Do the deploy of the section "Steps for the owner", after task `tokweb` is on main. Reason: it needs an account, the keys and the dashboard.
+1. Do the deploy of the section "Steps for the owner". Reason: it needs an account, the keys and the dashboard.
 2. Make sure that key aliases 2 and 3 share one limit or not. Send 1 request with each key with the `quota` script of `spikes/groq-llm`, and compare the remaining requests. Reason: the test of G3 had n = 1 request for each key.
 3. Measure the LLM requests per minute of 3 demo calls. The log line `llm_request_summary` of each request has a time. Then decide if `MAX_CONCURRENT_SESSIONS` can be 2. Reason: the repo has no rate of a call by a person.
 4. Find the number of proxies and the `X-Forwarded-For` header of Railway. Then decide on `TRUSTED_PROXY_HOPS`. Reason: R7 does not state them.

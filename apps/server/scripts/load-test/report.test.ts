@@ -231,10 +231,11 @@ const wordCount = (sentence: string): number => sentence.split(/\s+/).filter((wo
 
 describe("headlineOf and resultLine", () => {
   it("gives the minimum for one core, no claim, or no measurement", () => {
-    expect(headlineOf([EARLY, LATE])).toEqual({ kind: "one_core", calls: 96 });
+    expect(headlineOf([EARLY, LATE])).toEqual({ kind: "one_core", calls: 96, runs: 2 });
     expect(headlineOf([EARLY, { ...LATE, affinity: NOT_LIMITED }])).toEqual({ kind: "no_one_core_claim" });
     expect(headlineOf([])).toEqual({ kind: "no_measurement" });
-    expect(resultLine({ kind: "one_core", calls: 96 })).toBe("Result: 96 concurrent calls on one core.");
+    expect(resultLine({ kind: "one_core", calls: 96, runs: 2 })).toBe("Result: 96 concurrent calls on one core (n = 2 runs).");
+    expect(resultLine({ kind: "one_core", calls: 96, runs: 1 })).toBe("Result: 96 concurrent calls on one core (n = 1 run).");
     expect(resultLine({ kind: "no_one_core_claim" })).toBe("Result: no result for one core.");
     expect(resultLine({ kind: "no_measurement" })).toBe("Result: no measurement.");
   });
@@ -253,11 +254,11 @@ describe("renderCapacityReport: layout and result", () => {
   });
 
   it("has the result line of the minimum, and no result line before section 4", () => {
-    expect(LINES).toContain("Result: 96 concurrent calls on one core.");
+    expect(LINES).toContain("Result: 96 concurrent calls on one core (n = 2 runs).");
     expect(LINES.filter((line) => line.startsWith("Result:"))).toHaveLength(1);
     const resultHeading = LINES.indexOf("## 4. Result");
     expect(LINES.slice(0, resultHeading).some((line) => line.startsWith("Result:"))).toBe(false);
-    expect(section(TEXT, "## 4. Result")).toContain("Result: 96 concurrent calls on one core.");
+    expect(section(TEXT, "## 4. Result")).toContain("Result: 96 concurrent calls on one core (n = 2 runs).");
   });
 
   it("sorts the runs by startedAt for each input sequence", () => {
@@ -282,7 +283,7 @@ describe("renderCapacityReport: layout and result", () => {
     const text = renderCapacityReport([EARLY, { ...LATE, affinity: NOT_LIMITED }]);
     const lines = text.split("\n");
     expect(lines).toContain("Result: no result for one core.");
-    expect(lines.some((line) => /^Result: \d+ concurrent calls on one core\.$/.test(line))).toBe(false);
+    expect(lines.some((line) => /^Result: \d+ concurrent calls on one core \(n = \d+ runs?\)\.$/.test(line))).toBe(false);
   });
 
   it("renders no run with the pass rule of the code", () => {
@@ -456,6 +457,7 @@ describe("renderCapacityReport: lower limit", () => {
     it(`adds a lower limit sentence for ${label}`, () => {
       const text = section(renderCapacityReport([resolved, run]), "## 4. Result").join("\n");
       expect(text).toContain("lower limit");
+      expect(text).toContain(` calls (n = 1 run) is a lower limit of the capacity.`);
     });
   }
 

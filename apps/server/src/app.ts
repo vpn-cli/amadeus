@@ -426,11 +426,16 @@ export async function buildApp(
   });
 
   app.addHook("onClose", async () => {
-    sessions.clear();
-    // Complete the files of each open call record before the server stops.
-    await callRecordRegistry?.closeAll();
-    summarizer?.stop();
-    dbHandle.close();
+    try {
+      sessions.clear();
+      // Complete the files of each open call record before the server stops.
+      await callRecordRegistry?.closeAll();
+      summarizer?.stop();
+      dbHandle.close();
+    } finally {
+      // Stop the workers of the Silero pool (VAD_WORKERS), so that the process can exit.
+      await preparedAgent?.close();
+    }
   });
 
   /**

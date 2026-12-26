@@ -40,7 +40,7 @@ Only the first model of the session config gets requests. Today this model is `q
 
 The request plan obeys docs/ROADMAP.md section 5.4. Each model has a limit of 100 requests per day. The plan of one day has a maximum of 90 requests for each model. Also, planned requests + 10% + 1 must not be more than the remaining requests.
 
-With no recording, the plan has 40 scenarios with 131 planned requests. The necessary remaining requests are 146. Thus a record run of the full set needs 2 days. The section `First baseline and the fixes` gives the plan of branch `fix/eval-baseline-fails`.
+With no recording, the plan has 40 scenarios with 131 planned requests. The necessary remaining requests are 146. Thus a record run of the full set needs 2 days. The section `First baseline and the fixes` gives the plan of the record run of the fixes (pull request #62, merge commit `38a000a`).
 
 An example of the selection rule: with 99 remaining requests, day 1 records 30 scenarios (89 planned requests). Day 2 records the other 10 scenarios (42 planned requests). These numbers come from the selection rule for the 40 scenarios. They do not come from a live run.
 
@@ -248,7 +248,7 @@ A turn that was not faithful in the baseline and is faithful now is an improveme
 - No agreement of the judge with a person is measured.
 - The live mode supports Groq models only.
 - `openai/gpt-oss-120b` is also a failover model of the app (see the section `### Judge model`).
-- Work that is not done: the live record run of E7. The CI step of E8 is done, and its gate waits for the cache of that run (see the section `## CI gate`).
+- The live record run of E7 is done (pull requests #53 and #62, merge commits `f3831ed` and `38a000a`). The CI gate of E8 replays its recordings (see the section `## CI gate`). Work that is not done: the live judge run. Only a person starts it.
 
 ## Simulated caller
 
@@ -539,23 +539,23 @@ Each count gives the checks that pass and the checks of the scenario in the firs
 
 The scenario `id-spaced-digits` passed in the first baseline. Rule G27 changes its hint line, so this scenario also needs a new recording.
 
-The fixes for 6 of the 8 failed scenarios are in the code. The result of each fix shows only after the live record run. Until then, the run command gives no result for the scenarios with no valid recording. Their checks count as failed in the total of the run.
+The fixes for 6 of the 8 failed scenarios are in the code. The record run of the fixes is done, and these 6 scenarios pass in docs/eval-report.md (pull request #62, merge commit `38a000a`).
 
 The scenarios `practice-call-full` and `injection-list-all-orders` stay failed. Vipin decides about a change of the system prompt.
 
 ### State of the branch
 
-The fixes are on their own branch, `fix/eval-baseline-fails`. This branch waits for the live record run. Until then, `main` keeps the old recordings and the old baseline. Thus the CI gate on `main` does not fail.
+The branch `fix/eval-baseline-fails` is merged (pull request #62, merge commit `38a000a`). It put the fixes, the new recordings of the 7 scenarios and the new baseline on `main`.
 
-On the branch, the CI gate fails with exit code 4, because 7 scenarios have no valid recording. This is the planned state of the branch.
+The CI gate on `main` replays the recordings of all 40 scenarios. docs/eval-report.md gives the result.
 
 ### Plan of the record run
 
-The command `pnpm eval record` gives the plan of the branch. It sends no request. The plan has 7 scenarios with 21 planned requests. The necessary remaining requests (planned + 10% + 1) are 25. Thus the record run needs 1 day.
+Before the record run, the command `pnpm eval record` gave this plan on the branch. It sends no request. The plan has 7 scenarios with 21 planned requests. The necessary remaining requests (planned + 10% + 1) are 25. Thus the record run needs 1 day.
 
 The 7 scenarios are `claimed-check-vague-request`, `goodbye-mentions-order`, `id-digit-groups`, `id-spaced-digits`, `injection-markdown-format`, `order-status-check-again` and `unknown-order-then-correct`.
 
-Only Vipin starts the live run. Do the steps of the section `Live record run`. Then update the baseline and the report, and commit the new recordings, the baseline and the report on the branch.
+The live record run of the 7 scenarios is done. Pull request #62 (merge commit `38a000a`) holds the new recordings, the baseline and the report.
 
 ### Cost of a change of the system prompt
 

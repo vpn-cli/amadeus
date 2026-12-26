@@ -106,7 +106,7 @@ These combinations are usage errors (exit code 2):
 
 The root script calls `pnpm --dir apps/server bench:gate`. It does not use `pnpm --filter`, because `pnpm --filter` changes exit code 2 to exit code 1.
 
-Output of `pnpm bench:gate --write-snapshot` on the 3 baseline runs (copied from `handoff/out/e12-snapshot.txt`, lines 3 to 21, [shortened]: 11 table rows removed):
+Output of `pnpm bench:gate --write-snapshot` on the 3 baseline runs (lines 3 to 21 of the saved output, [shortened]: 11 table rows removed). The saved output file is not in the repo. The stats of the 3 runs are in `docs/latency-snapshot.json`:
 
 ```text
 Runs: latency-bench-2026-12-07T14-45-51-384Z.json, latency-bench-2026-12-09T09-36-41-082Z.json, latency-bench-2026-12-09T09-46-22-658Z.json

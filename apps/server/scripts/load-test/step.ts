@@ -29,6 +29,10 @@ export interface StepOptions {
   readonly windowMs: number;
   readonly affinity: "one-core" | "none";
   readonly cpuIndex: number;
+  /** The logical processors of the core limit. If absent, the server start uses [cpuIndex]. */
+  readonly cpuIndexes?: readonly number[];
+  /** The value of VAD_WORKERS in the server process. If absent, the server start uses 0. */
+  readonly vadWorkers?: number;
   readonly rule: PassRule;
 }
 
@@ -327,6 +331,8 @@ export async function runStep(options: StepOptions, deps: StepDeps = REAL_STEP_D
   const server = await deps.startServer({
     affinity: options.affinity,
     cpuIndex: options.cpuIndex,
+    ...(options.cpuIndexes === undefined ? {} : { cpuIndexes: options.cpuIndexes }),
+    ...(options.vadWorkers === undefined ? {} : { vadWorkers: options.vadWorkers }),
     onProbe: (message) => {
       entries.push({ message, receivedAtMs: performance.now() });
     },
