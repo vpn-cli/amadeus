@@ -11,8 +11,15 @@ import {
   int16ToFloat32,
   parseWav,
 } from "@amadeus/audio";
-import { GetSessionResponseSchema } from "@amadeus/protocol";
-import { chromium, type Page } from "playwright";
+import {
+  GetSessionResponseSchema,
+  type GetSessionResponse,
+} from "@amadeus/protocol";
+import { chromium, type Page, type Route } from "playwright";
+import {
+  FAILED_SUMMARY,
+  OK_SUMMARY,
+} from "../src/components/CallSummary.fixtures.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, "..");
@@ -61,6 +68,35 @@ const WATERFALL_SHOT: string | null =
     ?.slice(WATERFALL_SHOT_FLAG.length) || null;
 // The waterfall shows each turn when its turn_metrics event arrives.
 const WATERFALL_TIMEOUT_MS = 10000;
+// With --summary, the server writes a call summary after the call
+// (CALL_SUMMARY=on with the fake adapters), and the run checks that the saved
+// transcript view shows the fake summary. With no flag, CALL_SUMMARY is off,
+// and the run checks that the summary is null and that the view has none.
+const SUMMARY_MODE = process.argv.slice(2).includes("--summary");
+// With --summary-shot=<file>.png (only with --summary), the run saves 3
+// images of the transcript view: <file>.png with the fake summary,
+// <file>-orders.png with OK_SUMMARY and <file>-failed.png with FAILED_SUMMARY.
+// With no option, the value is null, and the run saves no image.
+const SUMMARY_SHOT_FLAG = "--summary-shot=";
+const SUMMARY_SHOT: string | null =
+  process.argv
+    .slice(2)
+    .find((arg) => arg.startsWith(SUMMARY_SHOT_FLAG))
+    ?.slice(SUMMARY_SHOT_FLAG.length) ?? null;
+// The server stores the summary after the call. The view shows it in the
+// first GET of the page, or in the automatic second GET 3000 ms later.
+const SUMMARY_VIEW_TIMEOUT_MS = 15000;
+// The intent and the result of FAKE_SUMMARY_REPLY, the reply of the fake
+// summary provider in the adapter factory of the server (adapters/factory.ts).
+// The script does not import a server file, so these copies must agree.
+const FAKE_SUMMARY_INTENT = "Fake summary: the caller spoke with the agent.";
+const FAKE_SUMMARY_RESULT = "Fake summary: no real model wrote this text.";
+// The screenshot options of the waterfall image: the fixed page header is
+// hidden, and each animation shows its final state.
+const SHOT_OPTIONS = {
+  animations: "disabled",
+  style: "#root > div > header { visibility: hidden; }",
+} as const;
 // A secret of this test only (32 characters or more). Not for a deployment.
 const E2E_TOKEN_SECRET = "agent-e2e-session-token-secret-of-the-test";
 
@@ -322,6 +358,71 @@ async function printFailureTimeline(
   }
 }
 
+// Saves the 3 images of the call summary in the transcript view. The first
+// image shows the real fake summary of the call. For the other 2 images, a
+// route gives the GET /sessions/:id of the page the body of the script's own
+// GET with a fixed summary, and the script loads the transcript again.
+async function saveSummaryShots(
+  page: Page,
+  shotFile: string,
+  sessionPath: string,
+  sessionJson: GetSessionResponse,
+): Promise<void> {
+  const shotPath = path.resolve(shotFile);
+  const stem = shotPath.slice(0, -".png".length);
+  await page
+    .getByTestId("transcript-section")
+    .screenshot({ path: shotPath, ...SHOT_OPTIONS });
+
+  const variants = [
+    {
+      file: `${stem}-orders.png`,
+      summary: OK_SUMMARY,
+      waitForView: () =>
+        page.waitForFunction(
+          (expected: number) =>
+            document.querySelectorAll('[data-testid="call-summary-order"]')
+              .length === expected,
+          OK_SUMMARY.orders?.length ?? 0,
+          { timeout: 10000, polling: 100 },
+        ),
+    },
+    {
+      file: `${stem}-failed.png`,
+      summary: FAILED_SUMMARY,
+      waitForView: () =>
+        page.waitForSelector('[data-testid="call-summary-status-line"]', {
+          timeout: 10000,
+        }),
+    },
+  ];
+  const isSessionGet = (url: URL): boolean => url.pathname === sessionPath;
+  for (const variant of variants) {
+    const body = JSON.stringify({ ...sessionJson, summary: variant.summary });
+    const handler = async (route: Route): Promise<void> => {
+      if (route.request().method() !== "GET") {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body,
+      });
+    };
+    await page.route(isSessionGet, handler);
+    try {
+      await clickWhenEnabled(page, "view-transcript-btn");
+      await variant.waitForView();
+      await page
+        .getByTestId("transcript-section")
+        .screenshot({ path: variant.file, ...SHOT_OPTIONS });
+    } finally {
+      await page.unroute(isSessionGet, handler);
+    }
+  }
+}
+
 async function stopProcess(proc: ChildProcess | null): Promise<void> {
   if (!proc || proc.exitCode !== null || proc.killed) {
     return;
@@ -340,6 +441,16 @@ async function stopProcess(proc: ChildProcess | null): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  // Start checks: a wrong flag stops the run before it makes a temp folder or
+  // starts a process.
+  if (SUMMARY_SHOT !== null && !SUMMARY_MODE) {
+    throw new Error("--summary-shot needs --summary");
+  }
+  if (SUMMARY_SHOT !== null && !SUMMARY_SHOT.endsWith(".png")) {
+    throw new Error(
+      `--summary-shot needs a .png file name, got "${SUMMARY_SHOT}"`,
+    );
+  }
   const startedAtMs = Date.now();
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "amadeus-agent-e2e-"));
   let serverProc: ChildProcess | null = null;
@@ -371,6 +482,8 @@ async function main(): Promise<void> {
         DATABASE_PATH: dbPath,
         // An empty value turns the token off, also when the shell has a value.
         SESSION_TOKEN_SECRET: TOKEN_MODE ? E2E_TOKEN_SECRET : "",
+        // An empty value gives the default (off), also when the shell has a value.
+        CALL_SUMMARY: SUMMARY_MODE ? "on" : "",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -427,6 +540,11 @@ async function main(): Promise<void> {
       pageForDiagnostics = page;
       const browserErrors: string[] = [];
       const consoleTexts: string[] = [];
+      // Each request of the page, from before page.goto.
+      const pageRequests: Array<{ method: string; url: string }> = [];
+      page.on("request", (req) => {
+        pageRequests.push({ method: req.method(), url: req.url() });
+      });
 
       page.on("pageerror", (err) => {
         browserErrors.push(`pageerror: ${err.message}`);
@@ -734,6 +852,45 @@ async function main(): Promise<void> {
         { timeout: 10000, polling: 100 },
       );
 
+      // The call summary of the view. In summary mode, the run waits for the
+      // summary before its own GET /sessions/:id below, so that the row is
+      // stored. In default mode, the run adds no wait.
+      let viewSummary: { intent: string | null; result: string | null } | null =
+        null;
+      if (SUMMARY_MODE) {
+        try {
+          await page.waitForSelector(
+            '[data-testid="call-summary"][data-status="ok"]',
+            { timeout: SUMMARY_VIEW_TIMEOUT_MS },
+          );
+        } catch (err) {
+          const shownStatus = await withTimeout(
+            page.evaluate(
+              () =>
+                document
+                  .querySelector('[data-testid="call-summary"]')
+                  ?.getAttribute("data-status") ?? "no call-summary element",
+            ),
+            PAGE_READ_TIMEOUT_MS,
+            "Summary status read",
+          ).catch(() => "not available");
+          throw new Error(
+            `Expected the call summary with status ok in the view within ${SUMMARY_VIEW_TIMEOUT_MS} ms, got ${shownStatus}`,
+            { cause: err },
+          );
+        }
+        viewSummary = {
+          intent: await page.getByTestId("call-summary-intent").textContent(),
+          result: await page.getByTestId("call-summary-result").textContent(),
+        };
+      }
+      const summaryElementCounts = {
+        summary: await page.getByTestId("call-summary").count(),
+        orders: await page.getByTestId("call-summary-orders").count(),
+        followUp: await page.getByTestId("call-summary-follow-up").count(),
+        statusLine: await page.getByTestId("call-summary-status-line").count(),
+      };
+
       const uiTranscriptCount = await page
         .getByTestId("session-transcript-item")
         .count();
@@ -903,6 +1060,68 @@ async function main(): Promise<void> {
         "Expected at least 1 metrics row with a total_ms that is not null",
       );
 
+      // The call summary. The only data source of the view is the field
+      // summary of GET /sessions/:id. The page never calls GET /sessions/:id/summary.
+      if (SUMMARY_MODE) {
+        assert(
+          viewSummary !== null && viewSummary.intent === FAKE_SUMMARY_INTENT,
+          `Expected the summary intent "${FAKE_SUMMARY_INTENT}" in the view, got "${viewSummary?.intent}"`,
+        );
+        assert(
+          viewSummary.result === FAKE_SUMMARY_RESULT,
+          `Expected the summary result "${FAKE_SUMMARY_RESULT}" in the view, got "${viewSummary.result}"`,
+        );
+        assert(
+          summaryElementCounts.orders === 0 &&
+            summaryElementCounts.followUp === 0 &&
+            summaryElementCounts.statusLine === 0,
+          `Expected no orders, follow-up or status line in the summary of the view, got ${JSON.stringify(summaryElementCounts)}`,
+        );
+        const stored = sessionJson.summary;
+        assert(
+          stored !== null && stored !== undefined && stored.status === "ok",
+          `Expected a summary with status ok in GET ${sessionPath}, got ${JSON.stringify(stored)}`,
+        );
+        assert(
+          stored.orders !== null &&
+            stored.orders.length === 0 &&
+            stored.follow_up === null,
+          `Expected 0 orders and follow_up null in the stored summary, got ${JSON.stringify(stored)}`,
+        );
+        assert(
+          stored.intent === viewSummary.intent &&
+            stored.result === viewSummary.result,
+          `Expected the intent and the result of the view in GET ${sessionPath}, got ${JSON.stringify(stored)}`,
+        );
+      } else {
+        assert(
+          sessionJson.summary === null,
+          `Expected summary null in GET ${sessionPath} (CALL_SUMMARY off), got ${JSON.stringify(sessionJson.summary)}`,
+        );
+        assert(
+          summaryElementCounts.summary === 0,
+          `Expected no call summary in the view, got ${summaryElementCounts.summary} elements`,
+        );
+      }
+      const summaryRequests = pageRequests.filter((r) =>
+        new URL(r.url).pathname.endsWith("/summary"),
+      );
+      assert(
+        summaryRequests.length === 0,
+        `Expected no request of the page to a summary URL, got ${JSON.stringify(summaryRequests)}`,
+      );
+      const sessionGets = pageRequests.filter(
+        (r) => r.method === "GET" && new URL(r.url).pathname === sessionPath,
+      ).length;
+      assert(
+        sessionGets === 1 || sessionGets === 2,
+        `Expected 1 or 2 GET ${sessionPath} requests of the page, got ${sessionGets}`,
+      );
+
+      if (SUMMARY_SHOT !== null) {
+        await saveSummaryShots(page, SUMMARY_SHOT, sessionPath, sessionJson);
+      }
+
       console.log("=== Web Client Agent E2E Report ===");
       console.log("Status:             PASS");
       console.log(`Session ID:         ${sessionId}`);
@@ -928,6 +1147,11 @@ async function main(): Promise<void> {
         TOKEN_MODE
           ? "Session token:      on (WebSocket URL and GET /sessions/:id 200 with the token; 401 with no token; not in the page URL, storage, cookie or console)"
           : "Session token:      off (no token in the WebSocket URL or GET /sessions/:id)",
+      );
+      console.log(
+        SUMMARY_MODE
+          ? "Call summary:       on (status ok, the view shows the fake summary)"
+          : "Call summary:       off (summary null, no summary in the view)",
       );
 
       if (serverStderr.trim().length > 0) {

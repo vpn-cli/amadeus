@@ -1,5 +1,6 @@
 import type { EndReason, GetSessionResponse } from "@amadeus/protocol";
 import type { TranscriptLoadStatus } from "../call/controller.js";
+import { CallSummary } from "./CallSummary.js";
 
 export interface TranscriptViewProps {
   readonly sessionId: string;
@@ -64,6 +65,7 @@ export function TranscriptView({
 
       {data && (
         <div className="space-y-4 pt-2">
+          <CallSummary summary={data.summary} />
           <div>
             <h3 className="mb-2 font-mono text-xs text-muted">
               Saved Transcript ({data.transcript.length} turns)
