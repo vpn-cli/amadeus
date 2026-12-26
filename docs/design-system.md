@@ -83,3 +83,46 @@ Motion is slow and soft. Use `--ease-out-soft` for elements that enter and `--ea
 ### Focus
 
 Each focusable element shows a 2 px accent outline with a 3 px offset on `:focus-visible`.
+
+## Locked items
+
+A locked item is a decision of the owner. A design pass, a lint fix or an audit must not remove or change a locked item. Only the owner can change a locked item.
+
+### Film grain overlay (decision ui5-1)
+
+The owner made this decision on 2026-12-24. The rule is `body::after` in `apps/web/src/index.css`. A comment at the rule says that the overlay is locked.
+
+| Property | Locked value |
+| --- | --- |
+| `z-index` | `9999` |
+| `pointer-events` | `none` |
+| `background-size` | `200px` |
+| `background-image` | SVG feTurbulence data URI |
+| Dark theme | `mix-blend-mode: screen`, `opacity: 0.09` |
+| Light theme | `mix-blend-mode: multiply`, `opacity: 0.06` |
+
+The overlay has `position: fixed` and `inset: 0`. Thus it covers the viewport and does not move in a scroll. It adds no scroll width and no scroll height. It takes no pointer event, so each control works as before.
+
+Only the selector `html[data-theme="light"]` applies the light values. Today the app sets no `data-theme` and has only a dark theme. Thus each page uses the dark values. The rule does not use `prefers-color-scheme`.
+
+The texture is a data URI in the CSS. It adds no image file, no network request and no npm dependency.
+
+| feTurbulence attribute | Value |
+| --- | --- |
+| `type` | `fractalNoise` |
+| `baseFrequency` | `0.8` |
+| `numOctaves` | `3` |
+| `stitchTiles` | `stitch` |
+
+These are the final feTurbulence parameters of this task. The owner has not approved them yet.
+
+Checks:
+
+- `pnpm -C apps/web test:e2e:grain` compares the computed style of `body::after` with the locked values at 1440 x 900 and at 390 x 844.
+- The unit test `apps/web/src/styles/film-grain.test.ts` reads the rule in the CSS. `pnpm -C apps/web test` runs it.
+
+The barge-in measurements before and after the change are in [film-grain.md](film-grain.md).
+
+### Orb face (decision ui5-2)
+
+The orb face has 2 eyes and no mouth. The cheek blush stays (`--color-blush`). This section records the decision only. It proposes no change to the orb.

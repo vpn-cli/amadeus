@@ -30,6 +30,31 @@
   }
 }
 
+/*
+ * LOCKED: film grain overlay (decision ui5-1 of the owner, 2026-12-24).
+ * A design pass, a lint fix or an audit must not remove or change this rule or its values.
+ * Locked values: z-index 9999, pointer-events none, background-size 200px, an SVG feTurbulence
+ * data URI, dark theme mix-blend-mode screen at opacity 0.09, light theme multiply at 0.06.
+ * See docs/design-system.md, section "Locked items".
+ */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23grain)'/%3E%3C/svg%3E");
+  background-size: 200px;
+  mix-blend-mode: screen;
+  opacity: 0.09;
+}
+
+/* LOCKED: the light values of the film grain. Only a light theme (data-theme="light" on html) applies them. */
+html[data-theme="light"] body::after {
+  mix-blend-mode: multiply;
+  opacity: 0.06;
+}
+
 /* Lenis: recommended base styles. */
 html.lenis,
 html.lenis body {
