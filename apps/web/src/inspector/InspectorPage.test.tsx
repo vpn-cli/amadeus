@@ -4,6 +4,7 @@ import { createSessionDataFetcher } from "../call/session-data.js";
 import {
   INSPECTOR_EMPTY_SESSION,
   INSPECTOR_RECORD,
+  INSPECTOR_RECORD_TIMELINE,
   INSPECTOR_RECORD_TRUNCATED,
   INSPECTOR_SESSION,
   INSPECTOR_SESSION_ID,
@@ -498,6 +499,146 @@ describe("InspectorPage: audio replay", () => {
     expect(revoke).not.toHaveBeenCalled();
     unmount();
     expect(revoke.mock.calls.map((c) => c[0]).sort()).toEqual(["blob:agent", "blob:mic"]);
+  });
+});
+
+describe("InspectorPage: one time line for the 2 files (agent_at_mic_ms)", () => {
+  const TIMELINE_RECORD: Partial<Record<Suffix, Answer[]>> = {
+    ...FULL_RECORD,
+    "/record": [{ status: 200, body: INSPECTOR_RECORD_TIMELINE }],
+  };
+  /** INSPECTOR_RECORD with agent_at_mic_ms null for each turn. */
+  const NULL_TIMELINE_RECORD: Partial<Record<Suffix, Answer[]>> = {
+    ...FULL_RECORD,
+    "/record": [
+      {
+        status: 200,
+        body: { ...INSPECTOR_RECORD, turns: INSPECTOR_RECORD.turns.map((t) => ({ ...t, agent_at_mic_ms: null })) },
+      },
+    ],
+  };
+  const OLD_NOTE = "The 2 files have separate time lines. The buttons of a turn play its part of one file.";
+  const NEW_NOTE =
+    "The 2 files have separate time lines. The button Play the turn on one time line plays the 2 files of a turn together.";
+
+  async function renderReady(routes: Partial<Record<Suffix, Answer[]>>) {
+    const stub = stubFetch(routes);
+    const view = renderPage(ID);
+    await waitFor(() => expect(all(document, "call-replay")).toHaveLength(1));
+    return { ...stub, ...view };
+  }
+
+  function note(): string {
+    const paragraphs = Array.from(one(document, "call-replay").querySelectorAll("p"));
+    return (paragraphs[paragraphs.length - 1]?.textContent ?? "").trim();
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("shows no replay-turn-both for an old file with no agent_at_mic_ms (INSPECTOR_RECORD)", async () => {
+    await renderReady(FULL_RECORD);
+    expect(all(document, "replay-turn-both")).toHaveLength(0);
+    expect(all(document, "replay-both-start")).toHaveLength(0);
+    expect(note()).toBe(OLD_NOTE);
+    expect(all(turn(2), "replay-turn-mic")).toHaveLength(1);
+    expect(all(turn(2), "replay-turn-agent")).toHaveLength(1);
+  });
+
+  it("shows no replay-turn-both when agent_at_mic_ms is null for each turn", async () => {
+    await renderReady(NULL_TIMELINE_RECORD);
+    expect(all(document, "replay-turn-both")).toHaveLength(0);
+    expect(all(document, "replay-both-start")).toHaveLength(0);
+    expect(note()).toBe(OLD_NOTE);
+    expect(all(turn(2), "replay-turn-mic")).toHaveLength(1);
+    expect(all(turn(2), "replay-turn-agent")).toHaveLength(1);
+  });
+
+  it("shows 1 replay-turn-both in each of turns 1 to 4 and 0 in turns 5 and 6 when agent_at_mic_ms is set", async () => {
+    await renderReady(TIMELINE_RECORD);
+    for (const id of [1, 2, 3, 4]) {
+      expect(all(turn(id), "replay-turn-both"), `turn ${id}`).toHaveLength(1);
+    }
+    for (const id of [5, 6]) {
+      expect(all(turn(id), "replay-turn-both"), `turn ${id}`).toHaveLength(0);
+      expect(all(turn(id), "replay-both-start"), `turn ${id}`).toHaveLength(0);
+    }
+    expect(all(document, "replay-turn-both")).toHaveLength(4);
+
+    const button = one(turn(1), "replay-turn-both");
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.getAttribute("type")).toBe("button");
+    expect(button.getAttribute("aria-label")).toBe("Play caller and agent audio of turn 1 on one time line");
+    expect((button.textContent ?? "").trim()).toBe("Play the turn on one time line");
+    expect(textOf(turn(1), "replay-both-start")).toBe("Agent starts at 0:05.6 in the caller file");
+    expect(textOf(turn(2), "replay-both-start")).toBe("Agent starts at 0:12.5 in the caller file");
+    expect(textOf(turn(3), "replay-both-start")).toBe("Agent starts at 0:20.4 in the caller file");
+    expect(textOf(turn(4), "replay-both-start")).toBe("Agent starts at 0:39.8 in the caller file");
+    expect(note()).toBe(NEW_NOTE);
+
+    expect(textOf(turn(2), "replay-mic-range")).toBe("0:10.0 to 0:11.9");
+    expect(textOf(turn(2), "replay-agent-range")).toBe("0:02.6 to 0:07.1");
+    expect(one(turn(3), "replay-played-end").textContent).toContain("0:08.9");
+  });
+
+  it("plays the caller file of turn 2 from 10 s and starts the agent file at 2.6 s after 2500 ms", async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    await renderReady(TIMELINE_RECORD);
+    const mic = one(document, "replay-audio-mic") as HTMLAudioElement;
+    const agent = one(document, "replay-audio-agent") as HTMLAudioElement;
+    vi.useFakeTimers();
+
+    fireEvent.click(one(turn(2), "replay-turn-both"));
+
+    expect(mic.currentTime).toBe(10);
+    expect(play.mock.contexts).toEqual([mic]);
+    expect(pause.mock.contexts).toContain(agent);
+
+    vi.advanceTimersByTime(2499);
+    expect(play.mock.contexts).toEqual([mic]);
+    vi.advanceTimersByTime(101);
+    expect(agent.currentTime).toBe(2.6);
+    expect(play.mock.contexts).toEqual([mic, agent]);
+
+    pause.mockClear();
+    vi.advanceTimersByTime(4400 - 1);
+    expect(pause.mock.contexts).not.toContain(agent);
+    vi.advanceTimersByTime(1);
+    expect(pause.mock.contexts).toEqual([agent]);
+  });
+
+  it("cancels the pending agent start on a click of replay-turn-mic before the delay", async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    await renderReady(TIMELINE_RECORD);
+    const mic = one(document, "replay-audio-mic") as HTMLAudioElement;
+    const agent = one(document, "replay-audio-agent") as HTMLAudioElement;
+    vi.useFakeTimers();
+
+    fireEvent.click(one(turn(2), "replay-turn-both"));
+    vi.advanceTimersByTime(1000);
+    fireEvent.click(one(turn(2), "replay-turn-mic"));
+    vi.advanceTimersByTime(60000);
+
+    expect(mic.currentTime).toBe(10);
+    expect(play.mock.contexts).toEqual([mic, mic]);
+    expect(play.mock.contexts).not.toContain(agent);
+  });
+
+  it("cancels the pending agent start at unmount", async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    const { unmount } = await renderReady(TIMELINE_RECORD);
+    const mic = one(document, "replay-audio-mic") as HTMLAudioElement;
+    vi.useFakeTimers();
+
+    fireEvent.click(one(turn(3), "replay-turn-both"));
+    unmount();
+    vi.advanceTimersByTime(60000);
+
+    expect(play.mock.contexts).toEqual([mic]);
   });
 });
 

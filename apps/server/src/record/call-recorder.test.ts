@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { CallRecordManifestSchema } from "@amadeus/protocol";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CallRecorder,
   callRecordFileNames,
@@ -42,6 +43,7 @@ function createHoldWriter() {
       });
     }),
     finalize: vi.fn(async (manifest: CallRecordManifest): Promise<void> => {
+      receive(manifest);
       manifests.push(manifest);
     }),
   };
@@ -71,11 +73,27 @@ function createStepWriter() {
       });
     }),
     finalize: vi.fn(async (manifest: CallRecordManifest): Promise<void> => {
+      receive(manifest);
       manifests.push(manifest);
     }),
   };
   return { writer, appends, resolvers, manifests };
 }
+
+/** Each manifest that a fake writer of this file got. afterEach parses each one with the schema. */
+const receivedManifests: CallRecordManifest[] = [];
+
+function receive(manifest: CallRecordManifest): void {
+  receivedManifests.push(manifest);
+}
+
+// A finalize that throws does not fail the test (the recorder only logs it), so the schema
+// check is here, outside finalize.
+afterEach(() => {
+  for (const manifest of receivedManifests.splice(0)) {
+    expect(CallRecordManifestSchema.parse(JSON.parse(JSON.stringify(manifest)))).toEqual(manifest);
+  }
+});
 
 function createLog() {
   return { error: vi.fn() };
@@ -269,6 +287,7 @@ describe("CallRecorder", () => {
         return appends.length === 2 ? Promise.reject(failure) : Promise.resolve();
       }),
       finalize: vi.fn(async (manifest: CallRecordManifest): Promise<void> => {
+        receive(manifest);
         manifests.push(manifest);
       }),
     };
@@ -313,7 +332,9 @@ describe("CallRecorder", () => {
         append: () => {
           throw new Error("sync failure");
         },
-        finalize: async () => {},
+        finalize: async (manifest: CallRecordManifest) => {
+          receive(manifest);
+        },
       },
       log: throwingLog,
     });
@@ -451,6 +472,7 @@ describe("CallRecorder", () => {
           agent: { start_ms: 0, end_ms: 100 },
           played_ms: 80,
           interrupted: true,
+          agent_at_mic_ms: 2000,
         },
         {
           turn_id: 2,
@@ -458,6 +480,7 @@ describe("CallRecorder", () => {
           agent: { start_ms: 100, end_ms: 140 },
           played_ms: null,
           interrupted: false,
+          agent_at_mic_ms: 2000,
         },
       ],
     });
@@ -486,6 +509,7 @@ describe("CallRecorder", () => {
         agent: null,
         played_ms: null,
         interrupted: false,
+        agent_at_mic_ms: null,
       },
       {
         turn_id: 5,
@@ -493,6 +517,7 @@ describe("CallRecorder", () => {
         agent: null,
         played_ms: null,
         interrupted: false,
+        agent_at_mic_ms: null,
       },
     ]);
     expect(log.error).not.toHaveBeenCalled();
@@ -532,7 +557,8 @@ describe("CallRecorder", () => {
       sessionId: SESSION_ID,
       writer: {
         append: async () => {},
-        finalize: vi.fn(async () => {
+        finalize: vi.fn(async (manifest: CallRecordManifest) => {
+          receive(manifest);
           throw failure;
         }),
       },
@@ -553,7 +579,8 @@ describe("CallRecorder", () => {
       sessionId: SESSION_ID,
       writer: {
         append: async () => {},
-        finalize: () => {
+        finalize: (manifest: CallRecordManifest) => {
+          receive(manifest);
           throw failure;
         },
       },
@@ -567,4 +594,106 @@ describe("CallRecorder", () => {
       "call_record_finalize_failed",
     );
   });
+
+  // agent_at_mic_ms: the position in the mic file (accepted mic bytes / 32) when the recorder
+  // accepted the first agent frame of the turn. A turn with no agent audio gives null.
+  const agentAtMicRows: ReadonlyArray<{
+    readonly name: string;
+    readonly drive: (recorder: CallRecorder) => void;
+    readonly turn: CallRecordManifest["turns"][number];
+  }> = [
+    {
+      name: "a turn with agent audio",
+      drive: (recorder) => {
+        for (let seq = 0; seq < 10; seq += 1) {
+          recorder.micFrame(seq, frame(640, 1));
+        }
+        recorder.userSpeechStart(1, 2);
+        recorder.userSpeechEnd(1, 6);
+        recorder.agentFrame(1, frame(960, 2));
+        recorder.agentFrame(1, frame(960, 3));
+        for (let seq = 10; seq < 20; seq += 1) {
+          recorder.micFrame(seq, frame(640, 4));
+        }
+        recorder.playback(1, 40, false);
+      },
+      turn: {
+        turn_id: 1,
+        mic: { start_ms: 40, end_ms: 140 },
+        agent: { start_ms: 0, end_ms: 40 },
+        played_ms: 40,
+        interrupted: false,
+        agent_at_mic_ms: 200,
+      },
+    },
+    {
+      name: "a turn with no agent audio",
+      drive: (recorder) => {
+        for (let seq = 0; seq < 10; seq += 1) {
+          recorder.micFrame(seq, frame(640, 1));
+        }
+        recorder.userSpeechStart(1, 2);
+        recorder.userSpeechEnd(1, 6);
+      },
+      turn: {
+        turn_id: 1,
+        mic: { start_ms: 40, end_ms: 140 },
+        agent: null,
+        played_ms: null,
+        interrupted: false,
+        agent_at_mic_ms: null,
+      },
+    },
+    {
+      name: "a turn that stops by barge-in",
+      drive: (recorder) => {
+        for (let seq = 0; seq < 10; seq += 1) {
+          recorder.micFrame(seq, frame(640, 1));
+        }
+        recorder.userSpeechStart(1, 2);
+        recorder.userSpeechEnd(1, 6);
+        for (let i = 0; i < 5; i += 1) {
+          recorder.agentFrame(1, frame(960, i + 2));
+        }
+        for (let seq = 10; seq < 15; seq += 1) {
+          recorder.micFrame(seq, frame(640, 4));
+        }
+        recorder.playback(1, 60, true);
+      },
+      turn: {
+        turn_id: 1,
+        mic: { start_ms: 40, end_ms: 140 },
+        agent: { start_ms: 0, end_ms: 100 },
+        played_ms: 60,
+        interrupted: true,
+        agent_at_mic_ms: 200,
+      },
+    },
+  ];
+
+  // The rows are [name, row], so that %s gives the name with no quotes.
+  it.each(agentAtMicRows.map((row) => [row.name, row] as const))(
+    "agent_at_mic_ms: %s",
+    async (_name, { drive, turn }) => {
+      const w = createHoldWriter();
+      w.release();
+      const log = createLog();
+      const recorder = new CallRecorder({ sessionId: SESSION_ID, writer: w.writer, log });
+
+      drive(recorder);
+      recorder.end("user_end_call");
+      await recorder.closed;
+
+      expect(w.manifests).toHaveLength(1);
+      const manifest = w.manifests[0]!;
+      expect(manifest.turns).toEqual([turn]);
+      // The key is always in the file: a number or null.
+      expect(Object.hasOwn(manifest.turns[0]!, "agent_at_mic_ms")).toBe(true);
+      expect(manifest.turns[0]!.agent_at_mic_ms === null).toBe(manifest.turns[0]!.agent === null);
+      expect(CallRecordManifestSchema.parse(JSON.parse(JSON.stringify(manifest)))).toEqual(
+        manifest,
+      );
+      expect(log.error).not.toHaveBeenCalled();
+    },
+  );
 });

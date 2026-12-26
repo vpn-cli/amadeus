@@ -6,6 +6,7 @@ import { formatMs } from "../waterfall/turn-waterfall.js";
 import type { TurnReplay } from "./call-record.js";
 import type { InspectorTurn } from "./call-turns.js";
 import { formatClock, formatJson } from "./format.js";
+import type { TurnTimeline } from "./turn-timeline.js";
 
 export interface TurnCardProps {
   readonly turn: InspectorTurn;
@@ -16,6 +17,9 @@ export interface TurnCardProps {
   /** True if the page has the agent file. */
   readonly canPlayAgent: boolean;
   readonly onPlay: (file: "mic" | "agent", startMs: number) => void;
+  /** The one time line of the 2 files of the turn, or null (no agent_at_mic_ms, or no record). */
+  readonly timeline: TurnTimeline | null;
+  readonly onPlayTimeline: (timeline: TurnTimeline) => void;
   /** The error list of the turn. The page makes it, so the turn errors and the call errors look the same. */
   readonly errorList: ReactNode;
 }
@@ -100,13 +104,16 @@ interface ReplayButtonsProps {
   readonly canPlayMic: boolean;
   readonly canPlayAgent: boolean;
   readonly onPlay: (file: "mic" | "agent", startMs: number) => void;
+  readonly timeline: TurnTimeline | null;
+  readonly onPlayTimeline: (timeline: TurnTimeline) => void;
 }
 
-function ReplayButtons({ turn, replay, canPlayMic, canPlayAgent, onPlay }: ReplayButtonsProps) {
+function ReplayButtons({ turn, replay, canPlayMic, canPlayAgent, onPlay, timeline, onPlayTimeline }: ReplayButtonsProps) {
   const mic = canPlayMic ? replay.mic : null;
   const agent = canPlayAgent ? replay.agent : null;
   const playedEndMs = turn.interrupted && replay.agent !== null ? replay.agent.playedEndMs : null;
-  if (mic === null && agent === null && playedEndMs === null) {
+  const both = timeline !== null && canPlayMic && canPlayAgent ? timeline : null;
+  if (mic === null && agent === null && playedEndMs === null && both === null) {
     return null;
   }
   return (
@@ -148,6 +155,24 @@ function ReplayButtons({ turn, replay, canPlayMic, canPlayAgent, onPlay }: Repla
           </span>
         </p>
       )}
+      {both !== null && (
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <button
+            type="button"
+            data-testid="replay-turn-both"
+            aria-label={`Play caller and agent audio of turn ${turn.turnId} on one time line`}
+            onClick={() => {
+              onPlayTimeline(both);
+            }}
+            className={replayButton}
+          >
+            Play the turn on one time line
+          </button>
+          <span data-testid="replay-both-start" className="font-mono text-xs text-muted tabular-nums">
+            {`Agent starts at ${formatClock(both.micStartMs + both.agentDelayMs)} in the caller file`}
+          </span>
+        </p>
+      )}
       {playedEndMs !== null && (
         <p data-testid="replay-played-end" className="text-xs text-muted">
           {`The caller heard the agent file up to ${formatClock(playedEndMs)}.`}
@@ -161,7 +186,16 @@ function ReplayButtons({ turn, replay, canPlayMic, canPlayAgent, onPlay }: Repla
  * One turn of the call inspector: what the caller and the agent said, the tool calls,
  * the errors, the stage times and the replay buttons. Each value is text.
  */
-export function TurnCard({ turn, replay, canPlayMic, canPlayAgent, onPlay, errorList }: TurnCardProps) {
+export function TurnCard({
+  turn,
+  replay,
+  canPlayMic,
+  canPlayAgent,
+  onPlay,
+  timeline,
+  onPlayTimeline,
+  errorList,
+}: TurnCardProps) {
   const { metrics, user, agent } = turn;
   const outcome = metrics?.outcome ?? "unknown";
   const failed = outcome === "failed";
@@ -281,6 +315,8 @@ export function TurnCard({ turn, replay, canPlayMic, canPlayAgent, onPlay, error
               canPlayMic={canPlayMic}
               canPlayAgent={canPlayAgent}
               onPlay={onPlay}
+              timeline={timeline}
+              onPlayTimeline={onPlayTimeline}
             />
           )}
         </div>

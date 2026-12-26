@@ -20,6 +20,11 @@ function statusText(manifest: CallRecordManifest): string {
   return manifest.stop_reason === null ? "truncated" : `truncated (${manifest.stop_reason})`;
 }
 
+/** True if a turn of the record has a number agent_at_mic_ms (a file with one time line). */
+function hasOneTimeLine(manifest: CallRecordManifest): boolean {
+  return manifest.turns.some((turn) => typeof turn.agent_at_mic_ms === "number");
+}
+
 interface TrackProps {
   readonly label: string;
   readonly audioLabel: string;
@@ -58,7 +63,8 @@ function Track({ label, audioLabel, testId, url, durationMs, audioRef, missing }
 
 /**
  * The 2 players of the audio record of one call: the caller file (16 kHz) and the agent
- * file (24 kHz). They have 2 time lines, so the page plays one of them at a time.
+ * file (24 kHz). They have 2 time lines, so a single-file button plays one of them at a time.
+ * If the record has agent_at_mic_ms, a turn button can play the 2 files on one time line.
  */
 export function CallReplay({ manifest, micUrl, agentUrl, micRef, agentRef }: CallReplayProps) {
   return (
@@ -102,7 +108,9 @@ export function CallReplay({ manifest, micUrl, agentUrl, micRef, agentRef }: Cal
         />
       </div>
       <p className="text-xs text-muted">
-        The 2 files have separate time lines. The buttons of a turn play its part of one file.
+        {hasOneTimeLine(manifest)
+          ? "The 2 files have separate time lines. The button Play the turn on one time line plays the 2 files of a turn together."
+          : "The 2 files have separate time lines. The buttons of a turn play its part of one file."}
       </p>
     </section>
   );

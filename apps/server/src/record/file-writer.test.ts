@@ -315,6 +315,8 @@ describe("FileRecordWriter", () => {
         agent: { start_ms: 0, end_ms: 300 },
         played_ms: 200,
         interrupted: true,
+        // 36 mic frames of 640 B came before the first agent frame: 23040 B / 32 = 720 ms.
+        agent_at_mic_ms: 720,
       },
     ]);
   });

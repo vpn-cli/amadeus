@@ -98,10 +98,39 @@ describe("parseCallRecordManifest", () => {
     ["a turn with played_ms -1", withTurn((t) => { t.played_ms = -1; })],
     ["a turn with interrupted 'no'", withTurn((t) => { t.interrupted = "no"; })],
     ["a turn with turn_id 1.5", withTurn((t) => { t.turn_id = 1.5; })],
+    ["a turn with agent_at_mic_ms -1", withTurn((t) => { t.agent_at_mic_ms = -1; })],
+    ["a turn with agent_at_mic_ms '5'", withTurn((t) => { t.agent_at_mic_ms = "5"; })],
   ];
 
   it.each(rejected)("gives null for %s", (_name, raw) => {
     expect(parseCallRecordManifest(raw)).toBeNull();
+  });
+
+  it("keeps agent_at_mic_ms when it is a number", () => {
+    const parsed = parseCallRecordManifest(withTurn((t) => { t.agent_at_mic_ms = 5600; }));
+    expect(parsed).not.toBeNull();
+    expect(parsed?.turns[0]?.agent_at_mic_ms).toBe(5600);
+    expect(parsed?.turns[0]).toEqual({ ...INSPECTOR_RECORD.turns[0], agent_at_mic_ms: 5600 });
+  });
+
+  it("accepts agent_at_mic_ms null", () => {
+    const raw = withTurn((t) => { t.agent_at_mic_ms = null; });
+    const parsed = parseCallRecordManifest(raw);
+    expect(parsed).toEqual(raw);
+    expect(parsed?.turns[0]?.agent_at_mic_ms).toBeNull();
+  });
+
+  it("gives no agent_at_mic_ms key for a turn of the base form", () => {
+    const parsed = parseCallRecordManifest(clone(INSPECTOR_RECORD));
+    expect(parsed).not.toBeNull();
+    expect(parsed !== null && "agent_at_mic_ms" in (parsed.turns[0] as object)).toBe(false);
+  });
+
+  it("never throws for a value that is not a record", () => {
+    for (const raw of [undefined, 42, true, [], {}]) {
+      expect(() => parseCallRecordManifest(raw)).not.toThrow();
+      expect(parseCallRecordManifest(raw)).toBeNull();
+    }
   });
 });
 

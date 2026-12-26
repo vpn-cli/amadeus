@@ -330,3 +330,43 @@ export const VoiceWsQuerySchema = z.object({
 
 export type CreateSessionResponse = z.infer<typeof CreateSessionResponseSchema>;
 export type VoiceWsQuery = z.infer<typeof VoiceWsQuerySchema>;
+
+const CallRecordRangeSchema = z
+  .object({
+    start_ms: z.number().nonnegative(),
+    end_ms: z.number().nonnegative(),
+  })
+  .refine((range) => range.start_ms <= range.end_ms, {
+    message: "start_ms must not be larger than end_ms",
+  });
+
+const CallRecordStreamInfoSchema = z.object({
+  file: z.string(),
+  sample_rate: z.number().nonnegative(),
+  channels: z.number().nonnegative(),
+  bytes: z.number().nonnegative(),
+  duration_ms: z.number().nonnegative(),
+});
+
+const CallRecordTurnSchema = z.object({
+  turn_id: z.number().int(),
+  mic: CallRecordRangeSchema.nullable(),
+  agent: CallRecordRangeSchema.nullable(),
+  played_ms: z.number().nonnegative().nullable(),
+  interrupted: z.boolean(),
+  agent_at_mic_ms: z.number().nonnegative().nullable().optional(),
+});
+
+/** The JSON file of the audio record of one call (docs/call-record.md). */
+export const CallRecordManifestSchema = z.object({
+  version: z.literal(1),
+  session_id: z.string(),
+  status: z.enum(["complete", "truncated"]),
+  stop_reason: z.enum(["queue_overflow", "write_error"]).nullable(),
+  end_reason: z.string().nullable(),
+  mic: CallRecordStreamInfoSchema,
+  agent: CallRecordStreamInfoSchema,
+  turns: z.array(CallRecordTurnSchema),
+});
+
+export type CallRecordManifest = z.infer<typeof CallRecordManifestSchema>;

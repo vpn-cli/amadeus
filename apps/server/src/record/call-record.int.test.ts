@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseWav } from "@amadeus/audio";
 import {
+  CallRecordManifestSchema,
   ServerJsonEventSchema,
   decodeAgentAudioFrame,
   type ServerJsonEvent,
@@ -168,10 +169,34 @@ async function waitForRecord(dir: string, sessionId: string): Promise<CallFiles>
   return readRecord(dir, sessionId);
 }
 
+/**
+ * Each turn of the file has the key agent_at_mic_ms. It is null exactly when agent is null,
+ * and a number is a position in the mic file.
+ */
+function expectAgentAtMic(manifest: CallRecordManifest, raw: unknown): void {
+  const rawTurns = (raw as { turns: ReadonlyArray<Record<string, unknown>> }).turns;
+  expect(rawTurns).toHaveLength(manifest.turns.length);
+  for (const [index, turn] of manifest.turns.entries()) {
+    expect(Object.hasOwn(rawTurns[index]!, "agent_at_mic_ms")).toBe(true);
+    expect(Object.hasOwn(turn, "agent_at_mic_ms")).toBe(true);
+    const atMic = turn.agent_at_mic_ms;
+    expect(atMic === null).toBe(turn.agent === null);
+    if (typeof atMic === "number") {
+      expect(atMic).toBeGreaterThanOrEqual(0);
+      expect(atMic).toBeLessThanOrEqual(manifest.mic.duration_ms);
+    } else {
+      expect(atMic).toBeNull();
+    }
+  }
+}
+
 async function readRecord(dir: string, sessionId: string): Promise<CallFiles> {
   const manifestBytes = new Uint8Array(await readFile(path.join(dir, `${sessionId}.json`)));
+  const raw: unknown = JSON.parse(Buffer.from(manifestBytes).toString("utf8"));
+  const manifest: CallRecordManifest = CallRecordManifestSchema.parse(raw);
+  expectAgentAtMic(manifest, raw);
   return {
-    manifest: JSON.parse(Buffer.from(manifestBytes).toString("utf8")) as CallRecordManifest,
+    manifest,
     manifestBytes,
     micBytes: new Uint8Array(await readFile(path.join(dir, `${sessionId}.mic.wav`))),
     agentBytes: new Uint8Array(await readFile(path.join(dir, `${sessionId}.agent.wav`))),

@@ -35,11 +35,13 @@ The server writes the JSON file last. A record is complete when its JSON file is
 
 Each WAV file starts with a header with a data length of 0. At the end of the call, the server writes the header again with the real data length. Then it writes the JSON file through a `.tmp` file and a rename.
 
-The two WAV files do not have one common time line. The mic file has each 640 B mic frame that the server accepted, from the first frame after `session_ready`. The agent file has only the audio that the server sent, with no silence between turns.
+The two WAV files still have separate time lines. The mic file has each 640 B mic frame that the server accepted, from the first frame after `session_ready`. The agent file has only the audio that the server sent, with no silence between turns. The field `agent_at_mic_ms` of each turn puts the start of the agent audio of the turn on the time line of the mic file.
 
 ## Fields of the JSON file
 
-The type `CallRecordManifest` in `apps/server/src/record/call-recorder.ts` defines the JSON file.
+The zod schema `CallRecordManifestSchema` in `packages/protocol/src/events.ts` defines the JSON file. Its type is `CallRecordManifest`. The server and the web client use this one schema.
+
+The recorder in `apps/server/src/record/call-recorder.ts` builds the JSON file from the type `CallRecordManifest`. The tests of the recorder parse each file that it writes with `CallRecordManifestSchema`. The inspector page reads the JSON file with `CallRecordManifestSchema.safeParse`.
 
 | Field | Value |
 | --- | --- |
@@ -53,6 +55,8 @@ The type `CallRecordManifest` in `apps/server/src/record/call-recorder.ts` defin
 | `turns` | One item for each turn, in the sequence of the turn IDs. |
 
 The end reasons of a call are `user_end_call`, `silence_timeout`, `max_duration`, `ws_drop`, `protocol_error` and `internal_error`.
+
+In the schema, `end_reason` is any string or `null`. Thus a file stays valid when a new end reason is added to the server.
 
 The objects `mic` and `agent` have these fields:
 
@@ -73,6 +77,11 @@ Each item of `turns` has these fields:
 | `agent` | `{ start_ms, end_ms }` in the agent file, or `null`. |
 | `played_ms` | The time in ms that the client played of the agent audio of the turn, or `null`. |
 | `interrupted` | `true` when the client stopped the agent audio for a barge-in. |
+| `agent_at_mic_ms` | The position in the mic file, in ms, when the recorder accepted the first agent frame of the turn. It is `null` for a turn with no agent audio. A file of an older server does not have this field. |
+
+The field `agent_at_mic_ms` is optional in the schema. A file of version 1 without it stays valid.
+
+When `agent_at_mic_ms` is a number, the inspector plays the caller audio and the agent audio of the turn on one time line. The agent audio starts when the caller audio reaches the position `agent_at_mic_ms`. The inspector shows this replay only when it has the 2 WAV files of the record. An old file has no `agent_at_mic_ms`, so the inspector keeps the present replay of one file at a time. When the value is `null`, the inspector also keeps the present replay. [call-inspector.md](call-inspector.md) gives the steps of this replay.
 
 ### Rules for the offsets
 
@@ -85,6 +94,10 @@ All offsets are in ms from the start of the audio data of the file. Each offset 
 - `agent.start_ms` is the count of agent bytes before the first frame of the turn, divided by 48. The agent file has 48 bytes in each ms.
 - `agent.end_ms` is the count of agent bytes through the last frame of the turn, divided by 48.
 - `agent` is `null` when the server sent no agent audio for the turn.
+- `agent_at_mic_ms` is the count of accepted mic bytes before the first accepted agent frame of the turn, divided by 32. The mic file has 32 bytes in each ms.
+- `agent_at_mic_ms` is not more than the `duration_ms` of the mic file.
+- `agent_at_mic_ms` is the send time on the server, not the play time at the client. The record does not add the playback delay of the client.
+- `agent_at_mic_ms` is `null` when the server sent no agent audio for the turn. A turn that stops by a barge-in keeps the value of its first agent frame.
 
 The mic frame number starts at 0 for the first frame after `session_ready`. Each mic frame is 20 ms of audio.
 
@@ -204,3 +217,11 @@ Remove-Item -Recurse apps/server/data/call-records
 ```
 
 The deletion of the files does not change the database. The database keeps the session and the turns of the call.
+
+## Decisions (2026-12-26)
+
+These 3 decisions apply to the shared schema and to the field `agent_at_mic_ms`. The IDs come from the list of human steps of the inspector work.
+
+- H4 (item inspect-4): Vipin approved the shared schema `CallRecordManifestSchema` in `packages/protocol`. This is a change of a human-owned contract. The approval does not apply to other changes of `packages/protocol`.
+- H3 (item inspect-3): `agent_at_mic_ms` is an optional field of version 1. A file of version 1 without this field stays valid. The version stays 1. The coordinator made this decision.
+- H5 (item inspect-5): The present behaviour stays. With a value in `SESSION_TOKEN_SECRET` on the server, a page link `?session=<id>` shows the error state that names the session token. No token goes into a URL or into the browser storage. The coordinator made this decision.

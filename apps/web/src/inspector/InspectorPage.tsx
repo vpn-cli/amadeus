@@ -1,12 +1,13 @@
-import { useCallback, useMemo, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { buttonQuiet, buttonSecondary, eyebrow, panel } from "../components/ui.js";
 import type { SessionDataFetcher } from "../call/session-data.js";
 import { buildTurnReplay } from "./call-record.js";
 import { buildInspectorCall, type StoredCallError } from "./call-turns.js";
 import { CallReplay } from "./CallReplay.js";
 import { formatClock, formatIsoTime } from "./format.js";
-import { seekAndPlay } from "./replay-control.js";
+import { playTurnTimeline, seekAndPlay } from "./replay-control.js";
 import { TurnCard } from "./TurnCard.js";
+import { buildTurnTimeline, type TurnTimeline } from "./turn-timeline.js";
 import { useInspectorData, type InspectorRecordState, type ObjectUrlPort } from "./useInspectorData.js";
 
 export interface InspectorPageProps {
@@ -96,15 +97,43 @@ export function InspectorPage({ sessionId, fetcher, onClose, closeLabel, objectU
 
   const call = useMemo(() => (session.kind === "loaded" ? buildInspectorCall(session.data) : null), [session]);
 
-  const play = useCallback((file: "mic" | "agent", startMs: number) => {
-    const mic = micRef.current;
-    const agent = agentRef.current;
-    const target = file === "mic" ? mic : agent;
-    if (target === null) {
-      return;
+  /** Clears the pending agent start and stop of the last one-time-line replay. */
+  const cancelTimelineRef = useRef<(() => void) | null>(null);
+  const cancelTimeline = useCallback(() => {
+    const cancel = cancelTimelineRef.current;
+    cancelTimelineRef.current = null;
+    if (cancel !== null) {
+      cancel();
     }
-    seekAndPlay(target, file === "mic" ? agent : mic, startMs);
   }, []);
+  useEffect(() => cancelTimeline, [cancelTimeline]);
+
+  const play = useCallback(
+    (file: "mic" | "agent", startMs: number) => {
+      cancelTimeline();
+      const mic = micRef.current;
+      const agent = agentRef.current;
+      const target = file === "mic" ? mic : agent;
+      if (target === null) {
+        return;
+      }
+      seekAndPlay(target, file === "mic" ? agent : mic, startMs);
+    },
+    [cancelTimeline],
+  );
+
+  const playTimeline = useCallback(
+    (timeline: TurnTimeline) => {
+      cancelTimeline();
+      const mic = micRef.current;
+      const agent = agentRef.current;
+      if (mic === null || agent === null) {
+        return;
+      }
+      cancelTimelineRef.current = playTurnTimeline(mic, agent, timeline);
+    },
+    [cancelTimeline],
+  );
 
   const state: PageState = session.kind;
   let body: ReactNode;
@@ -209,6 +238,8 @@ export function InspectorPage({ sessionId, fetcher, onClose, closeLabel, objectU
                     canPlayMic={ready !== null && ready.micUrl !== null}
                     canPlayAgent={ready !== null && ready.agentUrl !== null}
                     onPlay={play}
+                    timeline={ready === null ? null : buildTurnTimeline(ready.manifest, turn.turnId)}
+                    onPlayTimeline={playTimeline}
                     errorList={
                       turn.errors.length > 0 ? <ErrorList errors={turn.errors} startedAt={startedAt} /> : null
                     }

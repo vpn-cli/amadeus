@@ -1,4 +1,4 @@
-import type { EndReason } from "@amadeus/protocol";
+import type { CallRecordManifest, EndReason } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 
 /**
@@ -28,37 +28,13 @@ export type RecordStream = "mic" | "agent";
 export type CallRecordEndReason = EndReason | "server_shutdown";
 export type CallRecordStopReason = "queue_overflow" | "write_error";
 
-export interface CallRecordRange {
-  readonly start_ms: number;
-  readonly end_ms: number;
-}
+// The JSON file of the record: the shared type of CallRecordManifestSchema (docs/call-record.md).
+export type { CallRecordManifest };
 
-export interface CallRecordTurn {
-  readonly turn_id: number;
-  readonly mic: CallRecordRange | null;
-  readonly agent: CallRecordRange | null;
-  readonly played_ms: number | null;
-  readonly interrupted: boolean;
-}
-
-export interface CallRecordStreamInfo {
-  readonly file: string;
-  readonly sample_rate: number;
-  readonly channels: 1;
-  readonly bytes: number;
-  readonly duration_ms: number;
-}
-
-export interface CallRecordManifest {
-  readonly version: 1;
-  readonly session_id: string;
-  readonly status: "complete" | "truncated";
-  readonly stop_reason: CallRecordStopReason | null;
-  readonly end_reason: CallRecordEndReason | null;
-  readonly mic: CallRecordStreamInfo;
-  readonly agent: CallRecordStreamInfo;
-  readonly turns: readonly CallRecordTurn[];
-}
+/** One entry of `turns` in the JSON file of the record. */
+export type CallRecordTurn = CallRecordManifest["turns"][number];
+export type CallRecordRange = NonNullable<CallRecordTurn["mic"]>;
+export type CallRecordStreamInfo = CallRecordManifest["mic"];
 
 export function callRecordFileNames(sessionId: string): {
   readonly mic: string;
@@ -109,6 +85,8 @@ interface TurnState {
   agentStartBytes: number | null;
   /** Accepted agent bytes through the last frame of the turn (B1). */
   agentEndBytes: number | null;
+  /** Accepted mic bytes when the recorder accepted the first agent frame of the turn. */
+  agentAtMicBytes: number | null;
   playedMs: number | null;
   interrupted: boolean;
   hasPlayback: boolean;
@@ -141,6 +119,8 @@ export class CallRecorder implements CallRecordPort {
   private micWrittenBytes = 0;
   private agentWrittenBytes = 0;
   private agentAcceptedBytes = 0;
+  /** The mic bytes that the recorder accepted: the position in the mic file. */
+  private micAcceptedBytes = 0;
   private readonly turns = new Map<number, TurnState>();
 
   constructor(options: CallRecorderOptions) {
@@ -163,7 +143,9 @@ export class CallRecorder implements CallRecordPort {
   }
 
   micFrame(seq: number, pcm16k: Uint8Array): void {
-    this.enqueue("mic", pcm16k);
+    if (this.enqueue("mic", pcm16k)) {
+      this.micAcceptedBytes += pcm16k.byteLength;
+    }
   }
 
   agentFrame(turnId: number, pcm24k: Uint8Array): void {
@@ -175,6 +157,7 @@ export class CallRecorder implements CallRecordPort {
     const turn = this.turn(turnId);
     if (turn.agentStartBytes === null) {
       turn.agentStartBytes = start;
+      turn.agentAtMicBytes = this.micAcceptedBytes;
     }
     turn.agentEndBytes = this.agentAcceptedBytes;
   }
@@ -234,6 +217,7 @@ export class CallRecorder implements CallRecordPort {
         micEndSeq: null,
         agentStartBytes: null,
         agentEndBytes: null,
+        agentAtMicBytes: null,
         playedMs: null,
         interrupted: false,
         hasPlayback: false,
@@ -367,6 +351,11 @@ export class CallRecorder implements CallRecordPort {
               },
         played_ms: turn.playedMs,
         interrupted: turn.interrupted,
+        // The position in the mic file when the server sent the first agent audio of the turn.
+        agent_at_mic_ms:
+          turn.agentAtMicBytes === null
+            ? null
+            : clamp(turn.agentAtMicBytes / MIC_BYTES_PER_MS, micDurationMs),
       }));
     return {
       version: 1,

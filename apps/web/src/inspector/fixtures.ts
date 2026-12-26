@@ -174,6 +174,17 @@ export const INSPECTOR_RECORD: CallRecordManifest = {
   ],
 };
 
+/**
+ * The same record with agent_at_mic_ms for each turn (the one time line of the 2 files).
+ * Turn 5 has no agent audio, so its value is null.
+ */
+const TIMELINE_AT_MIC_MS: readonly (number | null)[] = [5600, 12500, 20400, 39800, null];
+
+export const INSPECTOR_RECORD_TIMELINE: CallRecordManifest = {
+  ...INSPECTOR_RECORD,
+  turns: INSPECTOR_RECORD.turns.map((turn, index) => ({ ...turn, agent_at_mic_ms: TIMELINE_AT_MIC_MS[index] ?? null })),
+};
+
 /** The same record, but the recorder stopped because its queue was full. */
 export const INSPECTOR_RECORD_TRUNCATED: CallRecordManifest = {
   ...INSPECTOR_RECORD,
