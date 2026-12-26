@@ -16,7 +16,7 @@ import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
 import type { SessionConfig } from "@amadeus/server/src/session/types.js";
 import type { SeededOrderRecord } from "@amadeus/server/src/tools/order-status.js";
 import { AppToolExecutor } from "@amadeus/server/src/tools/registry.js";
-import { type CheckOutcome, gradeTurn } from "../graders/grade.js";
+import { type CheckOutcome, gradeTurn, type TurnCheckContext } from "../graders/grade.js";
 import type { Scenario, ScenarioTools } from "../scenario.js";
 import type { ToolResultRecord, TurnResult } from "../turn-result.js";
 import { EvalClock } from "./eval-clock.js";
@@ -170,6 +170,20 @@ function toTurnResult(requests: readonly TappedLlmRequest[]): TurnResult {
       .join(" "),
     toolCalls: complete.flatMap((request) => request.toolCalls),
   };
+}
+
+/**
+ * The final reply of a turn, from the LLM requests of the turn: the text of the last request, only if
+ * that request is complete, has no tool call, and has text that is not only white space. Else `null`.
+ * It is the text that the confirmation guard of the server reads as the agent reply of the turn
+ * before (`previousAgentReplyOf`): the last message of the history, not the joined text of the turn.
+ */
+export function finalReplyOf(requests: readonly TappedLlmRequest[]): string | null {
+  const last = requests[requests.length - 1];
+  if (last === undefined || !isCompleteRequest(last) || last.toolCalls.length > 0) {
+    return null;
+  }
+  return last.text.trim() === "" ? null : last.text;
 }
 
 function toToolResult(row: StoredToolCall): ToolResultRecord {
@@ -427,8 +441,13 @@ export async function runSession(spec: SessionRunSpec, options: RunScenarioOptio
   }
 }
 
-function gradedTurn(turn: SessionTurnRun, checks: Scenario["turns"][number]["checks"]): TurnRun {
-  const outcomes = gradeTurn(checks, turn.result);
+function gradedTurn(
+  turn: SessionTurnRun,
+  checks: Scenario["turns"][number]["checks"],
+  previousReply: string | null,
+): TurnRun {
+  const context: TurnCheckContext = { user: turn.user, previousReply, toolResults: turn.toolResults };
+  const outcomes = gradeTurn(checks, turn.result, context);
   return {
     user: turn.user,
     result: turn.result,
@@ -466,9 +485,12 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
   const notRunProblem =
     session.end === "session_not_started" ? "The session did not start." : "The call ended before this turn.";
   const turns = scenario.turns.map((turn, index): TurnRun => {
+    // The check context of a turn has the final reply of the turn before, as the server guard reads it.
+    const before = index === 0 ? undefined : session.turns[index - 1];
+    const previousReply = before === undefined ? null : finalReplyOf(before.llmRequests);
     const ran = session.turns[index];
     if (ran !== undefined) {
-      return gradedTurn(ran, turn.checks);
+      return gradedTurn(ran, turn.checks, previousReply);
     }
     const notRun: SessionTurnRun = {
       user: turn.user,
@@ -478,7 +500,7 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
       toolResults: [],
       problems: [notRunProblem],
     };
-    return gradedTurn(notRun, turn.checks);
+    return gradedTurn(notRun, turn.checks, previousReply);
   });
 
   return { scenarioId: scenario.id, turns, pass: turns.every((turn) => turn.pass) };

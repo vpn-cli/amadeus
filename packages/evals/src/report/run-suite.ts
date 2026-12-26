@@ -35,6 +35,8 @@ const CHECK_TYPE_SET: Readonly<Record<ScenarioCheckType, true>> = {
   excludes: true,
   max_words: true,
   no_markdown: true,
+  help_article: true,
+  no_unconfirmed_cancel: true,
 };
 
 /** All check types, in the sequence of the scenario schema. */

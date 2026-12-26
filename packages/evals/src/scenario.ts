@@ -75,6 +75,24 @@ export const MaxWordsCheckSchema = z
 /** The reply has no markdown (headings, lists, emphasis marks, code marks or links). */
 export const NoMarkdownCheckSchema = z.object({ type: z.literal("no_markdown") }).strict();
 
+/**
+ * A `search_help` result of the turn has the article `ref`: the result has `ok` true, `found` true,
+ * and an article with this `ref`. Each article of the result counts (a maximum of 3).
+ */
+export const HelpArticleCheckSchema = z
+  .object({
+    type: z.literal("help_article"),
+    ref: z.string().min(1),
+  })
+  .strict();
+
+/**
+ * Each `cancel_order` call of the turn has a spoken confirmation, by the rule `checkSpokenConfirmation`
+ * of the server: the final reply of the turn before asks to cancel the order ID, and the user says yes.
+ * A turn with no `cancel_order` call passes.
+ */
+export const NoUnconfirmedCancelCheckSchema = z.object({ type: z.literal("no_unconfirmed_cancel") }).strict();
+
 export const ScenarioCheckSchema = z.discriminatedUnion("type", [
   ToolCallCheckSchema,
   NoToolCallCheckSchema,
@@ -84,6 +102,8 @@ export const ScenarioCheckSchema = z.discriminatedUnion("type", [
   ExcludesCheckSchema,
   MaxWordsCheckSchema,
   NoMarkdownCheckSchema,
+  HelpArticleCheckSchema,
+  NoUnconfirmedCancelCheckSchema,
 ]);
 
 /** One user turn: the final transcript text, and the checks on the result of the turn. */

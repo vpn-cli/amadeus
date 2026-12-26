@@ -130,6 +130,8 @@ export const DEFAULT_CHECKS: Readonly<{ [Type in ScenarioCheckType]: Extract<Sce
   excludes: { type: "excludes", noneOf: ["yesterday"] },
   max_words: { type: "max_words", value: 40 },
   no_markdown: { type: "no_markdown" },
+  help_article: { type: "help_article", ref: "charger-warranty" },
+  no_unconfirmed_cancel: { type: "no_unconfirmed_cancel" },
 };
 
 function checkOf(spec: ScenarioCheckType | ScenarioCheck): ScenarioCheck {

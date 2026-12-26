@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseScenario, SCENARIO_SCHEMA_VERSION, type ScenarioCheck } from "./scenario.js";
+import { ScenarioCheckSchema } from "./scenario.js";
 
 function validScenario(): Record<string, unknown> {
   return {
@@ -193,5 +194,26 @@ describe("parseScenario with the field tools", () => {
       /^tools\.actionTool: /,
     );
     expect(issuesOf({ ...validScenario(), tools: true })[0]).toMatch(/^tools: /);
+  });
+});
+
+describe('the check types "help_article" and "no_unconfirmed_cancel"', () => {
+  it("accepts help_article with a ref, and no_unconfirmed_cancel", () => {
+    expect(ScenarioCheckSchema.safeParse({ type: "help_article", ref: "charger-warranty" }).success).toBe(true);
+    expect(ScenarioCheckSchema.safeParse({ type: "no_unconfirmed_cancel" }).success).toBe(true);
+    expect(
+      parseScenario(withFirstTurnChecks([{ type: "help_article", ref: "charger-warranty" }, { type: "no_unconfirmed_cancel" }]))
+        .ok,
+    ).toBe(true);
+  });
+
+  it.each([
+    ["help_article with no ref", { type: "help_article" }],
+    ["help_article with the ref ''", { type: "help_article", ref: "" }],
+    ["help_article with an extra key", { type: "help_article", ref: "charger-warranty", name: "search_help" }],
+    ["no_unconfirmed_cancel with an extra key", { type: "no_unconfirmed_cancel", ref: "charger-warranty" }],
+  ])("rejects %s", (_label, check) => {
+    expect(ScenarioCheckSchema.safeParse(check).success).toBe(false);
+    expect(parseScenario(withFirstTurnChecks([check])).ok).toBe(false);
   });
 });
