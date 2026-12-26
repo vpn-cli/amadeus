@@ -69,10 +69,10 @@ function durationMs(text: string): number {
 }
 
 describe("compose file", () => {
-  it("starts the image amadeus:local with fake adapters and no key", () => {
+  it("starts the image amadeus:local with the keyless demo adapters and no key", () => {
     expect(composeText).toMatch(/^ {4}image: amadeus:local$/m);
     expect(composeText).toMatch(/^ {6}VOICE_MODE: agent$/m);
-    expect(composeText).toMatch(/^ {6}VOICE_ADAPTERS: fake$/m);
+    expect(composeText).toMatch(/^ {6}VOICE_ADAPTERS: demo$/m);
     expect(composeText).toMatch(/^ {6}VAD_PROVIDER: silero$/m);
     expect(composeText).not.toContain("$");
     expect(composeText).not.toMatch(/^\s*env_file\s*:/m);
@@ -89,11 +89,11 @@ describe("compose file", () => {
     ]);
     expect(loadVoiceMode(env)).toBe("agent");
     expect(resolveAdapterSelection(env)).toEqual({
-      mode: "fake",
+      mode: "demo",
       vad: "silero",
-      stt: "fake",
-      llm: "fake",
-      tts: "fake",
+      stt: "demo",
+      llm: "demo",
+      tts: "demo",
     });
     expect(loadShutdownDrainMs(env)).toBe(15_000);
   });

@@ -17,6 +17,10 @@ import {
 } from "../tools/registry.js";
 import { FileClipSource, loadAgentErrorClip } from "./clips/file.js";
 import { ToneClipSource } from "./fakes/clip-source.js";
+import { DemoLlmAdapter } from "./fakes/demo-llm.js";
+import { loadDemoScript } from "./fakes/demo-script.js";
+import { DemoSttAdapter } from "./fakes/demo-stt.js";
+import { DemoTtsAdapter } from "./fakes/demo-tts.js";
 import { FakeLlmAdapter } from "./fakes/fake-llm.js";
 import { FakeSttAdapter } from "./fakes/fake-stt.js";
 import { createGroqHttpAgent, GroqLlmAdapter } from "./llm/groq.js";
@@ -46,7 +50,11 @@ import type {
   VadSegmenterAdapter,
 } from "./types.js";
 
-export const VoiceAdaptersModeSchema = z.enum(["fake", "real"]);
+/**
+ * VOICE_ADAPTERS. "demo" is the keyless demo: the real Silero VAD and the demo
+ * STT, LLM and TTS adapters. It needs no API key and no network.
+ */
+export const VoiceAdaptersModeSchema = z.enum(["fake", "real", "demo"]);
 export type VoiceAdaptersMode = z.infer<typeof VoiceAdaptersModeSchema>;
 
 export const VadProviderSchema = z.enum(["fake", "silero"]);
@@ -72,9 +80,49 @@ export const TtsVoiceSchema = z
 export interface AdapterSelection {
   readonly mode: VoiceAdaptersMode;
   readonly vad: VadProvider;
-  readonly stt: SttProvider;
-  readonly llm: LlmProviderSetting;
-  readonly tts: TtsProvider;
+  /** "demo" only with VOICE_ADAPTERS=demo. STT_PROVIDER has no value "demo". */
+  readonly stt: SttProvider | "demo";
+  /** "demo" only with VOICE_ADAPTERS=demo. LLM_PROVIDER has no value "demo". */
+  readonly llm: LlmProviderSetting | "demo";
+  /** "demo" only with VOICE_ADAPTERS=demo. TTS_PROVIDER has no value "demo". */
+  readonly tts: TtsProvider | "demo";
+}
+
+/**
+ * The selection of VOICE_ADAPTERS=demo. The demo selection wins over each
+ * *_PROVIDER variable.
+ */
+export const DEMO_ADAPTER_SELECTION: AdapterSelection = Object.freeze({
+  mode: "demo",
+  vad: "silero",
+  stt: "demo",
+  llm: "demo",
+  tts: "demo",
+});
+
+const DEMO_PROVIDER_VARS = [
+  "VAD_PROVIDER",
+  "STT_PROVIDER",
+  "LLM_PROVIDER",
+  "TTS_PROVIDER",
+] as const;
+
+/**
+ * Gives the names of the *_PROVIDER variables that VOICE_ADAPTERS=demo ignores,
+ * in the sequence VAD_PROVIDER, STT_PROVIDER, LLM_PROVIDER, TTS_PROVIDER. A
+ * variable counts if its value has 1 or more characters after trim.
+ * VAD_PROVIDER=silero agrees with the demo, so it does not count.
+ */
+export function demoIgnoredProviderVars(
+  env: Record<string, string | undefined>,
+): string[] {
+  return DEMO_PROVIDER_VARS.filter((name) => {
+    const value = emptyToUndefined(env[name]);
+    if (value === undefined) {
+      return false;
+    }
+    return !(name === "VAD_PROVIDER" && value === "silero");
+  });
 }
 
 export interface AgentAdaptersBundle {
@@ -171,6 +219,12 @@ export function resolveAdapterSelection(
     TTS_VOICE: emptyToUndefined(env.TTS_VOICE),
   });
 
+  // The demo selection wins over each valid *_PROVIDER value. A value that is
+  // not valid threw in the parse above, as for "fake" and "real".
+  if (parsed.VOICE_ADAPTERS === "demo") {
+    return { ...DEMO_ADAPTER_SELECTION };
+  }
+
   const isReal = parsed.VOICE_ADAPTERS === "real";
   return {
     mode: parsed.VOICE_ADAPTERS,
@@ -220,9 +274,24 @@ export function prepareAgentAdapters(options: {
    * thread. Default: (size) => new SileroWorkerPool({ size }).
    */
   readonly createSileroPool?: (size: number) => SileroWorkerPool;
+  /** The demo script file of VOICE_ADAPTERS=demo. Default: DEMO_SCRIPT_PATH. */
+  readonly demoScriptPath?: string;
 } = {}): PreparedAgentAdapters {
   const env = options.env ?? process.env;
   const selection = resolveAdapterSelection(env);
+
+  // The keyless demo: read the script one time, before the first call. A bad
+  // script file stops the start with the error of loadDemoScript.
+  let demoLines: readonly string[] = [];
+  if (selection.mode === "demo") {
+    demoLines = loadDemoScript(options.demoScriptPath).lines;
+    options.logger?.info({ lines: demoLines.length }, "keyless_demo_on");
+    const ignored = demoIgnoredProviderVars(env);
+    if (ignored.length > 0) {
+      // Names only, never a value.
+      options.logger?.warn({ ignored }, "demo_ignores_provider_vars");
+    }
+  }
   const requestedVadWorkers = loadVadWorkers(env);
   const ttsVoice = resolveTtsVoice(env);
   const helpSearchConfig = loadHelpSearchConfig(env);
@@ -303,12 +372,14 @@ export function prepareAgentAdapters(options: {
   let poolClose: Promise<void> | null = null;
 
   // The help search needs a real LLM. With the fake LLM, the fake tools and the default prompt stay.
-  const helpSearch = helpSearchConfig.enabled && selection.llm !== "fake";
+  // The demo LLM is not a real LLM either: the demo keeps only get_order_status.
+  const realLlm = selection.llm !== "fake" && selection.llm !== "demo";
+  const helpSearch = helpSearchConfig.enabled && realLlm;
   if (helpSearchConfig.enabled && !helpSearch) {
     options.logger?.warn({ llm: selection.llm }, "help_search_needs_real_llm");
   }
   // The action tool also needs a real LLM. With the fake LLM, the fake tools and the default prompt stay.
-  const actionTool = actionToolConfig.enabled && selection.llm !== "fake";
+  const actionTool = actionToolConfig.enabled && realLlm;
   if (actionToolConfig.enabled && !actionTool) {
     options.logger?.warn({ llm: selection.llm }, "action_tool_needs_real_llm");
   }
@@ -356,8 +427,11 @@ export function prepareAgentAdapters(options: {
             ? new SileroPoolVadSegmenterAdapter(sileroPool)
             : new SileroVadSegmenterAdapter(sileroOptions);
 
+      // The demo adapters are new for each call, so each call has its own script position.
       const sttAdapter: SttAdapter =
-        selection.stt === "fake"
+        selection.stt === "demo"
+          ? new DemoSttAdapter({ scheduler: ctx.scheduler, lines: demoLines })
+          : selection.stt === "fake"
           ? new FakeSttAdapter({
               scheduler: ctx.scheduler,
               defaultText: "Hello.",
@@ -371,7 +445,9 @@ export function prepareAgentAdapters(options: {
             : new DeepgramSttAdapter({ apiKey: deepgramApiKey! });
 
       const llmAdapters: readonly LlmAdapter[] =
-        selection.llm === "fake"
+        selection.llm === "demo"
+          ? [new DemoLlmAdapter({ scheduler: ctx.scheduler })]
+          : selection.llm === "fake"
           ? [new FakeLlmAdapter({ scheduler: ctx.scheduler })]
           : sessionConfig.llmModels.map(
               (entry) =>
@@ -391,7 +467,12 @@ export function prepareAgentAdapters(options: {
             );
 
       const ttsAdapter: TtsAdapter =
-        selection.tts === "fake"
+        selection.tts === "demo"
+          ? new DemoTtsAdapter({
+              scheduler: ctx.scheduler,
+              msPerChar: ctx.config.msPerChar,
+            })
+          : selection.tts === "fake"
           ? new FakeTtsAdapter({ scheduler: ctx.scheduler })
           : new DeepgramTtsAdapter({
               apiKey: deepgramApiKey!,
@@ -411,7 +492,9 @@ export function prepareAgentAdapters(options: {
         llmAdapters,
         ttsAdapter,
         toolExecutor:
-          selection.llm === "fake"
+          selection.llm === "demo"
+            ? new AppToolExecutor()
+            : selection.llm === "fake"
             ? new FakeToolExecutor({ scheduler: ctx.scheduler })
             : helpRetriever !== undefined || actionTool
               ? new AppToolExecutor({
@@ -477,7 +560,8 @@ export function createSummaryLlmAdapter(
 ): LlmAdapter {
   const env = options.env ?? process.env;
   const provider = resolveAdapterSelection(env).llm;
-  if (provider === "fake") {
+  // The demo LLM also gets the fake summary adapter: the demo reads no key.
+  if (provider === "fake" || provider === "demo") {
     return new FakeLlmAdapter({
       scheduler: options.scheduler,
       model: options.model,

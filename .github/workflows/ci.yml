@@ -8,21 +8,31 @@ on:
     branches:
       - main
 
+# Least privilege: the token can only read the repository. No job of this file needs more.
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the older run of that pull request.
+# A run on main has no pull request number, so its group is its own run id and no run on main is cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   ci:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 12.23.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -51,6 +61,19 @@ jobs:
       - name: Server coverage
         run: pnpm --filter @amadeus/server exec vitest run --coverage
 
+      - name: Audio coverage
+        run: pnpm -C packages/audio exec vitest run --coverage
+
+      # packages/protocol is a human-owned contract, so the options and the thresholds of its coverage run are here, not in a file below it.
+      # Thresholds: measured value (2026-12-26), rounded down, minus 1 point.
+      - name: Protocol coverage
+        run: pnpm -C packages/protocol exec vitest run --coverage --coverage.provider=v8 "--coverage.include=src/**/*.ts" "--coverage.exclude=src/**/*.test.ts" --coverage.reporter=text --coverage.reporter=json-summary --coverage.thresholds.statements=97 --coverage.thresholds.branches=94 --coverage.thresholds.functions=99 --coverage.thresholds.lines=97
+
+      # The table also shows the values of a failed coverage gate. tee also writes it to the log.
+      - name: Coverage summary
+        if: ${{ !cancelled() }}
+        run: pnpm -C apps/server exec tsx scripts/coverage-summary.ts | tee -a "$GITHUB_STEP_SUMMARY"
+
   e2e:
     runs-on: ubuntu-latest
     # The e2e scripts start servers and a browser. A hung run stops here,
@@ -58,15 +81,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 12.23.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -80,7 +103,7 @@ jobs:
 
       - name: Cache Playwright browsers
         id: playwright-cache
-        uses: actions/cache@v5
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
@@ -107,7 +130,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # The job uses no secret and no key. The compose file sets the fake adapters.
       - name: Check the compose file
@@ -153,3 +176,26 @@ jobs:
       - name: Remove the container and the volume
         if: always()
         run: docker compose down --volumes || true
+
+  audit:
+    runs-on: ubuntu-latest
+    # The audit reads pnpm-lock.yaml only, so the job has no install step and no secret.
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.23.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+
+      # Production dependencies only (dependencies and optionalDependencies).
+      # Exit code 1 if an advisory of the level high or critical exists.
+      - name: Dependency audit (production, level high)
+        run: pnpm audit --prod --audit-level high
