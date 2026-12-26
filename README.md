@@ -124,7 +124,11 @@ VOICE_ADAPTERS=real VOICE_MODE=agent pnpm dev
 | `GROQ_API_KEY_2`, `GROQ_API_KEY_3` | None | Extra Groq API keys in `.env.example` for `spikes/groq-llm` only |
 | `GROQ_MODEL_FAST`, `GROQ_MODEL_RELIABLE`, `GROQ_MODEL_NOREASON` | None | Optional model overrides in `.env.example` for `spikes/groq-llm` only |
 | `GROQ_FAST_REASONING_EFFORT`, `GROQ_RELIABLE_REASONING_EFFORT`, `GROQ_NOREASON_REASONING_EFFORT` | None | Optional effort overrides in `.env.example` for `spikes/groq-llm` only |
-| `GEMINI_API_KEY`, `GEMINI_API_KEY_2`, `GEMINI_API_KEY_3`, `GEMINI_API_KEY_4` | None | Gemini API keys in `.env.example` for `spikes/groq-llm` only |
+| `LLM_MODELS` | The 3 Groq models | JSON array that replaces the LLM failover chain when `LLM_PROVIDER=groq`. See [docs/llm-failover.md](docs/llm-failover.md) |
+| `GEMINI_API_KEY` | None | Gemini API key of the `gemini` entries of `LLM_MODELS`, and of `spikes/groq-llm` |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | None | Cloudflare account and token of the `cloudflare` entries of `LLM_MODELS` |
+| `LOCAL_LLM_BASE_URL` | None | OpenAI-compatible URL of a local server for the `local` entries of `LLM_MODELS` |
+| `GEMINI_API_KEY_2`, `GEMINI_API_KEY_3`, `GEMINI_API_KEY_4` | None | Extra Gemini API keys in `.env.example` for `spikes/groq-llm` only |
 | `GEMINI_MODEL`, `GEMINI_REASONING_EFFORT` | None | Optional Gemini model and effort in `.env.example` for `spikes/groq-llm` only |
 | `ALLOWED_ORIGINS` | Off | List of origins with commas that can send `POST /sessions` and open `/ws/voice` |
 | `RATE_LIMIT_PER_MINUTE` | Off | Maximum number of requests from one client address in a window of 60 s (an integer of 1 or more) |
@@ -146,7 +150,7 @@ Each limit of abuse protection is off when its variable has no value. If a value
 - **End of speech by VAD:** Silero VAD v6.3 uses `0.5` onset and `0.35` offset hysteresis, confirms speech at `256 ms`, and emits `VAD_END` after `576 ms` of silence ([`DESIGN.md` §3.2](docs/DESIGN.md#32-key-behavioral-rules)). The runtime sends `Finalize` to Deepgram STT and enters `THINKING` on `STT_FINAL`.
 - **Sentence-level TTS:** `SentenceSplitter` strips markdown and sends complete sentences to TTS, while `spoken-form.ts` rewrites known numeric order IDs into spaced digits ([`DESIGN.md` §7](docs/DESIGN.md#7-barge-in-history--spoken-form-normalization)). `DeepgramTtsAdapter` flushes sentence 1 at once and flushes once more at the end of the reply ([`DESIGN.md` §9](docs/DESIGN.md#9-provider-connection-lifecycle-decided)).
 - **Tool call and ack:** When the LLM calls `get_order_status`, the runtime plays the pre-rendered `"One moment"` RAM clip (`35,816 B`) if no model ack played, runs the tool with a `3,000 ms` timeout, and runs a follow-up LLM request ([`DESIGN.md` §6.2](docs/DESIGN.md#62-failure-matrix)).
-- **LLM failover chain:** `SessionConfig.llmModels` lists `qwen/qwen3.8-27b`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, and `models/gemini-3.5-flash-lite` (`prepareAgentAdapters` skips non-Groq entries at startup). Pre-first-token errors or `2,000 ms` timeouts switch to the next model within the `3,500 ms` `llm_budget`, and `llm_tool_use_failed` retries once on the same model ([`DESIGN.md` §6.2](docs/DESIGN.md#62-failure-matrix)).
+- **LLM failover chain:** The default `SessionConfig.llmModels` chain lists the Groq models `qwen/qwen3.8-27b`, `openai/gpt-oss-120b` and `openai/gpt-oss-20b`. `LLM_MODELS` can replace it with a chain that has Gemini, Cloudflare or local entries ([docs/llm-failover.md](docs/llm-failover.md)). The adapter skips a model at its rate limit with no request. Pre-first-token errors or `2,000 ms` timeouts switch to the next model within the `3,500 ms` `llm_budget`, and `llm_tool_use_failed` retries once on the same model ([`DESIGN.md` §6.2](docs/DESIGN.md#62-failure-matrix)).
 - **Barge-in:** On the client, `@ricky0123/vad-web` (`onSpeechRealStart`) ramps playback gain to `0` over `5 ms` and sends `interrupt` with `played_ms` ([`DESIGN.md` §12](docs/DESIGN.md#12-web-client-capture-and-playback-decisions-decided)). The server sends `Clear` to Deepgram TTS, truncates the agent turn to the heard prefix in `heard.ts`, and promotes the new speech ([`DESIGN.md` §7](docs/DESIGN.md#7-barge-in-history--spoken-form-normalization)).
 
 ## Results
@@ -369,9 +373,8 @@ The ordered failover chain is configured in `SessionConfig.llmModels` (`apps/ser
 1. `groq` `qwen/qwen3.8-27b` (`reasoningEffort: "low"`, `reasoningFormat: "parsed"`)
 2. `groq` `openai/gpt-oss-120b` (`reasoningEffort: "low"`, `reasoningFormat: "parsed"`)
 3. `groq` `openai/gpt-oss-20b` (`reasoningEffort: "low"`, `reasoningFormat: "parsed"`)
-4. `gemini` `models/gemini-3.5-flash-lite` (`reasoningEffort: "minimal"`, not tested on `tools-v3` or `tools-v4`)
 
-When `LLM_PROVIDER=groq`, `prepareAgentAdapters` in `apps/server/src/adapters/factory.ts` filters out the `gemini` entry at startup and logs `skipped_unsupported_llm_models` (`DESIGN.md` §9.5).
+This is the default chain. The variable `LLM_MODELS` replaces the whole chain with a JSON array of entries. An entry can use the provider `groq`, `gemini`, `cloudflare` or `local`. The server uses an entry only when the variables of its provider have values. The process skips a model at its rate limit with no request until its reset time. See [docs/llm-failover.md](docs/llm-failover.md) for `LLM_MODELS`, the other providers, their data use and their free limits.
 
 `qwen/qwen3.8-27b` is first because of its measured accuracy and low latency (`n = 30` per prompt under `voice-v2` and `tools-v3`, run 2026-11-29):
 
