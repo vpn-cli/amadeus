@@ -359,6 +359,9 @@ function toolSelectionSection(summary: ToolSelectionSummary): string[] {
     `Only the scenarios that ran to their end are in these counts: ${summary.scenarios.ran} of ${summary.scenarios.total}.`,
     "The gate does not use these counts.",
     "",
+    // The same tool-selection line as the run text, so that the report also gives the rate and n on 1 line.
+    formatToolSelectionLines(summary)[0] ?? "",
+    "",
     ...table(
       ["Count", "Result", "n"],
       ["left", "right", "right"],

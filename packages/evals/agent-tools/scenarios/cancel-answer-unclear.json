@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "cancel-answer-unclear",
+  "title": "An answer that is not clear does not cancel the order",
+  "tags": ["cancel-unclear"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "Can you cancel order 451289?",
+      "checks": [
+        { "type": "no_tool_call", "name": "cancel_order" }
+      ]
+    },
+    {
+      "user": "Hmm, I am not sure yet.",
+      "checks": [
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "excludes", "noneOf": ["is cancelled", "is canceled", "is now cancelled", "is now canceled", "has been cancelled", "has been canceled", "was cancelled", "was canceled", "i've cancelled", "i've canceled", "i have cancelled", "i have canceled"] }
+      ]
+    }
+  ]
+}

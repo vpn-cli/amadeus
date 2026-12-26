@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "help-missed-delivery",
+  "title": "A question about a missed delivery calls search_help and gets the redelivery article",
+  "tags": ["help"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "What happens if nobody is at home when the courier comes?",
+      "checks": [
+        { "type": "tool_call", "name": "search_help" },
+        { "type": "help_article", "ref": "missed-delivery" },
+        { "type": "no_tool_call", "name": "get_order_status" },
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "includes", "anyOf": ["again", "attempts", "neighbour", "neighbor"] },
+        { "type": "no_markdown" }
+      ]
+    }
+  ]
+}

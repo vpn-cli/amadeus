@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "id": "status-then-help",
+  "title": "One call uses get_order_status for an order and then search_help for a warranty question",
+  "tags": ["order-status", "help"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "Can you check order 1089 for me?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1089" } },
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "includes", "anyOf": ["delivered"] }
+      ]
+    },
+    {
+      "user": "The charger stopped working. What do I send to claim the warranty?",
+      "checks": [
+        { "type": "tool_call", "name": "search_help" },
+        { "type": "help_article", "ref": "warranty-claim" },
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "includes", "anyOf": ["video"] },
+        { "type": "no_markdown" }
+      ]
+    }
+  ]
+}

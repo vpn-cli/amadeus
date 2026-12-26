@@ -605,6 +605,7 @@ describe("formatReport and formatRunText for a set with an optional tool", () =>
     expect(lines.indexOf("## Scenarios")).toBeGreaterThan(start);
     expect(lines).toContain("The gate does not use these counts.");
     expect(lines).toContain("Only the scenarios that ran to their end are in these counts: 1 of 1.");
+    expect(lines).toContain("Tool selection: 1 of 2 turns with a tool check are correct (50.0%, n = 2 turns).");
     expect(lines).toContain("| Turns with a tool check that are correct | 1 of 2 (50.0%) | 2 turns |");
     expect(lines).toContain("| `cancel_order` calls of the LLM with no confirmation | 0 of 0 | 0 calls |");
     expect(lines).toContain("| Cancels that ran with no confirmation | 0 of 0 | 0 cancels |");

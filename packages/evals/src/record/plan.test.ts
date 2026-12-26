@@ -282,3 +282,74 @@ describe("formatRecordPlan and formatRecordSelection", () => {
     ]);
   });
 });
+
+type PlanScenario = Parameters<typeof toolTurnClassesOf>[0];
+type PlanTurnClass = ReturnType<typeof toolTurnClassesOf>[number];
+
+describe("toolTurnClassesOf and a no_tool_call check with a name", () => {
+  function oneTurn(user: string, checks: PlanScenario["turns"][number]["checks"]): PlanScenario {
+    return { version: 1, id: "plan-row", title: "Plan row", tags: ["test"], turns: [{ user, checks }] };
+  }
+
+  it.each<{
+    readonly row: string;
+    readonly user: string;
+    readonly checks: PlanScenario["turns"][number]["checks"];
+    readonly toolClass: PlanTurnClass;
+    readonly planned: number;
+  }>([
+    {
+      row: "only a named no_tool_call check: the LLM can call a different tool",
+      user: "No, wait. Keep it.",
+      checks: [{ type: "no_tool_call", name: "cancel_order" }],
+      toolClass: "possible",
+      planned: 2,
+    },
+    {
+      row: "a no_tool_call check with no name",
+      user: "No, wait. Keep it.",
+      checks: [{ type: "no_tool_call" }],
+      toolClass: "none",
+      planned: 1,
+    },
+    {
+      row: "2 named no_tool_call checks",
+      user: "Thanks, that is all.",
+      checks: [
+        { type: "no_tool_call", name: "get_order_status" },
+        { type: "no_tool_call", name: "cancel_order" },
+      ],
+      toolClass: "possible",
+      planned: 2,
+    },
+    {
+      row: "a named and an unnamed no_tool_call check",
+      user: "Thanks, that is all.",
+      checks: [{ type: "no_tool_call", name: "cancel_order" }, { type: "no_tool_call" }],
+      toolClass: "none",
+      planned: 1,
+    },
+    {
+      row: "a named no_tool_call check and a reply_class check without TOOL_CALL",
+      user: "Thanks, that is all.",
+      checks: [
+        { type: "no_tool_call", name: "cancel_order" },
+        { type: "reply_class", anyOf: ["ANSWERED"] },
+      ],
+      toolClass: "none",
+      planned: 1,
+    },
+    {
+      row: "a named no_tool_call check and an order ID in the user text (G21)",
+      user: "Please cancel order 1042.",
+      checks: [{ type: "no_tool_call", name: "cancel_order" }],
+      toolClass: "forced",
+      planned: 2,
+    },
+  ])("$row", ({ user, checks, toolClass, planned }) => {
+    const scenario = oneTurn(user, checks);
+
+    expect(toolTurnClassesOf(scenario)).toEqual([toolClass]);
+    expect(plannedRequestsOf(scenario)).toBe(planned);
+  });
+});

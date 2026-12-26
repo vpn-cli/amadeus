@@ -20,8 +20,11 @@ import type { Scenario } from "../scenario.js";
  * - `expected`: the turn has one or more `tool_call` checks.
  * - `forced`: the turn has no `tool_call` check, but rule G21 sends `tool_choice: "required"` in the
  *   first request of the turn. Then the turn always has a tool call.
- * - `possible`: a `reply_class` check allows `TOOL_CALL`, or no check of the turn fails a tool call.
- * - `none`: a `no_tool_call` check, or a `reply_class` check without `TOOL_CALL`, fails a tool call.
+ * - `possible`: a `reply_class` check allows `TOOL_CALL`, or no check of the turn fails each tool call.
+ *   A turn with only `no_tool_call` checks that have a name is `possible`, because the LLM can call a
+ *   different tool.
+ * - `none`: a `no_tool_call` check with no name, or a `reply_class` check without `TOOL_CALL`, fails
+ *   each tool call.
  */
 export type ToolTurnClass = "expected" | "forced" | "possible" | "none";
 
@@ -45,8 +48,12 @@ export function toolTurnClassesOf(scenario: Scenario): ToolTurnClass[] {
     if (toolChoice === "required") {
       return "forced";
     }
+    // A no_tool_call check with a name fails only a call to that tool. The LLM can still call a
+    // different tool, so only a no_tool_call check with no name fails each tool call.
     const failsToolCall = turn.checks.some(
-      (check) => check.type === "no_tool_call" || (check.type === "reply_class" && !check.anyOf.includes("TOOL_CALL")),
+      (check) =>
+        (check.type === "no_tool_call" && check.name === undefined) ||
+        (check.type === "reply_class" && !check.anyOf.includes("TOOL_CALL")),
     );
     return failsToolCall ? "none" : "possible";
   });
