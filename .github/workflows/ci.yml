@@ -46,8 +46,10 @@ jobs:
       - name: Lint
         run: pnpm lint
 
-      - name: Test
-        run: pnpm -r test
+      # The server, audio and protocol tests run one time only, in the job "coverage",
+      # in parallel with this job.
+      - name: Test (web and evals)
+        run: pnpm -r --filter "!@amadeus/server" --filter "!@amadeus/audio" --filter "!@amadeus/protocol" test
 
       # Fake agents only. No model call and no key.
       - name: Workflow script tests
@@ -57,6 +59,30 @@ jobs:
       # the script prints "eval gate: not run" and gives exit code 0.
       - name: Eval gate (replay)
         run: node packages/evals/scripts/ci-gate.mjs
+
+  # The server tests are the longest step. They run with coverage in their own job,
+  # so they do not wait for the other steps and do not run 2 times.
+  # The audio and protocol coverage runs are here too, because the summary reads all 3 reports.
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.23.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
       - name: Server coverage
         run: pnpm --filter @amadeus/server exec vitest run --coverage
