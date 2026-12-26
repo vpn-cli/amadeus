@@ -246,6 +246,40 @@ describe("keyless demo: VOICE_ADAPTERS=demo with speech-normal.wav", () => {
       const replyStarts = events.flatMap((e) => (e.type === "audio_start" && e.kind === "reply" ? [e.turn_id] : []));
       expect(replyStarts).toEqual(turnIds);
 
+      // ---- the 2 start offsets of turn_metrics (wfall-4) -------------------------------------------------------
+      const EPS = 0.001;
+      // A1: the first-sentence bar ends where the TTS first-audio bar starts.
+      for (const m of metrics) {
+        if (
+          m.first_sentence_start_ms !== null &&
+          m.first_sentence_ms !== null &&
+          m.total_ms !== null &&
+          m.tts_first_audio_ms !== null
+        ) {
+          expect(
+            Math.abs(m.first_sentence_start_ms + m.first_sentence_ms - (m.total_ms - m.tts_first_audio_ms)),
+          ).toBeLessThanOrEqual(EPS);
+        }
+      }
+      const llmFirstTokenEndOf = (m: (typeof metrics)[number]): number =>
+        (m.vad_end_ms ?? Number.NaN) + (m.stt_final_ms ?? Number.NaN) + (m.llm_first_token_ms ?? Number.NaN);
+      // A2: each plain turn has no tool start, and its first sentence starts at the first LLM token.
+      for (const index of [0, 2, 3]) {
+        const m = metrics[index]!;
+        expect(m.tool_start_ms).toBeNull();
+        expect(m.first_sentence_start_ms).not.toBeNull();
+        expect(Math.abs((m.first_sentence_start_ms ?? Number.NaN) - llmFirstTokenEndOf(m))).toBeLessThanOrEqual(EPS);
+      }
+      // A3: the tool turn starts its tool bar after the first LLM token and its first sentence after the tool bar.
+      const toolTurn = metrics[1]!;
+      expect(toolTurn.tool_start_ms).not.toBeNull();
+      expect(toolTurn.tool_ms).not.toBeNull();
+      expect(toolTurn.first_sentence_start_ms).not.toBeNull();
+      expect(toolTurn.tool_start_ms!).toBeGreaterThanOrEqual(llmFirstTokenEndOf(toolTurn) - EPS);
+      expect(toolTurn.first_sentence_start_ms!).toBeGreaterThanOrEqual(
+        toolTurn.tool_start_ms! + toolTurn.tool_ms! - EPS,
+      );
+
       // ---- the stored rows of GET /sessions/:id --------------------------------------------------------------
       // The database rows are written off the hot path: read again until the session has ended (10 s or less).
       const readUntil = Date.now() + 10_000;
@@ -283,6 +317,10 @@ describe("keyless demo: VOICE_ADAPTERS=demo with speech-normal.wav", () => {
         expect(m.total_ms).not.toBeNull();
         expect(m.outcome).toBe("ok");
       }
+      // A4: the stored rows give the same 2 start offsets as the WebSocket events.
+      expect(stored.metrics.map((m) => [m.turn_id, m.first_sentence_start_ms, m.tool_start_ms])).toEqual(
+        metrics.map((m) => [m.turn_id, m.first_sentence_start_ms, m.tool_start_ms]),
+      );
       expect(stored.errors).toEqual([]);
       expect(stored.session.config).toMatchObject({
         providers: {

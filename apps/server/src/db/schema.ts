@@ -80,6 +80,8 @@ export const turnMetrics = sqliteTable(
     llmFirstTokenMs: real("llm_first_token_ms"),
     firstSentenceMs: real("first_sentence_ms"),
     toolMs: real("tool_ms"),
+    firstSentenceStartMs: real("first_sentence_start_ms"),
+    toolStartMs: real("tool_start_ms"),
     ackAudioMs: real("ack_audio_ms"),
     ttsFirstAudioMs: real("tts_first_audio_ms"),
     totalMs: real("total_ms"),
