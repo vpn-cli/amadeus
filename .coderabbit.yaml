@@ -135,12 +135,6 @@ reviews:
           Fail if a changed test file reads a real provider API key from the
           environment or a .env file, or sends a request to a real provider host.
           Mock servers on localhost and mocked fetch are allowed.
-      - name: Adapter boundary
-        mode: warning
-        instructions: >-
-          Fail if a changed file outside apps/server/src/adapters/ imports a vendor
-          SDK or contains a vendor API URL. Files below apps/server/src/adapters/
-          are allowed to do this.
       - name: No AI attribution
         mode: warning
         instructions: >-
@@ -148,9 +142,10 @@ reviews:
           Co-Authored-By line for an AI assistant, or a "Generated with" line
           that names an AI tool.
 
+  # CI already runs ESLint (with the adapter boundary rule) and fails the PR, so CodeRabbit does not repeat it.
   tools:
     eslint:
-      enabled: true
+      enabled: false
     gitleaks:
       enabled: true
     actionlint:
@@ -161,7 +156,7 @@ reviews:
       enabled: true
     hadolint:
       enabled: true
-    # The repo uses ESLint. Other JS linters and prose linters only add noise here.
+    # Other JS linters and prose linters only add noise here.
     biome:
       enabled: false
     oxc:
