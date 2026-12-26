@@ -8,6 +8,7 @@ import {
   codeSpan,
   DEFAULT_REPORT_FILE,
   escapeMarkdown,
+  firstBaselineSection,
   formatCounts,
   formatPassRate,
   formatReport,
@@ -130,6 +131,7 @@ describe("formatRunText", () => {
       "",
       "Scenarios: 4. pass: 2, fail: 1, problem: 0, bad recording: 0, not recorded: 1.",
       "Checks: 5 of 9 (55.6%) pass.",
+      "Faithfulness: the judge was not run.",
       "Baseline: 8 of 9 (88.9%) passed.",
       "Gate: fail.",
       "",
@@ -160,6 +162,7 @@ describe("formatRunText", () => {
       "",
       "Scenarios: 4. pass: 3, fail: 1, problem: 0, bad recording: 0, not recorded: 0.",
       "Checks: 8 of 9 (88.9%) pass.",
+      "Faithfulness: the judge was not run.",
       "Baseline: 8 of 9 (88.9%) passed.",
       "Gate: pass.",
     ]);
@@ -232,6 +235,11 @@ describe("formatReport", () => {
       "| `claimed-check` | `order-status`, `regression` | fail | 2 | 2 of 4 (50.0%) |",
       "| `shipping-time` | `near-miss` | not recorded | 1 | 0 of 2 (0.0%) |",
       "| `new-scenario` | `near-miss` | pass | 1 | 1 of 1 (100.0%) |",
+      "",
+      "## Faithfulness",
+      "",
+      "The judge was not run. No scenario has a judge recording.",
+      "The report has no faithfulness score, and the gate does not compare faithfulness.",
       "",
       "## Failed checks",
       "",
@@ -435,5 +443,190 @@ describe("writeReport", () => {
     expect(path.basename(DEFAULT_REPORT_FILE)).toBe("eval-report.md");
     expect(path.basename(path.dirname(DEFAULT_REPORT_FILE))).toBe("docs");
     expect((await stat(path.join(path.dirname(DEFAULT_REPORT_FILE), "ARCHITECTURE.md"))).isFile()).toBe(true);
+  });
+});
+
+describe("firstBaselineSection", () => {
+  const INTRO = [
+    "## Comparison with the first baseline",
+    "",
+    "The first baseline is the result of the first record run of the conversation set.",
+    "Each cell gives the checks that pass, the count of checks and the pass rate.",
+  ];
+  const NOT_SAME = "The run and the first baseline do not have the same check set.";
+  const HEAD = ["| Scenario | First baseline | This run | Change |", "| --- | ---: | ---: | --- |"];
+
+  it("(a) gives equal in each row and in the Total row for a run with the same results", () => {
+    const summary = suiteOf(
+      scenarioSummary("zeta", [[["tool_call", true]], [["includes", false], ["max_words", true]]]),
+      scenarioSummary("eta", [[["no_markdown", false]]]),
+    );
+
+    expect(firstBaselineSection(summary, buildBaseline(summary))).toEqual([
+      ...INTRO,
+      "The run and the first baseline have the same check set: 4 checks in 2 scenarios.",
+      "",
+      ...HEAD,
+      "| `eta` | 0 of 1 (0.0%) | 0 of 1 (0.0%) | equal |",
+      "| `zeta` | 2 of 3 (66.7%) | 2 of 3 (66.7%) | equal |",
+      "| Total | 2 of 4 (50.0%) | 2 of 4 (50.0%) | equal |",
+    ]);
+  });
+
+  it("(b) gives the difference of the checks that pass, and the sum in the Total row", () => {
+    const first = suiteOf(
+      scenarioSummary("alpha", [[["tool_call", false], ["includes", false], ["max_words", true]]]),
+      scenarioSummary("beta", [[["no_tool_call", true]]]),
+    );
+    const run = suiteOf(
+      scenarioSummary("alpha", [[["tool_call", true], ["includes", true], ["max_words", true]]]),
+      scenarioSummary("beta", [[["no_tool_call", false]]]),
+    );
+
+    expect(firstBaselineSection(run, buildBaseline(first)).slice(4)).toEqual([
+      "The run and the first baseline have the same check set: 4 checks in 2 scenarios.",
+      "",
+      ...HEAD,
+      "| `alpha` | 1 of 3 (33.3%) | 3 of 3 (100.0%) | +2 |",
+      "| `beta` | 1 of 1 (100.0%) | 0 of 1 (0.0%) | -1 |",
+      "| Total | 2 of 4 (50.0%) | 3 of 4 (75.0%) | +1 |",
+    ]);
+  });
+
+  it("(b) gives -<n> in the Total row for a run that is worse", () => {
+    const first = suiteOf(scenarioSummary("alpha", [[["tool_call", true], ["includes", true]]]));
+    const run = suiteOf(scenarioSummary("alpha", [[["tool_call", false], ["includes", false]]]));
+
+    expect(firstBaselineSection(run, buildBaseline(first)).slice(-1)).toEqual([
+      "| Total | 2 of 2 (100.0%) | 0 of 2 (0.0%) | -2 |",
+    ]);
+  });
+
+  it("(c) gives no result for a scenario with a session problem, and counts its checks as failed", () => {
+    const first = suiteOf(
+      scenarioSummary("alpha", [[["tool_call", true]]]),
+      scenarioSummary("beta", [[["includes", true]]]),
+    );
+    const run = suiteOf(
+      scenarioSummary("alpha", [[["tool_call", true]]]),
+      scenarioSummary("beta", [[["includes", true]]], "problem", ["The session stopped."]),
+    );
+
+    expect(firstBaselineSection(run, buildBaseline(first)).slice(4)).toEqual([
+      "The run and the first baseline have the same check set: 2 checks in 2 scenarios.",
+      "",
+      ...HEAD,
+      "| `alpha` | 1 of 1 (100.0%) | 1 of 1 (100.0%) | equal |",
+      "| `beta` | 1 of 1 (100.0%) | no result (problem) | no result |",
+      "| Total | 2 of 2 (100.0%) | 1 of 2 (50.0%) | no result |",
+      "",
+      "Scenarios with no result in this run: 1. Their checks count as failed in the total of this run.",
+    ]);
+  });
+
+  it("(d) gives different check set for checks in a different sequence, also for a scenario with no result", () => {
+    const first = suiteOf(
+      scenarioSummary("alpha", [[["tool_call", true], ["includes", true]]]),
+      scenarioSummary("beta", [[["max_words", true]], [["no_markdown", true]]]),
+    );
+    const run = suiteOf(
+      scenarioSummary("alpha", [[["includes", true], ["tool_call", true]]]),
+      scenarioSummary("beta", [[["max_words", false]], [["no_markdown", false]], [["no_tool_call", false]]], "not_recorded"),
+    );
+
+    expect(firstBaselineSection(run, buildBaseline(first)).slice(4)).toEqual([
+      NOT_SAME,
+      "",
+      ...HEAD,
+      "| `alpha` | 2 of 2 (100.0%) | 2 of 2 (100.0%) | different check set |",
+      "| `beta` | 2 of 2 (100.0%) | no result (not recorded) | different check set |",
+      "| Total | 4 of 4 (100.0%) | 2 of 5 (40.0%) | different check set |",
+      "",
+      "Scenarios with no result in this run: 1. Their checks count as failed in the total of this run.",
+    ]);
+  });
+
+  it("(e) gives absent and no comparison for a scenario on one side only, also for a run scenario with no result", () => {
+    const first = suiteOf(scenarioSummary("alpha", [[["tool_call", true]]]), scenarioSummary("omega", [[["includes", true]]]));
+    const run = suiteOf(
+      scenarioSummary("alpha", [[["tool_call", true]]]),
+      scenarioSummary("beta", [[["no_tool_call", false]]], "bad_recording", ["Out of date."]),
+    );
+
+    expect(firstBaselineSection(run, buildBaseline(first)).slice(4)).toEqual([
+      NOT_SAME,
+      "",
+      ...HEAD,
+      "| `alpha` | 1 of 1 (100.0%) | 1 of 1 (100.0%) | equal |",
+      "| `beta` | absent | no result (bad recording) | no comparison |",
+      "| `omega` | 1 of 1 (100.0%) | absent | no comparison |",
+      "| Total | 2 of 2 (100.0%) | 1 of 2 (50.0%) | different check set |",
+      "",
+      "Scenarios with no result in this run: 1. Their checks count as failed in the total of this run.",
+    ]);
+  });
+
+  it("(f) is the last section of the report only with a first baseline, and the text ends with one line break", () => {
+    const run = suiteOf(scenarioSummary("alpha", [[["tool_call", true]]]));
+    const baseline = buildBaseline(run);
+    const gate = checkGate(run, baseline);
+    const plain = formatReport(run, gate);
+
+    expect(formatReport(run, gate, undefined, undefined, null)).toBe(plain);
+    expect(plain).not.toContain("## Comparison with the first baseline");
+
+    const report = formatReport(run, gate, undefined, undefined, baseline);
+    const headings = report.split("\n").filter((line) => line.startsWith("## "));
+    expect(headings[headings.length - 1]).toBe("## Comparison with the first baseline");
+    expect(headings.slice(0, -1)).toEqual(plain.split("\n").filter((line) => line.startsWith("## ")));
+    expect(report.startsWith(plain.slice(0, -1))).toBe(true);
+    expect(report.endsWith("| Total | 1 of 1 (100.0%) | 1 of 1 (100.0%) | equal |\n")).toBe(true);
+    expect(report.endsWith("\n\n")).toBe(false);
+  });
+});
+
+describe("formatReport and formatRunText for a set with an optional tool", () => {
+  const TOOLS_SUITE = suiteOf(
+    scenarioSummary(
+      "help-question",
+      [[[{ type: "tool_call", name: "search_help" }, true]], [[{ type: "no_tool_call" }, false]]],
+      "fail",
+      [],
+      { tools: { helpSearch: true, actionTool: true } },
+    ),
+  );
+
+  it("puts the section Tool selection between the check types and the scenarios, with the full table", () => {
+    const report = formatReport(TOOLS_SUITE, checkGate(TOOLS_SUITE, null));
+    const lines = report.split("\n");
+    const start = lines.indexOf("## Tool selection");
+
+    expect(lines.indexOf("## Result by check type")).toBeLessThan(start);
+    expect(lines.indexOf("## Scenarios")).toBeGreaterThan(start);
+    expect(lines).toContain("The gate does not use these counts.");
+    expect(lines).toContain("Only the scenarios that ran to their end are in these counts: 1 of 1.");
+    expect(lines).toContain("Tool selection: 1 of 2 turns with a tool check are correct (50.0%, n = 2 turns).");
+    expect(lines).toContain("| Turns with a tool check that are correct | 1 of 2 (50.0%) | 2 turns |");
+    expect(lines).toContain("| `cancel_order` calls of the LLM with no confirmation | 0 of 0 | 0 calls |");
+    expect(lines).toContain("| Cancels that ran with no confirmation | 0 of 0 | 0 cancels |");
+    expect(lines).toContain("| `search_help` | 1 | 1 of 1 (100.0%) |");
+    expect(lines).toContain("| No tool call | 1 | 0 of 1 (0.0%) |");
+    const callsHeading = lines.indexOf("### cancel_order calls with no confirmation");
+    expect(lines.slice(callsHeading, callsHeading + 3)).toEqual(["### cancel_order calls with no confirmation", "", "None."]);
+  });
+
+  it("keeps the report and the run text of a suite with all tools off equal to a suite with no field tools", () => {
+    const off = suiteOf(
+      scenarioSummary("alpha", [[["tool_call", true]]], undefined, [], { tools: { helpSearch: false, actionTool: false } }),
+    );
+    const plain = suiteOf(scenarioSummary("alpha", [[["tool_call", true]]]));
+
+    expect(formatReport(off, checkGate(off, null))).toBe(formatReport(plain, checkGate(plain, null)));
+    expect(formatRunText(off, checkGate(off, null))).toBe(formatRunText(plain, checkGate(plain, null)));
+  });
+
+  it("gives the same report with options {} as with no options", () => {
+    const gate = checkGate(TOOLS_SUITE, null);
+    expect(formatReport(TOOLS_SUITE, gate, undefined, undefined, undefined, {})).toBe(formatReport(TOOLS_SUITE, gate));
   });
 });

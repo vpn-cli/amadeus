@@ -1,4 +1,8 @@
-import { decodeAgentAudioFrame, type ServerJsonEvent } from "@amadeus/protocol";
+import {
+  decodeAgentAudioFrame,
+  type AudioStartKind,
+  type ServerJsonEvent,
+} from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import { PacedAudioSink } from "./audio-sink.js";
@@ -24,6 +28,7 @@ function createSinkHarness(
     kind: string,
     at: number,
   ) => void = vi.fn(),
+  onFrameSent?: (turnId: number, kind: AudioStartKind, pcm24k: Uint8Array) => void,
 ) {
   const clock = new VirtualClock(1000);
   const scheduler = new VirtualTimerScheduler(clock);
@@ -44,7 +49,10 @@ function createSinkHarness(
     scheduler,
     transport,
     logger,
-    callbacks: { onFirstFrameSent },
+    callbacks: {
+      onFirstFrameSent,
+      ...(onFrameSent !== undefined ? { onFrameSent } : {}),
+    },
   });
 
   return {
@@ -212,5 +220,114 @@ describe("PacedAudioSink", () => {
     h.sink.enqueuePcm(2, "reply", new Uint8Array(9600)); // 10 frames (200 ms)
     expect(h.sentBinary).toHaveLength(35);
     expect(decodeAgentAudioFrame(h.sentBinary.at(-1)!).header.turn_id).toBe(2);
+  });
+
+  it("calls onFrameSent one time for each frame with the PCM payload", () => {
+    const calls: Array<{
+      readonly turnId: number;
+      readonly kind: AudioStartKind;
+      readonly pcm24k: Uint8Array;
+    }> = [];
+    const h = createSinkHarness(vi.fn(), (turnId, kind, pcm24k) => {
+      calls.push({ turnId, kind, pcm24k: pcm24k.slice() });
+    });
+
+    // Turn 1: 2 ack frames + 82 B, then 1 reply frame + 41 B.
+    const ack = new Uint8Array(2002).map((_, i) => i % 251);
+    const reply = new Uint8Array(1001).map((_, i) => (i * 7) % 253);
+    h.sink.enqueuePcm(1, "ack", ack);
+    h.sink.enqueuePcm(1, "reply", reply);
+    h.sink.endTurn(1);
+
+    // One call for each binary frame that the transport got, with the PCM and no header.
+    expect(calls).toHaveLength(h.sentBinary.length);
+    expect(calls).toHaveLength(5);
+    h.sentBinary.forEach((frame, i) => {
+      const decoded = decodeAgentAudioFrame(frame);
+      expect(calls[i]!.turnId).toBe(decoded.header.turn_id);
+      expect(Array.from(calls[i]!.pcm24k)).toEqual(Array.from(decoded.pcm24k));
+    });
+    expect(calls.map((c) => [c.turnId, c.kind, c.pcm24k.byteLength])).toEqual([
+      [1, "ack", 960],
+      [1, "ack", 960],
+      [1, "ack", 82],
+      [1, "reply", 960],
+      [1, "reply", 40],
+    ]);
+    const sent = new Uint8Array(calls.reduce((n, c) => n + c.pcm24k.byteLength, 0));
+    let offset = 0;
+    for (const c of calls) {
+      sent.set(c.pcm24k, offset);
+      offset += c.pcm24k.byteLength;
+    }
+    expect(Array.from(sent.subarray(0, 2002))).toEqual(Array.from(ack));
+    expect(Array.from(sent.subarray(2002))).toEqual(Array.from(reply.subarray(0, 1000)));
+
+    // Turn 2: 50 frames; 25 go out at once, the abort drops the other 25: no call for them.
+    h.clock.advance(1000);
+    h.sink.enqueuePcm(2, "reply", new Uint8Array(48_000));
+    expect(calls).toHaveLength(5 + 25);
+    h.sink.abortTurn(2);
+    h.scheduler.advanceBy(2000);
+    expect(calls).toHaveLength(5 + 25);
+
+    // Turn 3: dropAll drops the queued frames: no call for them.
+    h.clock.advance(2000);
+    h.sink.enqueuePcm(3, "clip", new Uint8Array(48_000));
+    expect(calls).toHaveLength(5 + 25 + 25);
+    h.sink.dropAll();
+    h.scheduler.advanceBy(2000);
+    expect(calls).toHaveLength(5 + 25 + 25);
+    expect(calls).toHaveLength(h.sentBinary.length);
+    expect(calls.slice(5, 30).every((c) => c.turnId === 2 && c.pcm24k.byteLength === 960)).toBe(true);
+    expect(calls.slice(30).every((c) => c.turnId === 3 && c.kind === "clip")).toBe(true);
+  });
+
+  it("openTurn lets an aborted turn send audio again with a new audio_start and the next seq", () => {
+    const h = createSinkHarness();
+
+    h.sink.enqueuePcm(7, "reply", new Uint8Array(960));
+    expect(h.sentBinary).toHaveLength(1);
+    expect(decodeAgentAudioFrame(h.sentBinary[0]!).header.seq).toBe(0);
+
+    // The reducer aborts the turn. The sink drops the audio of the turn.
+    h.sink.abortTurn(7);
+    h.sink.enqueuePcm(7, "reply", new Uint8Array(960));
+    expect(h.sentBinary).toHaveLength(1);
+
+    // The reducer starts the turn again with the same turn id.
+    h.sink.openTurn(7);
+    h.sink.enqueuePcm(7, "reply", new Uint8Array(960));
+    expect(h.sentJson).toEqual([
+      { type: "audio_start", turn_id: 7, kind: "reply", seq: 0 },
+      { type: "audio_start", turn_id: 7, kind: "reply", seq: 1 },
+    ]);
+    expect(h.sentBinary).toHaveLength(2);
+    const second = decodeAgentAudioFrame(h.sentBinary[1]!);
+    expect(second.header.turn_id).toBe(7);
+    expect(second.header.seq).toBe(1);
+    expect(h.onFirstFrameSent).toHaveBeenCalledTimes(2);
+    expect(h.sink.getSentBytes(7)).toBe(1920);
+
+    h.sink.endTurn(7);
+    expect(h.sentJson.at(-1)).toEqual({
+      type: "agent_audio_end",
+      turn_id: 7,
+      total_bytes: 1920,
+    });
+  });
+
+  it("openTurn changes nothing for a turn that was not aborted", () => {
+    const h = createSinkHarness();
+
+    h.sink.enqueuePcm(7, "reply", new Uint8Array(960));
+    h.sink.openTurn(7);
+    h.sink.enqueuePcm(7, "reply", new Uint8Array(960));
+
+    expect(h.sentJson.filter((e) => e.type === "audio_start")).toEqual([
+      { type: "audio_start", turn_id: 7, kind: "reply", seq: 0 },
+    ]);
+    expect(h.onFirstFrameSent).toHaveBeenCalledTimes(1);
+    expect(h.sentBinary.map((b) => decodeAgentAudioFrame(b).header.seq)).toEqual([0, 1]);
   });
 });

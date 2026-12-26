@@ -11,7 +11,8 @@ export interface ParsedWav {
   samples: Int16Array | Float32Array;
 }
 
-const WAV_HEADER_BYTES = 44;
+/** The byte length of the canonical RIFF/WAVE header that this module writes. */
+export const WAV_HEADER_BYTES = 44;
 const PCM_FORMAT_INT = 1;
 const PCM_FORMAT_IEEE_FLOAT = 3;
 
@@ -113,6 +114,45 @@ export function encodePcm16Wav(
     }
   }
 
+  return new Uint8Array(buffer);
+}
+
+/** The largest data length that the 32-bit RIFF size field (36 + data length) can hold. */
+const MAX_WAV_DATA_BYTES = 0xffffffff - 36;
+
+/**
+ * Encodes only the 44-byte RIFF/WAVE header of a PCM16LE file that has
+ * `dataByteLength` bytes of sample data. A streaming writer appends the samples
+ * first and then writes this header again with the real data length.
+ * Each call returns a new buffer.
+ */
+export function encodePcm16WavHeader(
+  dataByteLength: number,
+  sampleRate: number,
+  channels = 1,
+): Uint8Array {
+  if (
+    !Number.isInteger(dataByteLength) ||
+    dataByteLength < 0 ||
+    dataByteLength > MAX_WAV_DATA_BYTES
+  ) {
+    throw new Error(`Invalid dataByteLength: ${dataByteLength}`);
+  }
+  if (!Number.isInteger(sampleRate) || sampleRate <= 0) {
+    throw new Error(`Invalid sampleRate: ${sampleRate}`);
+  }
+  if (!Number.isInteger(channels) || channels <= 0) {
+    throw new Error(`Invalid channels: ${channels}`);
+  }
+
+  const buffer = new ArrayBuffer(WAV_HEADER_BYTES);
+  writeWavHeader(new DataView(buffer), {
+    audioFormat: PCM_FORMAT_INT,
+    sampleRate,
+    channels,
+    bitsPerSample: 16,
+    dataByteLength,
+  });
   return new Uint8Array(buffer);
 }
 

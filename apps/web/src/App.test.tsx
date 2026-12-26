@@ -12,7 +12,7 @@ describe("App and TelemetryPanel", () => {
   });
 
   it("renders agent mode by default with captions aria-live=polite and mode toggle", () => {
-    render(<App />);
+    render(<App initialView="call" />);
 
     expect(screen.queryByTestId("echo-safety-note")).toBeNull();
     expect(screen.getByTestId("mute-toggle-btn").textContent).toBe("Mute Output");
@@ -27,6 +27,30 @@ describe("App and TelemetryPanel", () => {
     expect(screen.getByTestId("mute-toggle-btn").textContent).toBe(
       "Unmute Echo Output",
     );
+  });
+
+  it("opens the landing page in agent mode, with one start button and the mute toggle", () => {
+    render(<App />);
+
+    expect(screen.getByTestId("landing-hero")).toBeTruthy();
+    expect(screen.getAllByTestId("start-call-btn")).toHaveLength(1);
+    expect(screen.getByTestId("start-call-btn").textContent).toBe("Start a call");
+    expect(screen.getByTestId("mute-toggle-btn").textContent).toBe("Mute Output");
+    expect(screen.getByTestId("landing-pipeline")).toBeTruthy();
+    expect(screen.getByTestId("landing-tech")).toBeTruthy();
+    expect(screen.getByTestId("start-call-cta")).toBeTruthy();
+    expect(screen.queryByTestId("call-screen")).toBeNull();
+  });
+
+  it("opens the call screen in echo mode, with telemetry in closed developer details", () => {
+    render(<App echoMode={true} />);
+
+    expect(screen.getByTestId("call-screen")).toBeTruthy();
+    expect(screen.queryByTestId("landing-hero")).toBeNull();
+    const details = screen.getByTestId("developer-details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.contains(screen.getByTestId("frames-sent"))).toBe(true);
+    expect(screen.getAllByTestId("start-call-btn")).toHaveLength(1);
   });
 
   it("renders echo safety notice and toggles mute label in echoMode", () => {
@@ -184,6 +208,79 @@ describe("App and TelemetryPanel", () => {
     fireEvent.click(screen.getByTestId("view-transcript-btn"));
     expect(onLoad).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("session-transcript-item").textContent).toContain("Hello.");
+    expect(screen.getByTestId("session-metrics-row").textContent).toContain("576.0 ms");
+    expect(screen.getByTestId("session-metrics-row").textContent).toContain("210.5 ms");
+  });
+
+  it("renders the transcript and the metrics as before when the session response has the key summary", () => {
+    render(
+      <TranscriptView
+        sessionId="11111111-1111-4111-8111-111111111111"
+        endReason="user_end_call"
+        status="loaded"
+        error={null}
+        onLoadTranscript={vi.fn()}
+        data={{
+          session: {
+            id: "11111111-1111-4111-8111-111111111111",
+            started_at: 1000,
+            ended_at: 2000,
+            end_reason: "user_end_call",
+            timezone: "UTC",
+            config: {},
+          },
+          transcript: [
+            {
+              turn_id: 1,
+              role: "user",
+              kind: "reply",
+              text: "Where is order 1042?",
+              spoken_text: null,
+              played_ms: null,
+              interrupted: false,
+              heard_estimated: false,
+              tool_calls: [],
+              created_at: 1200,
+            },
+          ],
+          metrics: [
+            {
+              turn_id: 1,
+              t0_seq: 12,
+              vad_end_ms: 576,
+              stt_final_ms: 80,
+              llm_first_token_ms: 20,
+              first_sentence_ms: 5,
+              tool_ms: null,
+              ack_audio_ms: null,
+              tts_first_audio_ms: 20,
+              total_ms: 210.5,
+              total_client_ms: null,
+              client_latency_source: null,
+              detect_to_stop_ms: null,
+              llm_provider: "fake-qwen",
+              outcome: "ok",
+            },
+          ],
+          errors: [],
+          summary: {
+            status: "ok",
+            intent: "Check an order",
+            orders: [{ order_id: "1042", status: "shipped" }],
+            result: "The agent gave the status.",
+            follow_up: null,
+            model: "openai/gpt-oss-20b",
+            prompt_version: "summary-v1",
+            reason: null,
+            created_at: 2100,
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId("session-transcript-item").textContent).toContain(
+      "Where is order 1042?",
+    );
     expect(screen.getByTestId("session-metrics-row").textContent).toContain("576.0 ms");
     expect(screen.getByTestId("session-metrics-row").textContent).toContain("210.5 ms");
   });

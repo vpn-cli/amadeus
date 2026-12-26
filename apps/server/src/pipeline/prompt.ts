@@ -18,6 +18,46 @@ Time and date: The current local time is given at the end of these instructions.
 
 Orders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.`;
 
+/** The paragraph of the help search (1 line). It is in the system prompt only when the help search is on. */
+export const HELP_SEARCH_PROMPT_PARAGRAPH =
+  "Help articles: When the user asks how the shop works, for example about delivery, returns, refunds, payment, warranty or the account, call search_help with the question. Answer only from the articles in the tool result. If the tool result has no article, say that you do not have that information. Do not invent a policy.";
+
+export const HELP_SEARCH_PROMPT_VERSION = "voice-v3.3+help-v1" as const;
+
+/** The paragraph of the action tool `cancel_order` (1 line). It is in the system prompt only when the action tool is on. */
+export const ACTION_TOOL_PROMPT_PARAGRAPH =
+  "Cancel an order: You can cancel an order with cancel_order. Before you call cancel_order, say the order ID again and ask the user to say yes, in this form: \"You want to cancel order <order ID>. Say yes to confirm.\" Call cancel_order only when your last reply asked this question for the same order ID and the user then said yes. If the user does not say yes, do not call cancel_order, and tell the user that the order is not cancelled. Say that an order is cancelled only when the tool result says that it is cancelled.";
+
+export const ACTION_TOOL_PROMPT_VERSION = "voice-v3.3+action-v1" as const;
+export const HELP_ACTION_PROMPT_VERSION = "voice-v3.3+help-v1+action-v1" as const;
+
+export interface SystemPromptSelection {
+  readonly systemPrompt: string;
+  readonly promptVersion: string;
+}
+
+/**
+ * Gives the base system prompt and its version. With the help search on, it adds
+ * the help paragraph after a blank line. With the action tool on, it adds the action
+ * paragraph after a blank line, after the help paragraph. With both off (or the action
+ * tool not given), the result is byte-identical to the base prompt.
+ */
+export function selectSystemPrompt(options: {
+  readonly helpSearch: boolean;
+  readonly actionTool?: boolean;
+}): SystemPromptSelection {
+  const action = options.actionTool === true;
+  if (!options.helpSearch && !action) {
+    return { systemPrompt: BASE_SYSTEM_PROMPT_V3, promptVersion: PROMPT_VERSION };
+  }
+  const help = options.helpSearch ? `\n\n${HELP_SEARCH_PROMPT_PARAGRAPH}` : "";
+  const actionText = action ? `\n\n${ACTION_TOOL_PROMPT_PARAGRAPH}` : "";
+  const promptVersion = action
+    ? options.helpSearch ? HELP_ACTION_PROMPT_VERSION : ACTION_TOOL_PROMPT_VERSION
+    : HELP_SEARCH_PROMPT_VERSION;
+  return { systemPrompt: `${BASE_SYSTEM_PROMPT_V3}${help}${actionText}`, promptVersion };
+}
+
 /**
  * Validates an IANA timezone string, falling back to `"UTC"` if empty or invalid.
  */

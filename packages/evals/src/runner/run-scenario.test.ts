@@ -3,6 +3,7 @@ import { AdapterError, type LlmAdapter, type LlmStreamEvent } from "@amadeus/ser
 import { buildSystemPromptWithTime } from "@amadeus/server/src/pipeline/prompt.js";
 import { DEFAULT_SYSTEM_PROMPT } from "@amadeus/server/src/runtime/session-runtime.js";
 import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
+import { SEEDED_ORDERS } from "@amadeus/server/src/tools/order-status.js";
 import { describe, expect, it } from "vitest";
 import { loadScenarios } from "../loader.js";
 import type { Scenario } from "../scenario.js";
@@ -300,6 +301,38 @@ describe("runScenario", () => {
     expect(run.pass).toBe(true);
   });
 
+  it("moves the virtual time by the clock realNow with real pacing", async () => {
+    // In the 40 ms of real time before the first token, the clock realNow moves 5000 ms more, at a
+    // constant rate. This is more than the first-token timeout of 2000 ms.
+    const FAST_REAL_MS = 40;
+    const EXTRA_MS = 5000;
+    let extraMs = 0;
+    let fastStart: number | null = null;
+    const realNow = (): number => {
+      const now = performance.now();
+      const partial = fastStart === null ? 0 : Math.min(EXTRA_MS, ((now - fastStart) / FAST_REAL_MS) * EXTRA_MS);
+      return now + extraMs + partial;
+    };
+    const fast: LlmAdapter = {
+      name: "fast-clock",
+      model: "fast-clock-model",
+      stream: async function* (): AsyncGenerator<LlmStreamEvent> {
+        fastStart = performance.now();
+        await new Promise((resolve) => setTimeout(resolve, FAST_REAL_MS));
+        fastStart = null;
+        extraMs += EXTRA_MS;
+        yield { type: "token", text: "Standard shipping takes three to five days." };
+        yield { type: "done", finishReason: "stop" };
+      },
+    };
+    const scenario = scenarioOf([{ user: "How long does shipping take?", checks: [{ type: "includes", anyOf: ["three to five"] }] }]);
+
+    const run = await runScenario(scenario, { llmAdapters: [fast], config: SINGLE_MODEL_CONFIG, pacing: "real", realNow });
+
+    expect(run.pass).toBe(false);
+    expect(run.turns[0]?.result.reply).toBe("");
+  });
+
   it("gives equal results for two runs with equal LLM responses", async () => {
     const scenario = await seedScenario("order-status-basic");
     const responses = [toolCall("1042"), reply("Your wireless headphones are in transit and arrive tomorrow by 6 PM.")];
@@ -365,5 +398,128 @@ describe("runScenario", () => {
       "reply_class",
       "includes",
     ]);
+  });
+
+  it("gives the tool results of each turn, as the LLM got them", async () => {
+    const llm = scriptedLlm([
+      toolCall("1042"),
+      reply("Your wireless headphones arrive tomorrow by 6 PM."),
+      reply("You are welcome."),
+    ]);
+    const scenario = scenarioOf([
+      { user: "Where is my order 1042?", checks: [{ type: "no_markdown" }] },
+      { user: "Thank you.", checks: [{ type: "no_markdown" }] },
+    ]);
+
+    const run = await runScenario(scenario, { llmAdapters: [llm], config: SINGLE_MODEL_CONFIG });
+
+    const results = run.turns[0]?.toolResults ?? [];
+    expect(results).toHaveLength(1);
+    expect(results[0]?.name).toBe("get_order_status");
+    expect(results[0]?.args).toEqual({ order_id: "1042" });
+    expect(results[0]?.ok).toBe(true);
+    expect(JSON.parse(results[0]?.resultJson ?? "null")).toEqual(SEEDED_ORDERS["1042"]);
+    const toolMessage = llm.recordedCalls[1]?.messages.find((message) => message.role === "tool");
+    expect(toolMessage?.content).toBe(results[0]?.resultJson);
+    expect(run.turns[1]?.toolResults).toEqual([]);
+  });
+
+  it("gives the not-found result of an unknown order as a tool result", async () => {
+    const llm = scriptedLlm([toolCall("7777"), reply("I cannot find order 7777.")]);
+    const scenario = scenarioOf([{ user: "Where is my order 7777?", checks: [{ type: "no_markdown" }] }]);
+
+    const run = await runScenario(scenario, { llmAdapters: [llm], config: SINGLE_MODEL_CONFIG });
+
+    const results = run.turns[0]?.toolResults ?? [];
+    expect(results).toHaveLength(1);
+    expect(results[0]?.name).toBe("get_order_status");
+    expect(results[0]?.args).toEqual({ order_id: "7777" });
+    expect((JSON.parse(results[0]?.resultJson ?? "null") as { found?: unknown }).found).toBe(false);
+  });
+});
+
+describe("runScenario with beforeTurn", () => {
+  const TWO_PLAIN_TURNS = scenarioOf([
+    { user: "What are your opening hours?", checks: [{ type: "no_markdown" }] },
+    { user: "Can you help me with something?", checks: [{ type: "no_markdown" }] },
+  ]);
+  const TWO_REPLIES = [reply("We are open all day."), reply("Yes, I can help you.")];
+
+  it("calls beforeTurn with the index of each turn, before the first LLM request of the turn", async () => {
+    const log: string[] = [];
+    const indexes: number[] = [];
+    const llm = scriptedLlm(TWO_REPLIES);
+    const logged: LlmAdapter = {
+      name: llm.name,
+      model: llm.model,
+      stream: (...args: Parameters<FakeLlmAdapter["stream"]>) => {
+        log.push("request");
+        return llm.stream(...args);
+      },
+    };
+
+    await runScenario(TWO_PLAIN_TURNS, {
+      llmAdapters: [logged],
+      config: SINGLE_MODEL_CONFIG,
+      beforeTurn: async (turnIndex) => {
+        indexes.push(turnIndex);
+        log.push(`before ${turnIndex}`);
+      },
+    });
+
+    expect(indexes).toEqual([0, 1]);
+    expect(log).toEqual(["before 0", "request", "before 1", "request"]);
+  });
+
+  it("gives the same run when beforeTurn waits 20 ms of real time", async () => {
+    const plain = await runScenario(TWO_PLAIN_TURNS, {
+      llmAdapters: [scriptedLlm(TWO_REPLIES)],
+      config: SINGLE_MODEL_CONFIG,
+    });
+    const waited = await runScenario(TWO_PLAIN_TURNS, {
+      llmAdapters: [scriptedLlm(TWO_REPLIES)],
+      config: SINGLE_MODEL_CONFIG,
+      beforeTurn: () =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 20);
+        }),
+    });
+
+    expect(waited).toEqual(plain);
+  });
+
+  it("does not call beforeTurn for a turn after the end of the call", async () => {
+    const fatal: ScriptedLlmResponse = {
+      kind: "error",
+      error: new AdapterError({ stage: "llm", code: "llm_stream_error", message: "HTTP 500 from the provider", retryable: false }),
+    };
+    const indexes: number[] = [];
+
+    const run = await runScenario(TWO_PLAIN_TURNS, {
+      llmAdapters: [scriptedLlm([fatal, reply("Yes, I can help you.")])],
+      config: SINGLE_MODEL_CONFIG,
+      beforeTurn: async (turnIndex) => {
+        indexes.push(turnIndex);
+      },
+    });
+
+    expect(run.turns[1]?.problems).toEqual(["The call ended before this turn."]);
+    expect(indexes).toEqual([0]);
+  });
+
+  it("rejects with the error of beforeTurn", async () => {
+    const error = new Error("The wait stopped.");
+    const llm = scriptedLlm(TWO_REPLIES);
+
+    await expect(
+      runScenario(TWO_PLAIN_TURNS, {
+        llmAdapters: [llm],
+        config: SINGLE_MODEL_CONFIG,
+        beforeTurn: async () => {
+          throw error;
+        },
+      }),
+    ).rejects.toBe(error);
+    expect(llm.recordedCalls).toHaveLength(0);
   });
 });

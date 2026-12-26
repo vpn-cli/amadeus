@@ -1,4 +1,5 @@
 import {
+  CreateSessionResponseSchema,
   GetSessionResponseSchema,
   PROTOCOL_VERSION,
   ServerJsonEventSchema,
@@ -8,6 +9,7 @@ import {
   type SessionMode,
   type SessionState,
   type ToolStatusEvent,
+  type TurnMetricsEvent,
   type TurnOutcome,
 } from "@amadeus/protocol";
 import {
@@ -15,6 +17,7 @@ import {
   decodeServerAudioFrame,
 } from "../audio/audio-codec.js";
 import type { CaptureWorkletOutboundMessage } from "../audio/capture.worklet.js";
+import { createLevelTap, type LevelTap } from "../audio/level-tap.js";
 import captureWorkletUrl from "../audio/capture.worklet.js?worker&url";
 import {
   PLAYBACK_SAMPLE_RATE,
@@ -125,6 +128,8 @@ export interface VoiceCallSnapshot {
   readonly captions: readonly CaptionItem[];
   readonly activeTool: ActiveToolStatus | null;
   readonly turnLatencies: readonly TurnLatencyEntry[];
+  /** Each turn_metrics event of the call, as the server sent it (one per turn_id). */
+  readonly turnMetrics: readonly TurnMetricsEvent[];
   readonly transcriptStatus: TranscriptLoadStatus;
   readonly transcriptData: GetSessionResponse | null;
   readonly transcriptError: string | null;
@@ -145,6 +150,13 @@ const END_CALL_CLOSE_TIMEOUT_MS = 300;
 const MAX_SENT_TIMESTAMPS = 2048;
 const BARGE_IN_GAIN_RAMP_SEC = 0.005;
 const INTERRUPT_PLAYED_SAMPLES_WAIT_MS = 20;
+
+/**
+ * The delay of the one automatic second GET /sessions/:id after a manual load
+ * that gave `summary: null`, in ms. The server can store the call summary
+ * after the first load. This is a design value: no live summary request was measured.
+ */
+export const SUMMARY_REFETCH_DELAY_MS = 3000;
 
 export const INITIAL_TELEMETRY: CallTelemetry = {
   captureSampleRate: null,
@@ -235,6 +247,12 @@ function readAudioContextLatency(ctx: AudioContext | null): {
     return { latencyMs: baseLatency * 1000, source: "baseLatency" };
   }
   return { latencyMs: 0, source: "none" };
+}
+
+/** The URL of GET /sessions/:id, with the session token in the query when the server gave one. */
+function sessionUrl(sessionId: string, token: string | null): string {
+  const tokenQuery = token === null ? "" : `?token=${encodeURIComponent(token)}`;
+  return `/sessions/${encodeURIComponent(sessionId)}${tokenQuery}`;
 }
 
 function formatMicPermissionError(err: unknown): string {
@@ -387,6 +405,8 @@ interface MutableRuntime {
   captureSilentGain: GainNode | null;
   playbackNode: AudioWorkletNode | null;
   playbackGain: GainNode | null;
+  micTap: LevelTap | null;
+  agentTap: LevelTap | null;
   vadDetector: ClientVadDetector | null;
   driftIntervalId: ReturnType<typeof setInterval> | null;
   closeTimeoutId: ReturnType<typeof setTimeout> | null;
@@ -442,6 +462,8 @@ function createInitialRuntime(): MutableRuntime {
     captureSilentGain: null,
     playbackNode: null,
     playbackGain: null,
+    micTap: null,
+    agentTap: null,
     vadDetector: null,
     driftIntervalId: null,
     closeTimeoutId: null,
@@ -494,6 +516,15 @@ function createInitialRuntime(): MutableRuntime {
 export class VoiceCallController {
   #runtime: MutableRuntime = createInitialRuntime();
   #mounted = true;
+  /**
+   * The session token of POST /sessions for snapshot.sessionId (null = the server sent none).
+   * It stays in this field only: not in the snapshot, storage, a cookie, a log or the page URL.
+   */
+  #sessionToken: string | null = null;
+  /** The timer of the automatic second GET for a null summary (null = no timer is pending). */
+  #summaryRefetchTimer: ReturnType<typeof setTimeout> | null = null;
+  /** True when the current call started its one timer for a null summary. startCall() resets it. */
+  #summaryRefetchUsed = false;
   #snapshot: VoiceCallSnapshot;
   readonly #listeners = new Set<() => void>();
   readonly #createVadDetector: (
@@ -523,6 +554,7 @@ export class VoiceCallController {
       captions: [],
       activeTool: null,
       turnLatencies: [],
+      turnMetrics: [],
       transcriptStatus: "idle",
       transcriptData: null,
       transcriptError: null,
@@ -541,12 +573,22 @@ export class VoiceCallController {
     return this.#snapshot;
   };
 
+  /** Current RMS of the mic and agent level taps, for the orb. 0 when no call runs. */
+  readonly readLevels = (): { mic: number; agent: number } => {
+    const rt = this.#runtime;
+    return {
+      mic: rt.micTap?.readRms() ?? 0,
+      agent: rt.agentTap?.readRms() ?? 0,
+    };
+  };
+
   mount(): void {
     this.#mounted = true;
   }
 
   unmount(): void {
     this.#mounted = false;
+    this.#clearSummaryRefetch();
     this.#runtime.userEnded = true;
     this.#closeSocketNow(1000, "unmount");
     void this.#cleanupMediaAndAudio();
@@ -592,12 +634,13 @@ export class VoiceCallController {
     if (!sessionId) {
       return;
     }
+    const token = this.#sessionToken;
     this.#setSnapshot({
       transcriptStatus: "loading",
       transcriptError: null,
     });
     try {
-      const res = await fetch(`/sessions/${encodeURIComponent(sessionId)}`);
+      const res = await fetch(sessionUrl(sessionId, token));
       if (!res.ok) {
         this.#setSnapshot({
           transcriptStatus: "error",
@@ -619,6 +662,9 @@ export class VoiceCallController {
         transcriptData: parsed.data,
         transcriptError: null,
       });
+      if (parsed.data.summary === null) {
+        this.#scheduleSummaryRefetch(sessionId, token);
+      }
     } catch (err) {
       this.#setSnapshot({
         transcriptStatus: "error",
@@ -692,6 +738,9 @@ export class VoiceCallController {
 
     const callMode = this.#snapshot.mode;
 
+    this.#sessionToken = null;
+    this.#clearSummaryRefetch();
+    this.#summaryRefetchUsed = false;
     this.#syncTelemetry({
       errorMessage: null,
       errorRecoverable: false,
@@ -700,6 +749,7 @@ export class VoiceCallController {
       captions: [],
       activeTool: null,
       turnLatencies: [],
+      turnMetrics: [],
       transcriptStatus: "idle",
       transcriptData: null,
       transcriptError: null,
@@ -780,15 +830,15 @@ export class VoiceCallController {
       if (!sessionRes.ok) {
         throw new Error(`POST /sessions failed (${sessionRes.status})`);
       }
-      const sessionJson = (await sessionRes.json()) as { session_id?: unknown };
-      if (
-        typeof sessionJson.session_id !== "string" ||
-        sessionJson.session_id.length === 0
-      ) {
+      const sessionJson: unknown = await sessionRes.json();
+      const created = CreateSessionResponseSchema.safeParse(sessionJson);
+      if (!created.success) {
         throw new Error("POST /sessions returned an invalid session_id");
       }
-      const createdSessionId = sessionJson.session_id;
+      const createdSessionId = created.data.session_id;
+      const createdToken = created.data.token ?? null;
       if (this.#mounted) {
+        this.#sessionToken = createdToken;
         this.#setSnapshot({ sessionId: createdSessionId });
       }
 
@@ -860,6 +910,8 @@ export class VoiceCallController {
 
       playbackNode.connect(playbackGain);
       playbackGain.connect(playbackCtx.destination);
+      // Level tap for the orb: a parallel branch with no output connection.
+      rt.agentTap = createLevelTap(playbackCtx, playbackNode);
 
       if (callMode === "agent") {
         const vadDetector = await this.#createVadDetector({
@@ -885,7 +937,9 @@ export class VoiceCallController {
       }
 
       const wsScheme = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${wsScheme}//${window.location.host}/ws/voice?session_id=${encodeURIComponent(createdSessionId)}`;
+      const wsTokenQuery =
+        createdToken === null ? "" : `&token=${encodeURIComponent(createdToken)}`;
+      const wsUrl = `${wsScheme}//${window.location.host}/ws/voice?session_id=${encodeURIComponent(createdSessionId)}${wsTokenQuery}`;
       const ws = new WebSocket(wsUrl);
       // F7: Force ArrayBuffer binary frames.
       ws.binaryType = "arraybuffer";
@@ -958,6 +1012,8 @@ export class VoiceCallController {
       source.connect(captureNode);
       captureNode.connect(captureSilentGain);
       captureSilentGain.connect(captureCtx.destination);
+      // Level tap for the orb: a parallel branch with no output connection.
+      rt.micTap = createLevelTap(captureCtx, source);
 
       rt.driftIntervalId = setInterval(() => {
         const current = this.#runtime;
@@ -1217,6 +1273,16 @@ export class VoiceCallController {
                       idx === existingIdx ? entry : item,
                     )
                   : [...this.#snapshot.turnLatencies, entry];
+              // Keep the parsed event with no changed field (the waterfall reads it).
+              const metricsIdx = this.#snapshot.turnMetrics.findIndex(
+                (item) => item.turn_id === msg.turn_id,
+              );
+              const nextMetrics =
+                metricsIdx >= 0
+                  ? this.#snapshot.turnMetrics.map((item, idx) =>
+                      idx === metricsIdx ? msg : item,
+                    )
+                  : [...this.#snapshot.turnMetrics, msg];
               const nextCaptions =
                 msg.interrupted || msg.outcome === "interrupted"
                   ? markAgentCaptionInterrupted(
@@ -1226,6 +1292,7 @@ export class VoiceCallController {
                   : this.#snapshot.captions;
               this.#setSnapshot({
                 turnLatencies: nextLatencies,
+                turnMetrics: nextMetrics,
                 ...(nextCaptions !== this.#snapshot.captions
                   ? { captions: nextCaptions }
                   : {}),
@@ -1234,6 +1301,10 @@ export class VoiceCallController {
             return;
           }
           case "call_ended": {
+            // After a user end, the close handler already set the end reason.
+            if (rt.userEnded && rt.ws !== ws) {
+              return;
+            }
             if (this.#mounted) {
               const failedBeforeReady =
                 !rt.sessionReady && msg.reason === "internal_error";
@@ -1286,6 +1357,9 @@ export class VoiceCallController {
                 connectionStatus: "disconnected",
                 serverState: "ENDED",
                 activeTool: null,
+                ...(rt.userEnded && this.#snapshot.endReason === null
+                  ? { endReason: "user_end_call" as const }
+                  : {}),
               }
             : undefined,
         );
@@ -1499,6 +1573,79 @@ export class VoiceCallController {
     );
   }
 
+  /**
+   * Starts the one timer of the call for the automatic second GET (a null summary).
+   * It does nothing if the call used its timer before or the view shows a different session.
+   */
+  #scheduleSummaryRefetch(sessionId: string, token: string | null): void {
+    if (
+      this.#summaryRefetchUsed ||
+      !this.#mounted ||
+      this.#snapshot.sessionId !== sessionId
+    ) {
+      return;
+    }
+    this.#summaryRefetchUsed = true;
+    this.#summaryRefetchTimer = setTimeout(() => {
+      this.#summaryRefetchTimer = null;
+      if (!this.#isSummaryRefetchTarget(sessionId)) {
+        return;
+      }
+      void this.#refetchSummary(sessionId, token);
+    }, SUMMARY_REFETCH_DELAY_MS);
+  }
+
+  #clearSummaryRefetch(): void {
+    if (this.#summaryRefetchTimer !== null) {
+      clearTimeout(this.#summaryRefetchTimer);
+      this.#summaryRefetchTimer = null;
+    }
+  }
+
+  /** True when the loaded transcript of this session still has `summary: null`. */
+  #isSummaryRefetchTarget(sessionId: string): boolean {
+    const snap = this.#snapshot;
+    return (
+      this.#mounted &&
+      snap.sessionId === sessionId &&
+      snap.transcriptStatus === "loaded" &&
+      snap.transcriptData?.summary === null
+    );
+  }
+
+  /**
+   * The automatic second GET. It is silent: no loading state, no error and no console output.
+   * It changes the snapshot only for a valid body with a summary object.
+   */
+  async #refetchSummary(sessionId: string, token: string | null): Promise<void> {
+    try {
+      const res = await fetch(sessionUrl(sessionId, token));
+      if (!res.ok) {
+        return;
+      }
+      const raw: unknown = await res.json();
+      const parsed = GetSessionResponseSchema.safeParse(raw);
+      if (
+        !parsed.success ||
+        parsed.data.summary === null ||
+        parsed.data.summary === undefined
+      ) {
+        return;
+      }
+      const snap = this.#snapshot;
+      if (
+        !this.#mounted ||
+        snap.sessionId !== sessionId ||
+        snap.transcriptStatus !== "loaded"
+      ) {
+        return;
+      }
+      this.#setSnapshot({ transcriptData: parsed.data });
+    } catch {
+      // A failed automatic request keeps the snapshot. The user can load the transcript again.
+    }
+  }
+
   #setSnapshot(patch: Partial<VoiceCallSnapshot>, forceNotify = false): void {
     if (!forceNotify && !this.#mounted) {
       return;
@@ -1576,6 +1723,11 @@ export class VoiceCallController {
 
   async #cleanupMediaAndAudio(): Promise<void> {
     const rt = this.#runtime;
+
+    rt.micTap?.disconnect();
+    rt.micTap = null;
+    rt.agentTap?.disconnect();
+    rt.agentTap = null;
 
     if (rt.driftIntervalId !== null) {
       clearInterval(rt.driftIntervalId);

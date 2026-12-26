@@ -6,13 +6,21 @@ import type {
   TranscriptToolCall,
   TurnOutcome,
 } from "@amadeus/protocol";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import type {
   StoredError,
   StoredTurnMetrics,
 } from "../runtime/turn-store.js";
+import { compareUsageKeys, type TurnUsageRow } from "../usage/types.js";
 import type { AppDb } from "./client.js";
-import { errors, sessions, toolCalls, turnMetrics, turns } from "./schema.js";
+import {
+  errors,
+  sessions,
+  toolCalls,
+  turnMetrics,
+  turns,
+  turnUsage,
+} from "./schema.js";
 
 export interface RepoUserTurnInput {
   readonly turnId: number;
@@ -54,6 +62,8 @@ export interface FlushTurnInput {
   readonly toolCalls?: readonly RepoToolCallInput[];
   readonly metrics?: StoredTurnMetrics;
   readonly errors?: readonly StoredError[];
+  /** Usage rows. Each row adds its counters to the stored row with the same key. */
+  readonly usage?: readonly TurnUsageRow[];
 }
 
 export interface CreateSessionInput {
@@ -69,6 +79,8 @@ export interface EndSessionInput {
   readonly endReason: EndReason;
   readonly openTurns?: readonly FlushTurnInput[];
   readonly errors?: readonly StoredError[];
+  /** Usage rows. Each row adds its counters to the stored row with the same key. */
+  readonly usage?: readonly TurnUsageRow[];
 }
 
 function safeJsonParse(raw: string): unknown {
@@ -96,6 +108,61 @@ function safeParseConfig(raw: string): Record<string, unknown> {
 }
 
 type DbExecutor = Pick<AppDb, "insert" | "update">;
+
+/**
+ * Adds the counters of each usage row to the stored row with the same
+ * (session, turn, stage, adapter, model) key. Inserts the row if no stored row exists.
+ * A new row gets the source "pipeline" for each stage with no mark. A stored source
+ * becomes "adapter" when the row has the mark, and never goes back to "pipeline".
+ */
+function writeUsageRows(
+  tx: DbExecutor,
+  sessionId: string,
+  rows: readonly TurnUsageRow[] | undefined,
+): void {
+  if (!rows) {
+    return;
+  }
+  for (const row of rows) {
+    tx.insert(turnUsage)
+      .values({
+        sessionId,
+        turnId: row.turnId,
+        stage: row.stage,
+        adapter: row.adapter,
+        model: row.model,
+        sttAudioMs: row.sttAudioMs,
+        llmPromptTokens: row.llmPromptTokens,
+        llmCompletionTokens: row.llmCompletionTokens,
+        llmRequests: row.llmRequests,
+        llmRequestsWithoutUsage: row.llmRequestsWithoutUsage,
+        ttsChars: row.ttsChars,
+        sttSource: row.sttSource ?? "pipeline",
+        ttsSource: row.ttsSource ?? "pipeline",
+      })
+      .onConflictDoUpdate({
+        target: [
+          turnUsage.sessionId,
+          turnUsage.turnId,
+          turnUsage.stage,
+          turnUsage.adapter,
+          turnUsage.model,
+        ],
+        set: {
+          sttAudioMs: sql`${turnUsage.sttAudioMs} + ${row.sttAudioMs}`,
+          llmPromptTokens: sql`${turnUsage.llmPromptTokens} + ${row.llmPromptTokens}`,
+          llmCompletionTokens: sql`${turnUsage.llmCompletionTokens} + ${row.llmCompletionTokens}`,
+          llmRequests: sql`${turnUsage.llmRequests} + ${row.llmRequests}`,
+          llmRequestsWithoutUsage: sql`${turnUsage.llmRequestsWithoutUsage} + ${row.llmRequestsWithoutUsage}`,
+          ttsChars: sql`${turnUsage.ttsChars} + ${row.ttsChars}`,
+          // A source becomes "adapter" only with a mark. It never goes back to "pipeline".
+          ...(row.sttSource === "adapter" ? { sttSource: "adapter" as const } : {}),
+          ...(row.ttsSource === "adapter" ? { ttsSource: "adapter" as const } : {}),
+        },
+      })
+      .run();
+  }
+}
 
 function writeTurnBatch(tx: DbExecutor, batch: FlushTurnInput): void {
   if (batch.userTurn) {
@@ -249,6 +316,8 @@ function writeTurnBatch(tx: DbExecutor, batch: FlushTurnInput): void {
       )
       .run();
   }
+
+  writeUsageRows(tx, batch.sessionId, batch.usage);
 }
 
 /**
@@ -358,6 +427,7 @@ export class TurnRepository {
           )
           .run();
       }
+      writeUsageRows(tx, input.sessionId, input.usage);
       tx.update(sessions)
         .set({
           endedAt: input.endedAt,
@@ -366,6 +436,51 @@ export class TurnRepository {
         .where(eq(sessions.id, input.sessionId))
         .run();
     });
+  }
+
+  /**
+   * Gives the id of the session with the largest started_at.
+   * Gives null if the database has no session.
+   */
+  getLatestSessionId(): string | null {
+    const row = this.#db
+      .select({ id: sessions.id })
+      .from(sessions)
+      .orderBy(desc(sessions.startedAt), desc(sessions.id))
+      .limit(1)
+      .get();
+    return row?.id ?? null;
+  }
+
+  /**
+   * Gives the usage rows of a session, sorted with compareUsageKeys.
+   * Gives [] for a session with no usage and for an unknown session.
+   * A row has sttSource or ttsSource ("adapter") only if its column is "adapter".
+   */
+  getTurnUsage(sessionId: string): TurnUsageRow[] {
+    const rows = this.#db
+      .select()
+      .from(turnUsage)
+      .where(eq(turnUsage.sessionId, sessionId))
+      .all();
+    return rows
+      .map(
+        (r): TurnUsageRow => ({
+          turnId: r.turnId,
+          stage: r.stage,
+          adapter: r.adapter,
+          model: r.model,
+          sttAudioMs: r.sttAudioMs,
+          llmPromptTokens: r.llmPromptTokens,
+          llmCompletionTokens: r.llmCompletionTokens,
+          llmRequests: r.llmRequests,
+          llmRequestsWithoutUsage: r.llmRequestsWithoutUsage,
+          ttsChars: r.ttsChars,
+          ...(r.sttSource === "adapter" ? { sttSource: "adapter" as const } : {}),
+          ...(r.ttsSource === "adapter" ? { ttsSource: "adapter" as const } : {}),
+        }),
+      )
+      .sort(compareUsageKeys);
   }
 
   getSession(sessionId: string): GetSessionResponse | null {

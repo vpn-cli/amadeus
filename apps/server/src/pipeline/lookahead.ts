@@ -1,4 +1,5 @@
 import { SentenceSplitter } from "./chunker.js";
+import { classifyLeadInStart, isShortReaction } from "./pretool-lead-in.js";
 
 export interface G16bToolCallOutcome {
   readonly preToolText: string;
@@ -10,6 +11,7 @@ export interface G16bToolCallOutcome {
  * Holds completed sentences until a subsequent non-whitespace content delta
  * or end-of-stream arrives. If a `tool_call` arrives before release, all held
  * and buffered text becomes `preToolText` and never enters the TTS reply path.
+ * Rule G29 holds 1 short reaction longer when the next text starts a lead-in sentence.
  */
 export class G16bLookahead {
   readonly #splitter = new SentenceSplitter();
@@ -29,7 +31,12 @@ export class G16bLookahead {
     }
 
     const released: string[] = [];
-    if (!this.#replyReleased && this.#heldSentences.length > 0 && delta.trim().length > 0) {
+    if (
+      !this.#replyReleased &&
+      this.#heldSentences.length > 0 &&
+      delta.trim().length > 0 &&
+      !this.#holdsReactionBeforeLeadIn(delta)
+    ) {
       released.push(...this.#heldSentences);
       this.#heldSentences = [];
       this.#replyReleased = true;
@@ -45,6 +52,24 @@ export class G16bLookahead {
     }
 
     return released;
+  }
+
+  /**
+   * G29 (amends G16b): true when exactly 1 short reaction is held and the text after it
+   * is (or can still become) a pre-tool lead-in sentence. Then the release waits, so the
+   * reaction and a complete lead-in sentence are released together by the next content
+   * delta or by `finish()`, or both become `preToolText` on a tool call.
+   * This never releases text earlier than rule G16b.
+   */
+  #holdsReactionBeforeLeadIn(delta: string): boolean {
+    if (this.#heldSentences.length !== 1) {
+      return false;
+    }
+    const held = this.#heldSentences[0];
+    if (held === undefined || !isShortReaction(held)) {
+      return false;
+    }
+    return classifyLeadInStart(this.#splitter.pendingText + delta) !== "reply";
   }
 
   /**

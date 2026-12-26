@@ -18,7 +18,9 @@ import {
   resolveTtsVoice,
   TtsVoiceSchema,
 } from "./factory.js";
+import { loadAgentErrorClip } from "./clips/file.js";
 import { DEFAULT_TTS_MODEL, DeepgramTtsAdapter } from "./tts/deepgram.js";
+import { SileroModelCache, type SileroInferenceRunner } from "./vad/silero.js";
 import { buildSessionConfigSnapshot } from "../db/turn-store.js";
 
 function createTestLogger() {
@@ -122,6 +124,7 @@ describe("adapter factory (I9)", () => {
     expect(bundle.sttAdapter.name).toBe("fake-stt");
     expect(bundle.llmAdapters[0]?.name).toBe("fake-llm");
     expect(bundle.ttsAdapter.name).toBe("fake-tts");
+    expect(bundle.agentErrorClip).toBeUndefined();
 
     const sileroOnly = prepareAgentAdapters({ env: { VAD_PROVIDER: "silero" } });
     const sileroBundle = sileroOnly.createAdapters({
@@ -174,6 +177,94 @@ describe("adapter factory (I9)", () => {
     expect(ttsBundle.clipSource?.getClip("ack").byteLength).toBe(35_816);
     expect(ttsBundle.clipSource?.getClip("fallback").byteLength).toBe(124_198);
     expect(ttsBundle.clipSource?.getClip("goodbye").byteLength).toBe(37_312);
+    expect(ttsBundle.agentErrorClip).toEqual(loadAgentErrorClip());
+  });
+
+  it("preloads the Silero model once, and the VAD of each call uses the loaded model", async () => {
+    const loads: string[] = [];
+    const runner: SileroInferenceRunner = {
+      run: () => Promise.reject(new Error("not used in this test")),
+    };
+    const sileroModelCache = new SileroModelCache(async (modelPath) => {
+      loads.push(modelPath);
+      return runner;
+    });
+    const prepared = prepareAgentAdapters({
+      env: { VAD_PROVIDER: "silero" },
+      sileroModelCache,
+    });
+
+    await expect(prepared.preloadModels()).resolves.toEqual(["silero-vad"]);
+    expect(loads).toHaveLength(1);
+
+    for (const sessionId of ["s-1", "s-2"]) {
+      const bundle = prepared.createAdapters({
+        sessionId,
+        clock: new SystemClock(),
+        scheduler: new NodeTimerScheduler(),
+        config: prepared.sessionConfig,
+      });
+      const vad = await bundle.vadAdapter.open();
+      await vad.close();
+    }
+    expect(loads).toHaveLength(1);
+  });
+
+  it("loads no model in the preload when the VAD is fake", async () => {
+    const loads: string[] = [];
+    const sileroModelCache = new SileroModelCache(async (modelPath) => {
+      loads.push(modelPath);
+      throw new Error("must not load");
+    });
+    const prepared = prepareAgentAdapters({ env: {}, sileroModelCache });
+
+    await expect(prepared.preloadModels()).resolves.toEqual([]);
+    expect(loads).toEqual([]);
+  });
+
+  it("loads the Silero model in buildApp and logs models_preloaded with the load time", async () => {
+    const logEntries: Array<Record<string, unknown>> = [];
+    const app = await buildApp({
+      voiceMode: "agent",
+      agentOptions: { env: { VAD_PROVIDER: "silero" } },
+      logger: {
+        level: "info",
+        stream: {
+          write(chunk: string) {
+            logEntries.push(JSON.parse(chunk) as Record<string, unknown>);
+          },
+        },
+      },
+    });
+    try {
+      const preloaded = logEntries.filter((entry) => entry.msg === "models_preloaded");
+      expect(preloaded).toHaveLength(1);
+      expect(preloaded[0]?.models).toEqual(["silero-vad"]);
+      expect(preloaded[0]?.load_ms).toEqual(expect.any(Number));
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("logs no models_preloaded line in buildApp when the VAD is fake", async () => {
+    const logEntries: Array<Record<string, unknown>> = [];
+    const app = await buildApp({
+      voiceMode: "agent",
+      agentOptions: { env: {} },
+      logger: {
+        level: "info",
+        stream: {
+          write(chunk: string) {
+            logEntries.push(JSON.parse(chunk) as Record<string, unknown>);
+          },
+        },
+      },
+    });
+    try {
+      expect(logEntries.some((entry) => entry.msg === "models_preloaded")).toBe(false);
+    } finally {
+      await app.close();
+    }
   });
 
   it("stops buildApp at startup when a real stage lacks its API key", async () => {

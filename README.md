@@ -1,8 +1,18 @@
 # Amadeus Voice Agent MVP
 
-Amadeus is a real-time voice agent that connects a browser microphone to Silero VAD, Deepgram Nova-3 STT, Groq LLM, and Deepgram Aura-2 TTS. It supports client-side barge-in, tool calls, model failover, and SQLite persistence for transcripts and latency metrics.
+[![CI](https://github.com/vpn-cli/amadeus/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/vpn-cli/amadeus/actions/workflows/ci.yml)
 
-Demo video: added after recording
+Amadeus is a real-time voice agent that connects a browser microphone to Silero VAD, Deepgram Nova-3 STT, Groq LLM, and Deepgram Aura-2 TTS.
+
+| Measured number | Median | p90 | Spec limit | Sample size | Source |
+| --- | --- | --- | --- | --- | --- |
+| `total_ms`: server time from the end of user speech to the first audio of the real reply | `1227.4 ms` | `2019.1 ms` | Median of 1500 ms or less | n = 60 turns | [Latency report](docs/latency-report.md#pooled-stage-summary-n60) |
+| `total_client_ms`: the same time on the client clock, with the output latency of the audio device | `1301.8 ms` | `2046.6 ms` | Median of 1500 ms or less | n = 60 turns | [Latency report](docs/latency-report.md#pooled-stage-summary-n60) |
+| `onset_to_stop_ms`: barge-in time from the onset of user speech to the stop of agent audio | `104.3 ms` | `123.8 ms` | Median of 300 ms or less | n = 40 trials | [Barge-in report](docs/bargein-report.md#complete-e2e-runs) |
+
+The latency numbers come from 3 bench runs of 20 synthesized user turns in headless Chromium, with real providers. The barge-in numbers come from 4 runs of 10 trials in headless Chromium, with fake server adapters.
+
+Proof: [Results](#results), [Tests](#tests) and [Acceptance criteria](#acceptance-criteria).
 
 ## Architecture
 
@@ -46,7 +56,7 @@ The browser captures microphone audio in `apps/web/src/audio/capture.worklet.ts`
 
 ### Prerequisites
 
-- Node.js `>=22.9` (`.nvmrc` pins `v24.24.0`)
+- Node.js `>=22.15` (`engines.node` in `package.json`; `.nvmrc` pins `v24.24.0`)
 - pnpm `12.23.0` (from `.github/workflows/ci.yml`)
 - Chrome
 
@@ -107,6 +117,8 @@ VOICE_ADAPTERS=real VOICE_MODE=agent pnpm dev
 | `TTS_PROVIDER` | Follows `VOICE_ADAPTERS` (`fake` / `deepgram`) | TTS stage override (`fake` or `deepgram`) |
 | `TTS_VOICE` | `aura-2-phoebe-en` | Deepgram Aura-2 voice model (`aura-2-*-en`) |
 | `DATABASE_PATH` | `apps/server/data/amadeus.db` (`:memory:` under `VITEST`) | SQLite database file path resolved from the repo root |
+| `CALL_RECORD` | `off` | Local audio record of each agent call (`on` or `off`). The files contain the voice of the caller |
+| `CALL_RECORD_DIR` | `apps/server/data/call-records` | Folder of the call records, resolved from the repo root |
 | `DEEPGRAM_API_KEY` | None | Deepgram API key, required when `STT_PROVIDER=deepgram` or `TTS_PROVIDER=deepgram` |
 | `GROQ_API_KEY` | None | Groq API key, required when `LLM_PROVIDER=groq` or `STT_PROVIDER=groq-whisper` |
 | `GROQ_API_KEY_2`, `GROQ_API_KEY_3` | None | Extra Groq API keys in `.env.example` for `spikes/groq-llm` only |
@@ -114,6 +126,19 @@ VOICE_ADAPTERS=real VOICE_MODE=agent pnpm dev
 | `GROQ_FAST_REASONING_EFFORT`, `GROQ_RELIABLE_REASONING_EFFORT`, `GROQ_NOREASON_REASONING_EFFORT` | None | Optional effort overrides in `.env.example` for `spikes/groq-llm` only |
 | `GEMINI_API_KEY`, `GEMINI_API_KEY_2`, `GEMINI_API_KEY_3`, `GEMINI_API_KEY_4` | None | Gemini API keys in `.env.example` for `spikes/groq-llm` only |
 | `GEMINI_MODEL`, `GEMINI_REASONING_EFFORT` | None | Optional Gemini model and effort in `.env.example` for `spikes/groq-llm` only |
+| `ALLOWED_ORIGINS` | Off | List of origins with commas that can send `POST /sessions` and open `/ws/voice` |
+| `RATE_LIMIT_PER_MINUTE` | Off | Maximum number of requests from one client address in a window of 60 s (an integer of 1 or more) |
+| `MAX_CONCURRENT_SESSIONS` | Off | Maximum number of sessions at the same time (an integer of 1 or more) |
+| `DAILY_CALL_LIMIT` | Off | Maximum number of sessions that `POST /sessions` makes in one UTC day (an integer of 1 or more) |
+| `TRUSTED_PROXY_HOPS` | `0` | Number of trusted proxies in front of the server. The rate limit uses it to find the client address. With `0`, the client address is the socket address |
+| `CALL_SUMMARY` | `off` | After each agent call, one LLM request writes a summary to SQLite (`on` or `off`). A wrong value of a summary variable stops the server start |
+| `CALL_SUMMARY_MODEL` | `openai/gpt-oss-20b` | Model of the summary request |
+| `CALL_SUMMARY_TIMEOUT_MS` | `15000` | Timeout of the summary request in ms (`1000` to `120000`) |
+| `WEB_CLIENT_DIR` | None | Folder of the built web client. With no value, the server gives no static file |
+| `OTEL_TRACES_EXPORTER` | `none` | Trace export (`none`, `otlp`, or `console`). With `none`, the server loads no OpenTelemetry module |
+| `OTEL_SERVICE_NAME` | `amadeus-server` | Service name of the exported traces |
+
+Each limit of abuse protection is off when its variable has no value. If a value is wrong, the server does not start. See [Abuse protection](docs/abuse-protection.md).
 
 ## How a turn works
 
@@ -175,6 +200,63 @@ Run B (regression with the full fix): pending.
 
 The full table is in [spikes/groq-llm/README.md](spikes/groq-llm/README.md#claimed-check-defect-2026-12-17). The rulings are in [`DESIGN.md` §3.2 (G24), §7.4 (G25) and §9.3 (G23)](docs/DESIGN.md).
 
+## Eval suite
+
+The eval suite of [packages/evals](packages/evals/README.md) runs scripted scenarios through the real `SessionRuntime` at text level. It replays recorded LLM responses, so it needs no API key.
+
+Main has these parts:
+
+- **Conversation set:** `pnpm eval list` validates `40` scenarios, `77` turns and `221` checks. Deterministic graders grade each turn.
+- **Faithfulness judge:** the grader, the judge prompt and the request plan, which `pnpm eval judge` prints. No live judge run is done.
+- **Speech functions:** a label file and pure functions for the word error rate and the order-ID accuracy. No live STT run is done.
+- **Turn-taking set:** `pnpm eval:turn-taking` prints the [turn-taking report](docs/turn-taking-report.md) of labeled fixture clips. The sample is small: 6 turns and 1 labeled pause.
+- **Latency gate:** `pnpm bench:gate --snapshot=docs/latency-snapshot.json` compares the committed bench stats with a committed baseline. See [Latency gate](docs/latency-gate.md).
+
+Open work:
+
+- The live record run is not done. Thus main has no recording, no baseline and no eval report, and `pnpm eval run` gives exit code `4`: a recording is absent.
+- The CI gate of the evals and the simulated caller are not done. See "Work that is not done" in [ADR 0005](docs/adr/0005-evals-record-replay.md).
+
+## Traces
+
+The server can export OpenTelemetry traces of each call. The code is in [apps/server/src/metrics](apps/server/src/metrics).
+
+- `OTEL_TRACES_EXPORTER` sets the export: `none`, `otlp` or `console`. The default is `none`, and then the server loads no OpenTelemetry module.
+- `OTEL_SERVICE_NAME` sets the service name of the traces. The default is `amadeus-server`.
+- A call has a root `call` span. Each turn has a `turn` span below it, with one span for each stage and a `tool_call` span for each tool call.
+- The OTLP exporter reads the endpoint from the standard variables `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`.
+- Not done: the live waterfall and the call inspector in `apps/web`.
+
+## Graceful shutdown and readiness
+
+The code is in [apps/server/src/lifecycle](apps/server/src/lifecycle).
+
+- `SIGTERM` or `SIGINT` starts a drain. The server waits for the open calls for a maximum of `SHUTDOWN_DRAIN_MS` ms.
+- The default of `SHUTDOWN_DRAIN_MS` is `0`: the server closes the open calls at once.
+- `GET /readyz` gives `200` when no drain runs, and `503` in a drain. The body has `ready`, `draining` and `open_calls`.
+- In a drain, `POST /sessions` gives `503` with the error `server_draining` and the header `retry-after: 5`.
+- At the drain limit, the server sends the error `server_shutdown` and closes each open call with WebSocket code `1001`.
+- A second signal in the drain stops the wait at once. Then the server closes the app and exits.
+
+## Abuse protection
+
+The server has 4 limits against abuse of a public deployment. Each limit is off when its variable has no value. See [docs/abuse-protection.md](docs/abuse-protection.md).
+
+- `ALLOWED_ORIGINS`: an origin check for `POST /sessions` and `/ws/voice`. A refusal gives `403`.
+- `RATE_LIMIT_PER_MINUTE`: a rate limit for each client address, in a window of 60 s. A refusal gives `429`.
+- `MAX_CONCURRENT_SESSIONS`: a maximum of sessions at the same time. A refusal gives `503`.
+- `DAILY_CALL_LIMIT`: a maximum of new sessions in one UTC day. A refusal gives `503`.
+- Not done: the signed session token. It needs a change to `packages/protocol`, a human-owned contract.
+
+## Cost for each call
+
+The server measures the usage of each call on the pipeline side: STT audio in ms, LLM tokens and TTS characters. See [docs/call-cost.md](docs/call-cost.md).
+
+- The server stores the usage of each turn in the SQLite table `turn_usage`. It writes at the end of each turn and at the end of the session.
+- The `cost` script of `apps/server` prints the usage and the cost of one call at list prices. `pnpm -C apps/server cost --help` prints its options.
+- The list prices are in `apps/server/config/price-table.json`. The accounts of the project use free plans, so the real bill is 0.
+- The real cost for each minute of a call is not measured. The measurement needs one live call by a person.
+
 ## Swapping a provider
 
 - **Interfaces:** `apps/server/src/adapters/types.ts` defines `VadSegmenterAdapter`, `SttAdapter`, `LlmAdapter`, `TtsAdapter`, `ToolExecutor`, and `ClipSource`.
@@ -194,7 +276,7 @@ To add a provider adapter (from `.agents/skills/new-adapter/SKILL.md`):
 - **Files:** `apps/server/src/adapters/stt/groq-whisper.ts` and `apps/server/src/adapters/stt/groq-whisper.test.ts` (`session/`, `pipeline/`, and `vad/` stay unchanged).
 - **Factory line:** `apps/server/src/adapters/factory.ts` adds `"groq-whisper"` to `SttProviderSchema`, builds `GroqWhisperSttAdapter` with `GROQ_API_KEY` and `prewarm: true` on the shared `groqDispatcher`, and sets `sttFinalMs` to `2500`.
 - **Env value:** Set `STT_PROVIDER=groq-whisper` with `GROQ_API_KEY` (for example, alongside `VOICE_ADAPTERS=real`).
-- **Effect:** Deepgram streams audio and only finalizes at VAD end; Groq Whisper sends the whole utterance after VAD end. Groq Whisper sends no `transcript_partial` (`capabilities.partials` is `false` at `apps/server/src/adapters/stt/groq-whisper.ts:424`), and `groq-whisper` uses `sttFinalMs` `2500` (`K4`, `apps/server/src/adapters/factory.ts:163-167`).
+- **Effect:** Deepgram streams audio and only finalizes at VAD end; Groq Whisper sends the whole utterance after VAD end. Groq Whisper sends no `transcript_partial` (`capabilities.partials` is `false` at `apps/server/src/adapters/stt/groq-whisper.ts:424`), and `groq-whisper` uses `sttFinalMs` `2500` (`K4`, `apps/server/src/adapters/factory.ts:174-178`).
 
 | Turn | Deepgram (smoke step 4, 2026-12-07) | Groq Whisper (smoke step 5, 2026-12-09) |
 | --- | --- | --- |
@@ -223,16 +305,19 @@ VOICE_ADAPTERS=real STT_PROVIDER=groq-whisper pnpm --filter @amadeus/server exec
 
 ## Tests
 
+The counts are from a test run on 2026-12-24 with no API key and no live call. The run used the code of `main` at commit `bde1ee0`, plus changes to README.md only.
+
 | Suite | Command | Current count | What it proves |
 | --- | --- | --- | --- |
-| Full workspace unit and integration | `pnpm -r test` | `657` tests across `53` files (`packages/protocol`: `75`, `packages/audio`: `8`, `apps/web`: `56`, `apps/server`: `518`) | Pure reducer rows and `2,000`-run property invariants, chunker, spoken-form rules, protocol codecs, resampler, mocked adapters, SQLite persistence, and web hooks/UI with zero API keys |
-| Server coverage | `pnpm --filter @amadeus/server exec vitest run --coverage` | `518` tests across `41` files | Enforces `apps/server/vitest.config.ts` V8 coverage gates on `session/`, `runtime/`, `runtime/executors/`, and `db/` |
+| Full workspace unit and integration | `pnpm -r test` | `3190` tests across `222` files (`packages/protocol`: `75`, `packages/audio`: `41`, `packages/evals`: `1207`, `apps/web`: `136`, `apps/server`: `1731`) | Pure reducer rows and `2,000`-run property invariants, chunker, spoken-form rules, protocol codecs, resampler, mocked adapters, SQLite persistence, and web hooks and UI. The `packages/evals` tests cover the scenario loader, graders, judge, LLM replay, reports, speech set, turn-taking eval and eval CLI. No test needs an API key. |
+| Server coverage | `pnpm --filter @amadeus/server exec vitest run --coverage` | `1731` tests across `125` files | Fails if the V8 coverage of `session/`, `runtime/`, `runtime/executors/`, `db/`, `adapters/` or `lifecycle/` is below its threshold in `apps/server/vitest.config.ts`. |
 | Recorded-audio integration (fake VAD) | `pnpm --filter @amadeus/server exec vitest run src/runtime/recorded-audio.int.test.ts` | `1` of `2` tests (`4` turns in `speech-normal.wav`) | Streams `speech-normal.wav` through `SessionRuntime` with `FakeVadAdapter`, `FakeSttAdapter`, `FakeLlmAdapter`, `FakeTtsAdapter`, and `FakeToolExecutor`, and asserts turn order, H4 margins, and DB rows |
 | Recorded-audio integration (real Silero VAD) | `pnpm --filter @amadeus/server exec vitest run src/runtime/recorded-audio.int.test.ts` | `2` of `2` tests (`4` turns in `speech-normal.wav`) | Streams `speech-normal.wav` through `SessionRuntime` with `SileroVadSegmenterAdapter` and fake STT/LLM/TTS/tools, and asserts turn order, H4 margins, and DB rows with zero API keys |
+| Orchestrate workflow script | `pnpm test:workflow` | `34` tests | Runs `.claude/workflows/orchestrate.js` with fake agents, so the tests make no model call and need no API key. |
 | Web agent E2E | `pnpm --filter @amadeus/web test:e2e:agent` | `1` Playwright flow (`4` turns) | Streams `speech-normal.wav` in Chromium through real Silero server VAD (`VAD_PROVIDER=silero`) and fake STT/LLM/TTS, and asserts captions, `playback_done`, states, and `GET /sessions/:id` |
 | Web barge-in E2E | `pnpm --filter @amadeus/web test:e2e:bargein` | `n = 10` Chromium trials | Proves `@ricky0123/vad-web` stops playback in Chromium with median `onset_to_stop_ms <= 300 ms` and persists interrupted metrics |
 | Live 20-turn bench | `pnpm --filter @amadeus/server gen:bench` then `pnpm bench` (3 runs) then `pnpm bench:pool` | `20` turns per run (`16` plain, `4` tool) | Measures real end-to-end server and client latency in Chromium against Silero VAD, Deepgram STT/TTS, and Groq LLM and writes `docs/latency-report.md` |
-| Latency gate | `pnpm bench:gate` | `13` checks on the pooled last `3` runs | Compares the bench runs with `docs/latency-baseline.json` and exits `1` on a regression (see [docs/latency-gate.md](docs/latency-gate.md)) |
+| Latency gate | `pnpm bench:gate --snapshot=docs/latency-snapshot.json` | `13` checks on the committed snapshot of the pooled `3` bench runs | Compares `docs/latency-snapshot.json` with `docs/latency-baseline.json` and exits `1` on a regression. After a new bench, `pnpm bench:gate` compares the last `3` runs (see [docs/latency-gate.md](docs/latency-gate.md)). |
 
 ## Acceptance criteria
 
@@ -306,6 +391,46 @@ pnpm --dir spikes/groq-llm task3d -- --models=qwen_low --n=30 --groq-key=1
 
 Alias `1` reads `GROQ_API_KEY`. Alias `N` reads `GROQ_API_KEY_N`.
 
+## Transport: WebSocket and WebRTC
+
+Each call uses one WebSocket at `/ws/voice` for binary audio and JSON events in the two directions ([ADR 0001](docs/adr/0001-websocket-pcm-transport.md)).
+
+- The client sends raw `PCM16LE` mono 16 kHz frames of 640 B (20 ms), and only after `session_ready`.
+- The server sends `PCM16LE` mono 24 kHz audio after a 10 B header with `turn_id` and `seq`.
+
+Good consequences:
+
+- One protocol package (`packages/protocol`) serves the server, the web client and the bench.
+- TCP delivers the frames in sequence, so the client does not reorder frames.
+- The `turn_id` of each frame lets the client drop stale audio at once after a barge-in.
+
+Bad consequences:
+
+- TCP has head-of-line blocking: if one packet is lost, all later audio waits for the retransmission. WebRTC over UDP does not have this problem (judgement, not measured).
+- The transport has no jitter buffer and no echo cancellation. A playback ring buffer of 2,000 ms and the `getUserMedia` constraints of the browser do this work.
+- The repo has no WebRTC spike and no WebRTC measurement. All bench and barge-in runs used a browser and a server on `127.0.0.1`, so no run measured loss or jitter on a real network.
+
+## Decision records
+
+The [index of the decision records](docs/adr/README.md) gives the context, the decision, the options not chosen and the consequences of each main design decision.
+
+- [0001: WebSocket transport with raw PCM16 frames](docs/adr/0001-websocket-pcm-transport.md)
+- [0002: Two VADs: Silero on the server for turns, vad-web in the browser for barge-in](docs/adr/0002-two-vads.md)
+- [0003: Functional core and imperative shell for the session](docs/adr/0003-pure-session-reducer.md)
+- [0004: Sentence chunks into a pre-warmed TTS socket, with provider hosts in India](docs/adr/0004-sentence-tts-prewarm.md)
+- [0005: Text-level evals through the real runtime, with record and replay of LLM responses](docs/adr/0005-evals-record-replay.md)
+
+## Repo rules
+
+[AGENTS.md](AGENTS.md) gives the full list of rules for a change. The list below gives some of its rules:
+
+- Vendor SDKs and vendor URLs are only in `apps/server/src/adapters/<kind>/<vendor>.ts`.
+- `session/reducer.ts`, `vad/segmenter.ts` and `pipeline/chunker.ts` are pure: they have no I/O, no timers and no clock.
+- Each async operation of a turn takes the `AbortSignal` of the turn and stops promptly on abort.
+- Each pipeline stage records a mark in `metrics/turn-timer.ts`.
+
+`eslint.config.mjs` blocks vendor SDK imports and provider URLs outside the adapter folders. It also blocks I/O, timers and clocks in the pure files of `apps/server/src/session/`.
+
 ## Why TypeScript
 
 The spec names no language. One language from browser to server lets both sides share `packages/protocol` Zod schemas, so a schema change breaks the build on both sides. The server work is network I/O streams, which suits Node. Silero VAD runs from its ONNX model (`onnxruntime-node` on the server and `@ricky0123/vad-web` on the client), so no Python ML runtime is needed.
@@ -323,12 +448,39 @@ The spec names no language. One language from browser to server lets both sides 
 - **Broken qwen tool-call syntax:** Some `qwen/qwen3.8-27b` tool calls come back as `tool_use_failed`, because the tool-call syntax is broken (for example `<function(` in place of `<function=`). The server then fails over to `openai/gpt-oss-120b`, so the turn is slower.
 - **Recovery after a claimed check is not measured:** Recovery after an earlier claimed check (spike probes T9 and T10) is not measured with G25 (tool calls and tool results in the LLM history).
 
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md): the first architecture of the MVP and its phased roadmap.
+- [Design and contracts](docs/DESIGN.md): the M1 design, the contracts and the state transitions of the session.
+- [Roadmap v2](docs/ROADMAP.md): the tasks after the spec MVP and the status of each task.
+- [Latency report](docs/latency-report.md): the method and the median and p90 of each stage of the latency bench with real providers.
+- [Latency gate](docs/latency-gate.md): how `pnpm bench:gate` compares the stats of bench runs with a committed baseline.
+- [Barge-in report](docs/bargein-report.md): the method and the results of the barge-in runs in headless Chrome with fake server adapters.
+- [Turn-taking report](docs/turn-taking-report.md): a generated report of the end of turn of the server segmenter and the barge-in rule of the client, on labeled fixture clips.
+- [Abuse protection](docs/abuse-protection.md): the 4 limits against abuse of a public deployment, their variables and their refusals.
+- [Cost for each call](docs/call-cost.md): how the server measures the usage of each call, and how to get the cost of a call.
+- [Call record](docs/call-record.md): the optional local audio record of each agent call, its variables and how to delete the records.
+- [Call summary](docs/call-summary.md): how the server writes a summary of each call, how to enable it and what is not done.
+- [End-of-turn policy](docs/turn-policy.md): the end-of-turn policy, the text rule and the eval that measures them.
+- [Speech report](docs/speech-report.md): a generated report of the speech set. The speech set was not run.
+- [Container](docs/container.md): the build, the run, the variables and the volume of the container image.
+- [Capacity report](docs/capacity-report.md): a generated report of the measurement runs of the load test script `apps/server/scripts/load-test.ts`.
+- [Contract proposals](docs/contract-proposals.md): the exact text of each proposed change to a human-owned contract. The doc changes no contract file.
+- [Design system](docs/design-system.md): the design references and the design tokens of the web client.
+- [Decision records](docs/adr/README.md): the index of the architecture decision records (ADRs).
+- ADRs: [0001 WebSocket transport](docs/adr/0001-websocket-pcm-transport.md), [0002 two VADs](docs/adr/0002-two-vads.md), [0003 pure session reducer](docs/adr/0003-pure-session-reducer.md), [0004 sentence TTS and pre-warm](docs/adr/0004-sentence-tts-prewarm.md), [0005 evals with record and replay](docs/adr/0005-evals-record-replay.md).
+
 ## Project structure
 
 - `.agents` — Agent rules and skills (`check`, `new-adapter`)
+- `.claude` — The orchestrate workflow (`.claude/workflows/orchestrate.js`), its skill (`.claude/skills/orchestrate/SKILL.md`) and its tests (`pnpm test:workflow`)
 - `.github` — GitHub Actions CI workflow (`ci.yml`)
 - `apps` — `apps/server` (Fastify, WS runtime, adapters, SQLite) and `apps/web` (React, Vite, AudioWorklet client)
-- `docs` — `ARCHITECTURE.md`, `DESIGN.md`, `latency-report.md`, and `bargein-report.md`
+- `docs` — Reports, design documents and decision records. See [Documentation](#documentation).
 - `fixtures` — `16 kHz` WAV fixtures and Audacity labels for unit, integration, and bench runs
-- `packages` — `@amadeus/protocol` (Zod events, `10 B` audio codec) and `@amadeus/audio` (resampler, PCM/WAV helpers)
+- `packages` — `packages/protocol` (`@amadeus/protocol`: Zod events, `10 B` audio codec), `packages/audio` (`@amadeus/audio`: resampler, PCM/WAV helpers) and `packages/evals` (`@amadeus/evals`: the eval suite)
 - `spikes` — Phase 0 standalone provider and browser audio spikes
+
+## License
+
+The code is under the MIT License. See [LICENSE](LICENSE).

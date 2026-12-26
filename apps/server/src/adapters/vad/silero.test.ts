@@ -8,6 +8,8 @@ import { describe, expect, it } from "vitest";
 import { parseAudacityLabels } from "../fakes/fake-vad.js";
 import { AdapterError, type VadSegmentEvent } from "../types.js";
 import {
+  preloadSileroModel,
+  SileroModelCache,
   SileroVadAdapter,
   SileroVadSegmenterAdapter,
   type SileroInferenceRunner,
@@ -167,4 +169,102 @@ describe("SileroVadAdapter and SileroVadSegmenterAdapter", () => {
       }
     }
   }, 20_000);
+});
+
+function silentRunner(): SileroInferenceRunner {
+  return {
+    run: async () => ({
+      output: new ort.Tensor("float32", Float32Array.from([0.1]), [1, 1]),
+      stateN: new ort.Tensor("float32", new Float32Array(2 * 1 * 128), [2, 1, 128]),
+    }),
+  };
+}
+
+/** A model loader that counts its loads. Each load gives the result of `next`. */
+function countingLoader(next: () => Promise<SileroInferenceRunner>) {
+  const paths: string[] = [];
+  const load = (modelPath: string): Promise<SileroInferenceRunner> => {
+    paths.push(modelPath);
+    return next();
+  };
+  return { load, paths };
+}
+
+describe("SileroModelCache and preloadSileroModel", () => {
+  it("loads the model once in a preload, and later calls use the loaded model", async () => {
+    const runner = silentRunner();
+    const loader = countingLoader(async () => runner);
+    const modelCache = new SileroModelCache(loader.load);
+
+    await preloadSileroModel({ modelPath: "model.onnx", modelCache });
+    expect(loader.paths).toEqual(["model.onnx"]);
+
+    const adapter = new SileroVadSegmenterAdapter({ modelPath: "model.onnx", modelCache });
+    const first = await adapter.open();
+    const second = await adapter.open();
+    expect(await first.feedFrame(makePcmFrame(), 0)).toEqual([]);
+    await first.close();
+    await second.close();
+    expect(loader.paths).toEqual(["model.onnx"]);
+  });
+
+  it("gives one load to a preload and a call that start at the same time", async () => {
+    let release: (runner: SileroInferenceRunner) => void = () => {};
+    const loader = countingLoader(
+      () => new Promise<SileroInferenceRunner>((resolve) => (release = resolve)),
+    );
+    const modelCache = new SileroModelCache(loader.load);
+
+    const preload = preloadSileroModel({ modelPath: "model.onnx", modelCache });
+    const open = new SileroVadAdapter({ modelPath: "model.onnx", modelCache }).open();
+    release(silentRunner());
+
+    await preload;
+    await (await open).close();
+    expect(loader.paths).toEqual(["model.onnx"]);
+  });
+
+  it("rejects a failed preload with vad_open_failed and loads again on the next call", async () => {
+    let loads = 0;
+    const loader = countingLoader(async () => {
+      loads += 1;
+      if (loads === 1) {
+        throw new Error("model file is damaged");
+      }
+      return silentRunner();
+    });
+    const modelCache = new SileroModelCache(loader.load);
+
+    const failure = await preloadSileroModel({ modelPath: "model.onnx", modelCache }).catch(
+      (err: unknown) => err,
+    );
+    expect(failure).toBeInstanceOf(AdapterError);
+    expect(failure).toMatchObject({
+      stage: "vad",
+      code: "vad_open_failed",
+      message: "model file is damaged",
+    });
+
+    const session = await new SileroVadAdapter({ modelPath: "model.onnx", modelCache }).open();
+    await session.close();
+    expect(loader.paths).toEqual(["model.onnx", "model.onnx"]);
+  });
+
+  it("rejects, and does not throw at once, when the loader throws at once", async () => {
+    const modelCache = new SileroModelCache(() => {
+      throw new Error("no loader");
+    });
+
+    const preload = preloadSileroModel({ modelPath: "model.onnx", modelCache });
+    await expect(preload).rejects.toMatchObject({ code: "vad_open_failed", message: "no loader" });
+  });
+
+  it("loads the ONNX model of the repo, and rejects a model path that does not exist", async () => {
+    const modelCache = new SileroModelCache();
+
+    await expect(preloadSileroModel({ modelCache })).resolves.toBeUndefined();
+    await expect(
+      preloadSileroModel({ modelPath: path.join(__dirname, "no-such-model.onnx"), modelCache }),
+    ).rejects.toMatchObject({ stage: "vad", code: "vad_open_failed" });
+  });
 });

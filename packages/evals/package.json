@@ -8,6 +8,7 @@
   },
   "scripts": {
     "eval": "tsx src/bin.ts",
+    "eval:speech": "tsx --env-file-if-exists=../../.env src/speech/bin.ts",
     "eval:turn-taking": "tsx src/turn-taking/bin.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
@@ -19,6 +20,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.16"
   }
 }

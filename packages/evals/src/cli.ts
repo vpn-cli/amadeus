@@ -1,63 +1,54 @@
 import path from "node:path";
 import { DEFAULT_SCENARIOS_DIR, loadScenarios, ScenarioLoadError, type LoadedScenario } from "./loader.js";
-import { DEFAULT_RECORDINGS_DIR } from "./replay/recording-store.js";
 import {
   type Baseline,
   BaselineBuildError,
   BaselineFileError,
   buildBaseline,
   checkGate,
-  DEFAULT_BASELINE_FILE,
+  firstBaselineFileFor,
   readBaseline,
   updateBaselineHint,
   writeBaseline,
 } from "./report/baseline.js";
-import { DEFAULT_REPORT_FILE, formatReport, formatRunText, writeReport } from "./report/format-report.js";
+import { formatReport, formatRunText, writeReport } from "./report/format-report.js";
 import { runSuite, type SuiteSummary } from "./report/run-suite.js";
+import {
+  CLI_EXIT_GATE_FAILED,
+  CLI_EXIT_INVALID_SCENARIOS,
+  CLI_EXIT_OK,
+  CLI_EXIT_RECORDING_PROBLEM,
+  CLI_EXIT_USAGE,
+  CLI_USAGE,
+  type CliIo,
+  resolveJudgeRecordingsDir,
+} from "./cli-shared.js";
+import { runJudgeCommand } from "./judge/cli-judge.js";
+import { JudgeConfigError, resolveJudgeConfig, type JudgeConfig } from "./judge/config.js";
+import { judgeSuite } from "./judge/judge-suite.js";
+import { runRecordCommand } from "./record/cli-record.js";
+import { callerSuite } from "./caller/caller-suite.js";
+import { type CallerArgs, resolveCallerRecordingsDir, resolvePersonasDir, takeCallerOptions } from "./caller/cli-options.js";
+import { type CallerConfig, CallerConfigError, resolveCallerConfig } from "./caller/config.js";
+import { PersonaLoadError } from "./caller/persona-loader.js";
+import { CONVERSATION_SET, type EvalSet, takeSetOption } from "./sets.js";
 
-export interface CliIo {
-  readonly stdout: (text: string) => void;
-  readonly stderr: (text: string) => void;
-  /** The directory that a relative path option starts from. */
-  readonly cwd: string;
-}
-
-export const CLI_EXIT_OK = 0;
-/** One or more scenario files are not valid. */
-export const CLI_EXIT_INVALID_SCENARIOS = 1;
-/** The command line is not correct. */
-export const CLI_EXIT_USAGE = 2;
-/** The gate failed: a regression, a session problem, a baseline that is absent or not valid. */
-export const CLI_EXIT_GATE_FAILED = 3;
-/** A recording is absent, not valid or out of date. This code has priority over `CLI_EXIT_GATE_FAILED`. */
-export const CLI_EXIT_RECORDING_PROBLEM = 4;
-
-export const CLI_USAGE = [
-  "Usage: pnpm eval <command> [options]",
-  "",
-  "Commands:",
-  "  list                 Validate all scenario files and print one line for each scenario.",
-  "  run                  Run all scenarios with the recorded LLM responses, and compare the",
-  "                       result with the baseline. The run needs no API key.",
-  "",
-  "Options:",
-  "  --dir=<path>         The scenario directory (default: packages/evals/scenarios).",
-  "  --help               Print this text.",
-  "",
-  "Options of the run command:",
-  "  --recordings=<path>  The recording directory (default: packages/evals/recordings).",
-  "  --baseline=<path>    The baseline file (default: packages/evals/baseline.json).",
-  "  --report[=<path>]    Write the Markdown report (default path: docs/eval-report.md).",
-  "  --update-baseline    Write the result of this run as the new baseline. Without this",
-  "                       option, the command never changes the baseline.",
-  "",
-  "Exit codes:",
-  "  0  The command passed. For run: the run agrees with the baseline.",
-  "  1  One or more scenario files are not valid.",
-  "  2  The command line is not correct.",
-  "  3  The gate failed: a regression, a session problem, or no valid baseline.",
-  "  4  A recording is absent, not valid or out of date. Record the scenario again.",
-].join("\n");
+// The shared parts of the command line are in cli-shared.ts. This module exports them again, so an
+// import from "./cli.js" stays valid.
+export {
+  CLI_EXIT_GATE_FAILED,
+  CLI_EXIT_INVALID_SCENARIOS,
+  CLI_EXIT_JUDGE_INCOMPLETE,
+  CLI_EXIT_JUDGE_PLAN_REFUSED,
+  CLI_EXIT_OK,
+  CLI_EXIT_RECORD_INCOMPLETE,
+  CLI_EXIT_RECORD_REFUSED,
+  CLI_EXIT_RECORDING_PROBLEM,
+  CLI_EXIT_USAGE,
+  CLI_USAGE,
+  type CliIo,
+  resolveJudgeRecordingsDir,
+} from "./cli-shared.js";
 
 /** A text table with one line for each scenario, and a line of totals. */
 export function formatScenarioList(loaded: readonly LoadedScenario[]): string {
@@ -96,6 +87,10 @@ export interface ParsedArgs {
   /** `true` for `--report` with no path: the default report file. */
   readonly report: string | true | null;
   readonly updateBaseline: boolean;
+  /** The judge recording directory (`--judge-recordings=<path>`). */
+  readonly judgeRecordings: string | null;
+  /** The judge model (`--judge-model=<model>`). `null`: the default judge model. */
+  readonly judgeModel: string | null;
   readonly help: boolean;
   /** The first problem of the command line. */
   readonly problem: string | null;
@@ -105,7 +100,14 @@ const PATH_OPTIONS = ["dir", "recordings", "baseline"] as const;
 type PathOption = (typeof PATH_OPTIONS)[number];
 
 /** The options that only the run command accepts. */
-const RUN_OPTIONS = ["--recordings", "--baseline", "--report", "--update-baseline"] as const;
+const RUN_OPTIONS = [
+  "--recordings",
+  "--baseline",
+  "--report",
+  "--update-baseline",
+  "--judge-recordings",
+  "--judge-model",
+] as const;
 
 /** Parses the command line. It does not read files. */
 export function parseCliArgs(argv: readonly string[]): ParsedArgs {
@@ -113,6 +115,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
   const paths: Record<PathOption, string | null> = { dir: null, recordings: null, baseline: null };
   let report: string | true | null = null;
   let updateBaseline = false;
+  let judgeRecordings: string | null = null;
+  let judgeModel: string | null = null;
   let help = false;
   let problem: string | null = null;
   const runOptions = new Set<string>();
@@ -147,6 +151,18 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
       }
       report = value;
       runOptions.add("--report");
+    } else if (arg.startsWith("--judge-recordings=")) {
+      judgeRecordings = arg.slice("--judge-recordings=".length);
+      if (judgeRecordings === "") {
+        fail("The --judge-recordings option needs a path.");
+      }
+      runOptions.add("--judge-recordings");
+    } else if (arg.startsWith("--judge-model=")) {
+      judgeModel = arg.slice("--judge-model=".length);
+      if (judgeModel === "") {
+        fail("The --judge-model option needs a model.");
+      }
+      runOptions.add("--judge-model");
     } else if (arg === "--update-baseline") {
       updateBaseline = true;
       runOptions.add("--update-baseline");
@@ -165,7 +181,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
       fail(`The ${runOnly} option is only for the run command.`);
     }
   }
-  return { command, ...paths, report, updateBaseline, help, problem };
+  return { command, ...paths, report, updateBaseline, judgeRecordings, judgeModel, help, problem };
 }
 
 /** The files and directories of the run command, as absolute paths. `reportFile` is `null` if there is no report. */
@@ -174,26 +190,59 @@ export interface RunPaths {
   readonly recordingsDir: string;
   readonly baselineFile: string;
   readonly reportFile: string | null;
+  /** The judge recording directory (`resolveJudgeRecordingsDir`). */
+  readonly judgeRecordingsDir: string;
 }
 
-/** Gives the paths of the run command. A relative path starts from `cwd`. */
-export function resolveRunPaths(args: ParsedArgs, cwd: string): RunPaths {
+/**
+ * Gives the paths of the run command. A relative path starts from `cwd`.
+ *
+ * With no set, the default paths are those of the conversation set. With a set, each path option
+ * has priority, else the path of the set is used. `--report` with no path gives the report file of
+ * the set, and the judge recording directory is beside the recording directory in use.
+ */
+export function resolveRunPaths(args: ParsedArgs, cwd: string, set?: EvalSet): RunPaths {
   const resolve = (value: string | null, fallback: string): string =>
     value === null ? fallback : path.resolve(cwd, value);
+  const defaults = set ?? CONVERSATION_SET;
   return {
-    scenariosDir: resolve(args.dir, DEFAULT_SCENARIOS_DIR),
-    recordingsDir: resolve(args.recordings, DEFAULT_RECORDINGS_DIR),
-    baselineFile: resolve(args.baseline, DEFAULT_BASELINE_FILE),
-    reportFile: args.report === null ? null : args.report === true ? DEFAULT_REPORT_FILE : path.resolve(cwd, args.report),
+    scenariosDir: resolve(args.dir, defaults.scenariosDir),
+    recordingsDir: resolve(args.recordings, defaults.recordingsDir),
+    baselineFile: resolve(args.baseline, defaults.baselineFile),
+    reportFile:
+      args.report === null ? null : args.report === true ? defaults.reportFile : path.resolve(cwd, args.report),
+    judgeRecordingsDir: resolveJudgeRecordingsDir(args.judgeRecordings, recordingsOf(args, set), cwd),
   };
+}
+
+/** The recording option of a run: the option, else the recording directory of the set, else `null`. */
+function recordingsOf(args: ParsedArgs, set: EvalSet | undefined): string | null {
+  return args.recordings ?? set?.recordingsDir ?? null;
 }
 
 function hasRecordingProblem(suite: SuiteSummary): boolean {
   return suite.scenarios.some((scenario) => scenario.status === "bad_recording" || scenario.status === "not_recorded");
 }
 
-async function runListCommand(args: ParsedArgs, io: CliIo): Promise<number> {
-  const dir = args.dir === null ? DEFAULT_SCENARIOS_DIR : path.resolve(io.cwd, args.dir);
+/**
+ * Reads the first baseline file beside the baseline file, for the report. Gives `null` if the file
+ * does not exist. If the file is not valid, it writes the problems to stderr and gives `null`, so
+ * the report has no comparison with the first baseline. The exit code does not change.
+ */
+async function readFirstBaseline(baselineFile: string, io: CliIo): Promise<Baseline | null> {
+  try {
+    return await readBaseline(firstBaselineFileFor(baselineFile));
+  } catch (err) {
+    if (!(err instanceof BaselineFileError)) {
+      throw err;
+    }
+    io.stderr(`${err.message}\nThe report has no comparison with the first baseline.`);
+    return null;
+  }
+}
+
+async function runListCommand(args: ParsedArgs, io: CliIo, set: EvalSet | undefined): Promise<number> {
+  const dir = args.dir === null ? (set?.scenariosDir ?? DEFAULT_SCENARIOS_DIR) : path.resolve(io.cwd, args.dir);
   io.stdout(formatScenarioList(await loadScenarios(dir)));
   return CLI_EXIT_OK;
 }
@@ -201,10 +250,46 @@ async function runListCommand(args: ParsedArgs, io: CliIo): Promise<number> {
 /**
  * The run command. It replays all scenarios, prints the result, and compares it with the baseline.
  * It writes the report only with `--report`, and the baseline only with `--update-baseline`.
+ *
+ * The command also replays the judge recordings (`judgeSuite`) for the faithfulness score. It
+ * sends no request to a provider. With no judge recording, the judge was not run: the text and the
+ * report tell this, and the gate does not fail because of it.
+ *
+ * The command also replays the caller recordings of the personas (`callerSuite`) for the goal
+ * completion of the simulated caller. The gate, the baseline and the exit code do not use it.
+ *
+ * Only when it writes a report, the command reads the first baseline file beside the baseline file
+ * (`firstBaselineFileFor`). The report then compares the run with it. The gate and the exit code
+ * do not use it.
  */
-async function runRunCommand(args: ParsedArgs, io: CliIo): Promise<number> {
-  const paths = resolveRunPaths(args, io.cwd);
+async function runRunCommand(
+  args: ParsedArgs,
+  callerArgs: CallerArgs,
+  io: CliIo,
+  set: EvalSet | undefined,
+): Promise<number> {
+  let config: JudgeConfig;
+  let callerConfig: CallerConfig;
+  try {
+    config = resolveJudgeConfig(args.judgeModel === null ? {} : { model: args.judgeModel });
+    callerConfig = resolveCallerConfig(callerArgs.callerModel === null ? {} : { model: callerArgs.callerModel });
+  } catch (err) {
+    if (!(err instanceof JudgeConfigError) && !(err instanceof CallerConfigError)) {
+      throw err;
+    }
+    io.stderr(err.message);
+    return CLI_EXIT_USAGE;
+  }
+  const paths = resolveRunPaths(args, io.cwd, set);
+  // Only a set other than conversation names itself in the report, so the conversation report does not change.
+  const reportOptions = set === undefined || set.name === CONVERSATION_SET.name ? undefined : { setName: set.name };
   const suite = await runSuite({ scenariosDir: paths.scenariosDir, recordingsDir: paths.recordingsDir });
+  const faithfulness = await judgeSuite(suite, { judgeRecordingsDir: paths.judgeRecordingsDir, config });
+  const caller = await callerSuite({
+    personasDir: resolvePersonasDir(callerArgs.personas, io.cwd),
+    callerRecordingsDir: resolveCallerRecordingsDir(callerArgs.callerRecordings, recordingsOf(args, set), io.cwd),
+    config: callerConfig,
+  });
 
   let baseline: Baseline | null = null;
   let baselineProblem: string | null = null;
@@ -217,13 +302,13 @@ async function runRunCommand(args: ParsedArgs, io: CliIo): Promise<number> {
     baselineProblem = err.message;
   }
 
-  const gate = checkGate(suite, baseline);
-  io.stdout(formatRunText(suite, gate));
+  const gate = checkGate(suite, baseline, faithfulness);
+  io.stdout(formatRunText(suite, gate, faithfulness, caller));
 
   if (args.updateBaseline) {
     let next: Baseline;
     try {
-      next = buildBaseline(suite);
+      next = buildBaseline(suite, faithfulness);
     } catch (err) {
       if (!(err instanceof BaselineBuildError)) {
         throw err;
@@ -234,7 +319,11 @@ async function runRunCommand(args: ParsedArgs, io: CliIo): Promise<number> {
     await writeBaseline(paths.baselineFile, next);
     io.stdout(`Wrote the baseline: ${paths.baselineFile}`);
     if (paths.reportFile !== null) {
-      await writeReport(paths.reportFile, formatReport(suite, checkGate(suite, next)));
+      const firstBaseline = await readFirstBaseline(paths.baselineFile, io);
+      await writeReport(
+        paths.reportFile,
+        formatReport(suite, checkGate(suite, next, faithfulness), faithfulness, caller, firstBaseline, reportOptions),
+      );
       io.stdout(`Wrote the report: ${paths.reportFile}`);
     }
     return CLI_EXIT_OK;
@@ -249,7 +338,8 @@ async function runRunCommand(args: ParsedArgs, io: CliIo): Promise<number> {
     io.stderr(`${baselineProblem}\nThe gate cannot use this baseline file. Correct it, or write a new one with --update-baseline.`);
   }
   if (paths.reportFile !== null) {
-    await writeReport(paths.reportFile, formatReport(suite, gate));
+    const firstBaseline = await readFirstBaseline(paths.baselineFile, io);
+    await writeReport(paths.reportFile, formatReport(suite, gate, faithfulness, caller, firstBaseline, reportOptions));
     io.stdout(`Wrote the report: ${paths.reportFile}`);
   }
   if (gate.recordingProblems.length > 0) {
@@ -258,13 +348,42 @@ async function runRunCommand(args: ParsedArgs, io: CliIo): Promise<number> {
   return gate.pass ? CLI_EXIT_OK : CLI_EXIT_GATE_FAILED;
 }
 
+/** The first argument that is not an option, or `null`. */
+function commandOf(argv: readonly string[]): string | null {
+  return argv.find((arg) => !arg.startsWith("--")) ?? null;
+}
+
 /** Runs the eval command line and returns the exit code. */
 export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
-  const args = parseCliArgs(argv);
-  if (args.help) {
+  // --help has priority over each other argument, also over a problem of the command line.
+  if (argv.includes("--help")) {
     io.stdout(CLI_USAGE);
     return CLI_EXIT_OK;
   }
+  if (commandOf(argv) === "judge") {
+    return runJudgeCommand(argv, io);
+  }
+  if (commandOf(argv) === "record") {
+    return runRecordCommand(argv, io);
+  }
+  // The list and run commands take the option --set=<name>.
+  const setArgs = takeSetOption(argv);
+  if (setArgs.problem !== null) {
+    io.stderr(`${setArgs.problem}\n\n${CLI_USAGE}`);
+    return CLI_EXIT_USAGE;
+  }
+  const set = setArgs.set ?? undefined;
+  // Only the run command takes the options of the simulated caller. For the list command, they stay
+  // unknown options.
+  const callerArgs: CallerArgs =
+    commandOf(setArgs.rest) === "run"
+      ? takeCallerOptions(setArgs.rest)
+      : { personas: null, callerRecordings: null, callerModel: null, problem: null, rest: setArgs.rest };
+  if (callerArgs.problem !== null) {
+    io.stderr(`${callerArgs.problem}\n\n${CLI_USAGE}`);
+    return CLI_EXIT_USAGE;
+  }
+  const args = parseCliArgs(callerArgs.rest);
   if (args.problem !== null) {
     io.stderr(`${args.problem}\n\n${CLI_USAGE}`);
     return CLI_EXIT_USAGE;
@@ -279,9 +398,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   }
 
   try {
-    return args.command === "list" ? await runListCommand(args, io) : await runRunCommand(args, io);
+    return args.command === "list"
+      ? await runListCommand(args, io, set)
+      : await runRunCommand(args, callerArgs, io, set);
   } catch (err) {
-    if (err instanceof ScenarioLoadError) {
+    if (err instanceof ScenarioLoadError || err instanceof PersonaLoadError) {
       io.stderr(err.message);
       return CLI_EXIT_INVALID_SCENARIOS;
     }

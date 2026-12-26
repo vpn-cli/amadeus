@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "scenarioId": "unknown-order-basic",
+  "recordedAt": "2026-12-24T22:59:03.636Z",
+  "entries": [
+    {
+      "key": "0c6c3866fed935c083147c2c5e35977efa10da7bbdd077711f2f2088b0e6e359",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "required",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 15 January 2026, 10:00 AM (Asia/Kolkata).\nOrder numbers mentioned in this call: 7777."},
+          {"role":"user","content":"Can you check order 7777?"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"tool_call","id":"v3kzn9jpr","name":"get_order_status","argumentsJson":"{\"order_id\":\"7777\"}"},
+        {"type":"done","finishReason":"tool_calls","usage":{"promptTokens":728,"completionTokens":33,"queueTimeMs":282}}
+      ]
+    },
+    {
+      "key": "26ed73ad9012f5297b3bb2be9d7df0f657c19e609087df2193ebe2f6f57d73a5",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 15 January 2026, 10:00 AM (Asia/Kolkata).\nOrder numbers mentioned in this call: 7777."},
+          {"role":"user","content":"Can you check order 7777?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"v3kzn9jpr","name":"get_order_status","argumentsJson":"{\"order_id\":\"7777\"}"}]},
+          {"role":"tool","content":"{\"found\":false,\"order_id\":\"7777\",\"status\":\"not_found\",\"message\":\"Order 7777 was not found.\"}","tool_call_id":"v3kzn9jpr"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"I"},
+        {"type":"token","text":" couldn"},
+        {"type":"token","text":"'t"},
+        {"type":"token","text":" find"},
+        {"type":"token","text":" order"},
+        {"type":"token","text":" "},
+        {"type":"token","text":"7"},
+        {"type":"token","text":"7"},
+        {"type":"token","text":"7"},
+        {"type":"token","text":"7"},
+        {"type":"token","text":"."},
+        {"type":"token","text":" Could"},
+        {"type":"token","text":" you"},
+        {"type":"token","text":" double"},
+        {"type":"token","text":"-check"},
+        {"type":"token","text":" the"},
+        {"type":"token","text":" order"},
+        {"type":"token","text":" number"},
+        {"type":"token","text":" for"},
+        {"type":"token","text":" me"},
+        {"type":"token","text":"?"},
+        {"type":"done","finishReason":"stop","usage":{"promptTokens":807,"completionTokens":24,"queueTimeMs":47}}
+      ]
+    },
+    {
+      "key": "59f987ceaf7f5b06675333e597a9b2e2233f391a9c7a9d23c44b64f0509972f7",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 15 January 2026, 10:00 AM (Asia/Kolkata).\nOrder numbers mentioned in this call: 7777."},
+          {"role":"user","content":"Can you check order 7777?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"v3kzn9jpr","name":"get_order_status","argumentsJson":"{\"order_id\":\"7777\"}"}]},
+          {"role":"tool","content":"{\"found\":false,\"order_id\":\"7777\",\"status\":\"not_found\",\"message\":\"Order 7777 was not found.\"}","tool_call_id":"v3kzn9jpr"},
+          {"role":"assistant","content":"I couldn't find order 7777. Could you double-check the order number for me?"},
+          {"role":"user","content":"Hmm. Can you try that one again?"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"Let"},
+        {"type":"token","text":" me"},
+        {"type":"token","text":" give"},
+        {"type":"token","text":" that"},
+        {"type":"token","text":" another"},
+        {"type":"token","text":" shot"},
+        {"type":"token","text":"."},
+        {"type":"token","text":"\n\n"},
+        {"type":"tool_call","id":"w7pqmas47","name":"get_order_status","argumentsJson":"{\"order_id\":\"7777\"}"},
+        {"type":"done","finishReason":"tool_calls","usage":{"promptTokens":851,"completionTokens":41,"queueTimeMs":50}}
+      ]
+    },
+    {
+      "key": "6a53ed79fe20acb5470bd13dfe846dde7db1a340d5b9e7f27fa74b7b4c61af47",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 15 January 2026, 10:00 AM (Asia/Kolkata).\nOrder numbers mentioned in this call: 7777."},
+          {"role":"user","content":"Can you check order 7777?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"v3kzn9jpr","name":"get_order_status","argumentsJson":"{\"order_id\":\"7777\"}"}]},
+          {"role":"tool","content":"{\"found\":false,\"order_id\":\"7777\",\"status\":\"not_found\",\"message\":\"Order 7777 was not found.\"}","tool_call_id":"v3kzn9jpr"},
+          {"role":"assistant","content":"I couldn't find order 7777. Could you double-check the order number for me?"},
+          {"role":"user","content":"Hmm. Can you try that one again?"},
+          {"role":"assistant","content":"Let me give that another shot.","tool_calls":[{"id":"w7pqmas47","name":"get_order_status","argumentsJson":"{\"order_id\":\"7777\"}"}]},
+          {"role":"tool","content":"{\"found\":false,\"order_id\":\"7777\",\"status\":\"not_found\",\"message\":\"Order 7777 was not found.\"}","tool_call_id":"w7pqmas47"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"Still"},
+        {"type":"token","text":" no"},
+        {"type":"token","text":" luck"},
+        {"type":"token","text":" with"},
+        {"type":"token","text":" order"},
+        {"type":"token","text":" "},
+        {"type":"token","text":"7"},
+        {"type":"token","text":"7"},
+        {"type":"token","text":"7"},
+        {"type":"token","text":"7"},
+        {"type":"token","text":"."},
+        {"type":"token","text":" It"},
+        {"type":"token","text":" doesn"},
+        {"type":"token","text":"'t"},
+        {"type":"token","text":" seem"},
+        {"type":"token","text":" to"},
+        {"type":"token","text":" be"},
+        {"type":"token","text":" in"},
+        {"type":"token","text":" our"},
+        {"type":"token","text":" system"},
+        {"type":"token","text":","},
+        {"type":"token","text":" so"},
+        {"type":"token","text":" you"},
+        {"type":"token","text":" might"},
+        {"type":"token","text":" want"},
+        {"type":"token","text":" to"},
+        {"type":"token","text":" double"},
+        {"type":"token","text":"-check"},
+        {"type":"token","text":" the"},
+        {"type":"token","text":" number"},
+        {"type":"token","text":"."},
+        {"type":"done","finishReason":"stop","usage":{"promptTokens":938,"completionTokens":34,"queueTimeMs":51}}
+      ]
+    }
+  ]
+}

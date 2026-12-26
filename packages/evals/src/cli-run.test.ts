@@ -15,12 +15,15 @@ import {
   resolveRunPaths,
   runCli,
 } from "./cli.js";
+import { callerSuite } from "./caller/caller-suite.js";
+import { DEFAULT_JUDGE_RECORDINGS_DIR } from "./judge/judge-suite.js";
 import { DEFAULT_SCENARIOS_DIR } from "./loader.js";
 import { DEFAULT_RECORDINGS_DIR } from "./replay/recording-store.js";
 import {
   buildBaseline,
   checkGate,
   DEFAULT_BASELINE_FILE,
+  FIRST_BASELINE_FILE_NAME,
   readBaseline,
   serializeBaseline,
   UPDATE_BASELINE_HINT,
@@ -28,6 +31,10 @@ import {
 import { DEFAULT_REPORT_FILE, formatReport } from "./report/format-report.js";
 import { runSuite } from "./report/run-suite.js";
 import { CLAIMED_CHECK_RESPONSES, copySeedScenarios, GOOD_RESPONSES, recordToDir } from "./report/testing.js";
+
+// Each test of the run command does 1 to 4 complete runs of the command line. Under CPU load, a
+// test can need more than the default time limit of 5000 ms.
+vi.setConfig({ testTimeout: 30_000 });
 
 interface CliRun {
   readonly code: number;
@@ -74,6 +81,8 @@ describe("parseCliArgs and resolveRunPaths", () => {
       baseline: null,
       report: null,
       updateBaseline: false,
+      judgeRecordings: null,
+      judgeModel: null,
       help: false,
       problem: null,
     });
@@ -82,6 +91,7 @@ describe("parseCliArgs and resolveRunPaths", () => {
       recordingsDir: DEFAULT_RECORDINGS_DIR,
       baselineFile: DEFAULT_BASELINE_FILE,
       reportFile: null,
+      judgeRecordingsDir: DEFAULT_JUDGE_RECORDINGS_DIR,
     });
   });
 
@@ -106,6 +116,7 @@ describe("parseCliArgs and resolveRunPaths", () => {
       recordingsDir: path.join(cwd, "rec"),
       baselineFile: path.join(cwd, "base", "baseline.json"),
       reportFile: path.join(cwd, "out", "report.md"),
+      judgeRecordingsDir: path.join(cwd, "judge-recordings"),
     });
   });
 
@@ -197,6 +208,8 @@ describe("runCli run", () => {
         "",
         "Scenarios: 3. pass: 3, fail: 0, problem: 0, bad recording: 0, not recorded: 0.",
         "Checks: 18 of 18 (100.0%) pass.",
+        "Faithfulness: the judge was not run.",
+        "Simulated caller: the simulated caller was not run.",
         "Baseline: 18 of 18 (100.0%) passed.",
         "Gate: pass.",
       ].join("\n"),
@@ -227,7 +240,9 @@ describe("runCli run", () => {
     expect(await readFile(baselineFile, "utf8")).toBe(baselineText);
     const suite = await runSuite({ recordingsDir, scenariosDir });
     const report = await readFile(path.join(dir, "out", "report.md"), "utf8");
-    expect(report).toBe(formatReport(suite, checkGate(suite, await readBaseline(baselineFile))));
+    const caller = await callerSuite({ callerRecordingsDir: path.join(dir, "caller-recordings") });
+    expect(report).toBe(formatReport(suite, checkGate(suite, await readBaseline(baselineFile)), undefined, caller));
+    expect(report).toContain("## Simulated caller\n\nThe simulated caller was not run.");
     expect(result.stdout.endsWith(`Wrote the report: ${path.join(dir, "out", "report.md")}`)).toBe(true);
   });
 
@@ -274,7 +289,9 @@ describe("runCli run", () => {
     const suite = await runSuite({ recordingsDir, scenariosDir });
 
     expect(result.code).toBe(CLI_EXIT_OK);
-    expect(report).toBe(formatReport(suite, checkGate(suite, buildBaseline(suite))));
+    const caller = await callerSuite({ callerRecordingsDir: path.join(dir, "caller-recordings") });
+    expect(report).toBe(formatReport(suite, checkGate(suite, buildBaseline(suite)), undefined, caller));
+    expect(report).toContain("## Simulated caller\n\nThe simulated caller was not run.");
     expect(report).toContain("| Gate | pass |");
     expect(report).toContain("| Checks that pass | 15 of 18 (83.3%) |");
     expect(report).toContain("| Checks that passed in the baseline | 15 of 18 (83.3%) |");
@@ -414,6 +431,103 @@ describe("runCli run", () => {
     expect(result.code).toBe(CLI_EXIT_INVALID_SCENARIOS);
     expect(result.stderr).toMatch(/^Scenario problems \(1\):\n- broken\.json: not valid JSON/);
     expect(result.stdout).toBe("");
+  });
+
+  const FIRST_HEADING = "## Comparison with the first baseline";
+
+  /** Records the good responses, writes the baseline, and keeps that baseline as the first baseline. */
+  async function writeGoodFirstBaseline(): Promise<string> {
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
+    expect((await run(["run", ...options(), "--update-baseline"], dir)).code).toBe(CLI_EXIT_OK);
+    const firstFile = path.join(dir, FIRST_BASELINE_FILE_NAME);
+    await writeFile(firstFile, await readFile(baselineFile, "utf8"), "utf8");
+    return firstFile;
+  }
+
+  async function recordRegression(): Promise<void> {
+    await rm(recordingsDir, { recursive: true, force: true });
+    await recordToDir({
+      recordingsDir,
+      scenariosDir,
+      responses: { ...GOOD_RESPONSES, "claimed-check-first-order": CLAIMED_CHECK_RESPONSES },
+    });
+  }
+
+  it("(h) compares a regression with the first baseline in the report, with the same exit code as with no first baseline file", async () => {
+    const firstFile = await writeGoodFirstBaseline();
+    await recordRegression();
+
+    const result = await run(["run", ...options(), "--report=with.md"], dir);
+    await rm(firstFile);
+    const without = await run(["run", ...options(), "--report=without.md"], dir);
+
+    expect(result.code).toBe(CLI_EXIT_GATE_FAILED);
+    expect(result.code).toBe(without.code);
+    expect(result.stderr).toBe("");
+    const report = await readFile(path.join(dir, "with.md"), "utf8");
+    const plain = await readFile(path.join(dir, "without.md"), "utf8");
+    expect(plain).not.toContain(FIRST_HEADING);
+    expect(report.startsWith(plain.slice(0, -1))).toBe(true);
+    expect(report.split("\n").filter((line) => line === FIRST_HEADING)).toHaveLength(1);
+    expect(report).toContain("The run and the first baseline have the same check set: 18 checks in 3 scenarios.");
+    expect(report).toContain("| `claimed-check-first-order` | 10 of 10 (100.0%) | 7 of 10 (70.0%) | -3 |");
+    expect(report).toContain("| `order-status-basic` | 4 of 4 (100.0%) | 4 of 4 (100.0%) | equal |");
+    expect(report.endsWith("| Total | 18 of 18 (100.0%) | 15 of 18 (83.3%) | -3 |\n")).toBe(true);
+  });
+
+  it("(h) reads the first baseline file only from the directory of the --baseline file, not from the working folder", async () => {
+    await writeGoodFirstBaseline();
+    const otherBaseline = path.join(dir, "other", "baseline.json");
+    await mkdir(path.dirname(otherBaseline), { recursive: true });
+    await writeFile(otherBaseline, await readFile(baselineFile, "utf8"), "utf8");
+    const argv = ["run", "--dir=scenarios", `--recordings=${recordingsDir}`, `--baseline=${otherBaseline}`];
+
+    const result = await run([...argv, "--report=report.md"], dir);
+
+    expect(result.code).toBe(CLI_EXIT_OK);
+    expect(await readFile(path.join(dir, "report.md"), "utf8")).not.toContain(FIRST_HEADING);
+  });
+
+  it("(i) writes no section and no message with no first baseline file, also after --update-baseline", async () => {
+    await recordToDir({ recordingsDir, scenariosDir, responses: GOOD_RESPONSES });
+
+    const update = await run(["run", ...options(), "--update-baseline", "--report=update.md"], dir);
+    const again = await run(["run", ...options(), "--report=report.md"], dir);
+
+    expect(update.code).toBe(CLI_EXIT_OK);
+    expect(again.code).toBe(CLI_EXIT_OK);
+    expect(update.stderr).toBe("");
+    expect(again.stderr).toBe("");
+    expect(await readFile(path.join(dir, "update.md"), "utf8")).not.toContain(FIRST_HEADING);
+    expect(await readFile(path.join(dir, "report.md"), "utf8")).not.toContain(FIRST_HEADING);
+  });
+
+  it("(j) writes the report with no section and a message for a first baseline file that is not valid, with the same exit code", async () => {
+    const firstFile = await writeGoodFirstBaseline();
+    await recordRegression();
+    await writeFile(firstFile, "{ not json", "utf8");
+
+    const result = await run(["run", ...options(), "--report=report.md"], dir);
+    await rm(firstFile);
+    const without = await run(["run", ...options(), "--report=without.md"], dir);
+
+    expect(result.code).toBe(CLI_EXIT_GATE_FAILED);
+    expect(result.code).toBe(without.code);
+    expect(result.stderr.startsWith(`Baseline problems in ${firstFile} (1):\n- not valid JSON (`)).toBe(true);
+    expect(result.stderr.endsWith(")\nThe report has no comparison with the first baseline.")).toBe(true);
+    expect(result.stderr.split("\n")).toHaveLength(3);
+    expect(without.stderr).toBe("");
+    expect(await readFile(path.join(dir, "report.md"), "utf8")).toBe(await readFile(path.join(dir, "without.md"), "utf8"));
+  });
+
+  it("(j) does not read the first baseline file when the command writes no report", async () => {
+    const firstFile = await writeGoodFirstBaseline();
+    await writeFile(firstFile, "{}", "utf8");
+
+    const result = await run(["run", ...options()], dir);
+
+    expect(result.code).toBe(CLI_EXIT_OK);
+    expect(result.stderr).toBe("");
   });
 });
 

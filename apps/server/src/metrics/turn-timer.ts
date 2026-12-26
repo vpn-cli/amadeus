@@ -27,6 +27,14 @@ interface TurnTimingEntry {
   tFirstAckSent: number | null;
   /** End mark of tts_first_audio_ms and total_ms: first reply frame written to WS. */
   tFirstReplySent: number | null;
+  /** End mark of the newest turn detector score call with a result (monotonic ms). */
+  tTurnDetector: number | null;
+  /** Duration of the newest turn detector score call with a result, in ms. */
+  turnDetectorMs: number | null;
+  /** Result of the newest turn detector score call: 0 to 1, or null for no score. */
+  turnDetectorScore: number | null;
+  /** The number of turn detector score calls with a result in the turn. */
+  turnDetectorCalls: number;
 }
 
 /**
@@ -61,6 +69,10 @@ function createEmptyEntry(): TurnTimingEntry {
     tFirstSentence: null,
     tFirstAckSent: null,
     tFirstReplySent: null,
+    tTurnDetector: null,
+    turnDetectorMs: null,
+    turnDetectorScore: null,
+    turnDetectorCalls: 0,
   };
 }
 
@@ -248,6 +260,23 @@ export class TurnTimer {
     if (entry.t0Server !== null) {
       entry.totalMs = Math.max(0, at - entry.t0Server);
     }
+  }
+
+  /**
+   * Records the result of one turn detector score call (the turn detector stage).
+   * The marks keep the newest call and count the calls. buildMetrics does not use them.
+   */
+  recordTurnDetectorScore(
+    turnId: number,
+    at: number,
+    durationMs: number,
+    score: number | null,
+  ): void {
+    const entry = this.getOrCreate(turnId);
+    entry.tTurnDetector = at;
+    entry.turnDetectorMs = durationMs;
+    entry.turnDetectorScore = score;
+    entry.turnDetectorCalls += 1;
   }
 
   recordInterrupt(turnId: number, detectToStopMs: number): void {

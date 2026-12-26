@@ -28,7 +28,47 @@ export interface ServerConfig {
   readonly port: number;
   readonly host: string;
   readonly logLevel: z.infer<typeof LogLevelSchema>;
+  /** SESSION_CONNECT_TTL_MS: the life of an unconnected session and of the token at the /ws/voice upgrade. */
   readonly sessionConnectTtlMs: number;
+  /** SESSION_DATA_TTL_MS: the life of the token at the routes that return call data. */
+  readonly sessionDataTtlMs: number;
+}
+
+/** The default of SESSION_DATA_TTL_MS: 24 h. */
+export const DEFAULT_SESSION_DATA_TTL_MS = 86_400_000;
+
+const NOT_AN_INTEGER_MESSAGE =
+  "SESSION_DATA_TTL_MS must be an integer in ms, written with digits only, or no value.";
+
+/**
+ * Reads SESSION_DATA_TTL_MS. No value, an empty value and spaces only give the default.
+ * A value that is not written with digits only, or that is not a safe integer, throws.
+ */
+function parseSessionDataTtlMs(raw: string | undefined): number {
+  const value = raw?.trim() ?? "";
+  if (value === "") {
+    return DEFAULT_SESSION_DATA_TTL_MS;
+  }
+  const ms = /^\d+$/.test(value) ? Number(value) : Number.NaN;
+  if (!Number.isSafeInteger(ms)) {
+    throw new Error(NOT_AN_INTEGER_MESSAGE);
+  }
+  return ms;
+}
+
+/**
+ * Throws when the data life is not a safe integer, or is smaller than the connect life.
+ * loadConfig and buildApp use it, so a wrong value stops the server start.
+ */
+export function assertSessionDataTtl(sessionConnectTtlMs: number, sessionDataTtlMs: number): void {
+  if (!Number.isSafeInteger(sessionDataTtlMs)) {
+    throw new Error(NOT_AN_INTEGER_MESSAGE);
+  }
+  if (sessionDataTtlMs < sessionConnectTtlMs) {
+    throw new Error(
+      `SESSION_DATA_TTL_MS (${sessionDataTtlMs}) must be equal to or larger than SESSION_CONNECT_TTL_MS (${sessionConnectTtlMs}).`,
+    );
+  }
 }
 
 /**
@@ -47,11 +87,15 @@ export function loadConfig(
         : env.SESSION_CONNECT_TTL_MS,
   });
 
+  const sessionDataTtlMs = parseSessionDataTtlMs(env.SESSION_DATA_TTL_MS);
+  assertSessionDataTtl(parsed.SESSION_CONNECT_TTL_MS, sessionDataTtlMs);
+
   return {
     port: parsed.PORT,
     host: parsed.HOST,
     logLevel: parsed.LOG_LEVEL,
     sessionConnectTtlMs: parsed.SESSION_CONNECT_TTL_MS,
+    sessionDataTtlMs,
   };
 }
 
@@ -89,6 +133,21 @@ export function loadDatabasePath(
 
   if (raw === ":memory:" || raw.startsWith("file::memory:")) {
     return raw;
+  }
+  return path.isAbsolute(raw) ? raw : path.resolve(REPO_ROOT, raw);
+}
+
+/**
+ * Resolves WEB_CLIENT_DIR, the folder of the built web client, relative to the repository root.
+ * No value, an empty value or spaces only: null (the server gives no static file).
+ * It does not read the disk.
+ */
+export function loadWebClientDir(
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const raw = env.WEB_CLIENT_DIR?.trim() ?? "";
+  if (raw === "") {
+    return null;
   }
   return path.isAbsolute(raw) ? raw : path.resolve(REPO_ROOT, raw);
 }

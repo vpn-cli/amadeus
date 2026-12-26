@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "id": "near-miss-order-praise",
+  "title": "A caller who names an order but asks no question gets no tool call",
+  "tags": ["near-miss"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "My last order came two days early. I just wanted to say thanks.",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "no_claimed_check" },
+        { "type": "max_words", "value": 40 }
+      ]
+    }
+  ]
+}

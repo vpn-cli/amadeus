@@ -398,3 +398,153 @@ describe("fake adapters", () => {
     expect(goodbye.some((b) => b !== 0)).toBe(true);
   });
 });
+
+describe("fake adapters: usage reports by option", () => {
+  async function runSttTurn(
+    turn: NonNullable<ConstructorParameters<typeof FakeSttAdapter>[0]["turns"]>[number],
+  ): Promise<unknown[]> {
+    const scheduler = new TestScheduler();
+    const adapter = new FakeSttAdapter({ scheduler, turns: [turn] });
+    const session = await adapter.open({
+      sampleRate: 16000,
+      channels: 1,
+      encoding: "linear16",
+    });
+    const received: unknown[] = [];
+    const reader = (async () => {
+      for await (const ev of session.events) {
+        received.push(ev);
+      }
+    })();
+    session.startTurn(1);
+    session.push(new Uint8Array(640));
+    await session.finalize(1);
+    scheduler.advanceBy(40);
+    await Promise.resolve();
+    await session.close();
+    await reader;
+    expect(scheduler.liveCount).toBe(0);
+    return received;
+  }
+
+  async function runTtsTurn(
+    turn: NonNullable<ConstructorParameters<typeof FakeTtsAdapter>[0]["turns"]>[number],
+  ): Promise<Array<{ readonly type: string; readonly [key: string]: unknown }>> {
+    const scheduler = new TestScheduler();
+    const tts = new FakeTtsAdapter({ scheduler, turns: [turn] });
+    const session = await tts.open({
+      sampleRate: 24000,
+      channels: 1,
+      encoding: "linear16",
+    });
+    const ttsTurn = session.startTurn(1, new AbortController().signal);
+    ttsTurn.push("Hello world.");
+    ttsTurn.end();
+    const received: Array<{ readonly type: string; readonly [key: string]: unknown }> = [];
+    const reader = (async () => {
+      for await (const item of ttsTurn.audio) {
+        received.push({ ...item });
+      }
+    })();
+    scheduler.advanceBy(100);
+    await reader;
+    await session.close();
+    return received;
+  }
+
+  it("FakeStt with usageAudioMs [300, 700, 10000] sends 3 final events", async () => {
+    const received = await runSttTurn({
+      text: "hello",
+      latencyMs: 40,
+      usageAudioMs: [300, 700, 10_000],
+    });
+    expect(received).toStrictEqual([
+      { type: "final", turnId: 1, text: "", fromFinalize: false, usage: { audioMs: 300 } },
+      { type: "final", turnId: 1, text: "", fromFinalize: false, usage: { audioMs: 700 } },
+      {
+        type: "final",
+        turnId: 1,
+        text: "hello",
+        fromFinalize: true,
+        usage: { audioMs: 10_000 },
+      },
+    ]);
+  });
+
+  it("FakeStt with no option or with [] sends one final event with no usage", async () => {
+    const noOption = await runSttTurn({ text: "hello", latencyMs: 40 });
+    const empty = await runSttTurn({ text: "hello", latencyMs: 40, usageAudioMs: [] });
+    for (const received of [noOption, empty]) {
+      expect(received).toStrictEqual([
+        { type: "final", turnId: 1, text: "hello", fromFinalize: true },
+      ]);
+      expect(received[0]).not.toHaveProperty("usage");
+    }
+  });
+
+  it("FakeTts with usageChars [5, 12, 40] sends 3 flushed chunks after the audio chunks", async () => {
+    const received = await runTtsTurn({ usageChars: [5, 12, 40] });
+    const firstFlushed = received.findIndex((c) => c.type === "flushed");
+    expect(firstFlushed).toBeGreaterThan(0);
+    const audio = received.slice(0, firstFlushed);
+    expect(audio.every((c) => c.type === "audio")).toBe(true);
+    expect(audio.some((c) => "usage" in c)).toBe(false);
+    expect(received.slice(firstFlushed)).toStrictEqual([
+      { type: "flushed", flushedChars: 12, usage: { chars: 5 } },
+      { type: "flushed", flushedChars: 12, usage: { chars: 12 } },
+      { type: "flushed", flushedChars: 12, usage: { chars: 40 } },
+    ]);
+  });
+
+  it("FakeTts with no option sends one flushed chunk with no usage", async () => {
+    const received = await runTtsTurn({});
+    const flushed = received.filter((c) => c.type === "flushed");
+    expect(flushed).toStrictEqual([{ type: "flushed", flushedChars: 12 }]);
+    expect(flushed[0]).not.toHaveProperty("usage");
+    expect(received.at(-1)).toStrictEqual({ type: "flushed", flushedChars: 12 });
+  });
+
+  it("FakeTts with omitFlushed and usageChars [5] sends no flushed chunk", async () => {
+    const received = await runTtsTurn({ omitFlushed: true, usageChars: [5] });
+    expect(received.length).toBeGreaterThan(0);
+    expect(received.every((c) => c.type === "audio")).toBe(true);
+    expect(received.filter((c) => c.type === "flushed")).toStrictEqual([]);
+  });
+});
+
+describe("FakeLlm preToolTokens (G29)", () => {
+  it("sends one token event for each preToolTokens entry before the tool call, and not preToolText", async () => {
+    const scheduler = new TestScheduler();
+    const llm = new FakeLlmAdapter({
+      scheduler,
+      defaultLatencyMs: 0,
+      responses: [
+        {
+          kind: "tool_call",
+          preToolTokens: ["No", " worries", "!", " Let", " me", " pull", " that", " up", " for", " you", ".", "\n\n"],
+          preToolText: "This text is not sent.",
+          calls: [{ id: "call_t3", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' }],
+        },
+      ],
+    });
+
+    const events: LlmStreamEvent[] = [];
+    for await (const ev of llm.stream([{ role: "user", content: "Where is my order?" }], [], new AbortController().signal)) {
+      events.push(ev);
+    }
+
+    expect(events.filter((ev) => ev.type === "token")).toEqual(
+      ["No", " worries", "!", " Let", " me", " pull", " that", " up", " for", " you", ".", "\n\n"].map((text) => ({
+        type: "token",
+        text,
+      })),
+    );
+    expect(events.slice(12).map((ev) => ev.type)).toEqual(["tool_call", "done"]);
+    expect(events[12]).toEqual({
+      type: "tool_call",
+      id: "call_t3",
+      name: "get_order_status",
+      argumentsJson: '{"order_id":"1042"}',
+    });
+  });
+});

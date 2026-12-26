@@ -2,20 +2,27 @@ import { describe, expect, it } from "vitest";
 import {
   ClientJsonEventSchema,
   CreateSessionBodySchema,
+  CreateSessionResponseSchema,
   EndReasonSchema,
   GetSessionResponseSchema,
   ProtocolVersionSchema,
+  ResumeEventSchema,
   ServerJsonEventSchema,
   SessionModeSchema,
   SessionReadyEventSchema,
   SessionStartEventSchema,
   SessionStateSchema,
+  SessionTokenSchema,
   TranscriptItemSchema,
   TurnOutcomeSchema,
+  VoiceWsQuerySchema,
   type ClientJsonEvent,
+  type CreateSessionResponse,
   type GetSessionResponse,
+  type ResumeEvent,
   type ServerJsonEvent,
   type TranscriptItem,
+  type VoiceWsQuery,
 } from "./index.js";
 
 function jsonRoundTrip(value: unknown): unknown {
@@ -601,5 +608,232 @@ describe("protocol JSON event schemas", () => {
     expect(
       CreateSessionBodySchema.safeParse({ mode: "agent", extra: 1 }).success,
     ).toBe(false);
+  });
+});
+
+describe("GetSessionResponseSchema: the field summary", () => {
+  type SessionSummary = NonNullable<GetSessionResponse["summary"]>;
+
+  const base: GetSessionResponse = {
+    session: {
+      id: "22222222-2222-4222-8222-222222222222",
+      started_at: 1700000000000,
+      ended_at: 1700000010000,
+      end_reason: "user_end_call",
+      timezone: "UTC",
+      config: {},
+    },
+    transcript: [],
+    metrics: [],
+    errors: [],
+  };
+
+  const okSummary: SessionSummary = {
+    status: "ok",
+    intent: "Check two orders",
+    orders: [
+      { order_id: "1042", status: "shipped" },
+      { order_id: "2077", status: null },
+    ],
+    result: "The agent gave the status of order 1042.",
+    follow_up: "Send the tracking link of order 2077.",
+    model: "openai/gpt-oss-20b",
+    prompt_version: "summary-v1",
+    reason: null,
+    created_at: 1700000011000,
+  };
+
+  function notOk(
+    status: "failed" | "skipped",
+    reason: NonNullable<SessionSummary["reason"]>,
+  ): SessionSummary {
+    return {
+      status,
+      intent: null,
+      orders: null,
+      result: null,
+      follow_up: null,
+      model: "openai/gpt-oss-20b",
+      prompt_version: "summary-v1",
+      reason,
+      created_at: 1700000011000,
+    };
+  }
+
+  it.each([
+    { name: "null", summary: null },
+    { name: "an ok summary with 2 orders", summary: okSummary },
+    { name: "failed / invalid_reply", summary: notOk("failed", "invalid_reply") },
+    { name: "failed / llm_error", summary: notOk("failed", "llm_error") },
+    { name: "failed / timeout", summary: notOk("failed", "timeout") },
+    { name: "failed / shutdown", summary: notOk("failed", "shutdown") },
+    { name: "skipped / no_user_turn", summary: notOk("skipped", "no_user_turn") },
+  ])("round-trips the summary value: $name", ({ summary }) => {
+    const response: GetSessionResponse = { ...base, summary };
+    const parsed = GetSessionResponseSchema.safeParse(jsonRoundTrip(response));
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data).toEqual(response);
+      expect("summary" in parsed.data).toBe(true);
+      expect(parsed.data.summary).toEqual(summary);
+    }
+  });
+
+  it("rejects a summary with a wrong status", () => {
+    const parsed = GetSessionResponseSchema.safeParse({
+      ...base,
+      summary: { ...okSummary, status: "done" },
+    });
+    expect(parsed.success).toBe(false);
+  });
+
+  it("rejects a summary with a wrong reason", () => {
+    const parsed = GetSessionResponseSchema.safeParse({
+      ...base,
+      summary: { ...notOk("failed", "llm_error"), reason: "rate_limited" },
+    });
+    expect(parsed.success).toBe(false);
+  });
+
+  it("accepts an object with no key summary, because the field is optional", () => {
+    const parsed = GetSessionResponseSchema.safeParse(jsonRoundTrip(base));
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data).toEqual(base);
+      expect("summary" in parsed.data).toBe(false);
+    }
+  });
+});
+
+describe("session token schemas", () => {
+  const token = "a".repeat(64);
+
+  it("SessionTokenSchema accepts 1 and 512 characters and rejects 0 and 513 characters", () => {
+    expect(SessionTokenSchema.parse("a")).toBe("a");
+    expect(SessionTokenSchema.parse("a".repeat(512))).toBe("a".repeat(512));
+    expect(SessionTokenSchema.safeParse("").success).toBe(false);
+    expect(SessionTokenSchema.safeParse("a".repeat(513)).success).toBe(false);
+  });
+
+  it("round-trips CreateSessionResponseSchema with a token and with no token", () => {
+    const withToken: CreateSessionResponse = {
+      session_id: "s-1",
+      token,
+      token_expires_at: 1700000060000,
+    };
+    const withNoToken: CreateSessionResponse = { session_id: "s-1" };
+    expect(CreateSessionResponseSchema.parse(jsonRoundTrip(withToken))).toEqual(
+      withToken,
+    );
+    expect(
+      CreateSessionResponseSchema.parse(jsonRoundTrip(withNoToken)),
+    ).toEqual(withNoToken);
+  });
+
+  it("rejects CreateSessionResponseSchema with an empty token, a token of 513 characters and a negative token_expires_at", () => {
+    expect(
+      CreateSessionResponseSchema.safeParse({
+        session_id: "s-1",
+        token: "",
+        token_expires_at: 1700000060000,
+      }).success,
+    ).toBe(false);
+    expect(
+      CreateSessionResponseSchema.safeParse({
+        session_id: "s-1",
+        token: "a".repeat(513),
+        token_expires_at: 1700000060000,
+      }).success,
+    ).toBe(false);
+    expect(
+      CreateSessionResponseSchema.safeParse({
+        session_id: "s-1",
+        token,
+        token_expires_at: -1,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("round-trips VoiceWsQuerySchema with a token and with no token", () => {
+    const withToken: VoiceWsQuery = { session_id: "s-1", token };
+    const withNoToken: VoiceWsQuery = { session_id: "s-1" };
+    expect(VoiceWsQuerySchema.parse(jsonRoundTrip(withToken))).toEqual(
+      withToken,
+    );
+    expect(VoiceWsQuerySchema.parse(jsonRoundTrip(withNoToken))).toEqual(
+      withNoToken,
+    );
+  });
+
+  it("rejects VoiceWsQuerySchema with an empty token and a token of 513 characters", () => {
+    expect(
+      VoiceWsQuerySchema.safeParse({ session_id: "s-1", token: "" }).success,
+    ).toBe(false);
+    expect(
+      VoiceWsQuerySchema.safeParse({ session_id: "s-1", token: "a".repeat(513) })
+        .success,
+    ).toBe(false);
+  });
+});
+
+describe("resume event (contract proposal 3)", () => {
+  const validResume: ResumeEvent = {
+    type: "resume",
+    turn_id: 3,
+    played_ms: 420.5,
+    paused_ms: 180,
+  };
+
+  function expectBothSchemasReject(value: unknown): void {
+    expect(ResumeEventSchema.safeParse(value).success).toBe(false);
+    expect(ClientJsonEventSchema.safeParse(value).success).toBe(false);
+  }
+
+  it("round-trips ResumeEventSchema through JSON", () => {
+    const event: ResumeEvent = { ...validResume };
+    expect(ResumeEventSchema.parse(JSON.parse(JSON.stringify(event)))).toEqual(
+      event,
+    );
+  });
+
+  it("ClientJsonEventSchema accepts resume", () => {
+    const result = ClientJsonEventSchema.safeParse(validResume);
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual(validResume);
+  });
+
+  it("accepts resume with played_ms 0 and paused_ms 0", () => {
+    const zero: ResumeEvent = { ...validResume, played_ms: 0, paused_ms: 0 };
+    expect(ResumeEventSchema.safeParse(zero).success).toBe(true);
+    expect(ClientJsonEventSchema.safeParse(zero).success).toBe(true);
+  });
+
+  it("rejects resume with a negative paused_ms", () => {
+    expectBothSchemasReject({ ...validResume, paused_ms: -1 });
+  });
+
+  it("rejects resume with turn_id 0", () => {
+    expectBothSchemasReject({ ...validResume, turn_id: 0 });
+  });
+
+  it("rejects resume with an absent field", () => {
+    const fields = ["turn_id", "played_ms", "paused_ms"] as const;
+    for (const field of fields) {
+      const withoutField = Object.fromEntries(
+        Object.entries(validResume).filter(([key]) => key !== field),
+      );
+      expect(Object.keys(withoutField)).toHaveLength(3);
+      expect(field in withoutField).toBe(false);
+      expectBothSchemasReject(withoutField);
+    }
+  });
+
+  it("rejects resume with a negative played_ms and with a turn_id that is not an integer", () => {
+    expectBothSchemasReject({ ...validResume, played_ms: -1 });
+    expectBothSchemasReject({ ...validResume, turn_id: 1.5 });
+  });
+
+  it("ServerJsonEventSchema rejects resume", () => {
+    expect(ServerJsonEventSchema.safeParse(validResume).success).toBe(false);
   });
 });

@@ -2,6 +2,7 @@ import { computeHeardPrefix } from "./heard.js";
 import type {
   Effect,
   EndReason,
+  FallbackCause,
   FallbackDeferredSource,
   PipelineStage,
   ReduceResult,
@@ -261,6 +262,7 @@ export function clearActiveTurnFields(state: SessionContext): SessionContext {
     modelAckText: null,
     ackAudioMs: null,
     firstAckByteAt: null,
+    ackPausedMs: 0,
     speakableChars: 0,
     sentences: [],
     sentence1AudioMs: null,
@@ -312,6 +314,7 @@ export function startTurn(
     modelAckText: null,
     ackAudioMs: null,
     firstAckByteAt: null,
+    ackPausedMs: 0,
     speakableChars: 0,
     sentences: [],
     sentence1AudioMs: null,
@@ -349,11 +352,29 @@ export function startTurn(
 }
 
 /**
+ * Gives the cause of a fallback clip from the stage of the error.
+ * A failure of the LLM, tool or TTS stage comes after the caller was heard,
+ * so it gives "agent_error". Each other stage gives "not_heard".
+ */
+export function fallbackCauseForStage(stage: PipelineStage): FallbackCause {
+  switch (stage) {
+    case "llm":
+    case "tool":
+    case "tts":
+      return "agent_error";
+    default:
+      return "not_heard";
+  }
+}
+
+/**
  * Enters a fallback clip turn in SPEAKING ([DECIDED R6, R8, N1, N2]).
+ * The stage of the error gives the cause of the clip (fallbackCauseForStage).
  */
 export function enterFallbackClip(
   state: SessionContext,
   logEvent: string,
+  errorStage: PipelineStage,
   failedTurnId: number | null,
   outcome: "fallback" | "failed",
   preEffects: readonly Effect[] = [],
@@ -364,6 +385,7 @@ export function enterFallbackClip(
   } = {},
 ): ReduceResult {
   const clipTurnId = state.nextTurnId;
+  const fallbackCause = fallbackCauseForStage(errorStage);
   const nextState: SessionContext = {
     ...state,
     state: "SPEAKING",
@@ -394,9 +416,14 @@ export function enterFallbackClip(
   }
 
   effects.push(
-    { type: "store_clip_turn", turnId: clipTurnId, clip: "fallback" },
+    {
+      type: "store_clip_turn",
+      turnId: clipTurnId,
+      clip: "fallback",
+      fallbackCause,
+    },
     { type: "send_audio_start", turnId: clipTurnId, kind: "clip" },
-    { type: "send_clip", turnId: clipTurnId, clip: "fallback" },
+    { type: "send_clip", turnId: clipTurnId, clip: "fallback", fallbackCause },
     { type: "send_agent_audio_end", turnId: clipTurnId },
   );
 
@@ -516,6 +543,7 @@ export function gateListeningFallback(
   return enterFallbackClip(
     cleared,
     source,
+    "stt",
     failedTurnId,
     outcome,
     immediateEffects,
@@ -673,7 +701,7 @@ export function buildSpeakingInterruptEffects(
       text: heard.text,
       ackText: heard.ackText,
       replyText: heard.replyText,
-      playedMs: state.ackSource === "model" ? playedMs : heard.replyPlayedMs,
+      playedMs,
       interrupted: true,
       heardEstimated: heard.heardEstimated,
     },

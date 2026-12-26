@@ -30,6 +30,12 @@ export type TimeoutKey =
 
 export type ClipKind = "ack" | "fallback" | "goodbye";
 
+/**
+ * Why a fallback clip plays. "not_heard": the STT stage did not give a text.
+ * "agent_error": the LLM, tool or TTS stage failed after the caller was heard.
+ */
+export type FallbackCause = "not_heard" | "agent_error";
+
 export type AckSource = "clip" | "model";
 
 export type TtsSegment = "ack" | "reply";
@@ -114,6 +120,7 @@ export interface SessionContext {
   readonly modelAckText: string | null;
   readonly ackAudioMs: number | null;
   readonly firstAckByteAt: number | null;
+  readonly ackPausedMs: number;
   readonly fallbackPending: boolean;
   readonly fallbackDeferredSource: FallbackDeferredSource | null;
   readonly speakableChars: number;
@@ -259,6 +266,13 @@ export type ReducerEvent =
       readonly detectToStopMs: number;
     }
   | {
+      readonly type: "RESUME";
+      readonly at: number;
+      readonly turnId: number;
+      readonly playedMs: number;
+      readonly pausedMs: number;
+    }
+  | {
       readonly type: "TIMEOUT";
       readonly at: number;
       readonly key: TimeoutKey;
@@ -350,6 +364,7 @@ export type Effect =
       readonly type: "send_clip";
       readonly turnId: number;
       readonly clip: ClipKind;
+      readonly fallbackCause?: FallbackCause;
     }
   | {
       readonly type: "speak_ack_text";
@@ -461,6 +476,7 @@ export type Effect =
       readonly type: "store_clip_turn";
       readonly turnId: number;
       readonly clip: "fallback" | "goodbye";
+      readonly fallbackCause?: FallbackCause;
     }
   | {
       readonly type: "enqueue_tool_call";

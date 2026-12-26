@@ -243,6 +243,8 @@ describe("runSuite", () => {
       "excludes",
       "max_words",
       "no_markdown",
+      "help_article",
+      "no_unconfirmed_cancel",
     ]);
   });
 
@@ -264,5 +266,30 @@ describe("runSuite", () => {
     });
 
     expect(await runSuite({ recordingsDir, scenariosDir })).toEqual(await runSuite({ recordingsDir, scenariosDir }));
+  });
+
+  it("keeps the tool results of each turn", async () => {
+    await recordToDir({
+      recordingsDir,
+      scenariosDir,
+      responses: { "order-status-basic": GOOD_RESPONSES["order-status-basic"] ?? [] },
+    });
+
+    const suite = await runSuite({ recordingsDir, scenariosDir });
+
+    const basic = byId(suite.scenarios, "order-status-basic");
+    expect(basic.status).toBe("pass");
+    const results = basic.turns[0]?.toolResults ?? [];
+    expect(results).toHaveLength(1);
+    expect(results[0]?.name).toBe("get_order_status");
+    expect(results[0]?.args).toEqual({ order_id: "1042" });
+    expect(results[0]?.ok).toBe(true);
+    expect((JSON.parse(results[0]?.resultJson ?? "null") as { status?: unknown }).status).toBe("in_transit");
+
+    const nearMiss = byId(suite.scenarios, "near-miss-shipping-time");
+    expect(nearMiss.status).toBe("not_recorded");
+    expect(nearMiss.turns.length).toBeGreaterThan(0);
+    expect(nearMiss.turns.every((turn) => turn.toolResults.length === 0)).toBe(true);
+    expect(nearMiss.turns.map((turn) => turn.toolResults)).toEqual(nearMiss.turns.map(() => []));
   });
 });

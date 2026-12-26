@@ -1,0 +1,33 @@
+# Local run of the Amadeus image with the keyless demo adapters. It needs no API key and no .env file.
+# docs/container.md describes the build, the run, the variables and the volume.
+# This file has no variable substitution and no env_file, so a local .env file changes nothing.
+name: amadeus
+
+services:
+  server:
+    build:
+      context: .
+    image: amadeus:local
+    environment:
+      # The keyless demo: demo STT, LLM and TTS adapters, and the local Silero VAD model. No provider call.
+      VOICE_MODE: agent
+      VOICE_ADAPTERS: demo
+      VAD_PROVIDER: silero
+      # On SIGTERM, the server waits a maximum of 15 s for the open calls.
+      SHUTDOWN_DRAIN_MS: "15000"
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - amadeus-data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/readyz').then((r) => process.exit(r.status === 200 ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    stop_signal: SIGTERM
+    # Longer than SHUTDOWN_DRAIN_MS (15 s) plus the close limit of the server (5 s).
+    stop_grace_period: 30s
+
+volumes:
+  amadeus-data:

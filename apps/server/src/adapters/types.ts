@@ -10,6 +10,7 @@ export const STAGE_ERROR_CODES = {
   VAD_OPEN_FAILED: "vad_open_failed",
   BAD_FRAME_SIZE: "bad_frame_size",
   VAD_ERROR: "vad_error",
+  TURN_DETECTOR_ERROR: "turn_detector_error",
   // STT
   STT_DROP: "stt_drop",
   STT_WS_ERROR: "stt_ws_error",
@@ -125,7 +126,45 @@ export interface VadSegmenterAdapter {
   open(): Promise<VadSegmenter>;
 }
 
+// --- Turn detector ---
+export interface TurnDetectorCapabilities {
+  /** True if the detector reads the mic audio. False if it reads only the transcript. */
+  readonly audio: boolean;
+}
+
+export interface TurnDetectorInput {
+  readonly turnId: number;
+  /** The newest partial transcript of the turn. An empty string if the STT gave no text. */
+  readonly transcript: string;
+  /** The time in ms from the end of the last voiced VAD window to this request. */
+  readonly silenceMs: number;
+}
+
+export interface TurnDetectorSession {
+  startTurn(turnId: number): void;
+  /** One mic frame of the turn: 640 B PCM16LE mono 16 kHz. The runtime calls it only if capabilities.audio is true. */
+  push?(pcm16Frame640B: Uint8Array): void;
+  /**
+   * Gives the probability, from 0 to 1, that the user turn is complete.
+   * null means no score. The policy then uses the fixed wait.
+   * The call stops promptly when signal aborts.
+   */
+  score(input: TurnDetectorInput, signal: AbortSignal): Promise<number | null>;
+  close(): Promise<void>;
+}
+
+export interface TurnDetectorAdapter {
+  readonly name: string;
+  readonly capabilities: TurnDetectorCapabilities;
+  open(): Promise<TurnDetectorSession>;
+}
+
 // --- STT ---
+export interface SttUsage {
+  /** The audio of the turn that the adapter counts for the cost, in ms. It is a total of the turn to this event. */
+  readonly audioMs: number;
+}
+
 export type SttEvent =
   | { readonly type: "partial"; readonly turnId: number; readonly text: string }
   | {
@@ -133,6 +172,7 @@ export type SttEvent =
       readonly turnId: number;
       readonly text: string;
       readonly fromFinalize: boolean;
+      readonly usage?: SttUsage;
     }
   | { readonly type: "error"; readonly error: AdapterError };
 
@@ -220,10 +260,16 @@ export interface TtsSessionConfig {
   readonly encoding: "linear16";
 }
 
+export interface TtsUsage {
+  /** The characters of the TtsTurn that the adapter counts for the cost. It is a total of the TtsTurn to this chunk. */
+  readonly chars: number;
+}
+
 export interface TtsAudioChunk {
   readonly type: "audio" | "flushed";
   readonly pcm24k?: Uint8Array;
   readonly flushedChars?: number;
+  readonly usage?: TtsUsage;
 }
 
 export interface TtsTurn {

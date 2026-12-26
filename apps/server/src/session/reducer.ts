@@ -115,6 +115,7 @@ function checkScopeGuard(
 
     case "PLAYBACK_DONE":
     case "INTERRUPT":
+    case "RESUME":
       if (state.state === "IDLE") {
         return null;
       }
@@ -678,6 +679,7 @@ function handleVadEnd(
       return enterFallbackClip(
         cleared,
         deferredSource,
+        "stt",
         captureTurnId,
         "failed",
         [recordVadEnd],
@@ -1348,7 +1350,14 @@ function handleLlmDone(
     ...clearActiveTurnFields(state),
     reqGen: nextReqGen,
   };
-  return enterFallbackClip(cleared, "llm_empty", turnId, "fallback", preEffects);
+  return enterFallbackClip(
+    cleared,
+    "llm_empty",
+    "llm",
+    turnId,
+    "fallback",
+    preEffects,
+  );
 }
 
 function outOfOrderLog(
@@ -1388,6 +1397,7 @@ function handleFirstAudio(
     ...state,
     state: "SPEAKING",
     ackPlaying: false,
+    ackPausedMs: 0,
     echoSuspect: false, // [DECIDED G1]
     llmFirstTokenLive: false,
     ttsFirstFlushAt: null,
@@ -1632,7 +1642,7 @@ function handleInterrupt(
         text: heard.text,
         ackText: heard.ackText,
         replyText: heard.replyText,
-        playedMs: isModelAck ? event.playedMs : 0,
+        playedMs: event.playedMs,
         interrupted: true,
         heardEstimated: heard.heardEstimated,
       },
@@ -1680,6 +1690,64 @@ function handleInterrupt(
   }
 
   return ignored(state);
+}
+
+/**
+ * Row 45: the maximum of the client pause time, in ms. The client gives
+ * pausedMs, so the reducer does not trust the value.
+ */
+export const RESUME_PAUSED_MS_MAX = 5000;
+
+function handleResume(
+  state: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "RESUME" }>,
+): ReduceResult {
+  if (state.state !== "THINKING" && state.state !== "SPEAKING") {
+    return ignored(state);
+  }
+  if (state.activeTurnKind !== "reply") {
+    return ignored(state);
+  }
+  if (state.state === "THINKING" && !state.ackSentForTurn) {
+    return stale(state, event.type, event.turnId);
+  }
+  const pausedMs = Math.min(event.pausedMs, RESUME_PAUSED_MS_MAX);
+  const effects: Effect[] = [
+    {
+      type: "log",
+      level: "info",
+      event: "false_interrupt",
+      turnId: event.turnId,
+      details: {
+        playedMs: event.playedMs,
+        pausedMs,
+        pausedMsCapped: event.pausedMs > RESUME_PAUSED_MS_MAX,
+      },
+    },
+  ];
+  let nextState = state;
+  if (state.state === "THINKING" && state.ackPlaying) {
+    nextState = {
+      ...nextState,
+      ackPausedMs: Math.min(state.ackPausedMs + pausedMs, RESUME_PAUSED_MS_MAX),
+    };
+  }
+  if (
+    nextState.captureOrigin === "playback" &&
+    nextState.captureTurnId !== null &&
+    !nextState.speechInProgress
+  ) {
+    if (nextState.heldFinalText !== "") {
+      effects.push({
+        type: "log",
+        level: "debug",
+        event: "held_final_discarded",
+        turnId: nextState.captureTurnId,
+      });
+    }
+    nextState = clearCaptureFields(nextState);
+  }
+  return { state: nextState, effects };
 }
 
 function handleTimeout(
@@ -1805,6 +1873,7 @@ function handleTimeout(
       return enterFallbackClip(
         cleared,
         "llm_timeout",
+        "llm",
         turnId,
         "fallback",
         preEffects,
@@ -1838,6 +1907,7 @@ function handleTimeout(
       return enterFallbackClip(
         cleared,
         "llm_timeout",
+        "llm",
         turnId,
         "fallback",
         preEffects,
@@ -1926,6 +1996,7 @@ function handleTimeout(
       return enterFallbackClip(
         cleared,
         "tts_timeout",
+        "tts",
         turnId,
         "fallback",
         preEffects,
@@ -1958,6 +2029,7 @@ function handleTimeout(
       return enterFallbackClip(
         cleared,
         "tts_stall",
+        "tts",
         isReply ? turnId : null,
         "fallback",
         preEffects,
@@ -2074,6 +2146,15 @@ function handleTimeout(
     case "ack_end": {
       if (state.state !== "THINKING") {
         return ignored(state);
+      }
+      if (state.ackPausedMs > 0) {
+        const again = scheduleTimeout(
+          { ...state, ackPausedMs: 0 },
+          "ack_end",
+          state.ackPausedMs,
+          state.activeTurnId!,
+        );
+        return { state: again.state, effects: [again.effect] };
       }
       let nextState: SessionContext = {
         ...state,
@@ -2439,9 +2520,15 @@ function handleStageError(
       ...clearActiveTurnFields(state),
       reqGen: nextReqGen,
     };
-    return enterFallbackClip(cleared, "stage_error", turnId, "failed", preEffects, {
-      skipLog: true,
-    });
+    return enterFallbackClip(
+      cleared,
+      "stage_error",
+      event.stage,
+      turnId,
+      "failed",
+      preEffects,
+      { skipLog: true },
+    );
   }
 
   // SPEAKING
@@ -2520,9 +2607,15 @@ function handleStageError(
     ...clearActiveTurnFields(state),
     reqGen: nextReqGen,
   };
-  return enterFallbackClip(cleared, "stage_error", turnId, "failed", preEffects, {
-    skipLog: true,
-  });
+  return enterFallbackClip(
+    cleared,
+    "stage_error",
+    event.stage,
+    turnId,
+    "failed",
+    preEffects,
+    { skipLog: true },
+  );
 }
 
 function handleSttDrop(
@@ -2653,9 +2746,15 @@ function handleTtsDrop(
       ...clearActiveTurnFields(state),
       reqGen: nextReqGen,
     };
-    return enterFallbackClip(cleared, "tts_drop", turnId, "failed", preEffects, {
-      logDetails: { code: event.code },
-    });
+    return enterFallbackClip(
+      cleared,
+      "tts_drop",
+      "tts",
+      turnId,
+      "failed",
+      preEffects,
+      { logDetails: { code: event.code } },
+    );
   }
   // SPEAKING
   if (state.activeTurnKind === "clip") {
@@ -2699,9 +2798,15 @@ function handleTtsDrop(
     ...clearActiveTurnFields(state),
     reqGen: nextReqGen,
   };
-  return enterFallbackClip(cleared, "tts_drop", turnId, "failed", preEffects, {
-    logDetails: { code: event.code },
-  });
+  return enterFallbackClip(
+    cleared,
+    "tts_drop",
+    "tts",
+    turnId,
+    "failed",
+    preEffects,
+    { logDetails: { code: event.code } },
+  );
 }
 
 function handleTtsFlushWarning(state: SessionContext): ReduceResult {
@@ -2829,6 +2934,8 @@ function reduceCore(
       return handlePlaybackDone(state, event, config);
     case "INTERRUPT":
       return handleInterrupt(state, event, config);
+    case "RESUME":
+      return handleResume(state, event);
     case "TIMEOUT":
       return handleTimeout(state, event, config);
     case "STAGE_ERROR":

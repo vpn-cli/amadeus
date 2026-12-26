@@ -1,5 +1,6 @@
 import type { EndReason, GetSessionResponse } from "@amadeus/protocol";
 import type { TranscriptLoadStatus } from "../call/controller.js";
+import { CallSummary } from "./CallSummary.js";
 
 export interface TranscriptViewProps {
   readonly sessionId: string;
@@ -28,14 +29,14 @@ export function TranscriptView({
   return (
     <section
       data-testid="transcript-section"
-      className="space-y-3 rounded border border-slate-300 bg-white p-4"
+      className="w-full space-y-4 rounded-lg border border-line bg-surface p-5 shadow-raised"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-0.5 text-sm">
-          <div className="font-semibold text-slate-900">Call Ended ({endReason})</div>
-          <div className="text-xs text-slate-600">
+          <div className="text-lg font-semibold text-text">Call Ended ({endReason})</div>
+          <div className="text-xs text-muted">
             Session ID:{" "}
-            <span data-testid="transcript-session-id" className="font-mono text-slate-900">
+            <span data-testid="transcript-session-id" className="font-mono text-text tabular-nums">
               {sessionId}
             </span>
           </div>
@@ -46,7 +47,7 @@ export function TranscriptView({
           data-testid="view-transcript-btn"
           disabled={status === "loading"}
           onClick={onLoadTranscript}
-          className="rounded bg-slate-900 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40"
+          className="rounded-pill bg-accent px-4 py-2 text-sm font-semibold text-accent-ink transition-colors duration-(--duration-base) hover:bg-text disabled:opacity-40"
         >
           {status === "loading" ? "Loading..." : "View transcript"}
         </button>
@@ -56,7 +57,7 @@ export function TranscriptView({
         <div
           role="alert"
           data-testid="transcript-error"
-          className="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800"
+          className="rounded-md border border-error px-3 py-2 text-xs text-error"
         >
           {error}
         </div>
@@ -64,16 +65,17 @@ export function TranscriptView({
 
       {data && (
         <div className="space-y-4 pt-2">
+          <CallSummary summary={data.summary} />
           <div>
-            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-600">
+            <h3 className="mb-2 font-mono text-xs text-muted">
               Saved Transcript ({data.transcript.length} turns)
             </h3>
             {data.transcript.length === 0 ? (
-              <p className="text-xs text-slate-500">No turns recorded.</p>
+              <p className="text-xs text-muted">No turns recorded.</p>
             ) : (
               <ul
                 data-testid="session-transcript"
-                className="space-y-2 rounded border border-slate-200 bg-slate-50 p-3 text-sm"
+                className="space-y-3 rounded-md border border-line bg-raised p-4 text-sm"
               >
                 {data.transcript.map((item, idx) => (
                   <li
@@ -82,16 +84,16 @@ export function TranscriptView({
                     className="space-y-0.5"
                   >
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs uppercase text-slate-500">
+                      <span className="font-mono text-xs uppercase text-muted">
                         #{item.turn_id} {item.role} ({item.kind})
                       </span>
                       {item.interrupted && (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] text-amber-900">
+                        <span className="rounded-pill border border-line px-2 py-0.5 font-mono text-xs text-muted">
                           interrupted
                         </span>
                       )}
                     </div>
-                    <div className="text-slate-900">{item.text}</div>
+                    <div className="text-text">{item.text}</div>
                   </li>
                 ))}
               </ul>
@@ -99,7 +101,7 @@ export function TranscriptView({
           </div>
 
           <div>
-            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-600">
+            <h3 className="mb-2 font-mono text-xs text-muted">
               Per-Turn Latency Metrics (ms)
             </h3>
             <div className="overflow-x-auto">
@@ -108,7 +110,7 @@ export function TranscriptView({
                 className="w-full border-collapse text-left font-mono text-xs"
               >
                 <thead>
-                  <tr className="border-b border-slate-300 text-slate-600">
+                  <tr className="border-b border-line text-muted">
                     <th className="px-2 py-1">turn</th>
                     <th className="px-2 py-1">vad_end_ms</th>
                     <th className="px-2 py-1">stt_final_ms</th>
@@ -127,7 +129,7 @@ export function TranscriptView({
                     <tr
                       key={m.turn_id}
                       data-testid="session-metrics-row"
-                      className="border-b border-slate-200 text-slate-900"
+                      className="border-b border-line text-text"
                     >
                       <td className="px-2 py-1">{m.turn_id}</td>
                       <td className="px-2 py-1">{formatMs(m.vad_end_ms)}</td>

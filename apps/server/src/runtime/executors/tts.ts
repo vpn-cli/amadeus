@@ -1,4 +1,7 @@
+import type { TtsAudioChunk, TtsTurn } from "../../adapters/types.js";
 import { toSpokenForm } from "../../pipeline/spoken-form.js";
+import { countTtsChars } from "../../usage/measure.js";
+import { isUsageQuantity, UnitUsage } from "../../usage/unit-usage.js";
 import {
   emitStageError,
   getOrCreateAbortController,
@@ -8,6 +11,70 @@ import {
 } from "./context.js";
 
 const PCM_BYTES_PER_MS = 48;
+
+/**
+ * The TTS usage unit of each TtsTurn. A WeakMap keeps the context type
+ * unchanged and frees the unit with the TtsTurn.
+ */
+const ttsUsageUnits = new WeakMap<TtsTurn, UnitUsage>();
+
+function getTtsUsageUnit(ttsTurn: TtsTurn): UnitUsage {
+  let unit = ttsUsageUnits.get(ttsTurn);
+  if (!unit) {
+    unit = new UnitUsage();
+    ttsUsageUnits.set(ttsTurn, unit);
+  }
+  return unit;
+}
+
+/**
+ * Adds the characters of one text that went to a TtsTurn to the turn store.
+ * Changes memory only. The ack, fallback and goodbye clips do not come here.
+ * After the first adapter report of the TtsTurn, the pipeline count adds nothing.
+ */
+function addTtsCharsUsage(
+  ctx: RuntimeExecutorContext,
+  turnId: number,
+  ttsTurn: TtsTurn,
+  text: string,
+): void {
+  const unit = getTtsUsageUnit(ttsTurn);
+  if (unit.source === "adapter") {
+    return;
+  }
+  ctx.turnStore.addUsage({
+    turnId,
+    stage: "tts",
+    adapter: ctx.ttsAdapter.name,
+    model: "",
+    ttsChars: unit.addPipelineCount(countTtsChars(text)),
+  });
+}
+
+/**
+ * Stores the TTS characters that the adapter reported for one TtsTurn. The
+ * last report is the value of the TtsTurn: it replaces the pipeline count and
+ * each earlier report. A chunk with no usage, or with a value that is not a
+ * usage quantity, is ignored. Changes memory only.
+ */
+function addTtsReportedUsage(
+  ctx: RuntimeExecutorContext,
+  turnId: number,
+  ttsTurn: TtsTurn,
+  chunk: TtsAudioChunk,
+): void {
+  if (chunk.usage === undefined || !isUsageQuantity(chunk.usage.chars)) {
+    return;
+  }
+  ctx.turnStore.addUsage({
+    turnId,
+    stage: "tts",
+    adapter: ctx.ttsAdapter.name,
+    model: "",
+    ttsChars: getTtsUsageUnit(ttsTurn).addReport(chunk.usage.chars),
+    ttsSource: "adapter",
+  });
+}
 
 function pushSentenceToTts(
   ctx: RuntimeExecutorContext,
@@ -35,6 +102,7 @@ function pushSentenceToTts(
   const knownIds = Array.from(ctx.knownIdsByTurn.get(turnId) ?? []);
   const spoken = toSpokenForm(sentenceText, knownIds).spoken;
   stream.ttsTurn.push(spoken);
+  addTtsCharsUsage(ctx, turnId, stream.ttsTurn, spoken);
 }
 
 /**
@@ -150,17 +218,20 @@ export function runStreamLlmTokens(
             segment: "reply",
           });
           ctx.audioSink.enqueuePcm(turnId, "reply", chunk.pcm24k);
-        } else if (chunk.type === "flushed" && !emittedFirstFlushed) {
-          emittedFirstFlushed = true;
-          ctx.enqueue({
-            type: "TTS_FLUSHED",
-            at: chunkAt,
-            turnId,
-            reqGen,
-            segment: "reply",
-            sentenceIdx: 0,
-            audioMs: totalReplyBytes / PCM_BYTES_PER_MS,
-          });
+        } else if (chunk.type === "flushed") {
+          addTtsReportedUsage(ctx, turnId, ttsTurn, chunk);
+          if (!emittedFirstFlushed) {
+            emittedFirstFlushed = true;
+            ctx.enqueue({
+              type: "TTS_FLUSHED",
+              at: chunkAt,
+              turnId,
+              reqGen,
+              segment: "reply",
+              sentenceIdx: 0,
+              audioMs: totalReplyBytes / PCM_BYTES_PER_MS,
+            });
+          }
         }
       }
       if (ctx.isClosed() || ac.signal.aborted) {
@@ -216,6 +287,7 @@ export function runAckTts(
   try {
     ttsTurn = tts.startTurn(turnId, ac.signal);
     ttsTurn.push(spokenText);
+    addTtsCharsUsage(ctx, turnId, ttsTurn, spokenText);
     ttsTurn.end();
   } catch (err) {
     emitStageError(ctx, "tts", err, { turnId, reqGen });
@@ -241,6 +313,7 @@ export function runAckTts(
           });
           ctx.audioSink.enqueuePcm(turnId, "ack", chunk.pcm24k);
         } else if (chunk.type === "flushed") {
+          addTtsReportedUsage(ctx, turnId, ttsTurn, chunk);
           ctx.enqueue({
             type: "TTS_FLUSHED",
             at: chunkAt,

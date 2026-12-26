@@ -50,6 +50,11 @@ export class SentenceSplitter {
   #buffer = "";
   #scanIndex = 0;
 
+  /** The buffer text that is not yet a returned sentence (G29). */
+  get pendingText(): string {
+    return this.#buffer;
+  }
+
   push(delta: string): string[] {
     if (delta.length === 0) {
       return [];

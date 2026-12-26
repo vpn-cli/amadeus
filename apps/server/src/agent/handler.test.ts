@@ -198,6 +198,99 @@ describe("agent-mode WebSocket wiring and mode selection", () => {
     expect(ttsSess.closed).toBe(true);
   });
 
+  it("plays the agent error clip of the adapter bundle after an empty LLM reply", async () => {
+    const app = await buildApp({
+      logger: false,
+      voiceMode: "echo", // POST /sessions body { mode: "agent" } takes priority (H11)
+      agentOptions: {
+        createAdapters: ({ scheduler }) => ({
+          vadAdapter: new FakeVadAdapter({
+            labels: [{ index: 1, startMs: 100, endMs: 300, text: "hi" }],
+          }),
+          sttAdapter: new FakeSttAdapter({
+            scheduler,
+            turns: [{ text: "Hello agent", latencyMs: 10 }],
+          }),
+          llmAdapters: [
+            new FakeLlmAdapter({
+              scheduler,
+              responses: [{ kind: "reply", text: "", latencyMs: 10 }],
+            }),
+          ],
+          ttsAdapter: new FakeTtsAdapter({ scheduler }),
+          toolExecutor: new FakeToolExecutor({ scheduler }),
+          agentErrorClip: new Uint8Array(9600),
+        }),
+      },
+    });
+    apps.push(app);
+
+    const createRes = await app.inject({
+      method: "POST",
+      url: "/sessions",
+      payload: { mode: "agent" },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const { session_id } = createRes.json<{ session_id: string }>();
+
+    const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
+    const wsUrl = baseUrl.replace(/^http/i, "ws");
+    const ws = new WebSocket(
+      `${wsUrl}/ws/voice?session_id=${encodeURIComponent(session_id)}`,
+    );
+    sockets.push(ws);
+    const rec = attachWsRecorder(ws);
+    await new Promise<void>((resolve) => ws.once("open", () => resolve()));
+
+    ws.send(
+      JSON.stringify({
+        type: "session_start",
+        timezone: "UTC",
+        protocol_version: 1,
+      }),
+    );
+    await rec.waitForJsonCount(2);
+    expect(rec.jsonEvents[0]).toMatchObject({ type: "session_ready" });
+
+    // Send 46 frames (920 ms) -> confirm at seq 18, end at seq 44
+    const frame = new Uint8Array(640);
+    for (let i = 0; i <= 45; i += 1) {
+      ws.send(frame, { binary: true });
+    }
+
+    await vi.waitFor(
+      () => {
+        expect(
+          rec.jsonEvents.some((e) => e.type === "agent_audio_end"),
+        ).toBe(true);
+      },
+      { timeout: 5000 },
+    );
+    const audioEnd = rec.jsonEvents.find((e) => e.type === "agent_audio_end");
+    if (audioEnd?.type !== "agent_audio_end") {
+      throw new Error("Expected an agent_audio_end event");
+    }
+    const audioStart = rec.jsonEvents.find((e) => e.type === "audio_start");
+    expect(audioStart).toMatchObject({ turn_id: audioEnd.turn_id });
+    expect(audioEnd.total_bytes).toBe(9600);
+    const rxBytes = rec.binaryFrames.reduce(
+      (sum, f) => sum + decodeAgentAudioFrame(f).pcm24k.byteLength,
+      0,
+    );
+    expect(rxBytes).toBe(9600);
+
+    ws.send(
+      JSON.stringify({
+        type: "playback_done",
+        turn_id: audioEnd.turn_id,
+        played_ms: rxBytes / 48,
+      }),
+    );
+    ws.send(JSON.stringify({ type: "end_call" }));
+    const closed = await rec.closePromise;
+    expect(closed.code).toBe(1000);
+  });
+
   it("enforces protocol close codes on agent WS (1002 bad_sequence, bad_frame_size, bad_message, 1008 unknown_session)", async () => {
     const app = await buildApp({ logger: false, voiceMode: "agent" });
     apps.push(app);

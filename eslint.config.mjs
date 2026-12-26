@@ -12,6 +12,12 @@ export default tseslint.config(
       "**/build/**",
       "**/node_modules/**",
       "**/coverage/**",
+      // Workflow scripts run inside an async function of the Workflow tool:
+      // they use a top-level `return` and the globals agent, parallel, phase, log, args.
+      ".claude/workflows/**",
+      // Private notes and the run folders of the orchestrate workflow. The folder is in
+      // .gitignore, but ESLint does not read .gitignore, and agents write scripts there.
+      "handoff/**",
     ],
   },
   js.configs.recommended,

@@ -14,6 +14,7 @@ import {
   type VadSegmenterAdapter,
   type VadSession,
 } from "../types.js";
+import { disableOrtTelemetry } from "./ort-telemetry.js";
 
 export const SILERO_SAMPLE_RATE = 16_000;
 export const SILERO_WINDOW_SAMPLES = 512;
@@ -36,33 +37,81 @@ export interface SileroInferenceRunner {
   release?(): Promise<void>;
 }
 
-export interface SileroAdapterOptions {
-  readonly modelPath?: string;
-  readonly createRunner?: (modelPath: string) => Promise<SileroInferenceRunner>;
+/** Loads the Silero ONNX model from a file. */
+export type SileroModelLoader = (modelPath: string) => Promise<SileroInferenceRunner>;
+
+const loadOnnxModel: SileroModelLoader = (modelPath) => {
+  // Before the first session of the process: a later value has no effect (see ort-telemetry.ts).
+  disableOrtTelemetry();
+  return ort.InferenceSession.create(modelPath, {
+    executionProviders: ["cpu"],
+    intraOpNumThreads: 1,
+    interOpNumThreads: 1,
+  });
+};
+
+/**
+ * Keeps one loaded model for each model path. All calls share it, because a
+ * Silero session keeps its state in the call, not in the model.
+ * A failed load is not kept, so the next call loads the model again.
+ */
+export class SileroModelCache {
+  readonly #load: SileroModelLoader;
+  readonly #runners = new Map<string, Promise<SileroInferenceRunner>>();
+
+  constructor(load: SileroModelLoader = loadOnnxModel) {
+    this.#load = load;
+  }
+
+  get(modelPath: string): Promise<SileroInferenceRunner> {
+    let cached = this.#runners.get(modelPath);
+    if (!cached) {
+      cached = (async () => this.#load(modelPath))().catch((err: unknown) => {
+        this.#runners.delete(modelPath);
+        throw err;
+      });
+      this.#runners.set(modelPath, cached);
+    }
+    return cached;
+  }
 }
 
-const runnerCache = new Map<string, Promise<SileroInferenceRunner>>();
+/** The cache of the process. The adapters use it when no other cache is given. */
+const processModelCache = new SileroModelCache();
 
-async function getSharedRunner(
-  modelPath: string,
-  createRunner?: (modelPath: string) => Promise<SileroInferenceRunner>,
-): Promise<SileroInferenceRunner> {
-  if (createRunner) {
-    return createRunner(modelPath);
+export interface SileroAdapterOptions {
+  readonly modelPath?: string;
+  /** Gives each call its own runner and skips the model cache (tests). */
+  readonly createRunner?: (modelPath: string) => Promise<SileroInferenceRunner>;
+  readonly modelCache?: SileroModelCache;
+}
+
+function toVadOpenError(err: unknown): AdapterError {
+  if (err instanceof AdapterError) {
+    return err;
   }
-  let cached = runnerCache.get(modelPath);
-  if (!cached) {
-    cached = ort.InferenceSession.create(modelPath, {
-      executionProviders: ["cpu"],
-      intraOpNumThreads: 1,
-      interOpNumThreads: 1,
-    }).catch((err: unknown) => {
-      runnerCache.delete(modelPath);
-      throw err;
-    });
-    runnerCache.set(modelPath, cached);
+  return new AdapterError({
+    stage: "vad",
+    code: "vad_open_failed",
+    message: err instanceof Error ? err.message : String(err),
+    retryable: false,
+    cause: err,
+  });
+}
+
+/**
+ * Loads the model into the cache before the first call. Without this, the
+ * first call waits for the load before session_ready.
+ */
+export async function preloadSileroModel(
+  options: Pick<SileroAdapterOptions, "modelPath" | "modelCache"> = {},
+): Promise<void> {
+  const cache = options.modelCache ?? processModelCache;
+  try {
+    await cache.get(options.modelPath ?? DEFAULT_SILERO_MODEL_PATH);
+  } catch (err) {
+    throw toVadOpenError(err);
   }
-  return cached;
 }
 
 /**
@@ -183,27 +232,22 @@ export class SileroVadAdapter implements VadAdapter {
   readonly #createRunner:
     | ((modelPath: string) => Promise<SileroInferenceRunner>)
     | undefined;
+  readonly #modelCache: SileroModelCache;
 
   constructor(options: SileroAdapterOptions = {}) {
     this.#modelPath = options.modelPath ?? DEFAULT_SILERO_MODEL_PATH;
     this.#createRunner = options.createRunner;
+    this.#modelCache = options.modelCache ?? processModelCache;
   }
 
   async open(): Promise<VadSession> {
     try {
-      const runner = await getSharedRunner(this.#modelPath, this.#createRunner);
+      const runner = this.#createRunner
+        ? await this.#createRunner(this.#modelPath)
+        : await this.#modelCache.get(this.#modelPath);
       return new SileroVadSession(runner);
     } catch (err) {
-      if (err instanceof AdapterError) {
-        throw err;
-      }
-      throw new AdapterError({
-        stage: "vad",
-        code: "vad_open_failed",
-        message: err instanceof Error ? err.message : String(err),
-        retryable: false,
-        cause: err,
-      });
+      throw toVadOpenError(err);
     }
   }
 }

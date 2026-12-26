@@ -149,6 +149,24 @@ export class PacedAudioSink implements AudioSinkPort {
     }
   }
 
+  /**
+   * Accept audio again for a turn that abortTurn closed. The reducer can abort
+   * a reply turn and start it again with the same id (Row 8, abort and merge).
+   * The seq and the sent byte count of the turn continue, and each segment
+   * sends a new audio_start before its first frame.
+   */
+  openTurn(turnId: number): void {
+    if (!this.#abortedTurns.delete(turnId)) {
+      return;
+    }
+    const prefix = `${turnId}:`;
+    for (const segKey of [...this.#startedSegments]) {
+      if (segKey.startsWith(prefix)) {
+        this.#startedSegments.delete(segKey);
+      }
+    }
+  }
+
   drainUnpaced(): void {
     this.cancelTimer();
     for (const [turnId, entry] of this.#partialByTurn) {
@@ -290,6 +308,7 @@ export class PacedAudioSink implements AudioSinkPort {
       payload,
     );
     this.#transport.sendBinary(encoded);
+    this.#callbacks.onFrameSent?.(turnId, kind, payload);
 
     this.#nextSeqByTurn.set(turnId, seq + 1);
     this.#sentBytesByTurn.set(

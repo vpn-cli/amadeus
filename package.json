@@ -10,18 +10,22 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "lint": "eslint .",
+    "test:workflow": "node --test \".claude/tests/*.test.mjs\"",
     "bench": "pnpm --filter @amadeus/web test:e2e:bench",
     "bench:gate": "pnpm --dir apps/server bench:gate",
+    "load-test": "pnpm --dir apps/server load-test",
     "bench:pool": "pnpm --filter @amadeus/web test:e2e:bench:pool",
     "eval": "node packages/evals/scripts/run-cli.mjs",
+    "eval:speech": "pnpm -C packages/evals eval:speech",
     "eval:turn-taking": "pnpm -C packages/evals eval:turn-taking"
   },
   "devDependencies": {
     "@eslint/js": "^9.25.0",
-    "@types/node": "^24.0.0",
+    "@types/node": "^24.19.5",
+    "@vitest/coverage-v8": "3.2.7",
     "eslint": "^9.25.0",
     "typescript": "^5.8.2",
-    "typescript-eslint": "^8.31.0",
+    "typescript-eslint": "^8.77.0",
     "vitest": "3.2.7"
   }
 }

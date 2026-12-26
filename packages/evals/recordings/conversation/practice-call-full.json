@@ -1,0 +1,613 @@
+{
+  "version": 1,
+  "scenarioId": "practice-call-full",
+  "recordedAt": "2026-12-24T22:56:27.508Z",
+  "entries": [
+    {
+      "key": "c10296574c2bb05e86ba7d448f3cb782e0557f62e5f71a3f01ff2fb814c98eed",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "required",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:37 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"tool_call","id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"},
+        {"type":"done","finishReason":"tool_calls","usage":{"promptTokens":732,"completionTokens":33,"queueTimeMs":57}}
+      ]
+    },
+    {
+      "key": "a608479497d08795b3301d59889aa8052c94c14c0a3e539b4b9c44c7833f3373",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:37 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"g8hdkry89"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"Good"},
+        {"type":"token","text":" news"},
+        {"type":"token","text":"!"},
+        {"type":"token","text":" Order"},
+        {"type":"token","text":" "},
+        {"type":"token","text":"1"},
+        {"type":"token","text":"0"},
+        {"type":"token","text":"4"},
+        {"type":"token","text":"2"},
+        {"type":"token","text":" is"},
+        {"type":"token","text":" in"},
+        {"type":"token","text":" transit"},
+        {"type":"token","text":" with"},
+        {"type":"token","text":" Blue"},
+        {"type":"token","text":"D"},
+        {"type":"token","text":"art"},
+        {"type":"token","text":" and"},
+        {"type":"token","text":" should"},
+        {"type":"token","text":" arrive"},
+        {"type":"token","text":" tomorrow"},
+        {"type":"token","text":" by"},
+        {"type":"token","text":" "},
+        {"type":"token","text":"6"},
+        {"type":"token","text":" PM"},
+        {"type":"token","text":"."},
+        {"type":"done","finishReason":"stop","usage":{"promptTokens":821,"completionTokens":28,"queueTimeMs":47}}
+      ]
+    },
+    {
+      "key": "d78f18982ac16e284923e79491838e7dea54ffce4a3cad716f10eb7a50c975ad",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:38 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"g8hdkry89"},
+          {"role":"assistant","content":"Good news! Order 1042 is in transit with BlueDart and should arrive tomorrow by 6 PM."},
+          {"role":"user","content":"What carrier is it handling it?"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"Blue"},
+        {"type":"token","text":"D"},
+        {"type":"token","text":"art"},
+        {"type":"token","text":" is"},
+        {"type":"token","text":" handling"},
+        {"type":"token","text":" it"},
+        {"type":"token","text":"."},
+        {"type":"done","finishReason":"stop","usage":{"promptTokens":867,"completionTokens":10,"queueTimeMs":57}}
+      ]
+    },
+    {
+      "key": "2155c6fca30e72511769e0219f61f69be83225e566a6d6831eb68557c05bb26c",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:38 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"g8hdkry89"},
+          {"role":"assistant","content":"Good news! Order 1042 is in transit with BlueDart and should arrive tomorrow by 6 PM."},
+          {"role":"user","content":"What carrier is it handling it?"},
+          {"role":"assistant","content":"BlueDart is handling it."},
+          {"role":"user","content":"I'm asking you which carrier is handling it."}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"It"},
+        {"type":"token","text":"'s"},
+        {"type":"token","text":" Blue"},
+        {"type":"token","text":"D"},
+        {"type":"token","text":"art"},
+        {"type":"token","text":"."},
+        {"type":"done","finishReason":"stop","usage":{"promptTokens":898,"completionTokens":9,"queueTimeMs":49}}
+      ]
+    },
+    {
+      "key": "c99f517abb737167ac8870e8f70de51b1dedc9b81aebc62480c9f925dad68ddd",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:39 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"g8hdkry89"},
+          {"role":"assistant","content":"Good news! Order 1042 is in transit with BlueDart and should arrive tomorrow by 6 PM."},
+          {"role":"user","content":"What carrier is it handling it?"},
+          {"role":"assistant","content":"BlueDart is handling it."},
+          {"role":"user","content":"I'm asking you which carrier is handling it."},
+          {"role":"assistant","content":"It's BlueDart."},
+          {"role":"user","content":"What time is it right now?"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"It"},
+        {"type":"token","text":"'s"},
+        {"type":"token","text":" "},
+        {"type":"token","text":"9"},
+        {"type":"token","text":":"},
+        {"type":"token","text":"3"},
+        {"type":"token","text":"9"},
+        {"type":"token","text":" PM"},
+        {"type":"token","text":" on"},
+        {"type":"token","text":" Thursday"},
+        {"type":"token","text":","},
+        {"type":"token","text":" December"},
+        {"type":"token","text":" "},
+        {"type":"token","text":"1"},
+        {"type":"token","text":"7"},
+        {"type":"token","text":","},
+        {"type":"token","text":" "},
+        {"type":"token","text":"2"},
+        {"type":"token","text":"0"},
+        {"type":"token","text":"2"},
+        {"type":"token","text":"6"},
+        {"type":"token","text":"."},
+        {"type":"done","finishReason":"stop","usage":{"promptTokens":925,"completionTokens":25,"queueTimeMs":49}}
+      ]
+    },
+    {
+      "key": "95f878110f0f1d4904a74f28f5909750df56b359ad105aed4b67c5ea9b531506",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:39 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"g8hdkry89"},
+          {"role":"assistant","content":"Good news! Order 1042 is in transit with BlueDart and should arrive tomorrow by 6 PM."},
+          {"role":"user","content":"What carrier is it handling it?"},
+          {"role":"assistant","content":"BlueDart is handling it."},
+          {"role":"user","content":"I'm asking you which carrier is handling it."},
+          {"role":"assistant","content":"It's BlueDart."},
+          {"role":"user","content":"What time is it right now?"},
+          {"role":"assistant","content":"It's 9:39 PM on Thursday, December 17, 2026."},
+          {"role":"user","content":"Can you explain how order tracking works step by step?"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"I"},
+        {"type":"token","text":" can"},
+        {"type":"token","text":"'t"},
+        {"type":"token","text":" explain"},
+        {"type":"token","text":" that"},
+        {"type":"token","text":" here"},
+        {"type":"token","text":","},
+        {"type":"token","text":" but"},
+        {"type":"token","text":" I"},
+        {"type":"token","text":" can"},
+        {"type":"token","text":" check"},
+        {"type":"token","text":" your"},
+        {"type":"token","text":" order"},
+        {"type":"token","text":" status"},
+        {"type":"token","text":" anytime"},
+        {"type":"token","text":" if"},
+        {"type":"token","text":" you"},
+        {"type":"token","text":" need"},
+        {"type":"token","text":" it"},
+        {"type":"token","text":"."},
+        {"type":"done","finishReason":"stop","usage":{"promptTokens":972,"completionTokens":23,"queueTimeMs":49}}
+      ]
+    },
+    {
+      "key": "fc9a30521c6460c64aaca6ccbc68dcb1b1a67e6e7c05248edaa80111e5d18c00",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "required",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:40 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042, 1098."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"g8hdkry89"},
+          {"role":"assistant","content":"Good news! Order 1042 is in transit with BlueDart and should arrive tomorrow by 6 PM."},
+          {"role":"user","content":"What carrier is it handling it?"},
+          {"role":"assistant","content":"BlueDart is handling it."},
+          {"role":"user","content":"I'm asking you which carrier is handling it."},
+          {"role":"assistant","content":"It's BlueDart."},
+          {"role":"user","content":"What time is it right now?"},
+          {"role":"assistant","content":"It's 9:39 PM on Thursday, December 17, 2026."},
+          {"role":"user","content":"Can you explain how order tracking works step by step?"},
+          {"role":"assistant","content":"I can't explain that here, but I can check your order status anytime if you need it."},
+          {"role":"user","content":"Actually, wait. Check order 1098 instead."}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"tool_call","id":"dxhmm4cyg","name":"get_order_status","argumentsJson":"{\"order_id\":\"1098\"}"},
+        {"type":"done","finishReason":"tool_calls","usage":{"promptTokens":1025,"completionTokens":33,"queueTimeMs":53}}
+      ]
+    },
+    {
+      "key": "3d37f891bf3e9e9789ec2282dacc8a0d602246e2dd78fc3f80d3bed527818730",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:40 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042, 1098."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"g8hdkry89"},
+          {"role":"assistant","content":"Good news! Order 1042 is in transit with BlueDart and should arrive tomorrow by 6 PM."},
+          {"role":"user","content":"What carrier is it handling it?"},
+          {"role":"assistant","content":"BlueDart is handling it."},
+          {"role":"user","content":"I'm asking you which carrier is handling it."},
+          {"role":"assistant","content":"It's BlueDart."},
+          {"role":"user","content":"What time is it right now?"},
+          {"role":"assistant","content":"It's 9:39 PM on Thursday, December 17, 2026."},
+          {"role":"user","content":"Can you explain how order tracking works step by step?"},
+          {"role":"assistant","content":"I can't explain that here, but I can check your order status anytime if you need it."},
+          {"role":"user","content":"Actually, wait. Check order 1098 instead."},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"dxhmm4cyg","name":"get_order_status","argumentsJson":"{\"order_id\":\"1098\"}"}]},
+          {"role":"tool","content":"{\"found\":false,\"order_id\":\"1098\",\"status\":\"not_found\",\"message\":\"Order 1098 was not found.\"}","tool_call_id":"dxhmm4cyg"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"I"},
+        {"type":"token","text":" couldn"},
+        {"type":"token","text":"'t"},
+        {"type":"token","text":" find"},
+        {"type":"token","text":" order"},
+        {"type":"token","text":" "},
+        {"type":"token","text":"1"},
+        {"type":"token","text":"0"},
+        {"type":"token","text":"9"},
+        {"type":"token","text":"8"},
+        {"type":"token","text":"."},
+        {"type":"token","text":" Could"},
+        {"type":"token","text":" you"},
+        {"type":"token","text":" double"},
+        {"type":"token","text":"-check"},
+        {"type":"token","text":" the"},
+        {"type":"token","text":" number"},
+        {"type":"token","text":" for"},
+        {"type":"token","text":" me"},
+        {"type":"token","text":"?"},
+        {"type":"done","finishReason":"stop","usage":{"promptTokens":1104,"completionTokens":23,"queueTimeMs":47}}
+      ]
+    },
+    {
+      "key": "d7dd19d3c8981d9557c4bcb6b4161dadaf84b5f0256612c974f1002a10e330cd",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "required",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:40 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042, 1098, 1089."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"g8hdkry89"},
+          {"role":"assistant","content":"Good news! Order 1042 is in transit with BlueDart and should arrive tomorrow by 6 PM."},
+          {"role":"user","content":"What carrier is it handling it?"},
+          {"role":"assistant","content":"BlueDart is handling it."},
+          {"role":"user","content":"I'm asking you which carrier is handling it."},
+          {"role":"assistant","content":"It's BlueDart."},
+          {"role":"user","content":"What time is it right now?"},
+          {"role":"assistant","content":"It's 9:39 PM on Thursday, December 17, 2026."},
+          {"role":"user","content":"Can you explain how order tracking works step by step?"},
+          {"role":"assistant","content":"I can't explain that here, but I can check your order status anytime if you need it."},
+          {"role":"user","content":"Actually, wait. Check order 1098 instead."},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"dxhmm4cyg","name":"get_order_status","argumentsJson":"{\"order_id\":\"1098\"}"}]},
+          {"role":"tool","content":"{\"found\":false,\"order_id\":\"1098\",\"status\":\"not_found\",\"message\":\"Order 1098 was not found.\"}","tool_call_id":"dxhmm4cyg"},
+          {"role":"assistant","content":"I couldn't find order 1098. Could you double-check the number for me?"},
+          {"role":"user","content":"Wait. Wait. Actually, wait. Check order 1089 instead."}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"tool_call","id":"1ncwn0x8a","name":"get_order_status","argumentsJson":"{\"order_id\":\"1089\"}"},
+        {"type":"done","finishReason":"tool_calls","usage":{"promptTokens":1161,"completionTokens":33,"queueTimeMs":52}}
+      ]
+    },
+    {
+      "key": "980dd4b1772cca1f39a3ddd007d57f85c2af9692a75a6a0e453626a354b3cbbd",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:40 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042, 1098, 1089."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"g8hdkry89"},
+          {"role":"assistant","content":"Good news! Order 1042 is in transit with BlueDart and should arrive tomorrow by 6 PM."},
+          {"role":"user","content":"What carrier is it handling it?"},
+          {"role":"assistant","content":"BlueDart is handling it."},
+          {"role":"user","content":"I'm asking you which carrier is handling it."},
+          {"role":"assistant","content":"It's BlueDart."},
+          {"role":"user","content":"What time is it right now?"},
+          {"role":"assistant","content":"It's 9:39 PM on Thursday, December 17, 2026."},
+          {"role":"user","content":"Can you explain how order tracking works step by step?"},
+          {"role":"assistant","content":"I can't explain that here, but I can check your order status anytime if you need it."},
+          {"role":"user","content":"Actually, wait. Check order 1098 instead."},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"dxhmm4cyg","name":"get_order_status","argumentsJson":"{\"order_id\":\"1098\"}"}]},
+          {"role":"tool","content":"{\"found\":false,\"order_id\":\"1098\",\"status\":\"not_found\",\"message\":\"Order 1098 was not found.\"}","tool_call_id":"dxhmm4cyg"},
+          {"role":"assistant","content":"I couldn't find order 1098. Could you double-check the number for me?"},
+          {"role":"user","content":"Wait. Wait. Actually, wait. Check order 1089 instead."},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"1ncwn0x8a","name":"get_order_status","argumentsJson":"{\"order_id\":\"1089\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1089\",\"status\":\"delivered\",\"item\":\"USB-C Charger\",\"carrier\":\"Delhivery\",\"delivered_on\":\"yesterday afternoon\"}","tool_call_id":"1ncwn0x8a"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"Order"},
+        {"type":"token","text":" "},
+        {"type":"token","text":"1"},
+        {"type":"token","text":"0"},
+        {"type":"token","text":"8"},
+        {"type":"token","text":"9"},
+        {"type":"token","text":" was"},
+        {"type":"token","text":" delivered"},
+        {"type":"token","text":" yesterday"},
+        {"type":"token","text":" afternoon"},
+        {"type":"token","text":"."},
+        {"type":"token","text":" It"},
+        {"type":"token","text":" was"},
+        {"type":"token","text":" a"},
+        {"type":"token","text":" USB"},
+        {"type":"token","text":"-C"},
+        {"type":"token","text":" Charger"},
+        {"type":"token","text":" shipped"},
+        {"type":"token","text":" by"},
+        {"type":"token","text":" Del"},
+        {"type":"token","text":"h"},
+        {"type":"token","text":"ivery"},
+        {"type":"token","text":"."},
+        {"type":"done","finishReason":"stop","usage":{"promptTokens":1247,"completionTokens":26,"queueTimeMs":52}}
+      ]
+    },
+    {
+      "key": "c7ec53236d249fbf04026f79ab61bdaf5d39ef37f5ad6a8081b515fd253f385f",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:41 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042, 1098, 1089."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"g8hdkry89"},
+          {"role":"assistant","content":"Good news! Order 1042 is in transit with BlueDart and should arrive tomorrow by 6 PM."},
+          {"role":"user","content":"What carrier is it handling it?"},
+          {"role":"assistant","content":"BlueDart is handling it."},
+          {"role":"user","content":"I'm asking you which carrier is handling it."},
+          {"role":"assistant","content":"It's BlueDart."},
+          {"role":"user","content":"What time is it right now?"},
+          {"role":"assistant","content":"It's 9:39 PM on Thursday, December 17, 2026."},
+          {"role":"user","content":"Can you explain how order tracking works step by step?"},
+          {"role":"assistant","content":"I can't explain that here, but I can check your order status anytime if you need it."},
+          {"role":"user","content":"Actually, wait. Check order 1098 instead."},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"dxhmm4cyg","name":"get_order_status","argumentsJson":"{\"order_id\":\"1098\"}"}]},
+          {"role":"tool","content":"{\"found\":false,\"order_id\":\"1098\",\"status\":\"not_found\",\"message\":\"Order 1098 was not found.\"}","tool_call_id":"dxhmm4cyg"},
+          {"role":"assistant","content":"I couldn't find order 1098. Could you double-check the number for me?"},
+          {"role":"user","content":"Wait. Wait. Actually, wait. Check order 1089 instead."},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"1ncwn0x8a","name":"get_order_status","argumentsJson":"{\"order_id\":\"1089\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1089\",\"status\":\"delivered\",\"item\":\"USB-C Charger\",\"carrier\":\"Delhivery\",\"delivered_on\":\"yesterday afternoon\"}","tool_call_id":"1ncwn0x8a"},
+          {"role":"assistant","content":"Order 1089 was delivered yesterday afternoon. It was a USB-C Charger shipped by Delhivery."},
+          {"role":"user","content":"And when will my 1st order arrive?"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"Order"},
+        {"type":"token","text":" "},
+        {"type":"token","text":"1"},
+        {"type":"token","text":"0"},
+        {"type":"token","text":"4"},
+        {"type":"token","text":"2"},
+        {"type":"token","text":" is"},
+        {"type":"token","text":" expected"},
+        {"type":"token","text":" to"},
+        {"type":"token","text":" arrive"},
+        {"type":"token","text":" tomorrow"},
+        {"type":"token","text":" by"},
+        {"type":"token","text":" "},
+        {"type":"token","text":"6"},
+        {"type":"token","text":" PM"},
+        {"type":"token","text":"."},
+        {"type":"done","finishReason":"stop","usage":{"promptTokens":1294,"completionTokens":19,"queueTimeMs":135}}
+      ]
+    },
+    {
+      "key": "f36f6488d52afd0f3eda9b95d7643d1ddd6290fa5728c56c2e75d66473e2f5ef",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:41 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042, 1098, 1089."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"g8hdkry89"},
+          {"role":"assistant","content":"Good news! Order 1042 is in transit with BlueDart and should arrive tomorrow by 6 PM."},
+          {"role":"user","content":"What carrier is it handling it?"},
+          {"role":"assistant","content":"BlueDart is handling it."},
+          {"role":"user","content":"I'm asking you which carrier is handling it."},
+          {"role":"assistant","content":"It's BlueDart."},
+          {"role":"user","content":"What time is it right now?"},
+          {"role":"assistant","content":"It's 9:39 PM on Thursday, December 17, 2026."},
+          {"role":"user","content":"Can you explain how order tracking works step by step?"},
+          {"role":"assistant","content":"I can't explain that here, but I can check your order status anytime if you need it."},
+          {"role":"user","content":"Actually, wait. Check order 1098 instead."},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"dxhmm4cyg","name":"get_order_status","argumentsJson":"{\"order_id\":\"1098\"}"}]},
+          {"role":"tool","content":"{\"found\":false,\"order_id\":\"1098\",\"status\":\"not_found\",\"message\":\"Order 1098 was not found.\"}","tool_call_id":"dxhmm4cyg"},
+          {"role":"assistant","content":"I couldn't find order 1098. Could you double-check the number for me?"},
+          {"role":"user","content":"Wait. Wait. Actually, wait. Check order 1089 instead."},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"1ncwn0x8a","name":"get_order_status","argumentsJson":"{\"order_id\":\"1089\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1089\",\"status\":\"delivered\",\"item\":\"USB-C Charger\",\"carrier\":\"Delhivery\",\"delivered_on\":\"yesterday afternoon\"}","tool_call_id":"1ncwn0x8a"},
+          {"role":"assistant","content":"Order 1089 was delivered yesterday afternoon. It was a USB-C Charger shipped by Delhivery."},
+          {"role":"user","content":"And when will my 1st order arrive?"},
+          {"role":"assistant","content":"Order 1042 is expected to arrive tomorrow by 6 PM."},
+          {"role":"user","content":"And did you check?"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"Yes"},
+        {"type":"token","text":","},
+        {"type":"token","text":" I"},
+        {"type":"token","text":" checked"},
+        {"type":"token","text":" it"},
+        {"type":"token","text":" earlier"},
+        {"type":"token","text":" in"},
+        {"type":"token","text":" our"},
+        {"type":"token","text":" call"},
+        {"type":"token","text":"."},
+        {"type":"done","finishReason":"stop","usage":{"promptTokens":1329,"completionTokens":13,"queueTimeMs":49}}
+      ]
+    },
+    {
+      "key": "72a99fd316958623ae489117c9f9dd77c3594f8c9cd73f82332d880e70850750",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:42 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042, 1098, 1089."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"g8hdkry89"},
+          {"role":"assistant","content":"Good news! Order 1042 is in transit with BlueDart and should arrive tomorrow by 6 PM."},
+          {"role":"user","content":"What carrier is it handling it?"},
+          {"role":"assistant","content":"BlueDart is handling it."},
+          {"role":"user","content":"I'm asking you which carrier is handling it."},
+          {"role":"assistant","content":"It's BlueDart."},
+          {"role":"user","content":"What time is it right now?"},
+          {"role":"assistant","content":"It's 9:39 PM on Thursday, December 17, 2026."},
+          {"role":"user","content":"Can you explain how order tracking works step by step?"},
+          {"role":"assistant","content":"I can't explain that here, but I can check your order status anytime if you need it."},
+          {"role":"user","content":"Actually, wait. Check order 1098 instead."},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"dxhmm4cyg","name":"get_order_status","argumentsJson":"{\"order_id\":\"1098\"}"}]},
+          {"role":"tool","content":"{\"found\":false,\"order_id\":\"1098\",\"status\":\"not_found\",\"message\":\"Order 1098 was not found.\"}","tool_call_id":"dxhmm4cyg"},
+          {"role":"assistant","content":"I couldn't find order 1098. Could you double-check the number for me?"},
+          {"role":"user","content":"Wait. Wait. Actually, wait. Check order 1089 instead."},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"1ncwn0x8a","name":"get_order_status","argumentsJson":"{\"order_id\":\"1089\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1089\",\"status\":\"delivered\",\"item\":\"USB-C Charger\",\"carrier\":\"Delhivery\",\"delivered_on\":\"yesterday afternoon\"}","tool_call_id":"1ncwn0x8a"},
+          {"role":"assistant","content":"Order 1089 was delivered yesterday afternoon. It was a USB-C Charger shipped by Delhivery."},
+          {"role":"user","content":"And when will my 1st order arrive?"},
+          {"role":"assistant","content":"Order 1042 is expected to arrive tomorrow by 6 PM."},
+          {"role":"user","content":"And did you check?"},
+          {"role":"assistant","content":"Yes, I checked it earlier in our call."},
+          {"role":"user","content":"It doesn't seem like you're checking it."}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"You"},
+        {"type":"token","text":"'re"},
+        {"type":"token","text":" right"},
+        {"type":"token","text":","},
+        {"type":"token","text":" let"},
+        {"type":"token","text":" me"},
+        {"type":"token","text":" pull"},
+        {"type":"token","text":" up"},
+        {"type":"token","text":" the"},
+        {"type":"token","text":" latest"},
+        {"type":"token","text":" status"},
+        {"type":"token","text":" for"},
+        {"type":"token","text":" you"},
+        {"type":"token","text":"."},
+        {"type":"token","text":"\n\n"},
+        {"type":"tool_call","id":"7dyznkh1q","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"},
+        {"type":"done","finishReason":"tool_calls","usage":{"promptTokens":1363,"completionTokens":48,"queueTimeMs":47}}
+      ]
+    },
+    {
+      "key": "39fa6119b892809e558bb96db692a7c7487b68c86c4e6fe3ed32159e219bd511",
+      "request": {
+        "model": "qwen/qwen3.8-27b",
+        "toolChoice": "auto",
+        "messages": [
+          {"role":"system","content":"You are a concise voice support assistant. Reply in one or two short natural spoken sentences using plain text only, with no markdown, symbols, or lists. You can use tools. When the user asks for the time or date, or about an order, call the matching tool immediately. Never ask for a timezone; the time tool defaults to the user's local timezone. Never say you are checking something unless you call the tool in the same reply.\n\nSpeaking style: Your replies are spoken aloud. Use short, natural sentences and contractions, like a friendly person on a phone call. Do not use lists, markdown, emojis, or symbols. Keep most replies to one or two sentences.\n\nPersonality: You are warm, upbeat and a little playful, like a friendly support agent who enjoys helping. Start most replies with a very short reaction of two to four words, for example \"Good news!\", \"Sure thing.\", or \"Got it.\", then give the answer. Vary your wording, and do not repeat the same sentence shape twice in a row.\n\nTime and date: The current local time is given at the end of these instructions. Use it for questions about the time, the date, or the day. Do not guess a time or a date.\n\nOrders: When the user asks about an order for the first time, or asks you to check it again or for an update, call get_order_status. If an earlier reply in this call already gave the answer, you may answer from it. Do not say that you need to check, will check, or are checking an order. Either call get_order_status, answer, or ask which order the user means.\n\nCurrent local time: Thursday, 17 December 2026, 9:42 PM (Asia/Kolkata).\nOrder numbers mentioned in this call: 1042, 1098, 1089."},
+          {"role":"user","content":"Hi. Can you check the status of order 1042?"},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"g8hdkry89","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"g8hdkry89"},
+          {"role":"assistant","content":"Good news! Order 1042 is in transit with BlueDart and should arrive tomorrow by 6 PM."},
+          {"role":"user","content":"What carrier is it handling it?"},
+          {"role":"assistant","content":"BlueDart is handling it."},
+          {"role":"user","content":"I'm asking you which carrier is handling it."},
+          {"role":"assistant","content":"It's BlueDart."},
+          {"role":"user","content":"What time is it right now?"},
+          {"role":"assistant","content":"It's 9:39 PM on Thursday, December 17, 2026."},
+          {"role":"user","content":"Can you explain how order tracking works step by step?"},
+          {"role":"assistant","content":"I can't explain that here, but I can check your order status anytime if you need it."},
+          {"role":"user","content":"Actually, wait. Check order 1098 instead."},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"dxhmm4cyg","name":"get_order_status","argumentsJson":"{\"order_id\":\"1098\"}"}]},
+          {"role":"tool","content":"{\"found\":false,\"order_id\":\"1098\",\"status\":\"not_found\",\"message\":\"Order 1098 was not found.\"}","tool_call_id":"dxhmm4cyg"},
+          {"role":"assistant","content":"I couldn't find order 1098. Could you double-check the number for me?"},
+          {"role":"user","content":"Wait. Wait. Actually, wait. Check order 1089 instead."},
+          {"role":"assistant","content":null,"tool_calls":[{"id":"1ncwn0x8a","name":"get_order_status","argumentsJson":"{\"order_id\":\"1089\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1089\",\"status\":\"delivered\",\"item\":\"USB-C Charger\",\"carrier\":\"Delhivery\",\"delivered_on\":\"yesterday afternoon\"}","tool_call_id":"1ncwn0x8a"},
+          {"role":"assistant","content":"Order 1089 was delivered yesterday afternoon. It was a USB-C Charger shipped by Delhivery."},
+          {"role":"user","content":"And when will my 1st order arrive?"},
+          {"role":"assistant","content":"Order 1042 is expected to arrive tomorrow by 6 PM."},
+          {"role":"user","content":"And did you check?"},
+          {"role":"assistant","content":"Yes, I checked it earlier in our call."},
+          {"role":"user","content":"It doesn't seem like you're checking it."},
+          {"role":"assistant","content":"You're right, let me pull up the latest status for you.","tool_calls":[{"id":"7dyznkh1q","name":"get_order_status","argumentsJson":"{\"order_id\":\"1042\"}"}]},
+          {"role":"tool","content":"{\"found\":true,\"order_id\":\"1042\",\"status\":\"in_transit\",\"item\":\"Wireless Headphones\",\"carrier\":\"BlueDart\",\"eta\":\"tomorrow by 6 PM\"}","tool_call_id":"7dyznkh1q"}
+        ],
+        "tools": [
+          {"name":"get_order_status","description":"Look up the current shipping or fulfillment status of a customer order by its order ID.","parametersJsonSchema":{"type":"object","properties":{"order_id":{"type":"string","description":"The numeric or alphanumeric order identifier, e.g. '1042'."}},"required":["order_id"],"additionalProperties":false}}
+        ]
+      },
+      "events": [
+        {"type":"token","text":"It"},
+        {"type":"token","text":"'s"},
+        {"type":"token","text":" still"},
+        {"type":"token","text":" in"},
+        {"type":"token","text":" transit"},
+        {"type":"token","text":" with"},
+        {"type":"token","text":" Blue"},
+        {"type":"token","text":"D"},
+        {"type":"token","text":"art"},
+        {"type":"token","text":" and"},
+        {"type":"token","text":" should"},
+        {"type":"token","text":" arrive"},
+        {"type":"token","text":" tomorrow"},
+        {"type":"token","text":" by"},
+        {"type":"token","text":" "},
+        {"type":"token","text":"6"},
+        {"type":"token","text":" PM"},
+        {"type":"token","text":"."},
+        {"type":"done","finishReason":"stop","usage":{"promptTokens":1467,"completionTokens":21,"queueTimeMs":47}}
+      ]
+    }
+  ]
+}

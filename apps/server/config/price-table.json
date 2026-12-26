@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "currency": "USD",
+  "entries": [
+    { "stage": "stt", "provider": "deepgram", "model": "nova-3", "adapter": "deepgram-nova-3", "unit": "usd_per_audio_minute", "price": 0.0077, "sourceUrl": "https://deepgram.com/pricing", "checkedOn": "2026-12-24", "note": "Nova-3 Monolingual, streaming, Pay As You Go. This is the standard price, read on 2026-12-24. The page also gives a promo price of 0.0048. The table does not use the promo price (decision cost-3 of the owner)." },
+    { "stage": "stt", "provider": "groq", "model": "whisper-large-v3-turbo", "adapter": "groq-whisper", "unit": "usd_per_audio_hour", "price": 0.04, "sourceUrl": "https://console.groq.com/docs/models", "checkedOn": "2026-12-24", "note": "The provider bills a minimum of 10 seconds for each request. The cost calculation does not apply this minimum." },
+    { "stage": "llm", "provider": "groq", "model": "qwen/qwen3.8-27b", "adapter": "groq", "unit": "usd_per_million_tokens", "inputPrice": 0.8, "outputPrice": 4, "sourceUrl": "https://console.groq.com/docs/models", "checkedOn": "2026-12-24" },
+    { "stage": "llm", "provider": "groq", "model": "openai/gpt-oss-120b", "adapter": "groq", "unit": "usd_per_million_tokens", "inputPrice": 0.33, "outputPrice": 0.71, "sourceUrl": "https://console.groq.com/docs/models", "checkedOn": "2026-12-24" },
+    { "stage": "llm", "provider": "groq", "model": "openai/gpt-oss-20b", "adapter": "groq", "unit": "usd_per_million_tokens", "inputPrice": 0.17, "outputPrice": 0.36, "sourceUrl": "https://console.groq.com/docs/models", "checkedOn": "2026-12-24" },
+    { "stage": "tts", "provider": "deepgram", "model": "aura-2", "adapter": "deepgram-aura-2", "unit": "usd_per_thousand_characters", "price": 0.03, "sourceUrl": "https://deepgram.com/pricing", "checkedOn": "2026-12-24", "note": "Pay As You Go. The page gives one price for Aura-2." }
+  ]
+}

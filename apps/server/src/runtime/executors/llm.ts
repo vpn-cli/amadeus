@@ -3,6 +3,7 @@ import type {
   LlmStreamEvent,
   ToolDefinition,
 } from "../../adapters/types.js";
+import { detectClosingTurn } from "../../pipeline/closing-turn.js";
 import { G16bLookahead } from "../../pipeline/lookahead.js";
 import {
   detectOrderIntent,
@@ -115,6 +116,7 @@ export function buildLlmMessages(
  * Resolves G21 `tool_choice` for a turn request: `"required"` only on the first
  * request of an order-intent turn when `turnUserText` contains an order ID or
  * `knownOrderIds` has exactly one entry; `"auto"` otherwise.
+ * G28: a closing turn (see `detectClosingTurn`) always gives `"auto"`.
  */
 export function resolveTurnToolChoice(params: {
   readonly isFollowUp: boolean;
@@ -123,6 +125,10 @@ export function resolveTurnToolChoice(params: {
   readonly knownOrderIds: readonly string[];
 }): "auto" | "required" {
   if (params.isFollowUp || !params.hasTools) {
+    return "auto";
+  }
+  // G28 (amends G21): a closing turn does not force a tool call.
+  if (detectClosingTurn(params.turnUserText)) {
     return "auto";
   }
   if (!detectOrderIntent(params.turnUserText)) {
@@ -203,6 +209,7 @@ export function runStartLlm(
   let lastFinishReason: string | null = null;
 
   void (async () => {
+    let reportedUsage = false;
     try {
       let preToolText = "";
       let handledToolLookahead = false;
@@ -222,6 +229,17 @@ export function runStartLlm(
       );
 
       for await (const ev of iterable) {
+        if (ev.type === "done" && ev.usage) {
+          reportedUsage = true;
+          ctx.turnStore.addUsage({
+            turnId,
+            stage: "llm",
+            adapter: adapter.name,
+            model: adapter.model,
+            llmPromptTokens: ev.usage.promptTokens,
+            llmCompletionTokens: ev.usage.completionTokens,
+          });
+        }
         if (ctx.isClosed() || ac.signal.aborted) {
           return;
         }
@@ -410,6 +428,16 @@ export function runStartLlm(
         turnId,
         reqGen,
         preFirstToken: !releasedFirstToken,
+      });
+    } finally {
+      // One count for each request that ends: stream end, early return or error.
+      ctx.turnStore.addUsage({
+        turnId,
+        stage: "llm",
+        adapter: adapter.name,
+        model: adapter.model,
+        llmRequests: 1,
+        llmRequestsWithoutUsage: reportedUsage ? 0 : 1,
       });
     }
   })();

@@ -1057,3 +1057,1079 @@ describe("VoiceCallController (agent mode, captions, state)", () => {
     ctrl.unmount();
   });
 });
+
+describe("VoiceCallController (end reason after a user end)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("sets endReason user_end_call when the socket closes after end_call with no call_ended", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    ctrl.endCall();
+    expect(ws.sent).toContain(JSON.stringify({ type: "end_call" }));
+
+    vi.advanceTimersByTime(299);
+    expect(ws.close).toHaveBeenCalledTimes(0);
+    expect(ctrl.getSnapshot().endReason).toBeNull();
+
+    vi.advanceTimersByTime(1);
+    expect(ws.close).toHaveBeenCalledWith(1000, "user_end_call");
+    const snap = ctrl.getSnapshot();
+    expect(snap.endReason).toBe("user_end_call");
+    expect(snap.connectionStatus).toBe("disconnected");
+    expect(snap.serverState).toBe("ENDED");
+    expect(snap.errorMessage).toBeNull();
+
+    ctrl.unmount();
+  });
+
+  it("sets endReason user_end_call when the socket closes before the 300 ms timer after end_call", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    ctrl.endCall();
+    vi.advanceTimersByTime(100);
+    ws.readyState = 3;
+    ws.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+
+    const snap = ctrl.getSnapshot();
+    expect(snap.endReason).toBe("user_end_call");
+    expect(snap.connectionStatus).toBe("disconnected");
+    expect(snap.serverState).toBe("ENDED");
+
+    vi.advanceTimersByTime(300);
+    expect(ws.close).toHaveBeenCalledTimes(0);
+
+    ctrl.unmount();
+  });
+
+  it("keeps the reason of a call_ended that arrives after end_call and before the close", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    ctrl.endCall();
+    sendServerJson(ws, { type: "call_ended", reason: "max_duration" });
+    expect(ctrl.getSnapshot().endReason).toBe("max_duration");
+
+    vi.advanceTimersByTime(300);
+    expect(ws.close).toHaveBeenCalledWith(1000, "user_end_call");
+    const snap = ctrl.getSnapshot();
+    expect(snap.endReason).toBe("max_duration");
+    expect(snap.connectionStatus).toBe("disconnected");
+    expect(snap.serverState).toBe("ENDED");
+
+    ctrl.unmount();
+  });
+
+  it("leaves endReason null and sets disconnected when the socket drops in the middle of a call", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    ws.readyState = 3;
+    ws.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+
+    const snap = ctrl.getSnapshot();
+    expect(snap.connectionStatus).toBe("disconnected");
+    expect(snap.serverState).toBe("ENDED");
+    expect(snap.endReason).toBeNull();
+    expect(snap.errorMessage).toBeNull();
+
+    ctrl.endCall();
+    vi.advanceTimersByTime(300);
+    expect(ctrl.getSnapshot().endReason).toBeNull();
+    expect(ws.close).toHaveBeenCalledTimes(0);
+
+    ctrl.unmount();
+  });
+
+  it("ignores a call_ended that arrives after the local close and throws no error", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    ctrl.endCall();
+    vi.advanceTimersByTime(300);
+    expect(ctrl.getSnapshot().endReason).toBe("user_end_call");
+
+    const before = ctrl.getSnapshot();
+    const listener = vi.fn();
+    ctrl.subscribe(listener);
+
+    expect(() =>
+      sendServerJson(ws, { type: "call_ended", reason: "internal_error" }),
+    ).not.toThrow();
+
+    expect(ctrl.getSnapshot()).toBe(before);
+    expect(listener).toHaveBeenCalledTimes(0);
+    expect(ctrl.getSnapshot().endReason).toBe("user_end_call");
+    expect(ctrl.getSnapshot().errorMessage).toBeNull();
+
+    ctrl.unmount();
+  });
+});
+
+describe("VoiceCallController (session token)", () => {
+  const SESSION_ID = "11111111-1111-4111-8111-111111111111";
+  // A token with characters that a URL query must encode.
+  const TOKEN = "v1.1767225600000.Ab+c/d=e&f?g#h";
+  const ENCODED_TOKEN = "v1.1767225600000.Ab%2Bc%2Fd%3De%26f%3Fg%23h";
+  const INVALID_RESPONSE_MESSAGE = "POST /sessions returned an invalid session_id";
+
+  function mockCreateSession(
+    harness: ControllerTestHarness,
+    body: unknown,
+  ): void {
+    harness.fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 201,
+      json: async () => body,
+    });
+  }
+
+  function mockTranscript(
+    harness: ControllerTestHarness,
+    status: number,
+    body: unknown,
+  ): void {
+    harness.fetchMock.mockResolvedValueOnce({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    });
+  }
+
+  const TRANSCRIPT_BODY = {
+    session: {
+      id: SESSION_ID,
+      started_at: 1000,
+      ended_at: 5000,
+      end_reason: "user_end_call",
+      timezone: "UTC",
+      config: {},
+    },
+    transcript: [],
+    metrics: [],
+    errors: [],
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it("adds the token of POST /sessions to the WebSocket URL with each value encoded", async () => {
+    const harness = setupMocks();
+    mockCreateSession(harness, {
+      session_id: SESSION_ID,
+      token: TOKEN,
+      token_expires_at: 1767225600000,
+    });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+
+    expect(harness.sockets).toHaveLength(1);
+    const wsUrl = new URL(harness.sockets[0]!.url);
+    expect(wsUrl.pathname).toBe("/ws/voice");
+    expect(wsUrl.search).toBe(
+      `?session_id=${SESSION_ID}&token=${ENCODED_TOKEN}`,
+    );
+    expect(wsUrl.searchParams.get("token")).toBe(TOKEN);
+    expect(ctrl.getSnapshot().sessionId).toBe(SESSION_ID);
+    expect(ctrl.getSnapshot().errorMessage).toBeNull();
+
+    ctrl.unmount();
+  });
+
+  it("keeps the WebSocket URL and GET /sessions/<id> of today when the response has no token", async () => {
+    const harness = setupMocks();
+    mockCreateSession(harness, { session_id: SESSION_ID });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+
+    const wsUrl = new URL(harness.sockets[0]!.url);
+    expect(wsUrl.pathname).toBe("/ws/voice");
+    expect(wsUrl.search).toBe(`?session_id=${SESSION_ID}`);
+    expect(harness.sockets[0]!.url).not.toContain("token");
+
+    readySocket(harness.sockets[0]!);
+    sendServerJson(harness.sockets[0]!, {
+      type: "call_ended",
+      reason: "user_end_call",
+    });
+    mockTranscript(harness, 200, TRANSCRIPT_BODY);
+    await ctrl.loadTranscript();
+
+    const lastCall = harness.fetchMock.mock.calls.at(-1)!;
+    expect(lastCall).toEqual([`/sessions/${SESSION_ID}`]);
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+
+    ctrl.unmount();
+  });
+
+  it.each([
+    ["an empty session_id (the case of today)", { session_id: "" }],
+    ["an empty token", { session_id: SESSION_ID, token: "" }],
+    ["a token that is a number", { session_id: SESSION_ID, token: 123 }],
+    ["a token that is null", { session_id: SESSION_ID, token: null }],
+    [
+      "a token of 513 characters",
+      { session_id: SESSION_ID, token: "a".repeat(513) },
+    ],
+    [
+      "a token_expires_at that is not an integer",
+      { session_id: SESSION_ID, token: TOKEN, token_expires_at: "soon" },
+    ],
+  ])(
+    "does not start the call and shows the error of an invalid session_id for %s",
+    async (_name, body) => {
+      const harness = setupMocks();
+      mockCreateSession(harness, body);
+      const ctrl = new VoiceCallController();
+      await ctrl.startCall();
+
+      expect(harness.sockets).toHaveLength(0);
+      const snap = ctrl.getSnapshot();
+      expect(snap.connectionStatus).toBe("disconnected");
+      expect(snap.errorMessage).toBe(INVALID_RESPONSE_MESSAGE);
+      expect(snap.errorRecoverable).toBe(false);
+      expect(snap.sessionId).toBeNull();
+      expect(harness.fetchMock).toHaveBeenCalledTimes(1);
+
+      ctrl.unmount();
+    },
+  );
+
+  it("adds the token to GET /sessions/<id> and loads the transcript", async () => {
+    const harness = setupMocks();
+    mockCreateSession(harness, {
+      session_id: SESSION_ID,
+      token: TOKEN,
+      token_expires_at: 1767225600000,
+    });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    readySocket(harness.sockets[0]!);
+    sendServerJson(harness.sockets[0]!, {
+      type: "call_ended",
+      reason: "user_end_call",
+    });
+
+    mockTranscript(harness, 200, TRANSCRIPT_BODY);
+    await ctrl.loadTranscript();
+
+    const lastCall = harness.fetchMock.mock.calls.at(-1)!;
+    expect(lastCall).toEqual([`/sessions/${SESSION_ID}?token=${ENCODED_TOKEN}`]);
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+    expect(ctrl.getSnapshot().transcriptError).toBeNull();
+
+    ctrl.unmount();
+  });
+
+  it("shows the transcript error of today when GET /sessions/<id> with the token gets 401", async () => {
+    const harness = setupMocks();
+    mockCreateSession(harness, { session_id: SESSION_ID, token: TOKEN });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    readySocket(harness.sockets[0]!);
+
+    mockTranscript(harness, 401, {
+      error: "invalid_session_token",
+      message: "The session token is not valid.",
+    });
+    await ctrl.loadTranscript();
+
+    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([
+      `/sessions/${SESSION_ID}?token=${ENCODED_TOKEN}`,
+    ]);
+    const snap = ctrl.getSnapshot();
+    expect(snap.transcriptStatus).toBe("error");
+    expect(snap.transcriptError).toBe("Failed to load transcript (HTTP 401).");
+    expect(snap.transcriptData).toBeNull();
+
+    ctrl.unmount();
+  });
+
+  it("sends no token of an earlier call when the next POST /sessions has no token", async () => {
+    const harness = setupMocks();
+    mockCreateSession(harness, { session_id: SESSION_ID, token: TOKEN });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    readySocket(harness.sockets[0]!);
+    ctrl.endCall();
+    vi.advanceTimersByTime(300);
+
+    const secondId = "22222222-2222-4222-8222-222222222222";
+    mockCreateSession(harness, { session_id: secondId });
+    await ctrl.startCall();
+
+    expect(harness.sockets).toHaveLength(2);
+    expect(new URL(harness.sockets[1]!.url).search).toBe(
+      `?session_id=${secondId}`,
+    );
+    readySocket(harness.sockets[1]!);
+    mockTranscript(harness, 200, {
+      ...TRANSCRIPT_BODY,
+      session: { ...TRANSCRIPT_BODY.session, id: secondId },
+    });
+    await ctrl.loadTranscript();
+    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([
+      `/sessions/${secondId}`,
+    ]);
+
+    ctrl.unmount();
+  });
+
+  it("keeps the token out of storage, cookies, the console, the page URL and the snapshot", async () => {
+    const harness = setupMocks();
+    const consoleSpies = (
+      ["log", "info", "warn", "error", "debug", "trace"] as const
+    ).map((method) => vi.spyOn(console, method).mockImplementation(() => {}));
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const pushStateSpy = vi.spyOn(window.history, "pushState");
+    const replaceStateSpy = vi.spyOn(window.history, "replaceState");
+    const pageUrlBefore = window.location.href;
+
+    mockCreateSession(harness, {
+      session_id: SESSION_ID,
+      token: TOKEN,
+      token_expires_at: 1767225600000,
+    });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+    ws.onerror?.(new Event("error"));
+    sendServerJson(ws, { type: "call_ended", reason: "user_end_call" });
+
+    mockTranscript(harness, 401, { error: "invalid_session_token" });
+    await ctrl.loadTranscript();
+    mockTranscript(harness, 200, TRANSCRIPT_BODY);
+    await ctrl.loadTranscript();
+    harness.fetchMock.mockRejectedValueOnce(new Error("network down"));
+    await ctrl.loadTranscript();
+
+    const leaks = (value: unknown): boolean =>
+      JSON.stringify(value ?? null).includes("Ab+c") ||
+      JSON.stringify(value ?? null).includes("Ab%2Bc");
+    for (const spy of consoleSpies) {
+      expect(spy.mock.calls.some((args) => leaks(args))).toBe(false);
+    }
+    expect(setItemSpy.mock.calls.some((args) => leaks(args))).toBe(false);
+    expect(leaks({ ...localStorage })).toBe(false);
+    expect(leaks({ ...sessionStorage })).toBe(false);
+    expect(leaks(document.cookie)).toBe(false);
+    expect(pushStateSpy).not.toHaveBeenCalled();
+    expect(replaceStateSpy).not.toHaveBeenCalled();
+    expect(window.location.href).toBe(pageUrlBefore);
+    expect(leaks(ctrl.getSnapshot())).toBe(false);
+    // Control: the token is in the WebSocket URL, so the check can find it.
+    expect(leaks(ws.url)).toBe(true);
+
+    ctrl.unmount();
+  });
+});
+
+describe("VoiceCallController (turn metrics for the waterfall)", () => {
+  // A full turn_metrics payload: each key of TurnMetricsEventSchema.
+  function turnMetricsPayload(
+    turnId: number,
+    totalMs: number | null,
+  ): Record<string, unknown> {
+    return {
+      type: "turn_metrics",
+      turn_id: turnId,
+      t0_seq: turnId * 5,
+      vad_end_ms: 576,
+      stt_final_ms: 82,
+      llm_first_token_ms: 140,
+      first_sentence_ms: 12,
+      tool_ms: null,
+      ack_audio_ms: null,
+      tts_first_audio_ms: 95,
+      total_ms: totalMs,
+      total_client_ms: null,
+      client_latency_source: null,
+      detect_to_stop_ms: null,
+      llm_provider: "fake-qwen",
+      outcome: "ok",
+      interrupted: false,
+    };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps each turn_metrics event in arrival sequence", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    const turn1 = turnMetricsPayload(1, 900);
+    const turn2 = {
+      ...turnMetricsPayload(2, 1400),
+      tool_ms: 310,
+      ack_audio_ms: 60,
+      llm_provider: null,
+      outcome: "interrupted",
+      interrupted: true,
+      detect_to_stop_ms: 45,
+    };
+    sendServerJson(ws, turn1);
+    sendServerJson(ws, turn2);
+
+    expect(ctrl.getSnapshot().turnMetrics).toEqual([turn1, turn2]);
+    expect(Object.keys(ctrl.getSnapshot().turnMetrics[1]!)).toHaveLength(17);
+
+    ctrl.unmount();
+  });
+
+  it("replaces the event of a turn that sends turn_metrics again", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    const turn1 = turnMetricsPayload(1, 900);
+    const turn2 = turnMetricsPayload(2, 1100);
+    const turn1Again = turnMetricsPayload(1, 950);
+    sendServerJson(ws, turn1);
+    sendServerJson(ws, turn2);
+    sendServerJson(ws, turn1Again);
+
+    const list = ctrl.getSnapshot().turnMetrics;
+    expect(list).toHaveLength(2);
+    expect(list[0]).toEqual(turn1Again);
+    expect(list[1]).toEqual(turn2);
+
+    ctrl.unmount();
+  });
+
+  it("keeps the event as the server sent it", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+
+    const ws = harness.sockets[0]!;
+    const captureNode = harness.workletNodes.find(
+      (n) => n.name === "capture-processor",
+    )!;
+    harness.audioContexts[1]!.outputLatency = 0.025; // 25 ms
+
+    // The mic frames and the reply audio of the Q7 test.
+    captureNode.port.onmessage?.({
+      data: { type: "frame", seq: 0, pcm16Le: new Uint8Array(MIC_FRAME_BYTES) },
+    } as MessageEvent<unknown>);
+    readySocket(ws);
+    vi.setSystemTime(1000);
+    captureNode.port.onmessage?.({
+      data: { type: "frame", seq: 1, pcm16Le: new Uint8Array(MIC_FRAME_BYTES) },
+    } as MessageEvent<unknown>);
+    vi.advanceTimersByTime(20);
+    captureNode.port.onmessage?.({
+      data: { type: "frame", seq: 2, pcm16Le: new Uint8Array(MIC_FRAME_BYTES) },
+    } as MessageEvent<unknown>);
+    vi.advanceTimersByTime(100);
+    sendServerJson(ws, { type: "audio_start", turn_id: 1, kind: "ack", seq: 0 });
+    const ackFrame = encodeAgentAudioFrame(
+      { kind: AGENT_AUDIO_KIND, version: PROTOCOL_VERSION, turn_id: 1, seq: 0 },
+      new Uint8Array(960),
+    );
+    ws.onmessage?.({ data: ackFrame.buffer.slice(0) } as MessageEvent<unknown>);
+    vi.advanceTimersByTime(200);
+    sendServerJson(ws, { type: "audio_start", turn_id: 1, kind: "reply", seq: 1 });
+    const replyFrame = encodeAgentAudioFrame(
+      { kind: AGENT_AUDIO_KIND, version: PROTOCOL_VERSION, turn_id: 1, seq: 1 },
+      new Uint8Array(960),
+    );
+    ws.onmessage?.({ data: replyFrame.buffer.slice(0) } as MessageEvent<unknown>);
+
+    const sent = { ...turnMetricsPayload(1, 300), t0_seq: 1, ack_audio_ms: 100 };
+    sendServerJson(ws, sent);
+
+    const snapshot = ctrl.getSnapshot();
+    expect(typeof snapshot.turnLatencies[0]!.totalClientMs).toBe("number");
+    expect(snapshot.turnMetrics[0]!.total_client_ms).toBeNull();
+    expect(snapshot.turnMetrics[0]!.client_latency_source).toBeNull();
+    expect(snapshot.turnMetrics[0]).toEqual(sent);
+
+    ctrl.unmount();
+  });
+
+  it("clears the turn metrics when a new call starts", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    expect(ctrl.getSnapshot().turnMetrics).toEqual([]);
+
+    await ctrl.startCall();
+    readySocket(harness.sockets[0]!);
+    sendServerJson(harness.sockets[0]!, turnMetricsPayload(1, 900));
+    expect(ctrl.getSnapshot().turnMetrics).toHaveLength(1);
+
+    ctrl.endCall();
+    vi.advanceTimersByTime(300);
+    await ctrl.startCall();
+
+    expect(harness.sockets).toHaveLength(2);
+    expect(ctrl.getSnapshot().turnMetrics).toEqual([]);
+
+    ctrl.unmount();
+  });
+
+  it("ignores a turn_metrics event that fails the schema", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = harness.sockets[0]!;
+    readySocket(ws);
+
+    sendServerJson(ws, { ...turnMetricsPayload(1, 900), vad_end_ms: -1 });
+
+    expect(ctrl.getSnapshot().turnMetrics).toEqual([]);
+    expect(ctrl.getSnapshot().turnLatencies).toEqual([]);
+
+    ctrl.unmount();
+  });
+});
+
+describe("VoiceCallController (the key summary of GET /sessions/<id>)", () => {
+  const SESSION_ID = "11111111-1111-4111-8111-111111111111";
+
+  const BODY_WITH_NO_SUMMARY = {
+    session: {
+      id: SESSION_ID,
+      started_at: 1000,
+      ended_at: 5000,
+      end_reason: "user_end_call",
+      timezone: "UTC",
+      config: {},
+    },
+    transcript: [],
+    metrics: [],
+    errors: [],
+  };
+
+  const OK_SUMMARY = {
+    status: "ok",
+    intent: "Check two orders",
+    orders: [
+      { order_id: "1042", status: "shipped" },
+      { order_id: "2077", status: null },
+    ],
+    result: "The agent gave the status of order 1042.",
+    follow_up: null,
+    model: "openai/gpt-oss-20b",
+    prompt_version: "summary-v1",
+    reason: null,
+    created_at: 6000,
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  async function loadWithBody(body: unknown) {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    readySocket(harness.sockets[0]!);
+    sendServerJson(harness.sockets[0]!, {
+      type: "call_ended",
+      reason: "user_end_call",
+    });
+    harness.fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => body,
+    });
+    await ctrl.loadTranscript();
+    expect(harness.fetchMock).toHaveBeenLastCalledWith(`/sessions/${SESSION_ID}`);
+    const snapshot = ctrl.getSnapshot();
+    ctrl.unmount();
+    return snapshot;
+  }
+
+  it("loads a response with an ok summary and keeps the summary in transcriptData", async () => {
+    const snap = await loadWithBody({ ...BODY_WITH_NO_SUMMARY, summary: OK_SUMMARY });
+    expect(snap.transcriptStatus).toBe("loaded");
+    expect(snap.transcriptError).toBeNull();
+    expect(snap.transcriptData?.summary).toEqual(OK_SUMMARY);
+  });
+
+  it("loads a response with summary null", async () => {
+    const snap = await loadWithBody({ ...BODY_WITH_NO_SUMMARY, summary: null });
+    expect(snap.transcriptStatus).toBe("loaded");
+    expect(snap.transcriptData?.summary).toBeNull();
+  });
+
+  it("loads a response with no key summary, because the field is optional", async () => {
+    const snap = await loadWithBody(BODY_WITH_NO_SUMMARY);
+    expect(snap.transcriptStatus).toBe("loaded");
+    expect(snap.transcriptData).not.toBeNull();
+    expect("summary" in (snap.transcriptData ?? {})).toBe(false);
+  });
+
+  it("shows the error of today for a summary with a wrong status", async () => {
+    const snap = await loadWithBody({
+      ...BODY_WITH_NO_SUMMARY,
+      summary: { ...OK_SUMMARY, status: "done" },
+    });
+    expect(snap.transcriptStatus).toBe("error");
+    expect(snap.transcriptError).toBe("Invalid session transcript response.");
+    expect(snap.transcriptData).toBeNull();
+  });
+});
+
+describe("VoiceCallController (second request for a null summary)", () => {
+  const SESSION_ID = "11111111-1111-4111-8111-111111111111";
+  const NEW_SESSION_ID = "22222222-2222-4222-8222-222222222222";
+  const SESSION_URL = `/sessions/${SESSION_ID}`;
+  const NEW_SESSION_URL = `/sessions/${NEW_SESSION_ID}`;
+  // The value of SUMMARY_REFETCH_DELAY_MS in controller.ts.
+  const DELAY_MS = 3000;
+  const TOKEN = "v1.1767225600000.Ab+c/d=e&f?g#h";
+  const TOKEN_URL = `/sessions/${SESSION_ID}?token=v1.1767225600000.Ab%2Bc%2Fd%3De%26f%3Fg%23h`;
+
+  function bodyFor(sessionId: string): Record<string, unknown> {
+    return {
+      session: {
+        id: sessionId,
+        started_at: 1000,
+        ended_at: 5000,
+        end_reason: "user_end_call",
+        timezone: "UTC",
+        config: {},
+      },
+      transcript: [],
+      metrics: [],
+      errors: [],
+    };
+  }
+
+  const BODY_WITH_NO_SUMMARY = bodyFor(SESSION_ID);
+
+  const OK_SUMMARY = {
+    status: "ok",
+    intent: "Check two orders",
+    orders: [
+      { order_id: "1042", status: "shipped" },
+      { order_id: "2077", status: null },
+    ],
+    result: "The agent gave the status of order 1042.",
+    follow_up: "Send the tracking link of order 2077.",
+    model: "fake:summary",
+    prompt_version: "summary-v1",
+    reason: null,
+    created_at: 6000,
+  };
+
+  const FAILED_SUMMARY = {
+    status: "failed",
+    intent: null,
+    orders: null,
+    result: null,
+    follow_up: null,
+    model: "fake:summary",
+    prompt_version: "summary-v1",
+    reason: "timeout",
+    created_at: 6000,
+  };
+
+  const SKIPPED_SUMMARY = {
+    ...FAILED_SUMMARY,
+    status: "skipped",
+    reason: "no_user_turn",
+  };
+
+  const NULL_BODY = { ...BODY_WITH_NO_SUMMARY, summary: null };
+  const OK_BODY = { ...BODY_WITH_NO_SUMMARY, summary: OK_SUMMARY };
+
+  interface MockResponse {
+    ok: boolean;
+    status: number;
+    json: () => Promise<unknown>;
+  }
+
+  function response(status: number, body: unknown): MockResponse {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    };
+  }
+
+  function mockGet(harness: ControllerTestHarness, status: number, body: unknown): void {
+    harness.fetchMock.mockResolvedValueOnce(response(status, body));
+  }
+
+  function getCount(harness: ControllerTestHarness, url: string): number {
+    return harness.fetchMock.mock.calls.filter((call) => call[0] === url).length;
+  }
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 5; i += 1) {
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  }
+
+  /** Starts a call, ends it and closes its socket. The drift interval of an open call would replace the snapshot. */
+  async function endedCall(
+    harness: ControllerTestHarness,
+    ctrl: VoiceCallController,
+    sessionId: string = SESSION_ID,
+  ): Promise<void> {
+    await ctrl.startCall();
+    const ws = harness.sockets.at(-1)!;
+    ws.readyState = 1;
+    ws.onopen?.(new Event("open"));
+    sendServerJson(ws, {
+      type: "session_ready",
+      session_id: sessionId,
+      protocol_version: PROTOCOL_VERSION,
+      timezone: "UTC",
+    });
+    sendServerJson(ws, { type: "call_ended", reason: "user_end_call" });
+    ws.close(1000, "");
+    await settle();
+  }
+
+  async function manualLoad(
+    harness: ControllerTestHarness,
+    ctrl: VoiceCallController,
+    status: number,
+    body: unknown,
+  ): Promise<void> {
+    mockGet(harness, status, body);
+    await ctrl.loadTranscript();
+    await settle();
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("sends one automatic request after 3000 ms with the session URL as the only argument", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+
+    mockGet(harness, 200, NULL_BODY);
+    await vi.advanceTimersByTimeAsync(DELAY_MS - 1);
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+    expect(harness.fetchMock).toHaveBeenLastCalledWith(SESSION_URL);
+    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([SESSION_URL]);
+
+    ctrl.unmount();
+  });
+
+  it("sends a maximum of one automatic request in each call, also after more manual loads", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+
+    mockGet(harness, 200, NULL_BODY);
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    expect(getCount(harness, SESSION_URL)).toBe(4);
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(4);
+    expect(ctrl.getSnapshot().transcriptData?.summary).toBeNull();
+
+    ctrl.unmount();
+  });
+
+  it("applies a summary object of the automatic response in one update, with no loading state", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+
+    let resolveLate: (value: MockResponse) => void = () => {};
+    harness.fetchMock.mockReturnValueOnce(
+      new Promise<MockResponse>((resolve) => {
+        resolveLate = resolve;
+      }),
+    );
+    const statuses: string[] = [];
+    ctrl.subscribe(() => {
+      statuses.push(ctrl.getSnapshot().transcriptStatus);
+    });
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+    expect(ctrl.getSnapshot().transcriptError).toBeNull();
+    expect(statuses).toEqual([]);
+
+    resolveLate(response(200, OK_BODY));
+    await settle();
+    const snap = ctrl.getSnapshot();
+    expect(snap.transcriptStatus).toBe("loaded");
+    expect(snap.transcriptError).toBeNull();
+    expect(snap.transcriptData).toEqual(OK_BODY);
+    expect(snap.transcriptData?.summary).toEqual(OK_SUMMARY);
+    expect(statuses).toEqual(["loaded"]);
+
+    ctrl.unmount();
+  });
+
+  it.each<[string, () => Promise<MockResponse>]>([
+    ["HTTP 500", async () => response(500, { error: "internal" })],
+    ["a rejected fetch", () => Promise.reject(new Error("network down"))],
+    [
+      "a body that fails the schema",
+      async () =>
+        response(200, {
+          ...BODY_WITH_NO_SUMMARY,
+          summary: { ...OK_SUMMARY, status: "done" },
+        }),
+    ],
+    ["a body with summary null", async () => response(200, NULL_BODY)],
+  ])("keeps the snapshot and the console silent when the automatic request gets %s", async (_name, reply) => {
+    const harness = setupMocks();
+    const consoleSpies = (["log", "info", "warn", "error", "debug"] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+
+    const before = ctrl.getSnapshot();
+    const listener = vi.fn();
+    ctrl.subscribe(listener);
+    for (const spy of consoleSpies) {
+      spy.mockClear();
+    }
+    harness.fetchMock.mockImplementationOnce(reply);
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+    await vi.advanceTimersByTimeAsync(60000);
+
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+    expect(Object.is(ctrl.getSnapshot(), before)).toBe(true);
+    expect(listener).not.toHaveBeenCalled();
+    for (const spy of consoleSpies) {
+      expect(spy).not.toHaveBeenCalled();
+    }
+
+    ctrl.unmount();
+  });
+
+  it.each([
+    ["ok", OK_SUMMARY],
+    ["failed", FAILED_SUMMARY],
+    ["skipped", SKIPPED_SUMMARY],
+  ])("sends no automatic request when the first body has a summary object with status %s", async (_status, summary) => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, { ...BODY_WITH_NO_SUMMARY, summary });
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+
+    ctrl.unmount();
+  });
+
+  it("sends no automatic request when the first body has no key summary", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, BODY_WITH_NO_SUMMARY);
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+
+    ctrl.unmount();
+  });
+
+  it("sends no automatic request after a load error (HTTP 500)", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 500, { error: "internal" });
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("error");
+
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+
+    ctrl.unmount();
+  });
+
+  it("sends the token only in the URL of the automatic request", async () => {
+    const harness = setupMocks();
+    harness.fetchMock.mockResolvedValueOnce(
+      response(201, {
+        session_id: SESSION_ID,
+        token: TOKEN,
+        token_expires_at: 1767225600000,
+      }),
+    );
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    mockGet(harness, 200, NULL_BODY);
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+
+    const getCalls = harness.fetchMock.mock.calls.filter((call) => call[0] !== "/sessions");
+    expect(getCalls).toEqual([[TOKEN_URL], [TOKEN_URL]]);
+
+    ctrl.unmount();
+  });
+
+  it("clears the timer when a new call starts before 3000 ms, and the new call gets its own timer", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    harness.fetchMock.mockResolvedValueOnce(response(201, { session_id: NEW_SESSION_ID }));
+    await endedCall(harness, ctrl, NEW_SESSION_ID);
+    expect(ctrl.getSnapshot().sessionId).toBe(NEW_SESSION_ID);
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("idle");
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+
+    await manualLoad(harness, ctrl, 200, { ...bodyFor(NEW_SESSION_ID), summary: null });
+    mockGet(harness, 200, { ...bodyFor(NEW_SESSION_ID), summary: null });
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+    expect(getCount(harness, NEW_SESSION_URL)).toBe(2);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(getCount(harness, NEW_SESSION_URL)).toBe(2);
+    expect(getCount(harness, SESSION_URL)).toBe(1);
+
+    ctrl.unmount();
+  });
+
+  it("ignores a late automatic response after a new call starts", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+
+    let resolveLate: (value: MockResponse) => void = () => {};
+    harness.fetchMock.mockReturnValueOnce(
+      new Promise<MockResponse>((resolve) => {
+        resolveLate = resolve;
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+
+    harness.fetchMock.mockResolvedValueOnce(response(201, { session_id: NEW_SESSION_ID }));
+    await ctrl.startCall();
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("idle");
+
+    resolveLate(response(200, OK_BODY));
+    await settle();
+    expect(ctrl.getSnapshot().transcriptData).toBeNull();
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("idle");
+
+    ctrl.unmount();
+  });
+
+  it("sends no request after unmount before 3000 ms", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    ctrl.unmount();
+    const fetchCount = harness.fetchMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(harness.fetchMock.mock.calls.length).toBe(fetchCount);
+  });
+
+  it("sends no automatic request when a second manual load before 3000 ms gets a summary object", async () => {
+    const harness = setupMocks();
+    const ctrl = new VoiceCallController();
+    await endedCall(harness, ctrl);
+    await manualLoad(harness, ctrl, 200, NULL_BODY);
+    await vi.advanceTimersByTimeAsync(1000);
+    await manualLoad(harness, ctrl, 200, OK_BODY);
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(60000);
+    await settle();
+    expect(getCount(harness, SESSION_URL)).toBe(2);
+    expect(ctrl.getSnapshot().transcriptData?.summary).toEqual(OK_SUMMARY);
+
+    ctrl.unmount();
+  });
+});

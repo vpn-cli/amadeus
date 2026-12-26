@@ -54,6 +54,16 @@ function rawToText(data: RawData): string {
   return Buffer.isBuffer(data) ? data.toString("utf8") : String(data);
 }
 
+/** A 960 B PCM chunk with each byte set to `fill`, so that a test can name the chunk. */
+function pcmFilled(fill: number): Uint8Array {
+  return new Uint8Array(960).fill(fill);
+}
+
+/** "audio:<first byte>" for an audio chunk, "flushed" for a flushed chunk. */
+function chunkLabel(chunk: TtsAudioChunk): string {
+  return chunk.type === "audio" ? `audio:${chunk.pcm24k?.[0]}` : "flushed";
+}
+
 const DEFAULT_TTS_CFG = {
   sampleRate: 24000 as const,
   channels: 1 as const,
@@ -190,6 +200,172 @@ describe("DeepgramTtsAdapter", () => {
     expect(turn2Chunks).toHaveLength(2);
     expect(turn2Chunks[0]?.pcm24k?.byteLength).toBe(640);
   });
+
+  it("gives each turn its own audio and Flushed when the reply turn starts before the Flushed of the lead-in turn", async () => {
+    const srv = await startMockTtsServer();
+    servers.push(srv);
+
+    const adapter = new DeepgramTtsAdapter({
+      apiKey: "dg-secret",
+      baseUrl: srv.url,
+      pingIntervalMs: 0,
+    });
+    const session = await adapter.open(DEFAULT_TTS_CFG);
+    const serverWs = srv.sockets[0]!;
+
+    const receivedTexts: string[] = [];
+    serverWs.on("message", (data, isBinary) => {
+      if (!isBinary) {
+        receivedTexts.push(rawToText(data));
+      }
+    });
+
+    // Turn A is the lead-in of a tool turn: runAckTts pushes 1 sentence and ends the turn.
+    const turnA = session.startTurn(1, new AbortController().signal);
+    const chunksA: string[] = [];
+    const readerA = (async () => {
+      for await (const c of turnA.audio) {
+        chunksA.push(chunkLabel(c));
+      }
+    })();
+    turnA.push("Let me look that up for you.");
+    turnA.end();
+    await vi.waitFor(() => expect(receivedTexts).toHaveLength(2), { timeout: 2000 });
+    serverWs.send(pcmFilled(1), { binary: true });
+    await vi.waitFor(() => expect(chunksA).toEqual(["audio:1"]), { timeout: 2000 });
+
+    // Turn B is the reply after the tool result. It starts before the Flushed of turn A.
+    const turnB = session.startTurn(1, new AbortController().signal);
+    const chunksB: string[] = [];
+    let turnBDone = false;
+    const readerB = (async () => {
+      for await (const c of turnB.audio) {
+        chunksB.push(chunkLabel(c));
+      }
+      turnBDone = true;
+    })();
+    turnB.push("Sure thing.");
+    turnB.push("You can return a product within 10 days of delivery.");
+    turnB.end();
+    await vi.waitFor(() => expect(receivedTexts).toHaveLength(6), { timeout: 2000 });
+
+    // Deepgram answers in the order of the requests: the rest of turn A, then turn B.
+    serverWs.send(pcmFilled(2), { binary: true });
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 1 }));
+    serverWs.send(pcmFilled(3), { binary: true });
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 2 }));
+    serverWs.send(pcmFilled(4), { binary: true });
+    serverWs.send(pcmFilled(5), { binary: true });
+    await vi.waitFor(
+      () => expect(chunksB).toEqual(["audio:3", "flushed", "audio:4", "audio:5"]),
+      { timeout: 2000 },
+    );
+    expect(turnBDone).toBe(false);
+
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 3 }));
+    await readerA;
+    await readerB;
+    await session.close();
+
+    expect(receivedTexts).toEqual([
+      '{"type":"Speak","text":"Let me look that up for you."}',
+      '{"type":"Flush"}',
+      '{"type":"Speak","text":"Sure thing."}',
+      '{"type":"Flush"}',
+      '{"type":"Speak","text":"You can return a product within 10 days of delivery."}',
+      '{"type":"Flush"}',
+      '{"type":"Close"}',
+    ]);
+    expect(chunksA).toEqual(["audio:1", "audio:2", "flushed"]);
+    expect(chunksB).toEqual(["audio:3", "flushed", "audio:4", "audio:5", "flushed"]);
+  });
+
+  it.each(["lead-in turn first", "reply turn first"])(
+    "sends 1 Clear and drops the audio of both turns when a barge-in aborts a draining lead-in turn and the reply turn (%s)",
+    async (order) => {
+      const srv = await startMockTtsServer();
+      servers.push(srv);
+
+      const adapter = new DeepgramTtsAdapter({
+        apiKey: "dg-secret",
+        baseUrl: srv.url,
+        pingIntervalMs: 0,
+      });
+      const session = await adapter.open(DEFAULT_TTS_CFG);
+      const serverWs = srv.sockets[0]!;
+
+      const receivedTexts: string[] = [];
+      serverWs.on("message", (data, isBinary) => {
+        if (!isBinary) {
+          receivedTexts.push(rawToText(data));
+        }
+      });
+
+      const acA = new AbortController();
+      const turnA = session.startTurn(1, acA.signal);
+      const chunksA: string[] = [];
+      const readerA = (async () => {
+        for await (const c of turnA.audio) {
+          chunksA.push(chunkLabel(c));
+        }
+      })();
+      turnA.push("Let me look that up for you.");
+      turnA.end();
+
+      const acB = new AbortController();
+      const turnB = session.startTurn(1, acB.signal);
+      const chunksB: string[] = [];
+      const readerB = (async () => {
+        for await (const c of turnB.audio) {
+          chunksB.push(chunkLabel(c));
+        }
+      })();
+      turnB.push("Sure thing.");
+      turnB.end();
+      await vi.waitFor(() => expect(receivedTexts).toHaveLength(4), { timeout: 2000 });
+
+      if (order === "lead-in turn first") {
+        acA.abort();
+        acB.abort();
+      } else {
+        acB.abort();
+        acA.abort();
+      }
+      await readerA;
+      await readerB;
+
+      // Stale audio and Flushed events before Cleared go to no turn.
+      serverWs.send(pcmFilled(1), { binary: true });
+      serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 1 }));
+      serverWs.send(pcmFilled(2), { binary: true });
+      serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 2 }));
+      serverWs.send(JSON.stringify({ type: "Cleared", sequence_id: 2 }));
+      await new Promise((r) => setTimeout(r, 30));
+
+      const turnC = session.startTurn(2, new AbortController().signal);
+      const chunksC: string[] = [];
+      const readerC = (async () => {
+        for await (const c of turnC.audio) {
+          chunksC.push(chunkLabel(c));
+        }
+      })();
+      turnC.push("Fresh turn.");
+      turnC.end();
+      await vi.waitFor(
+        () => expect(receivedTexts).toContain('{"type":"Speak","text":"Fresh turn."}'),
+        { timeout: 2000 },
+      );
+      serverWs.send(pcmFilled(3), { binary: true });
+      serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 3 }));
+      await readerC;
+      await session.close();
+
+      expect(receivedTexts.filter((m) => m === '{"type":"Clear"}')).toHaveLength(1);
+      expect(chunksA).toEqual([]);
+      expect(chunksB).toEqual([]);
+      expect(chunksC).toEqual(["audio:3", "flushed"]);
+    },
+  );
 
   it("sends WS ping frames and never sends KeepAlive text", async () => {
     const srv = await startMockTtsServer();
@@ -469,5 +645,83 @@ describe("DeepgramTtsAdapter", () => {
     });
     expect(logs[1]!.obj.t_prev_turn_end_to_first_speak_ms as number).toBeGreaterThanOrEqual(10);
     expect(logs[1]!.obj.t_first_speak_to_first_audio_ms as number).toBeGreaterThanOrEqual(8);
+  });
+
+  it("reports usage.chars on each flushed chunk as the code points of all Speak text of the TtsTurn", async () => {
+    const srv = await startMockTtsServer();
+    servers.push(srv);
+
+    const adapter = new DeepgramTtsAdapter({
+      apiKey: "dg-secret",
+      baseUrl: srv.url,
+      pingIntervalMs: 0,
+    });
+    const session = await adapter.open(DEFAULT_TTS_CFG);
+    const serverWs = srv.sockets[0]!;
+
+    const receivedTexts: string[] = [];
+    serverWs.on("message", (data, isBinary) => {
+      if (!isBinary) {
+        receivedTexts.push(rawToText(data));
+      }
+    });
+
+    // TtsTurn 1: "Hi \u{1F600}" has 4 code points and a UTF-16 length of 5.
+    const emojiText = "Hi \u{1F600}";
+    expect(emojiText).toHaveLength(5);
+    const turn1 = session.startTurn(1, new AbortController().signal);
+    const chunks1: TtsAudioChunk[] = [];
+    const reader1 = (async () => {
+      for await (const c of turn1.audio) {
+        chunks1.push(c);
+      }
+    })();
+
+    turn1.push(emojiText);
+    await vi.waitFor(() => expect(receivedTexts).toHaveLength(2), { timeout: 2000 });
+    serverWs.send(new Uint8Array(960), { binary: true });
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 1 }));
+    await vi.waitFor(() => expect(chunks1).toHaveLength(2), { timeout: 2000 });
+    expect(chunks1[0]).toMatchObject({ type: "audio" });
+    expect(chunks1[0]).not.toHaveProperty("usage");
+    expect(chunks1[1]).toEqual({ type: "flushed", flushedChars: 5, usage: { chars: 4 } });
+
+    turn1.push("Second sentence.");
+    turn1.end();
+    await vi.waitFor(() => expect(receivedTexts).toHaveLength(4), { timeout: 2000 });
+    serverWs.send(new Uint8Array(480), { binary: true });
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 2 }));
+    await reader1;
+
+    expect(chunks1).toHaveLength(4);
+    expect(chunks1[2]).not.toHaveProperty("usage");
+    expect(chunks1[3]).toEqual({ type: "flushed", flushedChars: 21, usage: { chars: 20 } });
+
+    // TtsTurn 2 starts at 0.
+    const turn2 = session.startTurn(2, new AbortController().signal);
+    const chunks2: TtsAudioChunk[] = [];
+    const reader2 = (async () => {
+      for await (const c of turn2.audio) {
+        chunks2.push(c);
+      }
+    })();
+    turn2.push("First sentence.");
+    turn2.end();
+    await vi.waitFor(() => expect(receivedTexts).toHaveLength(6), { timeout: 2000 });
+    serverWs.send(new Uint8Array(480), { binary: true });
+    serverWs.send(JSON.stringify({ type: "Flushed", sequence_id: 3 }));
+    await reader2;
+    await session.close();
+
+    expect(chunks2).toHaveLength(2);
+    expect(chunks2[1]).toEqual({ type: "flushed", flushedChars: 15, usage: { chars: 15 } });
+    expect(receivedTexts.slice(0, 6)).toEqual([
+      JSON.stringify({ type: "Speak", text: emojiText }),
+      '{"type":"Flush"}',
+      '{"type":"Speak","text":"Second sentence."}',
+      '{"type":"Flush"}',
+      '{"type":"Speak","text":"First sentence."}',
+      '{"type":"Flush"}',
+    ]);
   });
 });
