@@ -155,6 +155,13 @@ const MAX_SENT_TIMESTAMPS = 2048;
 const BARGE_IN_GAIN_RAMP_SEC = 0.005;
 const INTERRUPT_PLAYED_SAMPLES_WAIT_MS = 20;
 
+/**
+ * The delay of the one automatic second GET /sessions/:id after a manual load
+ * that gave `summary: null`, in ms. The server can store the call summary
+ * after the first load. This is a design value: no live summary request was measured.
+ */
+export const SUMMARY_REFETCH_DELAY_MS = 3000;
+
 export const INITIAL_TELEMETRY: CallTelemetry = {
   captureSampleRate: null,
   inputChannels: null,
@@ -244,6 +251,12 @@ function readAudioContextLatency(ctx: AudioContext | null): {
     return { latencyMs: baseLatency * 1000, source: "baseLatency" };
   }
   return { latencyMs: 0, source: "none" };
+}
+
+/** The URL of GET /sessions/:id, with the session token in the query when the server gave one. */
+function sessionUrl(sessionId: string, token: string | null): string {
+  const tokenQuery = token === null ? "" : `?token=${encodeURIComponent(token)}`;
+  return `/sessions/${encodeURIComponent(sessionId)}${tokenQuery}`;
 }
 
 function formatMicPermissionError(err: unknown): string {
@@ -512,6 +525,10 @@ export class VoiceCallController {
    * It stays in this field only: not in the snapshot, storage, a cookie, a log or the page URL.
    */
   #sessionToken: string | null = null;
+  /** The timer of the automatic second GET for a null summary (null = no timer is pending). */
+  #summaryRefetchTimer: ReturnType<typeof setTimeout> | null = null;
+  /** True when the current call started its one timer for a null summary. startCall() resets it. */
+  #summaryRefetchUsed = false;
   #snapshot: VoiceCallSnapshot;
   readonly #listeners = new Set<() => void>();
   readonly #createVadDetector: (
@@ -575,6 +592,7 @@ export class VoiceCallController {
 
   unmount(): void {
     this.#mounted = false;
+    this.#clearSummaryRefetch();
     this.#runtime.userEnded = true;
     this.#closeSocketNow(1000, "unmount");
     void this.#cleanupMediaAndAudio();
@@ -640,11 +658,7 @@ export class VoiceCallController {
       transcriptError: null,
     });
     try {
-      const tokenQuery =
-        token === null ? "" : `?token=${encodeURIComponent(token)}`;
-      const res = await fetch(
-        `/sessions/${encodeURIComponent(sessionId)}${tokenQuery}`,
-      );
+      const res = await fetch(sessionUrl(sessionId, token));
       if (!res.ok) {
         this.#setSnapshot({
           transcriptStatus: "error",
@@ -666,6 +680,9 @@ export class VoiceCallController {
         transcriptData: parsed.data,
         transcriptError: null,
       });
+      if (parsed.data.summary === null) {
+        this.#scheduleSummaryRefetch(sessionId, token);
+      }
     } catch (err) {
       this.#setSnapshot({
         transcriptStatus: "error",
@@ -740,6 +757,8 @@ export class VoiceCallController {
     const callMode = this.#snapshot.mode;
 
     this.#sessionToken = null;
+    this.#clearSummaryRefetch();
+    this.#summaryRefetchUsed = false;
     this.#syncTelemetry({
       errorMessage: null,
       errorRecoverable: false,
@@ -1570,6 +1589,79 @@ export class VoiceCallController {
         played_ms: playedSamples / 24,
       }),
     );
+  }
+
+  /**
+   * Starts the one timer of the call for the automatic second GET (a null summary).
+   * It does nothing if the call used its timer before or the view shows a different session.
+   */
+  #scheduleSummaryRefetch(sessionId: string, token: string | null): void {
+    if (
+      this.#summaryRefetchUsed ||
+      !this.#mounted ||
+      this.#snapshot.sessionId !== sessionId
+    ) {
+      return;
+    }
+    this.#summaryRefetchUsed = true;
+    this.#summaryRefetchTimer = setTimeout(() => {
+      this.#summaryRefetchTimer = null;
+      if (!this.#isSummaryRefetchTarget(sessionId)) {
+        return;
+      }
+      void this.#refetchSummary(sessionId, token);
+    }, SUMMARY_REFETCH_DELAY_MS);
+  }
+
+  #clearSummaryRefetch(): void {
+    if (this.#summaryRefetchTimer !== null) {
+      clearTimeout(this.#summaryRefetchTimer);
+      this.#summaryRefetchTimer = null;
+    }
+  }
+
+  /** True when the loaded transcript of this session still has `summary: null`. */
+  #isSummaryRefetchTarget(sessionId: string): boolean {
+    const snap = this.#snapshot;
+    return (
+      this.#mounted &&
+      snap.sessionId === sessionId &&
+      snap.transcriptStatus === "loaded" &&
+      snap.transcriptData?.summary === null
+    );
+  }
+
+  /**
+   * The automatic second GET. It is silent: no loading state, no error and no console output.
+   * It changes the snapshot only for a valid body with a summary object.
+   */
+  async #refetchSummary(sessionId: string, token: string | null): Promise<void> {
+    try {
+      const res = await fetch(sessionUrl(sessionId, token));
+      if (!res.ok) {
+        return;
+      }
+      const raw: unknown = await res.json();
+      const parsed = GetSessionResponseSchema.safeParse(raw);
+      if (
+        !parsed.success ||
+        parsed.data.summary === null ||
+        parsed.data.summary === undefined
+      ) {
+        return;
+      }
+      const snap = this.#snapshot;
+      if (
+        !this.#mounted ||
+        snap.sessionId !== sessionId ||
+        snap.transcriptStatus !== "loaded"
+      ) {
+        return;
+      }
+      this.#setSnapshot({ transcriptData: parsed.data });
+    } catch {
+      // A failed automatic request keeps the snapshot. The user can load the transcript again.
+    }
   }
 
   #setSnapshot(patch: Partial<VoiceCallSnapshot>, forceNotify = false): void {
