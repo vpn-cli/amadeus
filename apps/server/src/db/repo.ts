@@ -576,6 +576,8 @@ export class TurnRepository {
         llm_first_token_ms: m.llmFirstTokenMs,
         first_sentence_ms: m.firstSentenceMs,
         tool_ms: m.toolMs,
+        first_sentence_start_ms: null,
+        tool_start_ms: null,
         ack_audio_ms: m.ackAudioMs,
         tts_first_audio_ms: m.ttsFirstAudioMs,
         total_ms: m.totalMs,

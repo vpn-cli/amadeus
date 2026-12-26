@@ -271,6 +271,8 @@ export class TurnTimer {
       llm_first_token_ms: entry.llmFirstTokenMs,
       first_sentence_ms: entry.firstSentenceMs,
       tool_ms: entry.toolMs,
+      first_sentence_start_ms: null,
+      tool_start_ms: null,
       ack_audio_ms: entry.ackAudioMs,
       tts_first_audio_ms: entry.ttsFirstAudioMs,
       total_ms: entry.totalMs,
