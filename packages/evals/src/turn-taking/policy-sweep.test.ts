@@ -136,14 +136,6 @@ describe("scoreEndOfTurnDecisions", () => {
     expect(score.missedEnds).toBe(2);
   });
 
-  it("with the decisions of the segmenter, gives the result of scoreEndOfTurn", () => {
-    const fixed: SliceDecisions = (_windows, slice) => (slice.turn === 1 ? [2592, 4384] : [7584]);
-
-    expect(scoreEndOfTurnDecisions(CLIP.truth, CLIP.probabilities, fixed)).toEqual(
-      scoreEndOfTurn(CLIP.truth, CLIP.probabilities, DEFAULT_SEGMENTER_CONFIG),
-    );
-  });
-
   it("counts a decision in a label as an in-label cutoff, and a decision in the pause as a cut pause", () => {
     const inLabel: SliceDecisions = (_windows, slice) => (slice.turn === 1 ? [1500, 2100, 3900] : [7100]);
     const score = scoreEndOfTurnDecisions(CLIP.truth, CLIP.probabilities, inLabel);

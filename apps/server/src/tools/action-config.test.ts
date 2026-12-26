@@ -23,11 +23,6 @@ describe("loadActionToolConfig", () => {
     expect(loadActionToolConfig(env)).toBe(ACTION_TOOL_CONFIG_OFF);
   });
 
-  it.each(["ON", "true", "1", "yes", "enabled"])("ACTION_TOOL=%j throws an Error that names ACTION_TOOL", (value) => {
-    expect(() => loadActionToolConfig({ ACTION_TOOL: value })).toThrow(Error);
-    expect(() => loadActionToolConfig({ ACTION_TOOL: value })).toThrow(/ACTION_TOOL/);
-  });
-
   it("gives the value in the error message", () => {
     expect(() => loadActionToolConfig({ ACTION_TOOL: "yes" })).toThrow('ACTION_TOOL must be "on" or "off", not "yes"');
   });

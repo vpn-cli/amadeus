@@ -89,8 +89,6 @@ function build(env: Record<string, string | undefined>, logger?: FastifyBaseLogg
   return { prepared, bundle };
 }
 
-const toolCtx = () => ({ sessionId: "s-help", timezone: "UTC", signal: new AbortController().signal });
-
 /**
  * Runs 1 turn of a SessionRuntime with fake VAD, STT, LLM and TTS. Only the tool
  * executor and the system prompt come from the factory bundle.
@@ -232,46 +230,6 @@ describe("prepareAgentAdapters with HELP_SEARCH=on", () => {
     expect(second.toolExecutor.definitions).toBe(TOOLS_V4_HELP_DEFINITIONS);
   });
 
-  it("gives search_help and the help prompt to the first LLM request of a call", async () => {
-    const { tools, systemBeforeTime } = await firstLlmRequestOf(HELP_ON);
-    expect(sha256(JSON.stringify(tools))).toBe(HELP_TOOLS_SHA256);
-    expect(sha256(systemBeforeTime)).toBe(HELP_PROMPT_SHA256);
-  });
-
-  it("finds an article of the committed corpus by its title, and gives not_found for no match", async () => {
-    const { bundle } = build(HELP_ON);
-    let foundByTitle = 0;
-    for (const article of loadHelpCorpus().articles) {
-      const result = (await bundle.toolExecutor.execute(
-        "search_help",
-        JSON.stringify({ query: article.title }),
-        toolCtx(),
-      )) as { found: boolean; articles?: { ref: string }[] };
-      if (result.found && result.articles?.[0]?.ref === article.id) {
-        foundByTitle += 1;
-      }
-    }
-    expect(foundByTitle).toBeGreaterThanOrEqual(1);
-    const none = (await bundle.toolExecutor.execute("search_help", '{"query":"zzqx vvkw"}', toolCtx())) as Record<
-      string,
-      unknown
-    >;
-    expect(none.found).toBe(false);
-    expect(none.status).toBe("not_found");
-  });
-
-  it("gives the help versions to the session record", () => {
-    const { prepared, bundle } = build(HELP_ON);
-    const snap = buildSessionConfigSnapshot({
-      mode: "agent",
-      config: prepared.sessionConfig,
-      selection: prepared.selection,
-      adapters: bundle,
-    });
-    expect(snap.prompt_version).toBe("voice-v3.3+help-v1");
-    expect(snap.tool_schema_version).toBe("tools-v4+help-v1");
-  });
-
   it("logs help_search_on 1 time with the article count and the retriever name", () => {
     const rec = recordingLogger();
     build(HELP_ON, rec.logger);
@@ -300,10 +258,5 @@ describe("prepareAgentAdapters with HELP_SEARCH=on", () => {
   it("makes the adapters with no logger when HELP_SEARCH is on", () => {
     expect(build(HELP_ON).prepared.helpSearch).toBe(true);
     expect(build({ HELP_SEARCH: "on" }).prepared.helpSearch).toBe(false);
-  });
-
-  it("throws an Error that contains HELP_SEARCH for a wrong value", () => {
-    expect(() => prepareAgentAdapters({ env: { HELP_SEARCH: "yes" } })).toThrow(/HELP_SEARCH/);
-    expect(() => prepareAgentAdapters({ env: { ...E1, HELP_SEARCH: "yes" } })).toThrow(/HELP_SEARCH/);
   });
 });

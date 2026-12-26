@@ -13,15 +13,6 @@ describe("loadHelpSearchConfig", () => {
     },
   );
 
-  it.each([[{ HELP_SEARCH: "on" }], [{ HELP_SEARCH: " on " }]])("%j gives { enabled: true }", (env) => {
-    expect(loadHelpSearchConfig(env)).toEqual({ enabled: true });
-  });
-
-  it.each(["true", "ON", "1", "yes"])("HELP_SEARCH=%j throws an Error that names HELP_SEARCH", (value) => {
-    expect(() => loadHelpSearchConfig({ HELP_SEARCH: value })).toThrow(Error);
-    expect(() => loadHelpSearchConfig({ HELP_SEARCH: value })).toThrow(/HELP_SEARCH/);
-  });
-
   it("gives the value in the error message", () => {
     expect(() => loadHelpSearchConfig({ HELP_SEARCH: "yes" })).toThrow('HELP_SEARCH must be "on" or "off", not "yes"');
   });

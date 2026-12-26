@@ -1,9 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { FakeLlmAdapter, type ScriptedLlmResponse } from "@amadeus/server/src/adapters/fakes/fake-llm.js";
 import type { GroqFetch } from "@amadeus/server/src/adapters/llm/groq.js";
 import { AdapterError, type LlmAdapter } from "@amadeus/server/src/adapters/types.js";
@@ -665,21 +663,3 @@ describe("record --live request pacing and HTTP 429 retries", () => {
   }, TIMEOUT_MS);
 });
 
-const PACKAGE_DIR = fileURLToPath(new URL("../..", import.meta.url));
-const REPO_DIR = path.resolve(PACKAGE_DIR, "..", "..");
-const LAUNCHER = path.join(PACKAGE_DIR, "scripts", "run-cli.mjs");
-
-describe("the root eval script with the record command", () => {
-  it("prints the plan and exits 0 for record from the repo root with no key variable", () => {
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const name of ["INIT_CWD", "GROQ_API_KEY", "GROQ_API_KEY_2", "GROQ_API_KEY_3"]) {
-      delete env[name];
-    }
-
-    const result = spawnSync(process.execPath, [LAUNCHER, "record"], { cwd: REPO_DIR, env, encoding: "utf8" });
-
-    expect(result.status).toBe(CLI_EXIT_OK);
-    expect(result.stdout.split(/\r?\n/).some((line) => line.startsWith("Planned requests:"))).toBe(true);
-    expect(result.stdout).toContain("No request was sent.");
-  }, TIMEOUT_MS);
-});

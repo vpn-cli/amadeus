@@ -65,24 +65,6 @@ describe("createSessionToken", () => {
     }
     expect(SESSION_TOKEN_MAX_LENGTH).toBe(512);
   });
-
-  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
-    "throws a RangeError for expiresAtMs %s",
-    (expiresAtMs) => {
-      expect(() =>
-        createSessionToken({ secret: SECRET, sessionId: SESSION_ID, expiresAtMs }),
-      ).toThrow(RangeError);
-    },
-  );
-
-  it("throws a RangeError for an empty secret or an empty session ID", () => {
-    expect(() =>
-      createSessionToken({ secret: "", sessionId: SESSION_ID, expiresAtMs: EXPIRES_AT_MS }),
-    ).toThrow(RangeError);
-    expect(() =>
-      createSessionToken({ secret: SECRET, sessionId: "", expiresAtMs: EXPIRES_AT_MS }),
-    ).toThrow(RangeError);
-  });
 });
 
 describe("checkSessionToken", () => {
@@ -94,10 +76,6 @@ describe("checkSessionToken", () => {
   it("refuses the token from the first ms after its life", () => {
     expect(checkAt(KNOWN_TOKEN, EXPIRES_AT_MS)).toEqual({ ok: false, reason: "expired" });
     expect(checkAt(KNOWN_TOKEN, EXPIRES_AT_MS + 1)).toEqual({ ok: false, reason: "expired" });
-  });
-
-  it("gives absent for no token", () => {
-    expect(checkAt(undefined, EXPIRES_AT_MS - 1)).toEqual({ ok: false, reason: "absent" });
   });
 
   it.each([

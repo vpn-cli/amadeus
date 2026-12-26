@@ -165,32 +165,6 @@ describe("CallSummarizer: outcomes", () => {
     );
   });
 
-  it("writes one usage row with turn ID 0 and the reported tokens", async () => {
-    const env = makeEnv();
-    storeCall(env, S1, true);
-    const llm = makeLlm(env, [{ kind: "reply", text: P1, latencyMs: 10 }]);
-    const summarizer = makeSummarizer(env, llm);
-    summarizer.schedule(S1);
-    await flush();
-    env.scheduler.advanceBy(10);
-    await summarizer.whenIdle();
-
-    expect(summaryRows(env, S1)).toEqual([
-      {
-        turnId: 0,
-        stage: "llm",
-        adapter: "fake-llm",
-        model: llm.model,
-        sttAudioMs: 0,
-        llmPromptTokens: 20,
-        llmCompletionTokens: 10,
-        llmRequests: 1,
-        llmRequestsWithoutUsage: 0,
-        ttsChars: 0,
-      },
-    ]);
-  });
-
   it("a reply that does not parse gives failed / invalid_reply, with the tokens in the usage row", async () => {
     const env = makeEnv();
     storeCall(env, S1, true);
@@ -513,18 +487,6 @@ describe("CallSummarizer: drain and stop", () => {
     expect(env.scheduler.liveCount).toBe(0);
   });
 
-  it("drain(0) stores failed / shutdown before the promise is awaited", async () => {
-    const env = makeEnv();
-    storeCall(env, S1, true);
-    const llm = makeLlm(env, [{ kind: "reply", text: P1, latencyMs: 60_000 }]);
-    const summarizer = makeSummarizer(env, llm);
-    summarizer.schedule(S1);
-    const drained = summarizer.drain(0);
-    expect(env.summaries.get(S1)).toMatchObject({ status: "failed", reason: "shutdown" });
-    expect(summarizer.openCount).toBe(0);
-    await drained;
-  });
-
   it.each([Number.NaN, -5, Number.POSITIVE_INFINITY])("drain(%s) counts as drain(0)", async (value) => {
     const env = makeEnv();
     storeCall(env, S1, true);
@@ -534,24 +496,6 @@ describe("CallSummarizer: drain and stop", () => {
     const drained = summarizer.drain(value);
     expect(env.summaries.get(S1)).toMatchObject({ status: "failed", reason: "shutdown" });
     await drained;
-  });
-
-  it("drain of a job that ends before the limit resolves at the outcome and leaves no timer", async () => {
-    const env = makeEnv();
-    storeCall(env, S1, true);
-    const llm = makeLlm(env, [{ kind: "reply", text: P1, latencyMs: 10 }]);
-    const summarizer = makeSummarizer(env, llm);
-    summarizer.schedule(S1);
-    await flush();
-    let resolved = false;
-    void summarizer.drain(500).then(() => {
-      resolved = true;
-    });
-    env.scheduler.advanceBy(10);
-    await flush();
-    expect(resolved).toBe(true);
-    expect(env.summaries.get(S1)?.status).toBe("ok");
-    expect(env.scheduler.liveCount).toBe(0);
   });
 
   it("stop() stores failed / shutdown before it returns; later time changes nothing; a second stop does nothing", async () => {

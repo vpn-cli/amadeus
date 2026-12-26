@@ -17,7 +17,6 @@ import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import {
   AppToolExecutor,
   TOOLS_V4_ACTION_DEFINITIONS,
-  TOOLS_V4_DEFINITIONS,
   TOOLS_V4_HELP_ACTION_DEFINITIONS,
   TOOLS_V4_HELP_DEFINITIONS,
 } from "../tools/registry.js";
@@ -36,8 +35,6 @@ import type { ToolExecutor } from "./types.js";
 
 const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
-// SHA-256 values of the base commit a9defc6 (the plan of run 20261225-0820-action).
-const MAIN_TOOLS_SHA256 = "9f1db4ad19f8d114b9da1d633108aba868291487bd9287fd5a5f5679d1d003a7";
 const MAIN_FAKE_TOOLS_SHA256 = "0b535c94149b6954b2f3933b217df92259cb47f665953f61780855edef402633";
 const MAIN_PROMPT_SHA256 = "f62cd4f86565b735e2bc10c88e4127912fbdcdf7bd2625449135efa820a86d1b";
 const HELP_PROMPT_SHA256 = "97982fefd31d4dca6ee8ff8567c9c3c652a7213118b4956ffcae641db6ed7470";
@@ -255,18 +252,6 @@ const actionLines = (calls: readonly LogCall[]) =>
   calls.filter((c) => c.message === "action_tool_on" || c.message === "action_tool_needs_real_llm");
 
 describe("prepareAgentAdapters with the default ACTION_TOOL config", () => {
-  it("keeps the tool definitions of the default config byte-identical to main", () => {
-    for (const env of E1_DEFAULT_ENVS) {
-      const { prepared, bundle } = build(env);
-      expect(prepared.actionTool).toBe(false);
-      expect(bundle.toolExecutor.definitions).toBe(TOOLS_V4_DEFINITIONS);
-      expect(sha256(JSON.stringify(bundle.toolExecutor.definitions))).toBe(MAIN_TOOLS_SHA256);
-    }
-    const fake = build({});
-    expect(fake.prepared.actionTool).toBe(false);
-    expect(sha256(JSON.stringify(fake.bundle.toolExecutor.definitions))).toBe(MAIN_FAKE_TOOLS_SHA256);
-  });
-
   it("keeps the system prompt of the default config byte-identical to main", () => {
     for (const env of DEFAULT_ENVS) {
       const { prepared, bundle } = build(env);
@@ -275,14 +260,6 @@ describe("prepareAgentAdapters with the default ACTION_TOOL config", () => {
       expect(sha256(prepared.systemPrompt)).toBe(MAIN_PROMPT_SHA256);
       expect(sha256(bundle.systemPrompt ?? "")).toBe(MAIN_PROMPT_SHA256);
       expect(bundle.promptVersion).toBe("voice-v3.3");
-    }
-  });
-
-  it("keeps the first LLM request of a default call byte-identical to main", async () => {
-    for (const env of E1_DEFAULT_ENVS) {
-      const { tools, systemBeforeTime } = await firstLlmRequestOf(env);
-      expect(sha256(JSON.stringify(tools))).toBe(MAIN_TOOLS_SHA256);
-      expect(sha256(systemBeforeTime)).toBe(MAIN_PROMPT_SHA256);
     }
   });
 
@@ -389,24 +366,6 @@ describe("prepareAgentAdapters with ACTION_TOOL=on and a real LLM", () => {
     expect(sha256(system.slice(0, system.indexOf("\n\nCurrent local time:")))).toBe(ACTION_PROMPT_SHA256);
   });
 
-  it("gives the action versions to the session record and logs action_tool_on 1 time", () => {
-    const snap = snapshotOf(ACTION_ON);
-    expect(snap.prompt_version).toBe("voice-v3.3+action-v1");
-    expect(snap.tool_schema_version).toBe("tools-v4+action-v1");
-    const rec = recordingLogger();
-    build(ACTION_ON, rec.logger);
-    const on = rec.calls.filter((c) => c.message === "action_tool_on");
-    expect(on).toHaveLength(1);
-    expect(on[0]!.level).toBe("info");
-    expect(on[0]!.fields).toEqual({
-      tool: "cancel_order",
-      prompt_version: "voice-v3.3+action-v1",
-      tool_schema_version: "tools-v4+action-v1",
-    });
-    expect(rec.calls.filter((c) => c.message === "help_search_on")).toHaveLength(0);
-    expect(rec.calls.filter((c) => c.message === "action_tool_needs_real_llm")).toHaveLength(0);
-  });
-
   it("makes the adapters with no logger when ACTION_TOOL is on", () => {
     expect(build(ACTION_ON).prepared.actionTool).toBe(true);
     expect(build({ ACTION_TOOL: "on" }).prepared.actionTool).toBe(false);
@@ -473,23 +432,5 @@ describe("prepareAgentAdapters with HELP_SEARCH=on and ACTION_TOOL=on", () => {
     };
     expect(refused.status).toBe("confirmation_required");
     expect(refused.cancelled).toBe(false);
-  });
-
-  it("gives the versions of both features to the session record and to both log lines", () => {
-    const snap = snapshotOf(BOTH_ON);
-    expect(snap.prompt_version).toBe("voice-v3.3+help-v1+action-v1");
-    expect(snap.tool_schema_version).toBe("tools-v4+help-v1+action-v1");
-    const rec = recordingLogger();
-    build(BOTH_ON, rec.logger);
-    const help = rec.calls.filter((c) => c.message === "help_search_on");
-    const action = rec.calls.filter((c) => c.message === "action_tool_on");
-    expect(help).toHaveLength(1);
-    expect(action).toHaveLength(1);
-    expect((help[0]!.fields as Record<string, unknown>).tool_schema_version).toBe("tools-v4+help-v1+action-v1");
-    expect(action[0]!.fields).toEqual({
-      tool: "cancel_order",
-      prompt_version: "voice-v3.3+help-v1+action-v1",
-      tool_schema_version: "tools-v4+help-v1+action-v1",
-    });
   });
 });

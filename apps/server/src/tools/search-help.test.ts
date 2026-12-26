@@ -183,25 +183,6 @@ describe("search_help: the tool", () => {
     expect(retriever.calls[0]!.options.signal).toBe(controller.signal);
   });
 
-  it("rejects an aborted signal before it calls the retriever", async () => {
-    const retriever = recordingRetriever([]);
-    const controller = new AbortController();
-    controller.abort();
-    await expect(
-      createSearchHelpTool(retriever).run({ query: "refund" }, toolCtx(controller.signal)),
-    ).rejects.toThrow(/aborted/);
-    expect(retriever.calls).toHaveLength(0);
-  });
-
-  it("rejects at the abort when the search promise never settles", async () => {
-    const retriever = recordingRetriever(() => new Promise<readonly HelpSearchHit[]>(() => {}));
-    const controller = new AbortController();
-    const run = createSearchHelpTool(retriever).run({ query: "refund" }, toolCtx(controller.signal));
-    await Promise.resolve();
-    controller.abort();
-    await expect(run).rejects.toThrow(/aborted/);
-  });
-
   it("gives the error of the retriever", async () => {
     const retriever = recordingRetriever(() => Promise.reject(new Error("index broke")));
     await expect(

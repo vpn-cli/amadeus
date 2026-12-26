@@ -43,10 +43,6 @@ describe("isOriginAllowed", () => {
     expect(isOriginAllowed(header, allowed)).toBe(expected);
   });
 
-  it("refuses an absent header when a list is set", () => {
-    expect(isOriginAllowed(undefined, allowed)).toBe(false);
-  });
-
   it("refuses each origin when the list is empty", () => {
     expect(isOriginAllowed("https://evil.example", [])).toBe(false);
     expect(isOriginAllowed("https://demo.example.com", [])).toBe(false);

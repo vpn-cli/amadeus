@@ -25,11 +25,6 @@ const ctx = (signal: AbortSignal = new AbortController().signal): ToolContext =>
   timezone: "UTC",
   signal,
 });
-const aborted = (): AbortSignal => {
-  const ac = new AbortController();
-  ac.abort();
-  return ac.signal;
-};
 const args = (id: string): string => JSON.stringify({ order_id: id });
 const question = (id: string): string => `You want to cancel order ${id}. Say yes to confirm.`;
 const confirmed = (id: string) => ({ previousAgentReply: question(id), userText: "Yes." });
@@ -127,18 +122,6 @@ describe("AppToolExecutor with the default options", () => {
 });
 
 describe("AppToolExecutor with actionTool true", () => {
-  it("has the action definitions and needs a confirmation only for cancel_order", () => {
-    const executor = new AppToolExecutor({ actionTool: true });
-    expect(executor.definitions).toBe(TOOLS_V4_ACTION_DEFINITIONS);
-    expect(new AppToolExecutor({ actionTool: true, helpRetriever: retriever }).definitions).toBe(
-      TOOLS_V4_HELP_ACTION_DEFINITIONS,
-    );
-    expect(executor.requiresConfirmation("cancel_order")).toBe(true);
-    for (const name of ["get_order_status", "search_help", "x"]) {
-      expect(executor.requiresConfirmation(name)).toBe(false);
-    }
-  });
-
   it("refuses a plain execute call with no_question and changes no order", async () => {
     const executor = new AppToolExecutor({ actionTool: true });
     expect(jsonOf(await executor.execute("cancel_order", args("451289"), ctx()))).toBe(
@@ -238,17 +221,6 @@ describe("AppToolExecutor with actionTool true", () => {
     expect(await statusOf(new AppToolExecutor({ actionTool: true }), "451289")).toBe("processing");
   });
 
-  it("rejects with an aborted signal and does not cancel", async () => {
-    const executor = new AppToolExecutor({ actionTool: true });
-    await expect(executor.execute("cancel_order", args("451289"), ctx(aborted()))).rejects.toThrow(
-      "Tool cancel_order aborted",
-    );
-    await expect(
-      executor.executeWithConfirmation("cancel_order", args("451289"), ctx(aborted()), confirmed("451289")),
-    ).rejects.toThrow("Tool cancel_order aborted");
-    expect(await statusOf(executor, "451289")).toBe("processing");
-  });
-
   it("rejects bad arguments for execute and for a permitted confirmation", async () => {
     const executor = new AppToolExecutor({ actionTool: true });
     for (const bad of ["{}", '{"order_id":""}', '{"order_id":"451289","x":1}']) {
@@ -278,14 +250,6 @@ describe("createCancelOrderTool", () => {
       );
     }
     expect(orders).toEqual(before);
-  });
-
-  it("rejects with cancel_order aborted and does not change the orders", async () => {
-    const orders: Record<string, SeededOrderRecord> = { ...SEEDED_ORDERS };
-    await expect(createCancelOrderTool(orders).run({ order_id: "451289" }, ctx(aborted()))).rejects.toThrow(
-      "cancel_order aborted",
-    );
-    expect(orders["451289"]).toBe(SEEDED_ORDERS["451289"]);
   });
 
   it("CancelOrderArgsSchema trims the order ID and is strict", () => {

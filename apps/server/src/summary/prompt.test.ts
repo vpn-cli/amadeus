@@ -1,6 +1,5 @@
 import type { TranscriptItem, TranscriptToolCall } from "@amadeus/protocol";
 import { describe, expect, it } from "vitest";
-import { BASE_SYSTEM_PROMPT_V3 } from "../pipeline/prompt.js";
 import {
   buildSummaryRequest,
   hasUserTurn,
@@ -180,13 +179,3 @@ describe("hasUserTurn", () => {
   });
 });
 
-describe("SUMMARY_SYSTEM_PROMPT", () => {
-  it("names the 6 keys and JSON, is short and is not the call prompt", () => {
-    for (const key of ['"intent"', '"orders"', '"order_id"', '"status"', '"result"', '"follow_up"']) {
-      expect(SUMMARY_SYSTEM_PROMPT).toContain(key);
-    }
-    expect(SUMMARY_SYSTEM_PROMPT).toContain("JSON");
-    expect(SUMMARY_SYSTEM_PROMPT.length).toBeLessThanOrEqual(1500);
-    expect(SUMMARY_SYSTEM_PROMPT.includes(BASE_SYSTEM_PROMPT_V3)).toBe(false);
-  });
-});

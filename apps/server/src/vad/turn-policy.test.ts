@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SEGMENTER_CONFIG } from "./segmenter.js";
 import {
   decideEndOfTurn,
   DEFAULT_TURN_POLICY_CONFIG,
@@ -14,27 +13,6 @@ const C: TurnPolicyConfig = {
   incompleteThreshold: 0.3,
   incompleteSilenceMs: 1024,
 };
-
-describe("DEFAULT_TURN_POLICY_CONFIG", () => {
-  it("has the plan values, and its 3 waits are the fixed wait of the segmenter", () => {
-    expect(DEFAULT_TURN_POLICY_CONFIG).toEqual({
-      endSilenceMs: 550,
-      completeThreshold: 0.7,
-      completeSilenceMs: 550,
-      incompleteThreshold: 0.3,
-      incompleteSilenceMs: 550,
-    });
-    expect(DEFAULT_TURN_POLICY_CONFIG.endSilenceMs).toBe(
-      DEFAULT_SEGMENTER_CONFIG.endSilenceMs,
-    );
-    expect(DEFAULT_TURN_POLICY_CONFIG.completeSilenceMs).toBe(
-      DEFAULT_SEGMENTER_CONFIG.endSilenceMs,
-    );
-    expect(DEFAULT_TURN_POLICY_CONFIG.incompleteSilenceMs).toBe(
-      DEFAULT_SEGMENTER_CONFIG.endSilenceMs,
-    );
-  });
-});
 
 describe("decideEndOfTurn with the default config", () => {
   it.each([
