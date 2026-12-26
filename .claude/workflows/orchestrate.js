@@ -28,7 +28,7 @@ const ARGS = typeof args === 'string' ? (() => { try { return JSON.parse(args) }
 // The one place that sets the model and the effort of each role.
 // args.roles can override an entry, for example {worker: {model: 'sonnet'}}.
 const ROLES = {
-  orchestrator: { model: 'opus', effort: 'xhigh' },
+  orchestrator: { model: 'opus', effort: 'high' },
   worker: { model: 'opus', effort: 'high' },
   verifier: { model: 'opus', effort: 'high' },
   judge: { model: 'opus', effort: 'high' },
