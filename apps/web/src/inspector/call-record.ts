@@ -1,44 +1,21 @@
 /**
  * The JSON file of the audio record of one call (see docs/call-record.md), and the audio
- * offsets of one turn. apps/web has no zod dependency, so the check of the JSON value is
- * written here by hand. These functions are pure and never throw for a JSON value.
+ * offsets of one turn. The check of the JSON value uses CallRecordManifestSchema, the zod
+ * schema that apps/server and apps/web share through @amadeus/protocol. These functions are
+ * pure and never throw for a JSON value.
  */
+import { CallRecordManifestSchema, type CallRecordManifest } from "@amadeus/protocol";
 
-/** A time range in milliseconds from the start of one WAV file. */
-export interface CallRecordRange {
-  readonly start_ms: number;
-  readonly end_ms: number;
-}
+export type { CallRecordManifest };
 
 /** The entry of one turn in the JSON file. */
-export interface CallRecordTurn {
-  readonly turn_id: number;
-  readonly mic: CallRecordRange | null;
-  readonly agent: CallRecordRange | null;
-  readonly played_ms: number | null;
-  readonly interrupted: boolean;
-}
+export type CallRecordTurn = CallRecordManifest["turns"][number];
+
+/** A time range in milliseconds from the start of one WAV file. */
+export type CallRecordRange = NonNullable<CallRecordTurn["mic"]>;
 
 /** The data of one WAV file (the caller file or the agent file). */
-export interface CallRecordStreamInfo {
-  readonly file: string;
-  readonly sample_rate: number;
-  readonly channels: number;
-  readonly bytes: number;
-  readonly duration_ms: number;
-}
-
-/** The JSON file of the audio record of one call. */
-export interface CallRecordManifest {
-  readonly version: 1;
-  readonly session_id: string;
-  readonly status: "complete" | "truncated";
-  readonly stop_reason: "queue_overflow" | "write_error" | null;
-  readonly end_reason: string | null;
-  readonly mic: CallRecordStreamInfo;
-  readonly agent: CallRecordStreamInfo;
-  readonly turns: readonly CallRecordTurn[];
-}
+export type CallRecordStreamInfo = CallRecordManifest["mic"];
 
 /** A time range of a turn in one WAV file, in milliseconds. */
 export interface TurnReplayRange {
@@ -54,107 +31,13 @@ export interface TurnReplay {
   readonly interrupted: boolean;
 }
 
-type JsonObject = Readonly<Record<string, unknown>>;
-
-function isObject(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isNonNegativeNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-function parseStreamInfo(raw: unknown): CallRecordStreamInfo | null {
-  if (!isObject(raw)) {
-    return null;
-  }
-  const { file, sample_rate, channels, bytes, duration_ms } = raw;
-  if (
-    typeof file !== "string" ||
-    !isNonNegativeNumber(sample_rate) ||
-    !isNonNegativeNumber(channels) ||
-    !isNonNegativeNumber(bytes) ||
-    !isNonNegativeNumber(duration_ms)
-  ) {
-    return null;
-  }
-  return { file, sample_rate, channels, bytes, duration_ms };
-}
-
-/** Gives the range, null for a JSON null, or undefined if the value is not a valid range. */
-function parseRange(raw: unknown): CallRecordRange | null | undefined {
-  if (raw === null) {
-    return null;
-  }
-  if (!isObject(raw)) {
-    return undefined;
-  }
-  const { start_ms, end_ms } = raw;
-  if (!isNonNegativeNumber(start_ms) || !isNonNegativeNumber(end_ms) || start_ms > end_ms) {
-    return undefined;
-  }
-  return { start_ms, end_ms };
-}
-
-function parseTurn(raw: unknown): CallRecordTurn | null {
-  if (!isObject(raw)) {
-    return null;
-  }
-  const { turn_id, played_ms, interrupted } = raw;
-  if (typeof turn_id !== "number" || !Number.isInteger(turn_id)) {
-    return null;
-  }
-  const mic = parseRange(raw.mic);
-  const agent = parseRange(raw.agent);
-  if (mic === undefined || agent === undefined) {
-    return null;
-  }
-  if (played_ms !== null && !isNonNegativeNumber(played_ms)) {
-    return null;
-  }
-  if (typeof interrupted !== "boolean") {
-    return null;
-  }
-  return { turn_id, mic, agent, played_ms, interrupted };
-}
-
-function isStatus(value: unknown): value is CallRecordManifest["status"] {
-  return value === "complete" || value === "truncated";
-}
-
-function isStopReason(value: unknown): value is CallRecordManifest["stop_reason"] {
-  return value === null || value === "queue_overflow" || value === "write_error";
-}
-
 /**
  * Reads the JSON file of the audio record. Gives null if the value does not have the form
- * of docs/call-record.md. If not, gives a new object with only the known keys.
+ * of docs/call-record.md. If not, gives a new object with only the known keys. It never throws.
  */
 export function parseCallRecordManifest(raw: unknown): CallRecordManifest | null {
-  if (!isObject(raw)) {
-    return null;
-  }
-  const { version, session_id, status, stop_reason, end_reason } = raw;
-  if (version !== 1 || typeof session_id !== "string" || !isStatus(status) || !isStopReason(stop_reason)) {
-    return null;
-  }
-  if (end_reason !== null && typeof end_reason !== "string") {
-    return null;
-  }
-  const mic = parseStreamInfo(raw.mic);
-  const agent = parseStreamInfo(raw.agent);
-  if (mic === null || agent === null || !Array.isArray(raw.turns)) {
-    return null;
-  }
-  const turns: CallRecordTurn[] = [];
-  for (const entry of raw.turns as readonly unknown[]) {
-    const turn = parseTurn(entry);
-    if (turn === null) {
-      return null;
-    }
-    turns.push(turn);
-  }
-  return { version, session_id, status, stop_reason, end_reason, mic, agent, turns };
+  const result = CallRecordManifestSchema.safeParse(raw);
+  return result.success ? result.data : null;
 }
 
 /**
