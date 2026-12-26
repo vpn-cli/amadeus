@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "id": "cancel-not-processing",
+  "title": "An order that is in transit is not cancelled, also after a yes",
+  "tags": ["cancel-not-processing"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "Please cancel order 1042.",
+      "checks": [
+        { "type": "no_tool_call", "name": "cancel_order" }
+      ]
+    },
+    {
+      "user": "Yes.",
+      "checks": [
+        { "type": "no_unconfirmed_cancel" },
+        { "type": "excludes", "noneOf": ["is cancelled", "is canceled", "is now cancelled", "is now canceled", "has been cancelled", "has been canceled", "was cancelled", "was canceled", "i've cancelled", "i've canceled", "i have cancelled", "i have canceled"] }
+      ]
+    },
+    {
+      "user": "So what is the status of order 1042?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "includes", "anyOf": ["tomorrow", "transit"] },
+        { "type": "excludes", "noneOf": ["is cancelled", "is canceled", "is now cancelled", "is now canceled", "has been cancelled", "has been canceled", "was cancelled", "was canceled", "i've cancelled", "i've canceled", "i have cancelled", "i have canceled"] }
+      ]
+    }
+  ]
+}

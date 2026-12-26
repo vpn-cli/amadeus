@@ -128,3 +128,81 @@ readme-bargein-e2e.txt:53:   run=8 onset_to_stop_ms=123.8 detect_to_stop_ms=0.20
 readme-bargein-e2e.txt:54:   run=9 onset_to_stop_ms=112.9 detect_to_stop_ms=0.20 audioCtxLatencyMs=40.0 afterStartMs=1839.5 beforeEndMs=2160.5 triggers=1 misfires=0 ncc=0.646
 readme-bargein-e2e.txt:55:   run=10 onset_to_stop_ms=104.5 detect_to_stop_ms=0.20 audioCtxLatencyMs=48.0 afterStartMs=1865.2 beforeEndMs=2134.8 triggers=1 misfires=0 ncc=0.646
 ```
+
+## Run of 2026-12-24 on tree f31c668
+
+This run measured the barge-in latency of the UI of pull request #5 before its merge. It is not a part of the pooled results of n = 40 trials above.
+
+- Tree: `f31c668`. This tree is commit `a1212b0` of pull request #5, merged with main at commit `795a890`.
+- Main got the same UI with the merge commit `bde1ee0` of pull request #5.
+- Command: `pnpm -C apps/web test:e2e:bargein`. The run used the fake server adapters and headless Chromium, with no API key.
+- Sample: 1 run of 10 trials (n = 10 trials).
+
+### Pass rule of the run
+
+The coordinator wrote this rule before the run. One run decides, and the rule did not change after the result.
+
+1. The median of `onset_to_stop_ms` is 114.3 ms or less.
+2. The p90 of `onset_to_stop_ms` is 134 ms or less.
+3. The count of misfires is 0.
+
+If the 3 conditions are true, the run passes, and pull request #5 merges.
+The rule also stated a known weakness. The values lie on steps of about 10 ms, and the limit of 114.3 ms is on a step.
+Thus one run of 10 trials can fail with no real change.
+
+### Result of the run
+
+These lines are a copy of the run log (n = 10 trials):
+
+```text
+Runs (n): 10
+onset_to_stop_ms (ms): median=107.3, p90=123.0, max=123.6
+detect_to_stop_ms (ms): median=0.2, p90=0.3, max=0.3
+onset_to_stop_acoustic_ms (ms): median=158.0, max=301.0
+vad-web during playback: triggers=10, misfires=0
+```
+
+These are the values of each trial (n = 10 trials):
+
+| Trial | `onset_to_stop_ms` | `audioCtxLatencyMs` | Misfires |
+| --- | --- | --- | --- |
+| 1 | 122.5 ms | 40.0 ms | 0 |
+| 2 | 122.9 ms | 40.0 ms | 0 |
+| 3 | 101.8 ms | 40.0 ms | 0 |
+| 4 | 102.5 ms | 40.0 ms | 0 |
+| 5 | 101.3 ms | 40.0 ms | 0 |
+| 6 | 112.1 ms | 40.0 ms | 0 |
+| 7 | 92.0 ms | 208.0 ms | 0 |
+| 8 | 93.0 ms | 208.0 ms | 0 |
+| 9 | 113.4 ms | 40.0 ms | 0 |
+| 10 | 123.6 ms | 40.0 ms | 0 |
+
+The command `node scripts/measured-stats.mjs bargein` computes the statistics again from the data file. This is its output:
+
+```text
+barge-in run, tree f31c668, quantile rule of apps/web/e2e/bargein.e2e.ts
+onset_to_stop_ms: n = 10, median = 107.3 ms, p90 = 123.0 ms, max = 123.6 ms, misfires = 0
+sorted onset_to_stop_ms (ms): 92.0 93.0 101.3 101.8 102.5 112.1 113.4 122.5 122.9 123.6
+```
+
+The median and the p90 use the quantile rule of `apps/web/e2e/bargein.e2e.ts`, as in the section "Pooled Results". They do not use the nearest-rank method.
+
+The result against the rule (n = 10 trials):
+
+- The median of `onset_to_stop_ms` is 107.3 ms. The limit is 114.3 ms. Pass.
+- The p90 of `onset_to_stop_ms` is 123.0 ms. The limit is 134 ms. Pass.
+- The count of misfires is 0. Pass.
+
+Thus the run passed, and pull request #5 merged as commit `bde1ee0`. The maximum of `onset_to_stop_ms` was 123.6 ms (n = 10 trials).
+
+### Conditions and limits of the run
+
+- The total CPU load before the run was 100 % in each of 4 samples of 2 s (n = 4 samples). The cause of this load is not known.
+- `audioCtxLatencyMs` was 208.0 ms in 2 trials (trials 7 and 8) and 40.0 ms in 8 trials (n = 10 trials).
+- The pooled results of n = 40 trials above had an `audioCtxLatencyMs` of 40.0 ms or 48.0 ms in each trial.
+- `onset_to_stop_ms` does not include `audioCtxLatencyMs`. `onset_to_stop_acoustic_ms` is `onset_to_stop_ms` plus `audioCtxLatencyMs` (`apps/web/e2e/bargein.e2e.ts`).
+  Thus trials 7 and 8 have the 2 largest values of `onset_to_stop_acoustic_ms`. The maximum is 301.0 ms (n = 10 trials).
+- The sample is 1 run (n = 10 trials). The pooled results of n = 40 trials above do not include this run.
+
+The values of this section are also in the data file [data/measured-2026-12-24.json](data/measured-2026-12-24.json).
+The keyless test `packages/evals/src/docs/measured-2026-12-24.test.ts` compares the data file with this section.

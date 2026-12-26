@@ -198,7 +198,7 @@ The feature costs nothing.
 
 ## Not done
 
-- New eval scenarios and new eval recordings for the action tool.
+- A recording of the eval set `agent-tools`. The set has the scenarios for the action tool, see [packages/evals/README.md](../packages/evals/README.md). The live record run waits for Vipin.
 - A live call with the tool. It is a human step.
 - A real order system, and order data that stays after the call.
 - A change of the default. The action tool stays off by default.

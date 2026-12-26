@@ -141,7 +141,7 @@ Groq docs classify `qwen/qwen3.8-27b` as a **Preview** model with Local/Remote a
 
 ## Claimed-check defect (2026-12-17)
 
-In practice call `9e56d523`, the agent said that it needed to check an order, or that it had checked it, but it did not call `get_order_status`. Probes T2, T8, T9, T10 and T11 replay that call history with `task3e`. Probes P1, P2 and P3 are the earlier base probes. Each row has `n = 10` samples of `qwen/qwen3.8-27b`. The numbers come from the `out/task3e-*.jsonl` files and from `handoff/antigravity-log.md`. `tool_use_failed` is a Groq HTTP `400` stream error. "Correct" uses the class rule of the probe.
+In practice call `9e56d523`, the agent said that it needed to check an order, or that it had checked it, but it did not call `get_order_status`. Probes T2, T8, T9, T10 and T11 replay that call history with `task3e`. Probes P1, P2 and P3 are the earlier base probes. Each row has `n = 10` samples of `qwen/qwen3.8-27b`. The numbers come from the `out/task3e-*.jsonl` files and from the local task log of the agents. These files are not in the repo. `tool_use_failed` is a Groq HTTP `400` stream error. "Correct" uses the class rule of the probe.
 
 | Run | Cell (prompt, history) | Probe | Correct | Classes and tool calls | `tool_use_failed` | Source file |
 | --- | --- | --- | --- | --- | --- | --- |

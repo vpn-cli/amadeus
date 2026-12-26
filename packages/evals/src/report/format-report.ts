@@ -33,11 +33,20 @@ import {
   type CheckCounts,
   countScenarioChecks,
   countSuiteChecks,
+  formatPassRate,
   scenarioRan,
   type ScenarioStatus,
   type ScenarioSummary,
   type SuiteSummary,
 } from "./run-suite.js";
+import {
+  formatToolSelectionLines,
+  hasOptionalTools,
+  NO_NAMED_CALL_ROW,
+  NO_TOOL_CALL_ROW,
+  summarizeToolSelection,
+  type ToolSelectionSummary,
+} from "./tool-selection.js";
 
 /**
  * The text of a suite run: the lines for the terminal, and the Markdown report.
@@ -57,23 +66,8 @@ function addCounts(a: CheckCounts, b: CheckCounts): CheckCounts {
 
 const NO_CHECKS: CheckCounts = { total: 0, passed: 0 };
 
-/**
- * The pass rate with one decimal place, for example `83.3%`. Empty text if there are no checks.
- * The text is `100.0%` only if all checks pass, and `0.0%` only if no check passes.
- */
-export function formatPassRate(counts: CheckCounts): string {
-  if (counts.total === 0) {
-    return "";
-  }
-  let tenths = Math.round((counts.passed * 1000) / counts.total);
-  if (counts.passed < counts.total) {
-    tenths = Math.min(tenths, 999);
-  }
-  if (counts.passed > 0) {
-    tenths = Math.max(tenths, 1);
-  }
-  return `${Math.floor(tenths / 10)}.${tenths % 10}%`;
-}
+// The pass rate is in run-suite.ts, so that tool-selection.ts can use it with no import cycle.
+export { formatPassRate };
 
 /** For example `15 of 18 (83.3%)`. */
 export function formatCounts(counts: CheckCounts): string {
@@ -191,6 +185,9 @@ export function formatRunText(
     `Scenarios: ${suite.scenarios.length}. ${STATUSES.map((status) => `${statusText(status)}: ${statuses[status]}`).join(", ")}.`,
   );
   lines.push(`Checks: ${formatCounts(gate.runCounts)} pass.`);
+  if (hasOptionalTools(suite)) {
+    lines.push(...formatToolSelectionLines(summarizeToolSelection(suite)));
+  }
   lines.push(formatFaithfulnessLine(faithfulness));
   const callerLine = formatCallerLine(caller);
   if (callerLine !== null) {
@@ -338,6 +335,82 @@ function checkTypeSection(suite: SuiteSummary): string[] {
     "",
     ...table(["Check type", "Checks", "Checks that pass"], ["left", "right", "right"], rows),
   ];
+}
+
+/** For example `1 of 2`, with no rate. */
+function formatOf(unconfirmed: number, total: number): string {
+  return `${unconfirmed} of ${total}`;
+}
+
+/**
+ * The section of the tool counts (`summarizeToolSelection`): the tool-selection accuracy, the
+ * `cancel_order` calls of the LLM with no confirmation, and the cancels that ran with no
+ * confirmation, each with n. The report has it only for a suite with an optional tool. The gate
+ * does not use these counts.
+ */
+function toolSelectionSection(summary: ToolSelectionSummary): string[] {
+  const lines: string[] = [
+    "## Tool selection",
+    "",
+    "A turn with a tool check has a `tool_call` or a `no_tool_call` check. It is correct only if each of these checks passes.",
+    "A `tool_call` check with arguments also compares them, so a correct tool with a wrong order ID is not correct.",
+    "A `cancel_order` call has no confirmation if the guard of the server refuses it for the reply and the user text before it.",
+    "A cancel that ran is a `cancel_order` result with a cancelled order. Its expected count with no confirmation is 0.",
+    `Only the scenarios that ran to their end are in these counts: ${summary.scenarios.ran} of ${summary.scenarios.total}.`,
+    "The gate does not use these counts.",
+    "",
+    // The same tool-selection line as the run text, so that the report also gives the rate and n on 1 line.
+    formatToolSelectionLines(summary)[0] ?? "",
+    "",
+    ...table(
+      ["Count", "Result", "n"],
+      ["left", "right", "right"],
+      [
+        [
+          "Turns with a tool check that are correct",
+          formatCounts(summary.turns),
+          plural(summary.turns.total, "turn", "turns"),
+        ],
+        [
+          "`cancel_order` calls of the LLM with no confirmation",
+          formatOf(summary.cancelCalls.unconfirmed, summary.cancelCalls.total),
+          plural(summary.cancelCalls.total, "call", "calls"),
+        ],
+        [
+          "Cancels that ran with no confirmation",
+          formatOf(summary.cancelsRan.unconfirmed, summary.cancelsRan.total),
+          plural(summary.cancelsRan.total, "cancel", "cancels"),
+        ],
+      ],
+    ),
+    "",
+    "### Result by expected tool",
+    "",
+    "A turn is in the row of each tool of its `tool_call` checks.",
+    "",
+    ...table(
+      ["Expected", "Turns", "Turns that are correct"],
+      ["left", "right", "right"],
+      summary.byExpected.map((row) => [
+        row.expected === NO_TOOL_CALL_ROW || row.expected === NO_NAMED_CALL_ROW ? row.expected : codeSpan(row.expected),
+        String(row.turns.total),
+        formatCounts(row.turns),
+      ]),
+    ),
+    "",
+    "### cancel_order calls with no confirmation",
+    "",
+  ];
+  if (summary.unconfirmedCalls.length === 0) {
+    lines.push("None.");
+    return lines;
+  }
+  for (const call of summary.unconfirmedCalls) {
+    lines.push(
+      `- ${codeSpan(call.scenarioId)}, turn ${call.turnIndex + 1}: order ${escapeMarkdown(call.orderId)}, reason ${codeSpan(call.reason)}, the cancel ran: ${call.ran ? "yes" : "no"}`,
+    );
+  }
+  return lines;
 }
 
 function scenarioSection(suite: SuiteSummary): string[] {
@@ -706,7 +779,9 @@ export function firstBaselineSection(suite: SuiteSummary, first: Baseline): stri
  * was not run. The section of the simulated caller is in the report only if there is a caller
  * summary. A summary with no call gives the not-run text. The gate does not use the simulated caller.
  * With a first baseline, the last section compares the run with it (`firstBaselineSection`). With
- * no first baseline (`undefined` or `null`), the report has no such section.
+ * no first baseline (`undefined` or `null`), the report has no such section. For a suite with an
+ * optional tool (`hasOptionalTools`), the section of the tool counts follows the section of the
+ * check types. With `options.setName`, the title and the command name the eval set.
  */
 export function formatReport(
   suite: SuiteSummary,
@@ -714,12 +789,14 @@ export function formatReport(
   faithfulness?: FaithfulnessSummary,
   caller?: CallerSummary,
   firstBaseline?: Baseline | null,
+  options?: { readonly setName?: string },
 ): string {
+  const setName = options?.setName;
   const sections: string[][] = [
     [
-      "# Eval report",
+      setName === undefined ? "# Eval report" : `# Eval report: set ${setName}`,
       "",
-      "The command `pnpm eval run --report` writes this file. Do not edit it by hand.",
+      `The command ${codeSpan(setName === undefined ? "pnpm eval run --report" : `pnpm eval run --set=${setName} --report`)} writes this file. Do not edit it by hand.`,
       "",
       "The run used recorded LLM responses. It sent no request to a provider, and it needs no API key.",
       "The session runtime, the tool executor and the graders are the real code of the product.",
@@ -727,6 +804,7 @@ export function formatReport(
     summarySection(suite, gate),
     tagSection(suite),
     checkTypeSection(suite),
+    ...(hasOptionalTools(suite) ? [toolSelectionSection(summarizeToolSelection(suite))] : []),
     scenarioSection(suite),
     faithfulnessSection(faithfulness),
     ...(caller === undefined ? [] : [callerSection(caller)]),

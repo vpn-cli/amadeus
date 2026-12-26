@@ -1,6 +1,6 @@
 # Proposals for the human-owned contracts
 
-Date: 2026-12-24. Status: each proposal waits for the decision of Vipin. This doc changes no contract file.
+Date: 2026-12-24. Status: Vipin approved the 4 proposals on 2026-12-24. The column `Decision` gives the pull request that changed each contract file. This doc changes no contract file.
 
 This doc gives the exact text of each proposed change to a human-owned contract. The human-owned contracts are `packages/protocol/**` and `apps/server/src/adapters/types.ts`. The list of the changes is in [ROADMAP.md](ROADMAP.md), section 11.
 
@@ -16,10 +16,10 @@ To decide, Vipin replaces the text of the part `Decision` with `Approved` or `Re
 
 | # | Proposal | Contract file | Roadmap phase | Source of the text | Decision |
 | --- | --- | --- | --- | --- | --- |
-| 1 | [Usage fields on the STT and TTS results](#1-usage-fields-on-the-stt-and-tts-results) | `apps/server/src/adapters/types.ts` | 2 | New in this doc | Approved on 2026-12-24 |
-| 2 | [TurnDetector interface](#2-turndetector-interface) | `apps/server/src/adapters/types.ts` | 3 | `docs/turn-policy.md`, from pull request #35, not merged | Approved on 2026-12-24, as written |
-| 3 | [Resume event for false interrupts](#3-resume-event-for-false-interrupts) | `packages/protocol/src/events.ts` | 3 | New in this doc | Approved on 2026-12-24 |
-| 4 | [Session token in the WebSocket URL](#4-session-token-in-the-websocket-url) | `packages/protocol/src/events.ts` | 5 | `docs/abuse-protection.md`, on `main` | Approved on 2026-12-24 |
+| 1 | [Usage fields on the STT and TTS results](#1-usage-fields-on-the-stt-and-tts-results) | `apps/server/src/adapters/types.ts` | 2 | New in this doc | Approved on 2026-12-24. On `main` from pull request #47 (merge commit `77e1a29`) |
+| 2 | [TurnDetector interface](#2-turndetector-interface) | `apps/server/src/adapters/types.ts` | 3 | `docs/turn-policy.md`, from pull request #35 (merge commit `92753c6`) | Approved on 2026-12-24, as written. On `main` from pull request #60 (merge commit `3dd243d`) |
+| 3 | [Resume event for false interrupts](#3-resume-event-for-false-interrupts) | `packages/protocol/src/events.ts` | 3 | New in this doc | Approved on 2026-12-24. On `main` from pull request #64 (merge commit `cf906c1`) |
+| 4 | [Session token in the WebSocket URL](#4-session-token-in-the-websocket-url) | `packages/protocol/src/events.ts` | 5 | `docs/abuse-protection.md`, on `main` | Approved on 2026-12-24. On `main` from pull request #46 (merge commit `2a5b343`) |
 
 ## Origin of each proposal
 
@@ -33,7 +33,7 @@ This section tells where the text of each proposal comes from. The facts come fr
 | 4 | Session token in the WebSocket URL | Copy of `docs/abuse-protection.md`, part "Human steps", step 2, on `main` |
 
 - Proposal 1: The plan agent of the workflow run `20261224-0733-contract` wrote the text from the contract file on `main`. Worker S1 put the text in this doc with no change to the code lines. No person reviewed the text.
-- Proposal 2: The 4 interfaces are a copy of `docs/turn-policy.md` on branch `feat/turn-policy`, commit `8d65351`. Pull request #35 is merged (merge commit `92753c6`). The file `docs/turn-policy.md` on `main` is equal to the file of commit `8d65351`. This doc has one change of form. The source gives `TURN_DETECTOR_ERROR` as a comment. This doc gives the full `STAGE_ERROR_CODES` of `main` with that one new line.
+- Proposal 2: The 4 interfaces are a copy of `docs/turn-policy.md` on branch `feat/turn-policy`, commit `8d65351`. Pull request #35 is merged (merge commit `92753c6`). On 2026-12-24, the file `docs/turn-policy.md` on `main` was equal to the file of commit `8d65351`. This doc has one change of form. The source gives `TURN_DETECTOR_ERROR` as a comment. This doc gives the full `STAGE_ERROR_CODES` of `main` with that one new line.
 - Proposal 3: The plan agent of the same workflow run wrote the text from the contract file on `main`. Worker S2 put the text in this doc with no change to the code lines. No person reviewed the text.
 - Proposal 4: The text is a copy of `docs/abuse-protection.md`, part "Human steps", step 2, on `main`. That doc came in commit `100d4b6` of pull request #33 (merge commit `78b3b43`).
 
@@ -145,7 +145,7 @@ Approved by Vipin on 2026-12-24.
 
 Roadmap row: section 11, row 2, Phase 3: "A new `TurnDetector` interface."
 
-Source: `docs/turn-policy.md`, from pull request #35, not merged. State on 2026-12-24: branch `feat/turn-policy`, commit `8d65351`. The file is not on `main`.
+Source: `docs/turn-policy.md`, from pull request #35 (merge commit `92753c6`). The text came from branch `feat/turn-policy`, commit `8d65351`. The file is on `main`.
 
 ### Contract file
 
@@ -261,7 +261,7 @@ The proposal does not change `AdapterStage`. A detector error has the stage `vad
 
 - The wait for the end of speech is the largest stage of a turn: `vad_end_ms` has a median of 590 ms (n = 60 turns). Source: roadmap section 1.
 - Roadmap section 7, item 2: the winner of the detector spike goes behind a new adapter interface, and the fixed wait stays as the fallback.
-- Pull request #35 (not merged) adds the pure policy function `decideEndOfTurn`. No runtime module calls it. A detector in the runtime needs this interface first.
+- Pull request #35 (merge commit `92753c6`) added the pure policy function `decideEndOfTurn`. No runtime module calls it. A detector in the runtime needs this interface first.
 - The interface keeps the vendor code of a detector behind the adapter boundary.
 
 Repo rules:
@@ -377,7 +377,7 @@ Repo rules:
 
 ### Tasks that it opens
 
-- Barge-in in 2 stages (roadmap Phase 3, section 7, item 3). Roadmap section 15.1 gives its state as not started.
+- Barge-in in 2 stages (roadmap Phase 3, section 7, item 3). The server part is on `main` (pull request #64, merge commit `cf906c1`). The client part is not done.
 - The client change in `apps/web`: pause, commit and continue. It comes after pull request #5.
 - The new reducer row and its tests.
 - The measurement of the false-interrupt rate.
@@ -473,8 +473,8 @@ Repo rules:
 
 ### Tasks that it opens
 
-- The signed session token of the abuse protection (roadmap Phase 5, section 9). Roadmap section 15.1 lists it as not done.
-- The client change in `apps/web/src/call/controller.ts`, after pull request #5.
+- The signed session token of the abuse protection (roadmap Phase 5, section 9). The server part is on `main` (pull request #46, merge commit `2a5b343`).
+- The client change in `apps/web/src/call/controller.ts`, after pull request #5. It is on `main` (pull request #59, merge commit `377db10`).
 
 ### Compatibility
 
@@ -500,13 +500,12 @@ No other doc on `main` lists a contract change as a human step. The search was o
 
 - `docs/abuse-protection.md` lists the session token as a human step. It is proposal 4.
 - `docs/call-cost.md` names the usage fields and gives no text. It is proposal 1.
-- `docs/turn-policy.md`, from pull request #35, not merged, lists the TurnDetector interface as a human step. It is proposal 2.
-- `docs/call-record.md`, from pull request #37, not merged, lists no contract change. The search was on branch `feat/call-record`, commit `a58ed77`.
+- `docs/turn-policy.md`, from pull request #35 (merge commit `92753c6`), lists the TurnDetector interface as a human step. It is proposal 2.
+- `docs/call-record.md`, from pull request #37 (merge commit `8832226`), lists no contract change. The search was on branch `feat/call-record`, commit `a58ed77`.
 
 ## Work that is not done
 
-- The decisions of Vipin for the 4 proposals.
-- The changes to the 2 contract files.
-- The code and the tests of each proposal.
-- Pull request #35 is not merged. If its `docs/turn-policy.md` changes, section 2 must get the new text.
+The 4 decisions of Vipin and the changes to the 2 contract files are done. The column `Decision` of the table `Proposals` gives the pull requests.
+
+- The client part of proposal 3 in `apps/web`: pause, commit and continue. It has no pull request yet.
 - The limit for a committed interrupt needs a measurement.
