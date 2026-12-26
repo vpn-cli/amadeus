@@ -12,7 +12,7 @@ Start each command from the repo root. No layer needs an API key, except the liv
 | Property tests (fast-check) | The invariants of the reducer (`apps/server/src/session/reducer.property.test.ts`) and of the turn policy (`apps/server/src/vad/turn-policy.property.test.ts`) stay true for random inputs from fast-check. | `pnpm -C apps/server exec vitest run src/session/reducer.property.test.ts src/vad/turn-policy.property.test.ts` | `ci` |
 | Adapter tests (mock server or mocked fetch) | Each vendor adapter in `apps/server/src/adapters` works against a local mock server (WebSocket or HTTP) or a mocked fetch. The tests also examine abort and close. | `pnpm -C apps/server exec vitest run src/adapters` | `ci` |
 | Integration tests (real Silero model) | The test streams `fixtures/audio/speech-normal.wav` through the runtime (`apps/server/src/runtime`) with the real Silero model and fake STT, LLM and TTS. It asserts the turn order, the time margins and the DB rows. A second test in the file uses a fake VAD. | `pnpm -C apps/server exec vitest run src/runtime/recorded-audio.int.test.ts` | `ci` |
-| E2E flows (Chromium) | The echo flow and the agent flow of `apps/web/e2e` work in Chromium against a server process. The agent flow (`apps/web/e2e/agent.e2e.ts`) uses fake STT, LLM and TTS and the real Silero model. | `pnpm --filter @amadeus/web test:e2e` and `pnpm --filter @amadeus/web test:e2e:agent` | `e2e` |
+| E2E flows (Chromium) | The echo flow, the phone checks and the agent flow of `apps/web/e2e` work in Chromium against a server process. The agent flow (`apps/web/e2e/agent.e2e.ts`) uses fake STT, LLM and TTS and the real Silero model. | `pnpm --filter @amadeus/web test:e2e` and `pnpm --filter @amadeus/web test:e2e:agent` | `e2e` |
 | Eval replay gate | The replay of the recorded LLM output in `packages/evals/recordings` has no regression against the baseline `packages/evals/baseline.json`. The replay makes no live call. | `node packages/evals/scripts/ci-gate.mjs` | `ci` |
 | Latency gate | The committed snapshot `docs/latency-snapshot.json` has no regression against the baseline `docs/latency-baseline.json`. The CI test is `apps/server/src/metrics/latency-gate.committed.test.ts`. | `pnpm bench:gate --snapshot=docs/latency-snapshot.json` | `ci` |
 | Load test | The load test measures the capacity of one server with fake STT, LLM and TTS and the real Silero model. The results are in `docs/capacity-report.md`. | `pnpm load-test` | Not in CI |
@@ -20,9 +20,9 @@ Start each command from the repo root. No layer needs an API key, except the liv
 
 The CI steps of the layers are in `.github/workflows/ci.yml`:
 
-- The steps `Test`, `Server coverage`, `Audio coverage` and `Protocol coverage` of the job `ci` run the layers of rows 1 to 4 and of row 7. Each test runs one time.
-- The 3 coverage steps run all tests of `apps/server`, `packages/audio` and `packages/protocol`. The step `Test` runs the tests of the other packages.
-- The steps `E2E (echo mode)` and `E2E (agent mode, fake adapters)` of the job `e2e` run the layer of row 5.
+- The steps `Server coverage`, `Audio coverage` and `Protocol coverage` of the job `ci` run the layers of rows 1 to 4 and of row 7. They run all tests of `apps/server`, `packages/audio` and `packages/protocol`.
+- The step `Test` of the job `test` runs the tests of the other packages. Each test runs one time.
+- The step `Build the web client` of the job `e2e` makes 1 build for the e2e steps. The steps `E2E (echo mode)`, `E2E (phone checks)` and `E2E (agent mode, fake adapters)` of the job `e2e` run the layer of row 5.
 - The step `Eval gate (replay)` of the job `ci` runs the layer of row 6.
 
 ## Locked test files
@@ -37,7 +37,7 @@ The rules are in `.claude/workflows/orchestrate.js`, at lines 359, 409 and 433:
 - Line 409 is a rule for the worker: "Do not change a locked file".
 - Line 433 is a rule for the check of the verifier: each locked file "must be identical to its copy".
 
-The worker writes its own tests in the `*.test.ts` file next to the locked test. Thus the 2 files test the same module, and the job `ci` runs both.
+The worker writes its own tests in the `*.test.ts` file next to the locked test. Thus the 2 files test the same module, and CI runs both. The worker does not write a check that the locked test already has: on 2026-12-27, 60 such copies were deleted.
 
 The script does not give the name of a locked test: the verifier selects it. Some locked tests have the name `*.locked.test.ts`. Other locked tests have a first comment line that starts with `Locked test of subtask`.
 

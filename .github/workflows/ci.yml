@@ -46,15 +46,6 @@ jobs:
       - name: Lint
         run: pnpm lint
 
-      # Each test runs one time. The 3 coverage steps below run all tests of server, audio and protocol.
-      # This step runs the other packages. A new package is in this step by default.
-      - name: Test
-        run: pnpm -r --filter '!@amadeus/server' --filter '!@amadeus/audio' --filter '!@amadeus/protocol' test
-
-      # Fake agents only. No model call and no key.
-      - name: Workflow script tests
-        run: pnpm test:workflow
-
       # Replay only: no secret, no key and no live call. With no recording and no baseline,
       # the script prints "eval gate: not run" and gives exit code 0.
       - name: Eval gate (replay)
@@ -75,6 +66,37 @@ jobs:
       - name: Coverage summary
         if: ${{ !cancelled() }}
         run: pnpm -C apps/server exec tsx scripts/coverage-summary.ts | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The tests of web, evals and the workflow script. They run next to the job `ci`, so nothing waits for them.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.23.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Each test runs one time. The 3 coverage steps of the job `ci` run all tests of server, audio and protocol.
+      # This step runs the other packages. A new package is in this step by default.
+      - name: Test
+        run: pnpm -r --filter '!@amadeus/server' --filter '!@amadeus/audio' --filter '!@amadeus/protocol' test
+
+      # Fake agents only. No model call and no key.
+      - name: Workflow script tests
+        run: pnpm test:workflow
 
   e2e:
     runs-on: ubuntu-latest
@@ -119,11 +141,18 @@ jobs:
         run: pnpm --filter @amadeus/web exec playwright install-deps chromium
 
       # The e2e scripts start the server with fake adapters. No secret or key is used.
+      # One build for all of them: the scripts test:e2e and test:e2e:agent each make their own.
+      - name: Build the web client
+        run: pnpm --filter @amadeus/web build
+
       - name: E2E (echo mode)
-        run: pnpm --filter @amadeus/web test:e2e
+        run: pnpm --filter @amadeus/web exec tsx e2e/echo.e2e.ts
+
+      - name: E2E (phone checks)
+        run: pnpm --filter @amadeus/web exec tsx e2e/phone.e2e.ts
 
       - name: E2E (agent mode, fake adapters)
-        run: pnpm --filter @amadeus/web test:e2e:agent
+        run: pnpm --filter @amadeus/web exec tsx e2e/agent.e2e.ts
 
   container:
     runs-on: ubuntu-latest
