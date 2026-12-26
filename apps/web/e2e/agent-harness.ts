@@ -37,6 +37,9 @@ export interface E2eProbe {
   timeline: Array<{ atMs: number; event: string }>;
   // The number of JSON events from the server, for each event type.
   serverEventCounts: Record<string, number>;
+  // The turn and the t0_seq (the client frame of the VAD end) of each
+  // turn_metrics event.
+  turnMetrics: Array<{ turn_id: number; t0_seq: number | null }>;
 }
 
 export function assert(condition: boolean, message: string): asserts condition {
@@ -397,6 +400,7 @@ export const PROBE_INIT_SCRIPT = `(() => {
     sessionReadyAtMs: null,
     timeline: [],
     serverEventCounts: {},
+    turnMetrics: [],
   };
   window.__amadeusE2e = probe;
 
@@ -410,6 +414,7 @@ export const PROBE_INIT_SCRIPT = `(() => {
     if (typeof msg.state === "string") text += " " + msg.state;
     if (typeof msg.turn_id === "number") text += " turn=" + msg.turn_id;
     if (typeof msg.played_ms === "number") text += " played_ms=" + Math.round(msg.played_ms);
+    if (typeof msg.t0_seq === "number") text += " t0_seq=" + msg.t0_seq;
     return text;
   };
 
@@ -445,6 +450,12 @@ export const PROBE_INIT_SCRIPT = `(() => {
             }
             if (parsed && parsed.type === "state" && typeof parsed.state === "string") {
               probe.visitedStates.push(parsed.state);
+            }
+            if (parsed && parsed.type === "turn_metrics" && typeof parsed.turn_id === "number") {
+              probe.turnMetrics.push({
+                turn_id: parsed.turn_id,
+                t0_seq: typeof parsed.t0_seq === "number" ? parsed.t0_seq : null,
+              });
             }
           } catch {}
         }
@@ -487,6 +498,7 @@ export async function readProbe(page: Page): Promise<E2eProbe> {
         sessionReadyAtMs: null,
         timeline: [],
         serverEventCounts: {},
+        turnMetrics: [],
       },
   );
 }

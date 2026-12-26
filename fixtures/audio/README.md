@@ -46,7 +46,7 @@ This runs Silero VAD across every `fixtures/audio/*.wav` paired with its `<name>
 
 ## Raw room clip (2026-12-26)
 
-`room-quiet-then-typing.wav` is the only mic recording of this folder with the Chromium audio processing off. It is room noise for the room-noise agent e2e.
+`room-quiet-then-typing.wav` is the only mic recording of this folder with the Chromium audio processing off. It is room noise for the room-noise agent e2e. The command `pnpm -C apps/web test:e2e:agent:noise:raw` plays it.
 
 - **Recorded by:** Vipin, on 2026-12-26.
 - **Capture path:** `spikes/browser-capture` at `?processing=off` in Chrome, with the same laptop mic as the other clips. The clip was saved with "Download WAV".

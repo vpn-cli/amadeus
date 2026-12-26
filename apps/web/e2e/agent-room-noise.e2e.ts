@@ -3,6 +3,14 @@
 // suppression, gain control) and the real Silero VAD on the server. The
 // expected result is 0 turns. The fake STT gives a final text for each VAD
 // segment, so one false segment makes one turn and fails the test.
+//
+// Two variants have the same checks:
+// - With no flag, the noise is pieces of fixture clips that were recorded with
+//   the Chromium processing on (?processing=on). Thus the noise goes through
+//   the processing two times.
+// - With --raw, the noise is the raw clip room-quiet-then-typing.wav, recorded
+//   with ?processing=off. Thus the noise goes through the processing one time,
+//   as from a real mic.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -26,9 +34,26 @@ import {
   startPreview,
   stopProcess,
   writeFakeMicWav,
+  type E2eProbe,
   type ServiceProcess,
   type UtteranceLabel,
 } from "./agent-harness.js";
+
+// With --raw, the fake mic plays the raw clip. With no flag, it plays the
+// pieces of NOISE_SOURCES.
+const RAW_MODE = process.argv.slice(2).includes("--raw");
+
+// Recorded by Vipin on 2026-12-26 with spikes/browser-capture at
+// ?processing=off: 38.12 s, a quiet room, then typing with the fan on. The
+// labels file is empty on purpose: the clip has no speech.
+const RAW_CLIP = {
+  wav: "fixtures/audio/room-quiet-then-typing.wav",
+  labels: "fixtures/audio/room-quiet-then-typing.labels.txt",
+} as const;
+
+// The length of one client audio frame. The frame seq 0 is the first frame
+// after session_ready.
+const FRAME_MS = 20;
 
 interface NoiseSource {
   readonly wav: string;
@@ -186,6 +211,48 @@ async function prepareNoiseWav(tempDir: string): Promise<NoiseInput> {
   };
 }
 
+// The fake mic file of the raw variant: LEADING_SILENCE_MS of digital silence,
+// the raw clip with no gain change, then TRAILING_SILENCE_MS of digital
+// silence. The joins need no fade: the clip starts with digital silence, and
+// its last 50 ms have a peak of 24 (-63 dBFS).
+async function prepareRawClipWav(tempDir: string): Promise<NoiseInput> {
+  const wavPath = path.join(REPO_ROOT, RAW_CLIP.wav);
+  const parsed = parseWav(new Uint8Array(await readFile(wavPath)));
+  assert(
+    parsed.channels === 1 && parsed.samples instanceof Int16Array,
+    `Expected mono PCM16 WAV in ${wavPath}`,
+  );
+  const labels = parseLabels(
+    await readFile(path.join(REPO_ROOT, RAW_CLIP.labels), "utf8"),
+    RAW_CLIP.labels,
+  );
+  assert(
+    labels.length === 0,
+    `Expected 0 labels (no speech) in ${RAW_CLIP.labels}, got ${labels.length}`,
+  );
+  const rate = parsed.sampleRate;
+  const msToSamples = (ms: number): number => Math.round((ms * rate) / 1000);
+  const samplesToMs = (samples: number): number => Math.round((samples * 1000) / rate);
+
+  const leading = msToSamples(LEADING_SILENCE_MS);
+  const clip = parsed.samples;
+  const composite = new Int16Array(leading + clip.length + msToSamples(TRAILING_SILENCE_MS));
+  composite.set(clip, leading);
+
+  const outPath = path.join(tempDir, "room-noise-raw-48k.wav");
+  await writeFakeMicWav(composite, rate, outPath);
+  const clipWindowMs = [samplesToMs(leading), samplesToMs(leading + clip.length)] as const;
+  return {
+    wavPath: outPath,
+    fileDurationMs: samplesToMs(composite.length),
+    noiseWindowMs: clipWindowMs,
+    pieceWindowsMs: [clipWindowMs],
+    pieceSources: [
+      `${path.basename(RAW_CLIP.wav)} 0.00-${(clip.length / rate).toFixed(2)} s (raw, ?processing=off)`,
+    ],
+  };
+}
+
 // The server events that a VAD segment makes in agent mode.
 const TURN_EVENT_TYPES = [
   "transcript_partial",
@@ -196,13 +263,57 @@ const TURN_EVENT_TYPES = [
   "turn_metrics",
 ] as const;
 
+// Prints each server event of a turn and each state other than LISTENING,
+// with its time in ms after the noise start (for --raw, the clip start). The
+// time is the arrival time at the page. For turn_metrics, the line also gives
+// the time of the VAD end from t0_seq. The mic open time is the start of the
+// fake mic file. Gives the number of such events.
+function printFalseEvents(probe: E2eProbe, noiseStartMs: number): number {
+  const originMs = probe.micOpenedAtMs ?? probe.timeline[0]?.atMs ?? 0;
+  const turnTypes: readonly string[] = TURN_EVENT_TYPES;
+  const falseEvents = probe.timeline.filter((entry) => {
+    const [direction, type, state] = entry.event.split(" ");
+    if (direction !== "server>") {
+      return false;
+    }
+    return (
+      (type !== undefined && turnTypes.includes(type)) ||
+      (type === "state" && state !== "LISTENING")
+    );
+  });
+  const readyOffsetMs =
+    probe.sessionReadyAtMs === null || probe.micOpenedAtMs === null
+      ? null
+      : probe.sessionReadyAtMs - probe.micOpenedAtMs;
+  console.log(
+    `False events:       ${falseEvents.length} (ms after the noise start)`,
+  );
+  for (const entry of falseEvents) {
+    console.log(
+      `  ${(entry.atMs - originMs - noiseStartMs).toFixed(0).padStart(7)}  ${entry.event}`,
+    );
+  }
+  for (const metrics of probe.turnMetrics) {
+    const vadEnd =
+      metrics.t0_seq === null || readyOffsetMs === null
+        ? "not known"
+        : `${(readyOffsetMs + metrics.t0_seq * FRAME_MS - noiseStartMs).toFixed(0)} ms after the noise start`;
+    console.log(
+      `  turn ${metrics.turn_id}: VAD end (t0_seq=${String(metrics.t0_seq)}) at ${vadEnd}`,
+    );
+  }
+  return falseEvents.length;
+}
+
 async function main(): Promise<void> {
   const startedAtMs = Date.now();
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "amadeus-room-noise-e2e-"));
   const services: { server?: ServiceProcess; preview?: ServiceProcess } = {};
 
   try {
-    const input = await prepareNoiseWav(tempDir);
+    const input = RAW_MODE
+      ? await prepareRawClipWav(tempDir)
+      : await prepareNoiseWav(tempDir);
     const serverPort = await getFreePort();
     const previewPort = await getFreePort();
     const serverUrl = `http://127.0.0.1:${serverPort}`;
@@ -279,6 +390,13 @@ async function main(): Promise<void> {
         `Expected GET /sessions/${sessionId} 200, got ${sessionRes.status}`,
       );
       const session = GetSessionResponseSchema.parse(await sessionRes.json());
+
+      // The variant and the false events, before the checks, so that the
+      // output of a failed run also has them.
+      console.log(
+        `Variant:            ${RAW_MODE ? "raw clip (?processing=off), one processing pass" : "fixture pieces (?processing=on), two processing passes"}`,
+      );
+      printFalseEvents(probe, input.noiseWindowMs[0]);
 
       const turnEvents = TURN_EVENT_TYPES.map(
         (type) => [type, probe.serverEventCounts[type] ?? 0] as const,

@@ -12,6 +12,7 @@
     "test:e2e": "vite build && tsx e2e/echo.e2e.ts",
     "test:e2e:agent": "vite build && tsx e2e/agent.e2e.ts",
     "test:e2e:agent:noise": "vite build && tsx e2e/agent-room-noise.e2e.ts",
+    "test:e2e:agent:noise:raw": "vite build && tsx e2e/agent-room-noise.e2e.ts --raw",
     "test:e2e:summary": "vite build && tsx e2e/agent.e2e.ts --summary",
     "test:e2e:bargein": "vite build && tsx e2e/bargein.e2e.ts",
     "test:e2e:bench": "vite build && tsx e2e/bench.e2e.ts",
