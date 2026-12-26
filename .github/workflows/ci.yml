@@ -47,7 +47,7 @@ jobs:
         run: pnpm lint
 
       # The server, audio and protocol tests run one time only, in the job "coverage",
-      # in parallel with this job.
+      # in parallel with this job. A new package is in this step by default.
       - name: Test (web and evals)
         run: pnpm -r --filter "!@amadeus/server" --filter "!@amadeus/audio" --filter "!@amadeus/protocol" test
 
