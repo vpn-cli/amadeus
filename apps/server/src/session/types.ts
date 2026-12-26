@@ -42,7 +42,7 @@ export type TtsSegment = "ack" | "reply";
 
 export type FallbackDeferredSource = "stage_error" | "stt_drop";
 
-export type LlmProvider = "groq" | "gemini";
+export type LlmProvider = "groq" | "gemini" | "cloudflare" | "local";
 
 export type LlmReasoningFormat = "parsed" | "hidden";
 

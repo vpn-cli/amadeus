@@ -7,7 +7,7 @@ import {
 } from "./config.js";
 
 describe("session config llmModels", () => {
-  it("defines the expected 4-entry default LLM failover chain", () => {
+  it("defines the expected 3-entry default LLM failover chain", () => {
     expect(DEFAULT_SESSION_CONFIG.llmModels).toEqual(DEFAULT_LLM_MODELS);
     expect(DEFAULT_SESSION_CONFIG.llmModels).toEqual([
       {
@@ -28,12 +28,47 @@ describe("session config llmModels", () => {
         reasoningEffort: "low",
         reasoningFormat: "parsed",
       },
+    ]);
+  });
+
+  it("parses cloudflare and local entries", () => {
+    expect(
+      parseLlmModels([
+        {
+          provider: "cloudflare",
+          model: "@cf/google/gemma-4-26b-a4b-it",
+          reasoningEffort: "low",
+        },
+        {
+          provider: "local",
+          model: "qwen3-4b-instruct",
+          reasoningEffort: "low",
+        },
+      ]),
+    ).toEqual([
       {
-        provider: "gemini",
-        model: "models/gemini-3.5-flash-lite",
-        reasoningEffort: "minimal",
+        provider: "cloudflare",
+        model: "@cf/google/gemma-4-26b-a4b-it",
+        reasoningEffort: "low",
+      },
+      {
+        provider: "local",
+        model: "qwen3-4b-instruct",
+        reasoningEffort: "low",
       },
     ]);
+  });
+
+  it("rejects the provider openrouter", () => {
+    expect(() =>
+      parseLlmModels([
+        {
+          provider: "openrouter",
+          model: "x",
+          reasoningEffort: "low",
+        },
+      ]),
+    ).toThrow();
   });
 
   it("requires reasoningEffort and allows optional reasoningFormat", () => {

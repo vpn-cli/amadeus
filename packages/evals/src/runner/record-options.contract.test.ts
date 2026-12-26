@@ -163,8 +163,8 @@ describe("recordScenario with stopAfterIncompleteStream", () => {
         stopAfterIncompleteStream: true,
       });
 
-      expect(callCounts(plainAdapters)).toEqual([5, 1, 0, 0]);
-      expect(callCounts(stopAdapters)).toEqual([3, 0, 0, 0]);
+      expect(callCounts(plainAdapters)).toEqual([5, 1, 0]);
+      expect(callCounts(stopAdapters)).toEqual([3, 0, 0]);
       expect(stopped.recording).toBeNull();
       expect(stopped.problems).toHaveLength(1);
       expect(stopped.problems[0]?.startsWith("Request 3 (")).toBe(true);
@@ -183,8 +183,8 @@ describe("recordScenario with stopAfterIncompleteStream", () => {
         stopAfterIncompleteStream: true,
       });
 
-      expect(callCounts(plainAdapters)).toEqual([1, 1, 0, 0]);
-      expect(callCounts(stopAdapters)).toEqual([1, 0, 0, 0]);
+      expect(callCounts(plainAdapters)).toEqual([1, 1, 0]);
+      expect(callCounts(stopAdapters)).toEqual([1, 0, 0]);
       expect(stopped.recording).toBeNull();
       expect(stopped.problems).toHaveLength(1);
     }, TIMEOUT_MS);

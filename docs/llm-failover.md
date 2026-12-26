@@ -1,0 +1,155 @@
+# LLM failover chain
+
+This document tells how the server selects an LLM model for each turn. It also tells how to add free providers to the chain, and how the server skips a model at its rate limit.
+
+The code is in `apps/server/src/adapters/factory.ts`, `apps/server/src/adapters/llm/` and `apps/server/src/session/config.ts`. The limits and the data rules come from a research report of 2026-12-26 in the local handoff folder (not in git).
+
+## 1. The chain
+
+The chain is an ordered list of models. For each LLM request of a turn, the runtime starts with the first model of the chain.
+
+The default chain has 3 Groq models, in this order:
+
+1. `groq` `qwen/qwen3.8-27b` (`reasoningEffort: "low"`, `reasoningFormat: "parsed"`)
+2. `groq` `openai/gpt-oss-120b` (`reasoningEffort: "low"`, `reasoningFormat: "parsed"`)
+3. `groq` `openai/gpt-oss-20b` (`reasoningEffort: "low"`, `reasoningFormat: "parsed"`)
+
+The variable `LLM_MODELS` replaces the whole default chain. It does not add entries to the default chain. Thus, if you want the Groq models in your chain, put them in `LLM_MODELS`. If `LLM_MODELS` has no value, the server uses the default chain, as before.
+
+`LLM_MODELS` is a JSON array on one line. Each entry has `provider`, `model` and `reasoningEffort`, and an optional `reasoningFormat`. The provider is `groq`, `gemini`, `cloudflare` or `local`. This example has one entry of each provider:
+
+```
+LLM_MODELS=[{"provider":"groq","model":"qwen/qwen3.8-27b","reasoningEffort":"low","reasoningFormat":"parsed"},{"provider":"gemini","model":"gemini-3.5-flash-lite","reasoningEffort":"minimal"},{"provider":"cloudflare","model":"@cf/google/gemma-4-26b-a4b-it","reasoningEffort":"low"},{"provider":"local","model":"qwen3-4b-instruct-2507","reasoningEffort":"low"}]
+```
+
+The failover rules did not change:
+
+- If a model gives an error or a timeout before its first token, the runtime starts the next model of the chain.
+- If a model is at its rate limit, the adapter skips it with no request (section 3). The runtime then starts the next model.
+- The first-token timeout is 2,000 ms for each model. All models of one request share the `llm_budget` of 3,500 ms.
+- If each model of the chain is skipped or refused, the runtime plays the fallback clip and goes back to `LISTENING`. The fallback text did not change.
+
+## 2. How to turn on each provider
+
+Put the variables in the `.env` file at the repo root. The file [.env.example](../.env.example) has each variable name with an empty value. Do not put a key in a file that is in git.
+
+The server reads `LLM_MODELS` only when the LLM provider is `groq` (`LLM_PROVIDER=groq`, or `VOICE_ADAPTERS=real`). A fake LLM ignores it.
+
+| Provider | Variables | Endpoint |
+|---|---|---|
+| `groq` | `GROQ_API_KEY` | The Groq OpenAI-compatible endpoint |
+| `gemini` | `GEMINI_API_KEY` | The OpenAI-compatible endpoint of the Gemini API (Google AI Studio) |
+| `cloudflare` | `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` | The OpenAI-compatible Workers AI endpoint of your account |
+| `local` | `LOCAL_LLM_BASE_URL` | Your local OpenAI-compatible server, for example llama-server |
+
+Do these steps to turn on a provider:
+
+1. Set the variables of the provider in `.env`.
+2. Add one or more entries of the provider to `LLM_MODELS`.
+3. Start the server again.
+
+Rules of the server start:
+
+- If a variable of a provider has no value, the server removes each entry of that provider from the chain. It logs `skipped_llm_models_missing_env` with the variable names only, never a value.
+- If no entry is left, the server does not start.
+- If `LLM_MODELS` is not valid JSON or not a valid chain, the server does not start. The error message does not show the value.
+- `LOCAL_LLM_BASE_URL` must be an `http` or `https` URL, for example `http://127.0.0.1:8080/v1`. Other values stop the server start.
+
+Rules of each provider:
+
+- `gemini`: Give the model id with no `models/` prefix, for example `gemini-3.5-flash-lite`. The server also accepts the old form `models/gemini-3.5-flash-lite` and removes the prefix. A gemini entry sends `reasoningEffort` as `reasoning_effort`, but never `reasoning_format`.
+- `cloudflare`: Give a Workers AI model id, for example `@cf/google/gemma-4-26b-a4b-it`. A cloudflare entry does not send `reasoningEffort` or `reasoningFormat`.
+- `local`: Give the model name of your local server. A local entry does not send `reasoningEffort` or `reasoningFormat`, and it sends no authorization header. It needs no key.
+- The schema requires `reasoningEffort` in each entry, also for cloudflare and local. These 2 providers ignore the value.
+
+Each vendor URL is in its own file: `apps/server/src/adapters/llm/gemini.ts`, `apps/server/src/adapters/llm/cloudflare.ts` and `apps/server/src/adapters/llm/local.ts`. Each of these files uses the OpenAI-compatible adapter of `apps/server/src/adapters/llm/groq.ts` with a different `baseUrl`.
+
+## 3. Rate-limit memory
+
+The rate-limit memory is one `LlmRateLimitRegistry` for the server process. All calls of the process share it. The key of a model is its provider, its endpoint and its model id. The code is in `apps/server/src/adapters/llm/rate-limits.ts`.
+
+The adapter records a limit in these 2 cases:
+
+- An HTTP 429 response. The wait comes from the `retry-after` header (seconds or an HTTP date). If that header is absent or not valid, the wait comes from the reset header of a counter at 0. If no value is usable, the wait is the default wait.
+- A 2xx response in which `x-ratelimit-remaining-requests` or `x-ratelimit-remaining-tokens` is 0. The wait is the largest value of `x-ratelimit-reset-requests` and `x-ratelimit-reset-tokens` for the counters at 0. If a reset header is absent, the wait is the default wait.
+
+A reset header can be bare seconds or a duration such as `2m59.56s`. The values of the waits are:
+
+- The default wait is 15,000 ms (`LLM_RATE_LIMIT_DEFAULT_WAIT_MS`).
+- The maximum wait is 86,400,000 ms, which is 24 h (`LLM_RATE_LIMIT_MAX_WAIT_MS`).
+- A new record never makes a wait shorter than the wait that is already set.
+
+When the adapter records a wait, it logs the event `llm_rate_limit_noted` with `provider`, `model`, `waitMs` and `status`.
+
+Before each request, the adapter reads the wait of its model. If the wait is above 0, the adapter does these steps:
+
+1. It logs the event `llm_rate_limit_skip` with `provider`, `model` and `waitMs` (the time left in ms).
+2. It throws the error `llm_rate_limit` at once, with no request, no wait and no timer.
+3. The runtime starts the next model of the chain.
+
+The logs never hold a key. After the reset time, the wait is 0 and the adapter sends requests to the model again.
+
+The skip obeys the `AbortSignal` of the turn. If the signal is aborted before the request, the adapter stops with `finishReason` `abort` and does not read the memory. The skip itself has no timer, so it cannot delay an abort.
+
+## 4. Data use of each provider
+
+Read these rules before you put a provider in the chain. The speech of a caller can contain personal data.
+
+- Gemini: The free tier of Gemini uses the prompts and replies to train Google products and models. Human reviewers can read them. Source: https://aistudio.google.com/docs/terms
+- Groq: Groq does not train models on the prompts or the replies. Groq keeps logs for a maximum of 30 days. Source: https://console.groq.com/docs/your-data
+- Cloudflare: Cloudflare does not train models on the content that Workers AI processes. Source: https://developers.cloudflare.com/workers-ai/platform/data-usage/
+- Local: A local entry sends no data off the computer. The prompts stay on your computer.
+
+If the data rule is more important than the capacity, put the Cloudflare entry before the Gemini entry. For a public demo, tell callers not to say personal data.
+
+## 5. Free limits
+
+These are the free limits on 2026-12-26. The providers can change them without notice.
+
+| Provider | Free limit | Source |
+|---|---|---|
+| Groq | 10 RPM, 100 RPD, 8K TPM and 200K TPD for each of the 3 models. The limits are for each organization. | https://console.groq.com/docs/rate-limits (seen on 2026-12-26) |
+| Gemini | `gemini-3.5-flash-lite`: 15 RPM, 250,000 TPM, 500 RPD. These are third-party (3P) numbers, because Google does not publish them. | https://aistudio.google.com/docs/rate-limits (seen on 2026-12-26) |
+| Cloudflare | 10,000 neurons each day for the account, and 300 RPM for text generation. That is about 640 requests each day of `@cf/google/gemma-4-26b-a4b-it` at our request size. | https://developers.cloudflare.com/workers-ai/platform/pricing/ (seen on 2026-12-26) |
+| Local | No limit. One call at a time on this laptop. | Not applicable |
+
+RPM is requests each minute. RPD is requests each day. TPM is tokens each minute, and TPD is tokens each day.
+
+The Groq RPD was 1,000 on 2026-11-28 and 100 on 2026-12-21 (repo probes, n = 1 request for each model). The Gemini RPD resets at midnight Pacific time. The Cloudflare neurons reset at 00:00 UTC.
+
+## 6. Measured numbers
+
+The script `pnpm -C apps/server llm-failover-cost` measures the cost of a first model at its limit. It uses no key and no network outside the computer. A local mock server serves 2 models:
+
+- Model 1 always gives HTTP 429 with `retry-after` 60 s.
+- Model 2 gives one token.
+- The mock server waits 200 ms before each response.
+
+The script runs the 2-model chain for 20 turns in 2 modes. In the mode `before`, the adapters have no rate-limit memory, as before this change. In the mode `after`, the adapters share one rate-limit memory.
+
+Output of one run on 2026-12-26 (default options, n = 1 run):
+
+```
+CONFIG mock_delay_ms=200 retry_after_s=60 turns=20
+RESULT mode=before n=20 unit=ms model1_requests=20 first_token_median_ms=418.3 first_token_p90_ms=427.4
+RESULT mode=after n=20 unit=ms model1_requests=1 first_token_median_ms=212.4 first_token_p90_ms=217.1
+```
+
+The results are:
+
+- Before: model 1 got 20 requests (n = 20 turns). The median time to the first token was 418.3 ms, and the p90 was 427.4 ms (n = 20 turns).
+- After: model 1 got 1 request (n = 20 turns). The median time to the first token was 212.4 ms, and the p90 was 217.1 ms (n = 20 turns).
+- Thus the memory removed one round trip of about 200 ms from each turn after the first 429.
+
+The mock times are not live times. In live call 3 of 2026-12-26, Groq refused a model 19 times from turn 8. The median `llm_first_token_ms` went from 390.8 ms (n = 7 turns) to 859.7 ms (n = 7 turns). On 2 turns, all 3 models were refused, and the fallback clip played.
+
+## 7. Open items for Vipin
+
+- Decide about the extra keys `GROQ_API_KEY_2`, `GROQ_API_KEY_3` and `GEMINI_API_KEY_2` to `GEMINI_API_KEY_4`. The terms of Groq and Google forbid more accounts or projects to get more limit (terms risk). This change does not use these keys.
+- Get a free Gemini key and a free Cloudflare account and API token, if you want those entries. The Gemini key needs no payment card. The research found no card rule for the Workers Free plan of Cloudflare.
+- Do a first-token test of Gemini and Cloudflare from India with real keys (n = 20 requests or more for each model). Then fix their order in the chain.
+- Run the eval sets of `packages/evals` for each new model before it goes into the chain. The tool-call quality changes from model to model.
+- Do a live call with the new chain.
+- The support of `reasoning_effort` and `stream_options` on the Gemini, Cloudflare and local endpoints is not tested live. The unit tests use mock servers only.
+- The adapter does not read the Gemini `retryDelay` value in the body of a 429 response. It uses the headers or the default wait.
+- The call summary adapter does not use the shared rate-limit memory. It stays on the Groq model of `CALL_SUMMARY_MODEL`.

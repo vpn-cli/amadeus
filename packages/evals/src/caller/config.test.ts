@@ -72,7 +72,13 @@ describe("resolveCallerConfig", () => {
   });
 
   it("gives no reasoningFormat for an entry that has none", () => {
-    const config = resolveCallerConfig({ model: "models/gemini-3.5-flash-lite" });
+    const config = resolveCallerConfig({
+      model: "models/gemini-3.5-flash-lite",
+      llmModels: [
+        ...DEFAULT_SESSION_CONFIG.llmModels,
+        { provider: "gemini" as const, model: "models/gemini-3.5-flash-lite", reasoningEffort: "minimal" },
+      ],
+    });
     expect(config.reasoningEffort).toBe("minimal");
     expect("reasoningFormat" in config).toBe(false);
   });
