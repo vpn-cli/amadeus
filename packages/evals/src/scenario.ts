@@ -94,6 +94,19 @@ export const ScenarioTurnSchema = z
   })
   .strict();
 
+/**
+ * The optional tools of a scenario. Each value turns on one tool, as the env values HELP_SEARCH and
+ * ACTION_TOOL of the server do. A scenario with no `tools` field gets the default tool list only.
+ */
+export const ScenarioToolsSchema = z
+  .object({
+    /** true: the session has `search_help` and the help paragraph of the system prompt. */
+    helpSearch: z.boolean(),
+    /** true: the session has `cancel_order` and the action paragraph of the system prompt. */
+    actionTool: z.boolean(),
+  })
+  .strict();
+
 export const ScenarioSchema = z
   .object({
     version: z.literal(SCENARIO_SCHEMA_VERSION),
@@ -106,6 +119,8 @@ export const ScenarioSchema = z
     now: z.iso.datetime({ offset: true }).optional(),
     /** Seeded tool data, keyed by order ID. If absent, the runner uses the seeded orders of the server. */
     orders: z.record(z.string().min(1), z.record(z.string(), z.unknown())).optional(),
+    /** The optional tools of the session. If absent, the runner uses the default tool list of the server. */
+    tools: ScenarioToolsSchema.optional(),
     turns: z.array(ScenarioTurnSchema).min(1),
   })
   .strict()
@@ -117,6 +132,7 @@ export const ScenarioSchema = z
 export type ReplyClass = z.infer<typeof ReplyClassSchema>;
 export type ScenarioCheck = z.infer<typeof ScenarioCheckSchema>;
 export type ScenarioCheckType = ScenarioCheck["type"];
+export type ScenarioTools = z.infer<typeof ScenarioToolsSchema>;
 export type ScenarioTurn = z.infer<typeof ScenarioTurnSchema>;
 export type Scenario = z.infer<typeof ScenarioSchema>;
 

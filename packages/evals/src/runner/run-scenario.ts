@@ -17,10 +17,11 @@ import type { SessionConfig } from "@amadeus/server/src/session/types.js";
 import type { SeededOrderRecord } from "@amadeus/server/src/tools/order-status.js";
 import { AppToolExecutor } from "@amadeus/server/src/tools/registry.js";
 import { type CheckOutcome, gradeTurn } from "../graders/grade.js";
-import type { Scenario } from "../scenario.js";
+import type { Scenario, ScenarioTools } from "../scenario.js";
 import type { ToolResultRecord, TurnResult } from "../turn-result.js";
 import { EvalClock } from "./eval-clock.js";
 import { LlmTap, parseToolArguments, type TappedLlmRequest } from "./llm-tap.js";
+import { resolveToolProfile } from "./tool-profile.js";
 
 /** The time zone of a scenario that gives none. */
 export const DEFAULT_EVAL_TIMEZONE = "Asia/Kolkata";
@@ -204,6 +205,12 @@ export interface SessionRunSpec {
   readonly now?: string;
   /** The tool data, as in the `orders` field of a scenario. Default: the seeded orders of the server. */
   readonly orders?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /**
+   * The optional tools of the session, as in the `tools` field of a scenario. Given: the tool
+   * executor and the default system prompt come from `resolveToolProfile`. Not given: the default
+   * tool list and the default system prompt of the server.
+   */
+  readonly tools?: ScenarioTools;
   /** The maximum number of turns: a whole number of 1 or more. */
   readonly maxTurns: number;
   /**
@@ -243,6 +250,16 @@ export async function runSession(spec: SessionRunSpec, options: RunScenarioOptio
   const realNow = options.realNow ?? (() => performance.now());
   const maxTurnMs = options.maxTurnMs ?? DEFAULT_MAX_TURN_MS;
   const wallStartMs = Date.parse(spec.now ?? DEFAULT_EVAL_NOW);
+
+  // With spec.tools, the tools and the prompt come from the server functions (resolveToolProfile).
+  // With no spec.tools, the executor and the prompt are as before.
+  const profile = spec.tools !== undefined ? resolveToolProfile(spec.tools) : undefined;
+  const orderRecords = spec.orders !== undefined ? toOrderRecords(spec.orders) : undefined;
+  const toolExecutor =
+    profile !== undefined
+      ? profile.createToolExecutor(orderRecords)
+      : new AppToolExecutor(orderRecords !== undefined ? { orders: orderRecords } : {});
+  const systemPrompt = options.systemPrompt ?? profile?.systemPrompt;
 
   const clock = new EvalClock(wallStartMs);
   const scheduler = new VirtualTimerScheduler(clock);
@@ -288,12 +305,12 @@ export async function runSession(spec: SessionRunSpec, options: RunScenarioOptio
     sttAdapter: new FakeSttAdapter({ scheduler, turns: sttTurns }),
     llmAdapters: options.llmAdapters.map((adapter) => tap.wrap(adapter)),
     ttsAdapter: new FakeTtsAdapter({ scheduler }),
-    toolExecutor: new AppToolExecutor(spec.orders !== undefined ? { orders: toOrderRecords(spec.orders) } : {}),
+    toolExecutor,
     clipSource: new ToneClipSource(config.clips),
     turnStore,
     turnTimer: new TurnTimer(),
     transport,
-    ...(options.systemPrompt !== undefined ? { systemPrompt: options.systemPrompt } : {}),
+    ...(systemPrompt !== undefined ? { systemPrompt } : {}),
   });
 
   const sessionEnded = (): boolean => transportClosed || runtime.isClosed || runtime.state.state === "ENDED";
@@ -439,6 +456,7 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
       ...(scenario.timezone !== undefined ? { timezone: scenario.timezone } : {}),
       ...(scenario.now !== undefined ? { now: scenario.now } : {}),
       ...(scenario.orders !== undefined ? { orders: scenario.orders } : {}),
+      ...(scenario.tools !== undefined ? { tools: scenario.tools } : {}),
       maxTurns: scenario.turns.length,
       nextUserText: (turnIndex) => Promise.resolve(scenario.turns[turnIndex]?.user ?? null),
     },

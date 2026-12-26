@@ -151,3 +151,47 @@ describe("parseScenario", () => {
     expect(issuesOf(null)[0]).toMatch(/^\(root\): /);
   });
 });
+
+describe("parseScenario with the field tools", () => {
+  it("accepts tools with 2 booleans and gives them in the scenario", () => {
+    for (const tools of [
+      { helpSearch: true, actionTool: true },
+      { helpSearch: true, actionTool: false },
+      { helpSearch: false, actionTool: true },
+      { helpSearch: false, actionTool: false },
+    ]) {
+      const result = parseScenario({ ...validScenario(), tools });
+
+      expect(result).toEqual({ ok: true, scenario: { ...validScenario(), tools } });
+    }
+  });
+
+  it("accepts a scenario with no tools field and gives no tools field", () => {
+    const result = parseScenario(validScenario());
+
+    expect(result.ok).toBe(true);
+    expect(result.ok && "tools" in result.scenario).toBe(false);
+  });
+
+  it("rejects tools with an absent key", () => {
+    expect(issuesOf({ ...validScenario(), tools: { helpSearch: true } })[0]).toMatch(/^tools\.actionTool: /);
+    expect(issuesOf({ ...validScenario(), tools: { actionTool: true } })[0]).toMatch(/^tools\.helpSearch: /);
+    expect(issuesOf({ ...validScenario(), tools: {} }).length).toBe(2);
+  });
+
+  it("rejects tools with an extra key", () => {
+    expect(
+      issuesOf({ ...validScenario(), tools: { helpSearch: true, actionTool: true, embeddings: true } })[0],
+    ).toMatch(/^tools: /);
+  });
+
+  it("rejects tools with a value that is not a boolean, and tools that is not an object", () => {
+    expect(issuesOf({ ...validScenario(), tools: { helpSearch: "on", actionTool: true } })[0]).toMatch(
+      /^tools\.helpSearch: /,
+    );
+    expect(issuesOf({ ...validScenario(), tools: { helpSearch: true, actionTool: 1 } })[0]).toMatch(
+      /^tools\.actionTool: /,
+    );
+    expect(issuesOf({ ...validScenario(), tools: true })[0]).toMatch(/^tools: /);
+  });
+});
