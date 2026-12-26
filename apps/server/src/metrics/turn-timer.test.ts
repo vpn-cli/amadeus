@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { TurnMetricsEvent, TurnOutcome } from "@amadeus/protocol";
 import { TurnTimer } from "./turn-timer.js";
 
 describe("TurnTimer", () => {
@@ -21,7 +22,7 @@ describe("TurnTimer", () => {
       llm_first_token_ms: 100,
       first_sentence_ms: 4,
       tool_ms: null,
-      first_sentence_start_ms: null,
+      first_sentence_start_ms: 756,
       tool_start_ms: null,
       ack_audio_ms: null,
       tts_first_audio_ms: 100,
@@ -172,4 +173,213 @@ describe("TurnTimer", () => {
     expect(timer.getMarks(7)!.tSttFinal).toBe(856);
     expect(timer.getMarks(7)).not.toBe(timer.getMarks(7));
   });
+});
+
+type OffsetFields = Pick<
+  TurnMetricsEvent,
+  "first_sentence_start_ms" | "tool_start_ms"
+>;
+type OtherFields = Partial<
+  Pick<
+    TurnMetricsEvent,
+    "tool_ms" | "first_sentence_ms" | "detect_to_stop_ms"
+  >
+>;
+
+interface OffsetRow {
+  readonly name: string;
+  readonly turnId: number;
+  readonly calls: (timer: TurnTimer) => void;
+  readonly outcome: TurnOutcome;
+  readonly interrupted: boolean;
+  readonly nullT0Seq?: boolean;
+  readonly expected: OffsetFields;
+  readonly other: OtherFields;
+}
+
+/** The calls of a tool turn (row 2) for a turn id, with the tool complete marks that a row gives. */
+function toolTurnCalls(
+  turnId: number,
+  toolCompleteAt: readonly number[],
+  withMicFrame = true,
+): (timer: TurnTimer) => void {
+  return (timer) => {
+    const t0Seq = turnId * 10;
+    if (withMicFrame) {
+      timer.recordMicFrame(t0Seq, 1000);
+    }
+    timer.recordVadEnd(turnId, t0Seq, 1576, 576);
+    timer.recordSttFinal(turnId, 1656);
+    timer.recordLlmToolCall(turnId, 1756, false);
+    timer.recordFirstAckSent(turnId, 1760);
+    for (const at of toolCompleteAt) {
+      timer.recordToolComplete(turnId, at);
+    }
+    timer.recordLlmFirstToken(turnId, 1876, true);
+    timer.recordFirstSentenceToTts(turnId, 1880);
+    timer.recordFirstFlushSent(turnId, 1882);
+    timer.recordFirstReplySent(turnId, 1982);
+  };
+}
+
+/** Asserts one value with toBe for a number and toBeNull for null. */
+function expectExact(actual: number | null, expected: number | null): void {
+  if (expected === null) {
+    expect(actual).toBeNull();
+  } else {
+    expect(actual).toBe(expected);
+  }
+}
+
+describe("start offsets of the turn_metrics event", () => {
+  const offsetRows: readonly OffsetRow[] = [
+    {
+      name: "plain turn",
+      turnId: 1,
+      calls: (timer) => {
+        timer.recordMicFrame(10, 200);
+        timer.recordVadEnd(1, 10, 776, 576);
+        timer.recordSttFinal(1, 856);
+        timer.recordLlmFirstToken(1, 956, false);
+        timer.recordFirstSentenceToTts(1, 960);
+        timer.recordFirstFlushSent(1, 962);
+        timer.recordFirstReplySent(1, 1062);
+      },
+      outcome: "ok",
+      interrupted: false,
+      expected: { first_sentence_start_ms: 756, tool_start_ms: null },
+      other: {},
+    },
+    {
+      name: "tool turn",
+      turnId: 2,
+      calls: toolTurnCalls(2, [1776]),
+      outcome: "ok",
+      interrupted: false,
+      expected: { first_sentence_start_ms: 876, tool_start_ms: 776 },
+      other: { tool_ms: 100 },
+    },
+    {
+      name: "barge-in after the first audio",
+      turnId: 3,
+      calls: (timer) => {
+        timer.recordMicFrame(30, 5000);
+        timer.recordVadEnd(3, 30, 5576, 576);
+        timer.recordSttFinal(3, 5656);
+        timer.recordLlmFirstToken(3, 5756, false);
+        timer.recordFirstSentenceToTts(3, 5760);
+        timer.recordFirstFlushSent(3, 5762);
+        timer.recordFirstReplySent(3, 5862);
+        timer.recordInterrupt(3, 12.4);
+      },
+      outcome: "interrupted",
+      interrupted: true,
+      expected: { first_sentence_start_ms: 756, tool_start_ms: null },
+      other: { detect_to_stop_ms: 12.4 },
+    },
+    {
+      name: "barge-in before the first content",
+      turnId: 4,
+      calls: (timer) => {
+        timer.recordMicFrame(40, 7000);
+        timer.recordVadEnd(4, 40, 7576, 576);
+        timer.recordSttFinal(4, 7656);
+        timer.recordInterrupt(4, 9.5);
+      },
+      outcome: "interrupted",
+      interrupted: true,
+      expected: { first_sentence_start_ms: null, tool_start_ms: null },
+      other: {},
+    },
+    {
+      name: "barge-in after the tool, before the follow-up",
+      turnId: 5,
+      calls: (timer) => {
+        timer.recordMicFrame(50, 9000);
+        timer.recordVadEnd(5, 50, 9576, 576);
+        timer.recordSttFinal(5, 9656);
+        timer.recordLlmToolCall(5, 9756, false);
+        timer.recordFirstAckSent(5, 9760);
+        timer.recordToolComplete(5, 9776);
+        timer.recordInterrupt(5, 7.25);
+      },
+      outcome: "interrupted",
+      interrupted: true,
+      expected: { first_sentence_start_ms: null, tool_start_ms: 776 },
+      other: { tool_ms: null },
+    },
+    {
+      name: "two tool rounds",
+      turnId: 6,
+      calls: (timer) => {
+        timer.recordMicFrame(60, 1000);
+        timer.recordVadEnd(6, 60, 1576, 576);
+        timer.recordSttFinal(6, 1656);
+        timer.recordLlmToolCall(6, 1756, false);
+        timer.recordToolComplete(6, 1776);
+        timer.recordLlmToolCall(6, 1876, true);
+        timer.recordToolComplete(6, 1900);
+        timer.recordLlmFirstToken(6, 2000, true);
+        timer.recordFirstSentenceToTts(6, 2004);
+        timer.recordFirstFlushSent(6, 2006);
+        timer.recordFirstReplySent(6, 2106);
+      },
+      outcome: "ok",
+      interrupted: false,
+      // The tool bar starts at the mark that tool_ms used (776), not at the second round (900).
+      expected: { first_sentence_start_ms: 1000, tool_start_ms: 776 },
+      other: { tool_ms: 100 },
+    },
+    {
+      name: "two tool calls in one round",
+      turnId: 7,
+      calls: toolTurnCalls(7, [1770, 1776]),
+      outcome: "ok",
+      interrupted: false,
+      expected: { first_sentence_start_ms: 876, tool_start_ms: 776 },
+      other: { tool_ms: 100 },
+    },
+    {
+      name: "no mic frame for t0_seq",
+      turnId: 8,
+      calls: toolTurnCalls(8, [1776], false),
+      outcome: "ok",
+      interrupted: false,
+      expected: { first_sentence_start_ms: null, tool_start_ms: null },
+      other: { tool_ms: 100, first_sentence_ms: 4 },
+    },
+    {
+      name: "unknown turn with nullT0Seq",
+      turnId: 9,
+      calls: () => {},
+      outcome: "failed",
+      interrupted: false,
+      nullT0Seq: true,
+      expected: { first_sentence_start_ms: null, tool_start_ms: null },
+      other: {},
+    },
+  ];
+
+  it.each(offsetRows)(
+    "$name",
+    ({ turnId, calls, outcome, interrupted, nullT0Seq, expected, other }) => {
+      const timer = new TurnTimer();
+      calls(timer);
+      const metrics = timer.buildMetrics(
+        turnId,
+        outcome,
+        interrupted,
+        nullT0Seq === true ? { nullT0Seq: true } : undefined,
+      );
+
+      expectExact(metrics.first_sentence_start_ms, expected.first_sentence_start_ms);
+      expectExact(metrics.tool_start_ms, expected.tool_start_ms);
+      for (const [field, value] of Object.entries(other) as [
+        keyof OtherFields,
+        number | null,
+      ][]) {
+        expectExact(metrics[field], value);
+      }
+    },
+  );
 });

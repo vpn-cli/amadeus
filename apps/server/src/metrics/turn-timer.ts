@@ -12,6 +12,11 @@ interface TurnTimingEntry {
   llmFirstTokenMs: number | null;
   firstSentenceMs: number | null;
   tToolComplete: number | null;
+  /**
+   * Copy of the tToolComplete mark that tool_ms used (start of the tool bar).
+   * It is not a new stage: later tool calls can write tToolComplete again.
+   */
+  tToolStart: number | null;
   toolMs: number | null;
   ackAudioMs: number | null;
   tFirstFlushSent: number | null;
@@ -50,6 +55,7 @@ function createEmptyEntry(): TurnTimingEntry {
     llmFirstTokenMs: null,
     firstSentenceMs: null,
     tToolComplete: null,
+    tToolStart: null,
     toolMs: null,
     ackAudioMs: null,
     tFirstFlushSent: null,
@@ -74,6 +80,16 @@ function median(values: readonly number[]): number {
     return sorted[mid]!;
   }
   return (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/**
+ * Returns the offset of a monotonic mark from t0_server, or null if one of the 2 marks is absent.
+ */
+function offsetFromT0(mark: number | null, t0Server: number | null): number | null {
+  if (mark === null || t0Server === null) {
+    return null;
+  }
+  return Math.max(0, mark - t0Server);
 }
 
 /**
@@ -162,6 +178,7 @@ export class TurnTimer {
     if (isFollowUp) {
       if (entry.tToolComplete !== null && entry.toolMs === null) {
         entry.toolMs = Math.max(0, at - entry.tToolComplete);
+        entry.tToolStart = entry.tToolComplete;
         entry.tFollowUpFirst = at;
       }
     } else if (entry.tLlmFirstContentOrTool === null) {
@@ -188,6 +205,7 @@ export class TurnTimer {
     if (isFollowUp) {
       if (entry.tToolComplete !== null && entry.toolMs === null) {
         entry.toolMs = Math.max(0, at - entry.tToolComplete);
+        entry.tToolStart = entry.tToolComplete;
         entry.tFollowUpFirst = at;
       }
     } else if (entry.tLlmFirstContentOrTool === null) {
@@ -271,8 +289,11 @@ export class TurnTimer {
       llm_first_token_ms: entry.llmFirstTokenMs,
       first_sentence_ms: entry.firstSentenceMs,
       tool_ms: entry.toolMs,
-      first_sentence_start_ms: null,
-      tool_start_ms: null,
+      first_sentence_start_ms: offsetFromT0(entry.tLlmFirstContent, entry.t0Server),
+      tool_start_ms: offsetFromT0(
+        entry.tToolStart ?? entry.tToolComplete,
+        entry.t0Server,
+      ),
       ack_audio_ms: entry.ackAudioMs,
       tts_first_audio_ms: entry.ttsFirstAudioMs,
       total_ms: entry.totalMs,
