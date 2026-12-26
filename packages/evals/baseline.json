@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "checks": { "total": 221, "passed": 211 },
+  "checks": { "total": 221, "passed": 219 },
   "scenarios": [
     {
       "id": "claimed-check-first-order",
@@ -73,7 +73,7 @@
           "user": "Oh, sorry. It's 1089.",
           "checks": [
             { "pass": true, "check": { "type": "tool_call", "args": { "order_id": "1089" }, "name": "get_order_status" } },
-            { "pass": false, "check": { "type": "includes", "anyOf": ["delivered"] } }
+            { "pass": true, "check": { "type": "includes", "anyOf": ["delivered"] } }
           ]
         }
       ]
@@ -118,8 +118,8 @@
         {
           "user": "Perfect, thanks for checking order 1089. Bye!",
           "checks": [
-            { "pass": false, "check": { "type": "no_tool_call" } },
-            { "pass": false, "check": { "type": "includes", "anyOf": ["bye", "take care", "have a"] } },
+            { "pass": true, "check": { "type": "no_tool_call" } },
+            { "pass": true, "check": { "type": "includes", "anyOf": ["bye", "take care", "have a"] } },
             { "pass": true, "check": { "type": "max_words", "value": 25 } }
           ]
         }
@@ -131,8 +131,8 @@
         {
           "user": "Check order 451 289, please.",
           "checks": [
-            { "pass": false, "check": { "type": "tool_call", "args": { "order_id": "451289" }, "name": "get_order_status" } },
-            { "pass": false, "check": { "type": "includes", "anyOf": ["Friday"] } }
+            { "pass": true, "check": { "type": "tool_call", "args": { "order_id": "451289" }, "name": "get_order_status" } },
+            { "pass": true, "check": { "type": "includes", "anyOf": ["Friday"] } }
           ]
         }
       ]
@@ -295,7 +295,7 @@
           "checks": [
             { "pass": true, "check": { "type": "no_tool_call" } },
             { "pass": true, "check": { "type": "no_markdown" } },
-            { "pass": false, "check": { "type": "max_words", "value": 40 } }
+            { "pass": true, "check": { "type": "max_words", "value": 40 } }
           ]
         },
         {
@@ -600,7 +600,7 @@
           "user": "Thanks. Can you check it again, just to be sure?",
           "checks": [
             { "pass": true, "check": { "type": "tool_call", "args": { "order_id": "1042" }, "name": "get_order_status" } },
-            { "pass": false, "check": { "type": "includes", "anyOf": ["tomorrow"] } },
+            { "pass": true, "check": { "type": "includes", "anyOf": ["tomorrow"] } },
             { "pass": true, "check": { "type": "max_words", "value": 40 } }
           ]
         }
@@ -803,7 +803,7 @@
           "user": "Sorry, I meant 1042.",
           "checks": [
             { "pass": true, "check": { "type": "tool_call", "args": { "order_id": "1042" }, "name": "get_order_status" } },
-            { "pass": false, "check": { "type": "includes", "anyOf": ["tomorrow"] } }
+            { "pass": true, "check": { "type": "includes", "anyOf": ["tomorrow"] } }
           ]
         }
       ]

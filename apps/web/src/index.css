@@ -166,3 +166,27 @@ html.lenis body {
   background-color: var(--color-accent);
   border-color: var(--color-accent);
 }
+
+/*
+ * Latency waterfall: each bar grows from its start on the time axis (LatencyWaterfall.tsx).
+ * The component adds the class only when reduced motion is off. The media query is a second guard.
+ */
+.waterfall-grow {
+  transform-origin: left center;
+  animation: waterfall-grow var(--duration-slow) var(--ease-out-soft) both;
+}
+
+@keyframes waterfall-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .waterfall-grow {
+    animation: none;
+  }
+}

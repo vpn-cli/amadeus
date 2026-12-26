@@ -13,6 +13,7 @@ import { VirtualTimerScheduler } from "../runtime/timers.js";
 import { InMemoryTurnStore } from "../runtime/turn-store.js";
 import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import { SEEDED_ORDERS } from "./order-status.js";
+import { normalizeOrderId } from "./order-status.js";
 import {
   AppToolExecutor,
   TOOL_SCHEMA_VERSION,
@@ -223,6 +224,181 @@ describe("tools-v4 registry", () => {
         status: "not_found",
         message: "Order 9999 was not found.",
       }),
+    });
+    expect(turnStore.errors).toEqual([]);
+    expect(sentJson.some((e) => e.type === "error")).toBe(false);
+    expect(turnStore.toolCalls[0]?.ok).toBe(true);
+
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
+  });
+});
+
+describe("order ID in digit groups (G27)", () => {
+  const ctx = () => ({
+    sessionId: "s-g27",
+    timezone: "Asia/Kolkata",
+    signal: new AbortController().signal,
+  });
+
+  it.each([
+    ["451 289", "451289"],
+    [" 451-289 ", "451289"],
+    ["451\u2013289", "451289"],
+    ["#1042", "1042"],
+    ["1 0 8 9", "1089"],
+    ["KX4417", "KX4417"],
+  ])("normalizeOrderId(%j) -> %j", (raw, expected) => {
+    expect(normalizeOrderId(raw)).toBe(expected);
+  });
+
+  it.each(['{"order_id":"451 289"}', '{"order_id":"451-289"}'])(
+    "finds the seeded order 451289 for %s",
+    async (argsJson) => {
+      const result = await new AppToolExecutor().execute(
+        "get_order_status",
+        argsJson,
+        ctx(),
+      );
+      expect(result).toEqual(SEEDED_ORDERS["451289"]);
+      expect(result).toMatchObject({ found: true, eta: "Friday" });
+    },
+  );
+
+  it("gives the normalized ID in the not-found result", async () => {
+    const result = await new AppToolExecutor().execute(
+      "get_order_status",
+      '{"order_id":"99 99"}',
+      ctx(),
+    );
+    expect(result).toEqual({
+      found: false,
+      order_id: "9999",
+      status: "not_found",
+      message: "Order 9999 was not found.",
+    });
+  });
+
+  it("keeps the results of today for #1042 and 9999", async () => {
+    const executor = new AppToolExecutor();
+    expect(
+      await executor.execute("get_order_status", '{"order_id":"#1042"}', ctx()),
+    ).toMatchObject({ found: true, order_id: "1042", status: "in_transit" });
+    expect(
+      await executor.execute("get_order_status", '{"order_id":"9999"}', ctx()),
+    ).toEqual({
+      found: false,
+      order_id: "9999",
+      status: "not_found",
+      message: "Order 9999 was not found.",
+    });
+  });
+
+  it("gives one ID to the hint line and to the tool in SessionRuntime (G27)", async () => {
+    const clock = new VirtualClock(1000);
+    const scheduler = new VirtualTimerScheduler(clock);
+    const turnStore = new InMemoryTurnStore();
+    const sentJson: ServerJsonEvent[] = [];
+    const logger = {
+      level: "silent",
+      child: () => logger,
+      debug: () => {},
+      info: () => {},
+      warn: () => {},
+      error: () => {},
+    } as unknown as FastifyBaseLogger;
+
+    const llm = new FakeLlmAdapter({
+      scheduler,
+      responses: [
+        {
+          kind: "tool_call",
+          preToolText: "",
+          calls: [
+            {
+              id: "call_groups",
+              name: "get_order_status",
+              argumentsJson: "{\"order_id\":\"451 289\"}",
+            },
+          ],
+          latencyMs: 5,
+        },
+        {
+          kind: "reply",
+          text: "Order 451289 is processing and arrives Friday.",
+          latencyMs: 5,
+        },
+      ],
+    });
+
+    const config = {
+      ...DEFAULT_SESSION_CONFIG,
+      llmModels: [DEFAULT_SESSION_CONFIG.llmModels[0]!],
+    };
+    const runtime = new SessionRuntime({
+      sessionId: "sess-tools-digit-groups",
+      config,
+      clock,
+      scheduler,
+      logger,
+      vadAdapter: new FakeVadAdapter({
+        labels: [{ index: 1, startMs: 100, endMs: 300, text: "order" }],
+      }),
+      sttAdapter: new FakeSttAdapter({
+        scheduler,
+        turns: [{ text: "Check order 451 289, please.", latencyMs: 5 }],
+      }),
+      llmAdapters: [llm],
+      ttsAdapter: new FakeTtsAdapter({
+        scheduler,
+        turns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
+      }),
+      toolExecutor: new AppToolExecutor(),
+      clipSource: new ToneClipSource(config.clips),
+      turnStore,
+      turnTimer: new TurnTimer(),
+      transport: {
+        sendJson: (ev) => sentJson.push(ev),
+        sendBinary: () => {},
+        close: () => {},
+        getBufferedAmount: () => 0,
+      },
+    });
+
+    runtime.startSession("UTC", 1);
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+    }
+
+    const frame = new Uint8Array(640);
+    for (let seq = 0; seq <= 46; seq += 1) {
+      clock.advance(20);
+      runtime.handleMicFrame(frame);
+    }
+
+    for (let step = 0; step < 20; step += 1) {
+      scheduler.advanceBy(10);
+      for (let i = 0; i < 20; i += 1) {
+        await Promise.resolve();
+      }
+    }
+
+    expect(llm.recordedCalls).toHaveLength(2);
+    const systemMessage = llm.recordedCalls[0]!.messages.find(
+      (m) => m.role === "system",
+    );
+    expect(systemMessage?.content?.split("\n")).toContain(
+      "Order numbers mentioned in this call: 451289.",
+    );
+    const toolMessage = llm.recordedCalls[1]!.messages.find(
+      (m) => m.role === "tool",
+    );
+    expect(toolMessage?.content).toContain('"found":true');
+    expect(toolMessage?.content).toContain('"order_id":"451289"');
+    expect(llm.recordedCalls[1]!.messages).toContainEqual({
+      role: "tool",
+      tool_call_id: "call_groups",
+      content: JSON.stringify(SEEDED_ORDERS["451289"]),
     });
     expect(turnStore.errors).toEqual([]);
     expect(sentJson.some((e) => e.type === "error")).toBe(false);

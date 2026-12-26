@@ -8,6 +8,7 @@ import {
   buildBaseline,
   checkGate,
   DEFAULT_BASELINE_FILE,
+  firstBaselineFileFor,
   readBaseline,
   updateBaselineHint,
   writeBaseline,
@@ -211,6 +212,23 @@ function hasRecordingProblem(suite: SuiteSummary): boolean {
   return suite.scenarios.some((scenario) => scenario.status === "bad_recording" || scenario.status === "not_recorded");
 }
 
+/**
+ * Reads the first baseline file beside the baseline file, for the report. Gives `null` if the file
+ * does not exist. If the file is not valid, it writes the problems to stderr and gives `null`, so
+ * the report has no comparison with the first baseline. The exit code does not change.
+ */
+async function readFirstBaseline(baselineFile: string, io: CliIo): Promise<Baseline | null> {
+  try {
+    return await readBaseline(firstBaselineFileFor(baselineFile));
+  } catch (err) {
+    if (!(err instanceof BaselineFileError)) {
+      throw err;
+    }
+    io.stderr(`${err.message}\nThe report has no comparison with the first baseline.`);
+    return null;
+  }
+}
+
 async function runListCommand(args: ParsedArgs, io: CliIo): Promise<number> {
   const dir = args.dir === null ? DEFAULT_SCENARIOS_DIR : path.resolve(io.cwd, args.dir);
   io.stdout(formatScenarioList(await loadScenarios(dir)));
@@ -227,6 +245,10 @@ async function runListCommand(args: ParsedArgs, io: CliIo): Promise<number> {
  *
  * The command also replays the caller recordings of the personas (`callerSuite`) for the goal
  * completion of the simulated caller. The gate, the baseline and the exit code do not use it.
+ *
+ * Only when it writes a report, the command reads the first baseline file beside the baseline file
+ * (`firstBaselineFileFor`). The report then compares the run with it. The gate and the exit code
+ * do not use it.
  */
 async function runRunCommand(args: ParsedArgs, callerArgs: CallerArgs, io: CliIo): Promise<number> {
   let config: JudgeConfig;
@@ -278,7 +300,11 @@ async function runRunCommand(args: ParsedArgs, callerArgs: CallerArgs, io: CliIo
     await writeBaseline(paths.baselineFile, next);
     io.stdout(`Wrote the baseline: ${paths.baselineFile}`);
     if (paths.reportFile !== null) {
-      await writeReport(paths.reportFile, formatReport(suite, checkGate(suite, next, faithfulness), faithfulness, caller));
+      const firstBaseline = await readFirstBaseline(paths.baselineFile, io);
+      await writeReport(
+        paths.reportFile,
+        formatReport(suite, checkGate(suite, next, faithfulness), faithfulness, caller, firstBaseline),
+      );
       io.stdout(`Wrote the report: ${paths.reportFile}`);
     }
     return CLI_EXIT_OK;
@@ -293,7 +319,8 @@ async function runRunCommand(args: ParsedArgs, callerArgs: CallerArgs, io: CliIo
     io.stderr(`${baselineProblem}\nThe gate cannot use this baseline file. Correct it, or write a new one with --update-baseline.`);
   }
   if (paths.reportFile !== null) {
-    await writeReport(paths.reportFile, formatReport(suite, gate, faithfulness, caller));
+    const firstBaseline = await readFirstBaseline(paths.baselineFile, io);
+    await writeReport(paths.reportFile, formatReport(suite, gate, faithfulness, caller, firstBaseline));
     io.stdout(`Wrote the report: ${paths.reportFile}`);
   }
   if (gate.recordingProblems.length > 0) {

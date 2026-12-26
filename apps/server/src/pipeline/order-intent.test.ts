@@ -65,3 +65,38 @@ describe("pipeline/order-intent (G20)", () => {
     );
   });
 });
+
+describe("pipeline/order-intent digit groups (G27)", () => {
+  const cases: ReadonlyArray<{
+    readonly text: string;
+    readonly expected: readonly string[];
+  }> = [
+    { text: "Check order 451 289, please.", expected: ["451289"] },
+    { text: "My order is 1 0 8 9. Has it been delivered?", expected: ["1089"] },
+    { text: "check order 1 0 4 2", expected: ["1042"] },
+    { text: "order 451-289", expected: ["451289"] },
+    { text: "order 10 42", expected: ["1042"] },
+    { text: "Where is order 1042 2 days late", expected: ["1042"] },
+    { text: "order 1042 1089", expected: ["1042"] },
+    {
+      text: "Check order #451289 and order 1042 again.",
+      expected: ["451289", "1042"],
+    },
+  ];
+
+  it.each(cases)("extractOrderIdsFromUserText($text) -> $expected", ({ text, expected }) => {
+    expect(extractOrderIdsFromUserText(text)).toEqual(expected);
+  });
+
+  it("removes a duplicate of a joined ID and keeps the sequence", () => {
+    expect(
+      extractOrderIdsFromUserText("order 451 289, and again order 451289, then order 1042"),
+    ).toEqual(["451289", "1042"]);
+  });
+
+  it("formats the hint line with the joined ID", () => {
+    expect(
+      formatKnownOrderIdsLine(extractOrderIdsFromUserText("Check order 451 289, please.")),
+    ).toBe("Order numbers mentioned in this call: 451289.");
+  });
+});

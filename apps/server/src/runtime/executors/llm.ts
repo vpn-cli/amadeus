@@ -3,6 +3,7 @@ import type {
   LlmStreamEvent,
   ToolDefinition,
 } from "../../adapters/types.js";
+import { detectClosingTurn } from "../../pipeline/closing-turn.js";
 import { G16bLookahead } from "../../pipeline/lookahead.js";
 import {
   detectOrderIntent,
@@ -115,6 +116,7 @@ export function buildLlmMessages(
  * Resolves G21 `tool_choice` for a turn request: `"required"` only on the first
  * request of an order-intent turn when `turnUserText` contains an order ID or
  * `knownOrderIds` has exactly one entry; `"auto"` otherwise.
+ * G28: a closing turn (see `detectClosingTurn`) always gives `"auto"`.
  */
 export function resolveTurnToolChoice(params: {
   readonly isFollowUp: boolean;
@@ -123,6 +125,10 @@ export function resolveTurnToolChoice(params: {
   readonly knownOrderIds: readonly string[];
 }): "auto" | "required" {
   if (params.isFollowUp || !params.hasTools) {
+    return "auto";
+  }
+  // G28 (amends G21): a closing turn does not force a tool call.
+  if (detectClosingTurn(params.turnUserText)) {
     return "auto";
   }
   if (!detectOrderIntent(params.turnUserText)) {

@@ -4,6 +4,7 @@ import { useVoiceCall } from "./call/useVoiceCall.js";
 import { CallControls } from "./components/CallControls.js";
 import { Captions } from "./components/Captions.js";
 import { Header } from "./components/Header.js";
+import { LatencyWaterfall } from "./components/LatencyWaterfall.js";
 import { StatusPill } from "./components/StatusPill.js";
 import { TelemetryPanel } from "./components/TelemetryPanel.js";
 import { TranscriptView } from "./components/TranscriptView.js";
@@ -136,6 +137,8 @@ export function App({ mode, echoMode, initialView }: AppProps) {
                   onLoadTranscript={() => void call.loadTranscript()}
                 />
               )}
+
+              {!call.echoMode && <LatencyWaterfall turns={call.turnMetrics} />}
 
               <details
                 data-testid="developer-details"

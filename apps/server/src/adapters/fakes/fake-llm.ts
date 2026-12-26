@@ -23,6 +23,8 @@ export type ScriptedLlmResponse =
       readonly kind: "tool_call";
       readonly calls: readonly ScriptedLlmToolCall[];
       readonly preToolText?: string;
+      /** If given, one `token` event for each entry before the tool calls; `preToolText` is then not used. */
+      readonly preToolTokens?: readonly string[];
       readonly latencyMs?: number;
     }
   | {
@@ -184,7 +186,11 @@ export class FakeLlmAdapter implements LlmAdapter {
           return;
         }
 
-        if (script.preToolText !== undefined && script.preToolText.length > 0) {
+        if (script.preToolTokens !== undefined) {
+          for (const text of script.preToolTokens) {
+            yield { type: "token", text };
+          }
+        } else if (script.preToolText !== undefined && script.preToolText.length > 0) {
           yield { type: "token", text: script.preToolText };
         }
         for (const call of script.calls) {

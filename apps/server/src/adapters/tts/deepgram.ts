@@ -183,6 +183,9 @@ interface ActiveTurnState {
  * Maintains one socket per call, pings via WS frames (never `KeepAlive`),
  * sends `Clear` on abort while dropping stale audio until `Cleared`, and
  * degrades Sentence 1 `Flush` for 60 s on a Flush-limit `Warning`.
+ * A new turn does not cancel the turn before it: Deepgram answers in the
+ * order of the requests, so the earlier turn keeps its audio and `Flushed`
+ * events until its last `Flushed` (for example a lead-in before a tool reply).
  */
 export class DeepgramTtsSession implements TtsSession {
   readonly #ws: WebSocket;
@@ -200,6 +203,11 @@ export class DeepgramTtsSession implements TtsSession {
   #turnCount = 0;
   #lastTurnEndAt: number | null = null;
   #activeTurn: ActiveTurnState | null = null;
+  /**
+   * Turns that a later `startTurn` replaced while Deepgram still owed them a `Flushed`.
+   * The next audio and `Flushed` go to the first of these turns, then to `#activeTurn`.
+   */
+  readonly #drainingTurns: ActiveTurnState[] = [];
   #closing = false;
   #closed = false;
 
@@ -237,15 +245,13 @@ export class DeepgramTtsSession implements TtsSession {
     ws.on("close", (code: number, reasonBuf: Buffer) => {
       this.#closed = true;
       this.stopPingTimer();
-      const turn = this.#activeTurn;
-      this.#activeTurn = null;
-      if (turn) {
+      const reason = reasonBuf.toString("utf8");
+      for (const turn of this.takeOpenTurns()) {
         turn.signal.removeEventListener("abort", turn.abortHandler);
         this.logTurnTiming(turn, "closed");
         if (this.#closing) {
           turn.queue.close();
         } else {
-          const reason = reasonBuf.toString("utf8");
           turn.queue.fail(
             new AdapterError({
               stage: "tts",
@@ -262,10 +268,8 @@ export class DeepgramTtsSession implements TtsSession {
       if (this.#closed || this.#closing) {
         return;
       }
-      const turn = this.#activeTurn;
-      if (turn) {
+      for (const turn of this.takeOpenTurns()) {
         turn.signal.removeEventListener("abort", turn.abortHandler);
-        this.#activeTurn = null;
         this.logTurnTiming(turn, "error");
         turn.queue.fail(
           new AdapterError({
@@ -305,13 +309,15 @@ export class DeepgramTtsSession implements TtsSession {
       });
     }
 
-    if (this.#activeTurn) {
-      const prev = this.#activeTurn;
-      prev.signal.removeEventListener("abort", prev.abortHandler);
-      prev.aborted = true;
-      this.logTurnTiming(prev, "aborted");
-      prev.queue.close();
-      this.#activeTurn = null;
+    const prev = this.#activeTurn;
+    if (prev) {
+      // Deepgram still sends the audio and the Flushed of prev before the audio of the
+      // new turn. End prev, and keep it open until its last Flushed.
+      this.endTurn(prev);
+      if (this.#activeTurn === prev) {
+        this.#activeTurn = null;
+        this.#drainingTurns.push(prev);
+      }
     }
 
     this.#turnCount += 1;
@@ -363,9 +369,7 @@ export class DeepgramTtsSession implements TtsSession {
     this.#closing = true;
     this.stopPingTimer();
 
-    const turn = this.#activeTurn;
-    this.#activeTurn = null;
-    if (turn) {
+    for (const turn of this.takeOpenTurns()) {
       turn.signal.removeEventListener("abort", turn.abortHandler);
       this.logTurnTiming(turn, "closed");
       turn.queue.close();
@@ -468,10 +472,7 @@ export class DeepgramTtsSession implements TtsSession {
     turn.ended = true;
 
     if (turn.charsPushed === 0 && turn.sentFlushes === 0) {
-      turn.signal.removeEventListener("abort", turn.abortHandler);
-      this.#activeTurn = null;
-      this.logTurnTiming(turn, "ended");
-      turn.queue.close();
+      this.finishTurn(turn);
       return;
     }
 
@@ -487,10 +488,7 @@ export class DeepgramTtsSession implements TtsSession {
     }
 
     if (turn.receivedFlushes >= turn.sentFlushes) {
-      turn.signal.removeEventListener("abort", turn.abortHandler);
-      this.#activeTurn = null;
-      this.logTurnTiming(turn, "ended");
-      turn.queue.close();
+      this.finishTurn(turn);
     }
   }
 
@@ -499,23 +497,65 @@ export class DeepgramTtsSession implements TtsSession {
       return;
     }
     turn.aborted = true;
+    this.logTurnTiming(turn, "aborted");
+    turn.queue.close();
+
+    if (this.#drainingTurns.includes(turn)) {
+      // A Clear also removes the text of the newer turns. The turn stays in the list,
+      // so that its remaining audio and Flushed events go to no turn.
+      return;
+    }
     if (this.#activeTurn === turn) {
       this.#activeTurn = null;
     }
-    this.logTurnTiming(turn, "aborted");
-    turn.queue.close();
 
     if (!this.#closed && !this.#closing && this.#ws.readyState === WebSocket.OPEN) {
       this.#pendingClears += 1;
       this.#ws.send(JSON.stringify({ type: "Clear" }));
+      // The Clear also removes the audio that Deepgram still owes the draining turns.
+      for (const draining of this.#drainingTurns.splice(0)) {
+        draining.aborted = true;
+        draining.signal.removeEventListener("abort", draining.abortHandler);
+        this.logTurnTiming(draining, "aborted");
+        draining.queue.close();
+      }
     }
+  }
+
+  /** The turn that owns the next audio and `Flushed` from Deepgram. */
+  private receivingTurn(): ActiveTurnState | null {
+    return this.#drainingTurns[0] ?? this.#activeTurn;
+  }
+
+  /** Removes and returns each open turn: the draining turns first, then the active turn. */
+  private takeOpenTurns(): ActiveTurnState[] {
+    const turns = this.#drainingTurns.splice(0);
+    if (this.#activeTurn) {
+      turns.push(this.#activeTurn);
+      this.#activeTurn = null;
+    }
+    return turns;
+  }
+
+  /** Removes a turn that got its last `Flushed`, logs its timing once and closes its audio queue. */
+  private finishTurn(turn: ActiveTurnState): void {
+    turn.signal.removeEventListener("abort", turn.abortHandler);
+    if (this.#activeTurn === turn) {
+      this.#activeTurn = null;
+    }
+    const drainingIdx = this.#drainingTurns.indexOf(turn);
+    if (drainingIdx >= 0) {
+      this.#drainingTurns.splice(drainingIdx, 1);
+    }
+    this.logTurnTiming(turn, "ended");
+    turn.queue.close();
   }
 
   private handleBinary(pcm24k: Uint8Array): void {
     if (this.#pendingClears > 0) {
       return;
     }
-    const turn = this.#activeTurn;
+    const turn = this.receivingTurn();
     if (!turn || turn.aborted) {
       return;
     }
@@ -549,25 +589,25 @@ export class DeepgramTtsSession implements TtsSession {
       if (this.#pendingClears > 0) {
         return;
       }
-      const turn = this.#activeTurn;
-      if (!turn || turn.aborted) {
+      const turn = this.receivingTurn();
+      if (!turn) {
         return;
       }
+      // An aborted draining turn also counts its Flushed, so that the next turn does not get it.
       turn.receivedFlushes += 1;
-      turn.queue.push({
-        type: "flushed",
-        flushedChars: turn.charsPushed,
-        usage: { chars: turn.codePointsPushed },
-      });
+      if (!turn.aborted) {
+        turn.queue.push({
+          type: "flushed",
+          flushedChars: turn.charsPushed,
+          usage: { chars: turn.codePointsPushed },
+        });
+      }
       if (
         turn.ended &&
         !turn.spokenSinceLastFlush &&
         turn.receivedFlushes >= turn.sentFlushes
       ) {
-        turn.signal.removeEventListener("abort", turn.abortHandler);
-        this.#activeTurn = null;
-        this.logTurnTiming(turn, "ended");
-        turn.queue.close();
+        this.finishTurn(turn);
       }
       return;
     }
@@ -591,10 +631,8 @@ export class DeepgramTtsSession implements TtsSession {
         parsed.description ?? parsed.err_msg ?? parsed.message ?? "Deepgram TTS error",
       );
       const isAuth = isAuthErrorNotice(rawCode, description);
-      const turn = this.#activeTurn;
-      if (turn) {
+      for (const turn of this.takeOpenTurns()) {
         turn.signal.removeEventListener("abort", turn.abortHandler);
-        this.#activeTurn = null;
         this.logTurnTiming(turn, "error");
         turn.queue.fail(
           new AdapterError({

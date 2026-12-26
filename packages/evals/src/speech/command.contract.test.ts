@@ -28,10 +28,10 @@ const TEXTS = ["Check order 1042.", "What time is it?", "Thanks.", "Check order 
 // "What time is it?" 4, "Thanks." 1, so N = 3 + 4 + 1 = 8 words for each condition.
 // clean: 0 errors. Transcript ID 1042 correct (1/1). The app gets 1042 (1/1). The 2 clips with no ID give no ID (0/2).
 // white-10db: errors 0 + 1 + 1 = 2 ("What time is" has 1 deletion, the empty text has 1 deletion), 2/8 = 25.0%.
-//   "1 0 4 2" gives the transcript ID 1042 (1/1), but the app gets only "1" (0/1).
+//   "1 0 4 2" gives the transcript ID 1042 (1/1), and the app joins the digit groups to 1042 (G27, 1/1).
 // round trip: N = 4 ("Order 1042 is here."), 1 substitution (1043), 1/4 = 25.0%. The ID is wrong (1/1), the app ID is not correct (0/1).
 const CLEAN_ROW = "| clean | 3 | 0.0% (0/8 words) | 1/1 (100.0%) | 0/1 | 0/1 | 1/1 (100.0%) | 0/2 | 0/2 |";
-const WHITE_ROW = "| white-10db | 3 | 25.0% (2/8 words) | 1/1 (100.0%) | 0/1 | 0/1 | 0/1 (0.0%) | 0/2 | 0/2 |";
+const WHITE_ROW = "| white-10db | 3 | 25.0% (2/8 words) | 1/1 (100.0%) | 0/1 | 0/1 | 1/1 (100.0%) | 0/2 | 0/2 |";
 const ROUND_TRIP_ROW = "| 1 | 25.0% (1/4 words) | 0/1 (0.0%) | 1/1 | 0/1 | 0/1 (0.0%) | n/a | n/a |";
 const NOT_COMPLETE_WHITE_ROW =
   "| white-10db | 2 of 3 | not complete | not complete | not complete | not complete | not complete | not complete | not complete |";
