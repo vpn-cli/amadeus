@@ -16,3 +16,49 @@ export function detectClosingTurn(userText: string): boolean {
   }
   return CLOSING_PHRASE_RE.test(text);
 }
+
+// G30 (amends G28): a goodbye-only turn gets the goodbye clip and no LLM request.
+/** The closed list of goodbye-only phrases, in normalized form (G30). */
+export const GOODBYE_ONLY_PHRASES: readonly string[] = [
+  "bye",
+  "bye bye",
+  "bye now",
+  "bye for now",
+  "bye thanks",
+  "bye thank you",
+  "goodbye",
+  "good bye",
+  "ok bye",
+  "okay bye",
+  "ok goodbye",
+  "okay goodbye",
+  "thanks bye",
+  "thanks bye bye",
+  "thanks goodbye",
+  "thank you bye",
+  "thank you bye bye",
+  "thank you goodbye",
+];
+
+const GOODBYE_ONLY_SET: ReadonlySet<string> = new Set(GOODBYE_ONLY_PHRASES);
+const NON_WORD_CHAR_RE = /[^\p{L}\p{N}\s]/gu;
+const WHITE_SPACE_RUN_RE = /\s+/g;
+
+/**
+ * Pure G30 goodbye-only detector.
+ * Returns false when the text has a question mark. Else it makes the text
+ * lower case, changes each character that is not a letter, a digit or white
+ * space to a space, collapses the white space, trims, and returns true only
+ * when the result is an entry of GOODBYE_ONLY_PHRASES.
+ */
+export function isGoodbyeOnly(userText: string): boolean {
+  if (userText.includes("?")) {
+    return false;
+  }
+  const normalized = userText
+    .toLowerCase()
+    .replace(NON_WORD_CHAR_RE, " ")
+    .replace(WHITE_SPACE_RUN_RE, " ")
+    .trim();
+  return GOODBYE_ONLY_SET.has(normalized);
+}
