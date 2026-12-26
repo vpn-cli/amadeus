@@ -37,6 +37,7 @@ function callResult(overrides: Partial<UseVoiceCallResult>): UseVoiceCallResult 
     dismissError: () => {},
     loadTranscript: async () => {},
     readLevels: () => ({ mic: 0, agent: 0 }),
+    getSessionDataFetcher: () => null,
     ...overrides,
   };
 }

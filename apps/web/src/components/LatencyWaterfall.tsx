@@ -75,7 +75,7 @@ function WaterfallRow({ bar, scaleMs, reducedMotion }: WaterfallRowProps) {
   );
 }
 
-function WaterfallTable({ waterfall, reducedMotion }: { readonly waterfall: TurnWaterfall; readonly reducedMotion: boolean }) {
+export function WaterfallTable({ waterfall, reducedMotion }: { readonly waterfall: TurnWaterfall; readonly reducedMotion: boolean }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full border-collapse">

@@ -18,6 +18,7 @@ import {
   type UserPartialCaption,
   type VoiceCallSnapshot,
 } from "./controller.js";
+import type { SessionDataFetcher } from "./session-data.js";
 
 export {
   VoiceCallController,
@@ -51,6 +52,8 @@ export interface UseVoiceCallResult extends VoiceCallSnapshot {
   readonly dismissError: () => void;
   readonly loadTranscript: () => Promise<void>;
   readonly readLevels: () => { mic: number; agent: number };
+  /** A fetcher for the data routes of the current session, or null. See VoiceCallController. */
+  readonly getSessionDataFetcher: () => SessionDataFetcher | null;
 }
 
 /**
@@ -88,6 +91,10 @@ export function useVoiceCall(
     () => controller.loadTranscript(),
     [controller],
   );
+  const getSessionDataFetcher = useCallback(
+    () => controller.getSessionDataFetcher(),
+    [controller],
+  );
 
   return {
     ...snapshot,
@@ -98,5 +105,6 @@ export function useVoiceCall(
     dismissError,
     loadTranscript,
     readLevels: controller.readLevels,
+    getSessionDataFetcher,
   };
 }

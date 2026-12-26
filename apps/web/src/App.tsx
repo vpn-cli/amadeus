@@ -1,5 +1,6 @@
 import type { SessionMode } from "@amadeus/protocol";
 import { useEffect, useRef, useState } from "react";
+import { createSessionDataFetcher, type SessionDataFetcher } from "./call/session-data.js";
 import { useVoiceCall } from "./call/useVoiceCall.js";
 import { CallControls } from "./components/CallControls.js";
 import { Captions } from "./components/Captions.js";
@@ -9,11 +10,13 @@ import { StatusPill } from "./components/StatusPill.js";
 import { TelemetryPanel } from "./components/TelemetryPanel.js";
 import { TranscriptView } from "./components/TranscriptView.js";
 import { buttonPrimary, buttonSecondary } from "./components/ui.js";
+import { InspectorPage } from "./inspector/InspectorPage.js";
+import { SESSION_QUERY_PARAM, readSessionParam } from "./inspector/session-id.js";
 import { LandingSections } from "./landing/LandingSections.js";
 import { useLandingMotion } from "./landing/useLandingMotion.js";
 import { Orb } from "./orb/Orb.js";
 
-export type AppView = "landing" | "call";
+export type AppView = "landing" | "call" | "inspector";
 
 export interface AppProps {
   readonly mode?: SessionMode;
@@ -22,13 +25,51 @@ export interface AppProps {
   readonly initialView?: AppView;
 }
 
+/** The open call inspector. App keeps it in state, so the fetcher keeps its identity between renders. */
+interface OpenInspector {
+  readonly sessionId: string;
+  readonly fetcher: SessionDataFetcher;
+  readonly closeLabel: string;
+  /** The view after the close. "landing" also removes the key session from the query. */
+  readonly closeTo: "landing" | "call";
+}
+
+/**
+ * ENTRY A, the page link: `/?session=<id>`. The fetcher has no token, because the token
+ * must not be in the page URL (docs/abuse-protection.md). An empty or malformed value also
+ * opens the inspector, which then shows its malformed state.
+ */
+function inspectorFromPageLink(): OpenInspector | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const value = readSessionParam(window.location.search);
+  if (value === null) {
+    return null;
+  }
+  return {
+    sessionId: value,
+    fetcher: createSessionDataFetcher(value, null),
+    closeLabel: "Back to the start page",
+    closeTo: "landing",
+  };
+}
+
+/** Removes only the key session from the query of the page URL. The other keys and the hash stay. */
+function removeSessionParam(): void {
+  const url = new URL(window.location.href);
+  url.searchParams.delete(SESSION_QUERY_PARAM);
+  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
 export function App({ mode, echoMode, initialView }: AppProps) {
   const call = useVoiceCall({
     ...(mode !== undefined ? { mode } : {}),
     ...(echoMode !== undefined ? { echoMode } : {}),
   });
-  const [view, setView] = useState<AppView>(
-    () => initialView ?? (call.echoMode ? "call" : "landing"),
+  const [inspector, setInspector] = useState<OpenInspector | null>(inspectorFromPageLink);
+  const [view, setView] = useState<AppView>(() =>
+    inspector !== null ? "inspector" : (initialView ?? (call.echoMode ? "call" : "landing")),
   );
   const rootRef = useRef<HTMLDivElement | null>(null);
   useLandingMotion(rootRef, view === "landing");
@@ -45,9 +86,9 @@ export function App({ mode, echoMode, initialView }: AppProps) {
     setView("call");
   };
 
-  // The call screen starts at the top of the page.
+  // The call screen and the inspector start at the top of the page.
   useEffect(() => {
-    if (view === "call" && typeof window.scrollTo === "function" && window.scrollY > 0) {
+    if (view !== "landing" && typeof window.scrollTo === "function" && window.scrollY > 0) {
       window.scrollTo({ top: 0, behavior: "instant" });
     }
   }, [view]);
@@ -55,6 +96,45 @@ export function App({ mode, echoMode, initialView }: AppProps) {
   const backToLanding = (): void => {
     setView("landing");
   };
+
+  // ENTRY B, the call screen: the fetcher of the controller sends the session token.
+  const openInspectorFromCall = (): void => {
+    const sessionId = call.sessionId;
+    if (sessionId === null) {
+      return;
+    }
+    const fetcher = call.getSessionDataFetcher();
+    if (fetcher === null) {
+      return;
+    }
+    setInspector({ sessionId, fetcher, closeLabel: "Back to the call", closeTo: "call" });
+    setView("inspector");
+  };
+
+  const closeInspector = (): void => {
+    const closeTo = inspector?.closeTo ?? "landing";
+    if (closeTo === "landing") {
+      removeSessionParam();
+    }
+    setInspector(null);
+    setView(closeTo);
+  };
+
+  if (view === "inspector" && inspector !== null) {
+    return (
+      <div ref={rootRef} className="min-h-dvh bg-bg text-text">
+        <Header echoMode={call.echoMode} outputMuted={call.outputMuted} onToggleMute={call.toggleMute} />
+        <main>
+          <InspectorPage
+            sessionId={inspector.sessionId}
+            fetcher={inspector.fetcher}
+            onClose={closeInspector}
+            closeLabel={inspector.closeLabel}
+          />
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div ref={rootRef} className="min-h-dvh bg-bg text-text">
@@ -136,6 +216,17 @@ export function App({ mode, echoMode, initialView }: AppProps) {
                   error={call.transcriptError}
                   onLoadTranscript={() => void call.loadTranscript()}
                 />
+              )}
+
+              {!call.echoMode && call.endReason !== null && call.sessionId !== null && (
+                <button
+                  type="button"
+                  data-testid="open-inspector-btn"
+                  onClick={openInspectorFromCall}
+                  className={buttonSecondary}
+                >
+                  Open call inspector
+                </button>
               )}
 
               {!call.echoMode && <LatencyWaterfall turns={call.turnMetrics} />}
