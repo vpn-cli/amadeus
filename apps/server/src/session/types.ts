@@ -51,6 +51,12 @@ export interface LlmModelEntry {
   readonly model: string;
   readonly reasoningEffort: string;
   readonly reasoningFormat?: LlmReasoningFormat;
+  /**
+   * The name of the variable of the API key of this entry, for example
+   * GROQ_API_KEY_2. Never a key value. Only the adapter factory sets it, for a
+   * groq entry when GROQ_API_KEY_FALLBACKS has names. LLM_MODELS cannot set it.
+   */
+  readonly keyAlias?: string;
 }
 
 export interface SessionConfig {
