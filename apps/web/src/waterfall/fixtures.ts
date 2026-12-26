@@ -118,3 +118,27 @@ export const ALL_NULL_TURN: TurnMetricsEvent = {
   outcome: "aborted",
   interrupted: false,
 };
+
+/** PLAIN_TURN with the start offset of the first sentence. It has no tool, so tool_start_ms is null. */
+export const PLAIN_TURN_WITH_OFFSETS: TurnMetricsEvent = {
+  ...PLAIN_TURN,
+  turn_id: 6,
+  first_sentence_start_ms: 1089,
+  tool_start_ms: null,
+};
+
+/** TOOL_TURN with the start offsets of the tool bar and of the first sentence. */
+export const TOOL_TURN_WITH_OFFSETS: TurnMetricsEvent = {
+  ...TOOL_TURN,
+  turn_id: 7,
+  first_sentence_start_ms: 1368.5,
+  tool_start_ms: 1106.5,
+};
+
+/** INTERRUPTED_TURN with the start offset of the first sentence. It has no tool, so tool_start_ms is null. */
+export const INTERRUPTED_TURN_WITH_OFFSETS: TurnMetricsEvent = {
+  ...INTERRUPTED_TURN,
+  turn_id: 8,
+  first_sentence_start_ms: 806,
+  tool_start_ms: null,
+};
