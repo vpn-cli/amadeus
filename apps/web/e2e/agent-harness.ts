@@ -1,5 +1,7 @@
-// Shared parts of the agent-mode e2e tests: the server and preview processes,
-// the fake mic file, the page probe and the failure output.
+// Parts of the room-noise agent e2e (agent-room-noise.e2e.ts): the server and
+// preview processes, the fake mic file, the page probe and the failure output.
+// These parts came from agent.e2e.ts. agent.e2e.ts does not import this file:
+// it keeps its own copy, with the later additions of main.
 import { spawn, type ChildProcess } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import net from "node:net";
@@ -306,6 +308,10 @@ export async function startAgentServer(options: {
       VOICE_ADAPTERS: "fake",
       VAD_PROVIDER: "silero",
       DATABASE_PATH: options.dbPath,
+      // The default mode of agent.e2e.ts: an empty value turns the session
+      // token and the call summary off, also when the shell has a value.
+      SESSION_TOKEN_SECRET: "",
+      CALL_SUMMARY: "",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
