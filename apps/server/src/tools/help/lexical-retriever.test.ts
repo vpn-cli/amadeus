@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadHelpCorpus, type HelpArticle } from "./corpus.js";
+import { type HelpArticle } from "./corpus.js";
 import {
   DEFAULT_LEXICAL_PARAMS,
   LEXICAL_RETRIEVER_NAME,
@@ -191,8 +191,4 @@ describe("lexical search", () => {
     expect(second).toEqual(first);
     expect(small).toEqual(before);
   });
-});
-
-describe("lexical search of the committed corpus", () => {
-  const corpus = loadHelpCorpus();
 });
