@@ -61,6 +61,19 @@ jobs:
       - name: Server coverage
         run: pnpm --filter @amadeus/server exec vitest run --coverage
 
+      - name: Audio coverage
+        run: pnpm -C packages/audio exec vitest run --coverage
+
+      # packages/protocol is a human-owned contract, so the options and the thresholds of its coverage run are here, not in a file below it.
+      # Thresholds: measured value (2026-12-26), rounded down, minus 1 point.
+      - name: Protocol coverage
+        run: pnpm -C packages/protocol exec vitest run --coverage --coverage.provider=v8 "--coverage.include=src/**/*.ts" "--coverage.exclude=src/**/*.test.ts" --coverage.reporter=text --coverage.reporter=json-summary --coverage.thresholds.statements=97 --coverage.thresholds.branches=94 --coverage.thresholds.functions=99 --coverage.thresholds.lines=97
+
+      # The table also shows the values of a failed coverage gate. tee also writes it to the log.
+      - name: Coverage summary
+        if: ${{ !cancelled() }}
+        run: pnpm -C apps/server exec tsx scripts/coverage-summary.ts | tee -a "$GITHUB_STEP_SUMMARY"
+
   e2e:
     runs-on: ubuntu-latest
     # The e2e scripts start servers and a browser. A hung run stops here,

@@ -4,12 +4,30 @@ export default defineConfig({
   test: {
     coverage: {
       provider: "v8",
+      // The 4 default reporters and json-summary. scripts/coverage-summary.ts reads
+      // coverage/coverage-summary.json and writes the coverage table of the CI job summary.
+      reporter: ["text", "html", "clover", "json", "json-summary"],
+      // Each folder of src that holds code. src/container holds test files only.
       include: [
         "src/session/**/*.ts",
         "src/runtime/**/*.ts",
         "src/db/**/*.ts",
         "src/adapters/**/*.ts",
         "src/lifecycle/**/*.ts",
+        "src/*.ts",
+        "src/abuse/**/*.ts",
+        "src/agent/**/*.ts",
+        "src/assets/**/*.ts",
+        "src/echo/**/*.ts",
+        "src/metrics/**/*.ts",
+        "src/pipeline/**/*.ts",
+        "src/record/**/*.ts",
+        "src/static/**/*.ts",
+        "src/summary/**/*.ts",
+        "src/tools/**/*.ts",
+        "src/usage/**/*.ts",
+        "src/vad/**/*.ts",
+        "src/ws/**/*.ts",
       ],
       exclude: [
         "src/**/*.test.ts",
