@@ -313,6 +313,18 @@ export interface ToolExecutor {
   ): Promise<unknown>;
 }
 
+// --- Embeddings ---
+export interface EmbeddingsAdapter {
+  readonly name: string;
+  /** The number of values in each vector. */
+  readonly dimension: number;
+  /**
+   * Gives the vector of one text, with an L2 length of 1. The adapter adds the
+   * prefix of the model for the kind of text. Rejects when the signal is aborted.
+   */
+  embed(text: string, kind: "query" | "passage", signal: AbortSignal): Promise<Float32Array>;
+}
+
 // --- Clips ---
 export type ClipAssetKind = "ack" | "fallback" | "goodbye";
 
