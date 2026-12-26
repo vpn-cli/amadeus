@@ -14,6 +14,7 @@
     "test:e2e:summary": "vite build && tsx e2e/agent.e2e.ts --summary",
     "test:e2e:bargein": "vite build && tsx e2e/bargein.e2e.ts",
     "test:e2e:grain": "vite build && tsx e2e/grain.e2e.ts",
+    "test:e2e:phone": "vite build && tsx e2e/phone.e2e.ts",
     "test:e2e:bench": "vite build && tsx e2e/bench.e2e.ts",
     "test:e2e:bench:pool": "tsx e2e/bench.e2e.ts --pool"
   },
