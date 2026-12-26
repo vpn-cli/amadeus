@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { MIC_FRAME_BYTES, pcm16LeToFloat32 } from "@amadeus/protocol";
 import { describe, expect, it } from "vitest";
 import {

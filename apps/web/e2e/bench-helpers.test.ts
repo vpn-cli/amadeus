@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { encodePcm16Wav, parseWav } from "@amadeus/audio";
 import { GetSessionResponseSchema } from "@amadeus/protocol";
 import { describe, expect, it } from "vitest";

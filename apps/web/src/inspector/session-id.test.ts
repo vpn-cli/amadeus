@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { SESSION_QUERY_PARAM, isSessionIdWellFormed, readSessionParam } from "./session-id.js";
 

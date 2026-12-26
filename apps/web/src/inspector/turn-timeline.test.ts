@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { CallRecordManifest } from "./call-record.js";
 import { INSPECTOR_RECORD, INSPECTOR_RECORD_TIMELINE } from "./fixtures.js";

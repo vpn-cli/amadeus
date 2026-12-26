@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { buildTurnReplay, parseCallRecordManifest, type CallRecordManifest } from "./call-record.js";
 import { INSPECTOR_RECORD, INSPECTOR_RECORD_TRUNCATED, INSPECTOR_SESSION_ID, REAL_RECORD_SAMPLE } from "./fixtures.js";
