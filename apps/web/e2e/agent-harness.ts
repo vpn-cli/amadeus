@@ -37,8 +37,8 @@ export interface E2eProbe {
   timeline: Array<{ atMs: number; event: string }>;
   // The number of JSON events from the server, for each event type.
   serverEventCounts: Record<string, number>;
-  // The turn and the t0_seq (the client frame of the VAD end) of each
-  // turn_metrics event.
+  // The turn and the t0_seq (the client frame of the end of the voiced
+  // segment) of each turn_metrics event.
   turnMetrics: Array<{ turn_id: number; t0_seq: number | null }>;
 }
 

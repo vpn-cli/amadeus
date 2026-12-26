@@ -266,8 +266,9 @@ const TURN_EVENT_TYPES = [
 // Prints each server event of a turn and each state other than LISTENING,
 // with its time in ms after the noise start (for --raw, the clip start). The
 // time is the arrival time at the page. For turn_metrics, the line also gives
-// the time of the VAD end from t0_seq. The mic open time is the start of the
-// fake mic file. Gives the number of such events.
+// the end time of the voiced segment (t0) from t0_seq: the frame of the last
+// voiced Silero window (docs/DESIGN.md section 5.1). The mic open time is the
+// start of the fake mic file. Gives the number of such events.
 function printFalseEvents(probe: E2eProbe, noiseStartMs: number): number {
   const originMs = probe.micOpenedAtMs ?? probe.timeline[0]?.atMs ?? 0;
   const turnTypes: readonly string[] = TURN_EVENT_TYPES;
@@ -294,12 +295,12 @@ function printFalseEvents(probe: E2eProbe, noiseStartMs: number): number {
     );
   }
   for (const metrics of probe.turnMetrics) {
-    const vadEnd =
+    const speechEnd =
       metrics.t0_seq === null || readyOffsetMs === null
         ? "not known"
         : `${(readyOffsetMs + metrics.t0_seq * FRAME_MS - noiseStartMs).toFixed(0)} ms after the noise start`;
     console.log(
-      `  turn ${metrics.turn_id}: VAD end (t0_seq=${String(metrics.t0_seq)}) at ${vadEnd}`,
+      `  turn ${metrics.turn_id}: end of the voiced segment (t0_seq=${String(metrics.t0_seq)}) at ${speechEnd}`,
     );
   }
   return falseEvents.length;
