@@ -89,8 +89,12 @@ Dependabot (`.github/dependabot.yml`) opens pull requests for version updates. I
 
 - The ecosystems are npm and github-actions.
 - The schedule is weekly.
-- Each ecosystem has 1 group, so all the updates of an ecosystem are in 1 pull request.
+- Each ecosystem has 1 group, so the updates of an ecosystem are in 1 pull request.
+- The npm group holds only minor and patch updates. Dependabot ignores the major updates of the npm packages.
+- The github-actions group holds all updates, also the major updates. A major update of an action is a small change, and CI tests it.
 - The limit is 2 open pull requests for each ecosystem.
+
+Do a major update of an npm tool (for example TypeScript, Vitest, Vite or ESLint) as a planned task with its own migration. The reason is pull request #77: 9 of its 24 npm updates were major updates, and its job `ci` failed.
 
 A Dependabot pull request follows `.agents/rules/git.md` rule 4. The merge is with a merge commit, after CI passes and when no STOP rule is open. If a Dependabot pull request changes a file below `packages/protocol`, it waits for Vipin (rule 4).
 
