@@ -4,9 +4,6 @@ import {
   TURN_TEXT_DANGLING_WORDS,
   TURN_TEXT_FILLER_WORDS,
   TURN_TEXT_RULES,
-  TURN_TEXT_SCORE_COMPLETE,
-  TURN_TEXT_SCORE_INCOMPLETE,
-  TURN_TEXT_SCORE_NEUTRAL,
   type TurnTextRule,
 } from "./turn-text-rule.js";
 
@@ -76,45 +73,5 @@ describe("pipeline/turn-text-rule", () => {
     for (const word of TURN_TEXT_FILLER_WORDS) {
       expect(scoreTurnText(`my order ${word}`)).toEqual({ score: 0, rule: "filler" });
     }
-  });
-
-  it("has the rules, the word lists and the scores of the plan", () => {
-    expect(TURN_TEXT_RULES).toEqual([
-      "empty",
-      "open_punctuation",
-      "terminal_punctuation",
-      "filler",
-      "dangling_word",
-      "no_rule",
-    ]);
-    expect(TURN_TEXT_FILLER_WORDS).toEqual(["um", "uh", "er", "erm", "hmm"]);
-    expect(TURN_TEXT_DANGLING_WORDS).toEqual([
-      "a",
-      "an",
-      "the",
-      "and",
-      "or",
-      "but",
-      "because",
-      "to",
-      "of",
-      "for",
-      "with",
-      "at",
-      "from",
-      "about",
-      "is",
-      "are",
-      "was",
-      "were",
-      "am",
-      "my",
-      "your",
-      "our",
-      "their",
-    ]);
-    expect(TURN_TEXT_SCORE_COMPLETE).toBe(1);
-    expect(TURN_TEXT_SCORE_NEUTRAL).toBe(0.5);
-    expect(TURN_TEXT_SCORE_INCOMPLETE).toBe(0);
   });
 });

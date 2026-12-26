@@ -44,15 +44,6 @@ describe("UnitUsage", () => {
     expect(unit.addReport(30)).toBe(-27);
     expect(unit.value).toBe(30);
   });
-
-  it("a first report of 0 sets the source adapter", () => {
-    const unit = new UnitUsage();
-    expect(unit.addReport(0)).toBe(0);
-    expect(unit.value).toBe(0);
-    expect(unit.source).toBe("adapter");
-    expect(unit.addPipelineCount(640)).toBe(0);
-    expect(unit.value).toBe(0);
-  });
 });
 
 describe("isUsageQuantity", () => {

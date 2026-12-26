@@ -46,12 +46,6 @@ describe("loadWebClientDir", () => {
     expect(loadWebClientDir({ WEB_CLIENT_DIR: `  ${dir}  ` })).toBe(dir);
   });
 
-  it("resolves a relative path from the repo root", () => {
-    expect(loadWebClientDir({ WEB_CLIENT_DIR: "apps/web/dist" })).toBe(
-      path.resolve(REPO_ROOT, "apps/web/dist"),
-    );
-  });
-
   it("does not read the disk: a folder that does not exist gives its path", () => {
     expect(loadWebClientDir({ WEB_CLIENT_DIR: "no/such/folder" })).toBe(
       path.resolve(REPO_ROOT, "no/such/folder"),

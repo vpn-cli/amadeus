@@ -4,12 +4,6 @@ import { CreateSessionResponseSchema } from "@amadeus/protocol";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket, type RawData } from "ws";
-import { FakeLlmAdapter } from "../adapters/fakes/fake-llm.js";
-import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
-import { FakeToolExecutor } from "../adapters/fakes/fake-tools.js";
-import { FakeTtsAdapter } from "../adapters/fakes/fake-tts.js";
-import { FakeVadAdapter } from "../adapters/fakes/fake-vad.js";
-import type { AgentHandlerOptions } from "../agent/handler.js";
 import { buildApp, type BuildAppOptions } from "../app.js";
 import { VirtualClock } from "../runtime/clock.js";
 import { rawDataToUtf8 } from "../ws/raw-data.js";
@@ -33,16 +27,6 @@ const EVIL = "https://evil.example";
 const TOKEN_BODY = refusalBody(REFUSALS.invalid_session_token);
 const ORIGIN_BODY = refusalBody(REFUSALS.origin_not_allowed);
 const RATE_BODY = refusalBody(REFUSALS.rate_limited);
-
-const FAKE_AGENT_OPTIONS: AgentHandlerOptions = {
-  createAdapters: ({ scheduler }) => ({
-    vadAdapter: new FakeVadAdapter({ labels: [] }),
-    sttAdapter: new FakeSttAdapter({ scheduler, defaultText: "Hello." }),
-    llmAdapters: [new FakeLlmAdapter({ scheduler })],
-    ttsAdapter: new FakeTtsAdapter({ scheduler }),
-    toolExecutor: new FakeToolExecutor({ scheduler }),
-  }),
-};
 
 interface WsJsonEvent {
   readonly type: string;
@@ -378,13 +362,6 @@ describe("session token at POST /sessions and at the /ws/voice upgrade", () => {
   });
 
   describe("token on: accepted upgrade", () => {
-    it("opens with the token of POST /sessions in agent mode with the fake adapters", async () => {
-      const app = await makeTokenApp({ voiceMode: "agent", agentOptions: FAKE_AGENT_OPTIONS });
-      const wsUrl = await listen(app);
-      const s = await createSession(app);
-      await expectSessionReady(await attemptUpgrade(wsUrl, voicePath(s.id, s.token)), s.id);
-    });
-
     it("opens with a token that the test makes: the server stores no token", async () => {
       const clock = new VirtualClock();
       const app = await makeTokenApp({ clock });

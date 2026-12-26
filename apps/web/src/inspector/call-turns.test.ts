@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { GetSessionResponseSchema, TurnMetricsEventSchema } from "@amadeus/protocol";
 import { describe, expect, it } from "vitest";
 import { buildTurnWaterfall } from "../waterfall/turn-waterfall.js";

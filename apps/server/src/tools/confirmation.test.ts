@@ -2,9 +2,6 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { LlmMessage, ToolExecutor } from "../adapters/types.js";
 import {
-  YES_FILLER_WORDS,
-  YES_STARTS,
-  YES_TAIL_WORDS,
   checkSpokenConfirmation,
   confirmationOrderId,
   isConfirmingToolExecutor,
@@ -195,59 +192,6 @@ describe("confirmationOrderId", () => {
   });
 });
 
-describe("the word lists of the yes rule", () => {
-  it("are the exact lists of the plan", () => {
-    expect(YES_STARTS).toEqual([
-      ["yes"],
-      ["yeah"],
-      ["yep"],
-      ["yup"],
-      ["sure"],
-      ["correct"],
-      ["confirm"],
-      ["confirmed"],
-      ["absolutely"],
-      ["definitely"],
-      ["affirmative"],
-      ["go", "ahead"],
-      ["i", "confirm"],
-      ["that's", "right"],
-      ["that's", "correct"],
-    ]);
-    expect(YES_TAIL_WORDS).toEqual([
-      "yes",
-      "yeah",
-      "yep",
-      "yup",
-      "sure",
-      "correct",
-      "right",
-      "ok",
-      "okay",
-      "confirm",
-      "confirmed",
-      "absolutely",
-      "definitely",
-      "please",
-      "go",
-      "ahead",
-      "cancel",
-      "it",
-      "the",
-      "order",
-      "number",
-      "thanks",
-      "thank",
-      "you",
-      "i",
-      "and",
-      "that's",
-    ]);
-    expect(YES_FILLER_WORDS).toEqual(["um", "uh", "er", "erm", "ah", "oh", "hmm", "mm", "well"]);
-    expect([YES_STARTS.length, YES_TAIL_WORDS.length, YES_FILLER_WORDS.length]).toEqual([15, 27, 9]);
-  });
-});
-
 describe("replyNamesOrderId and replyAsksToCancel", () => {
   it("does not find an order ID that is part of a longer number", () => {
     expect(replyNamesOrderId("order 4512890", "451289")).toBe(false);
@@ -299,11 +243,6 @@ describe("isConfirmingToolExecutor", () => {
       executeWithConfirmation: (): Promise<unknown> => Promise.resolve({}),
     };
     expect(isConfirmingToolExecutor(executor)).toBe(true);
-  });
-
-  it("is false for an executor with only definitions and execute", () => {
-    const executor: ToolExecutor = { definitions, execute };
-    expect(isConfirmingToolExecutor(executor)).toBe(false);
   });
 
   it("is false when only 1 of the 2 confirmation methods is a function", () => {

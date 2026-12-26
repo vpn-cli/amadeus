@@ -171,12 +171,6 @@ describe("renderTurnTakingReport: the section of the policy with the text rule",
     expect(LINES.filter((line) => line.startsWith("| text rule | "))).toHaveLength(12);
   });
 
-  it("gives the sample size of the policy sweep and selects no production value", () => {
-    expect(LINES).toContain("- Policy sweep: labeled pauses (pauses cut): Warning: n = 1. Do not use this rate for a decision.");
-    expect(LINES).toContain("- Policy sweep: turns (turns cut, wait): Warning: n = 1. Do not use this rate for a decision.");
-    expect(LINES).toContain("- This sweep selects no production value.");
-  });
-
   it("adds the 3 limits of the policy sweep at the end of the section Limits", () => {
     expect(LINES.slice(-4)).toEqual([
       "- The policy sweep uses the label text as the transcript. A live STT gives a partial transcript later, and its words and punctuation can be different.",

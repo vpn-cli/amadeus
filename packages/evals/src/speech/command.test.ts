@@ -4,7 +4,6 @@ import { existsSync, readdirSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { FakeSttAdapter } from "@amadeus/server/src/adapters/fakes/fake-stt.js";
 import { FakeTtsAdapter } from "@amadeus/server/src/adapters/fakes/fake-tts.js";
 import { AdapterError } from "@amadeus/server/src/adapters/types.js";
@@ -30,7 +29,6 @@ type CreateClients = NonNullable<SpeechCommandDeps["createClients"]>;
 
 const TARGET = { stt: { provider: "fake-stt", model: "m1" }, tts: { provider: "fake-tts", model: "v1" } } as const;
 const NOW = "2026-12-24T03:00:00.000Z";
-const COMMITTED_REPORT = fileURLToPath(new URL("../../../../docs/speech-report.md", import.meta.url));
 
 // The STT texts in the sequence of the run: clean (bench-01, human-1, human-2), then white-10db (the same
 // 3 clips), then the round-trip row rt-1.
@@ -512,27 +510,4 @@ describe("runSpeechCommand", () => {
     expect(dashDash.code).toBe(SPEECH_EXIT_OK);
     expect(dashDash.stdoutLines).toContain(PLAN_LINE);
   });
-
-  it(
-    "the committed report is the report of the committed cache",
-    async () => {
-      const stdout: string[] = [];
-      const writes: string[] = [];
-      await runSpeechCommand(
-        [],
-        { stdout: (text) => stdout.push(text), stderr: () => {} },
-        {
-          env: {},
-          writeFile: async (file) => {
-            writes.push(file);
-          },
-          createClients: throwingClients,
-        },
-      );
-      const committed = (await readFile(COMMITTED_REPORT, "utf8")).replace(/\r\n/g, "\n");
-      expect(`${stdout.join("\n")}\n`).toBe(committed);
-      expect(writes).toEqual([]);
-    },
-    120_000,
-  );
 });

@@ -143,11 +143,18 @@ jobs:
         run: pnpm --filter @amadeus/web exec playwright install-deps chromium
 
       # The e2e scripts start the server with fake adapters. No secret or key is used.
+      # One build for all of them: the scripts test:e2e and test:e2e:agent each make their own.
+      - name: Build the web client
+        run: pnpm --filter @amadeus/web build
+
       - name: E2E (echo mode)
-        run: pnpm --filter @amadeus/web test:e2e
+        run: pnpm --filter @amadeus/web exec tsx e2e/echo.e2e.ts
+
+      - name: E2E (phone checks)
+        run: pnpm --filter @amadeus/web exec tsx e2e/phone.e2e.ts
 
       - name: E2E (agent mode, fake adapters)
-        run: pnpm --filter @amadeus/web test:e2e:agent
+        run: pnpm --filter @amadeus/web exec tsx e2e/agent.e2e.ts
 
   container:
     runs-on: ubuntu-latest

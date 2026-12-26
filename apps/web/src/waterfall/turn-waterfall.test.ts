@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { TurnMetricsEventSchema, type TurnMetricsEvent } from "@amadeus/protocol";
 import { describe, expect, it } from "vitest";
 import {

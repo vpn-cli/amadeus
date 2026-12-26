@@ -9,7 +9,7 @@ import {
   type ServerJsonEvent,
 } from "@amadeus/protocol";
 import type { FastifyInstance } from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, type TestContext } from "vitest";
 import { WebSocket, type RawData } from "ws";
 import { FakeLlmAdapter } from "../adapters/fakes/fake-llm.js";
 import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
@@ -59,29 +59,30 @@ function sleep(ms: number): Promise<void> {
 }
 
 describe("recorded-audio integration test (spec criterion 9)", () => {
-  const apps: FastifyInstance[] = [];
-  const sockets: WebSocket[] = [];
-
-  afterEach(async () => {
-    for (const ws of sockets.splice(0)) {
-      if (
-        ws.readyState === WebSocket.OPEN ||
-        ws.readyState === WebSocket.CONNECTING
-      ) {
-        ws.terminate();
-      }
-    }
-    for (const app of apps.splice(0)) {
-      await app.close();
-    }
-  });
-
   async function runRecordedAudioScenario(options: {
     readonly createVadAdapter: (
       labels: ReturnType<typeof parseAudacityLabels>,
     ) => VadSegmenterAdapter;
     readonly vadLabel: string;
+    readonly onTestFinished: TestContext["onTestFinished"];
   }): Promise<void> {
+    // The 2 tests run at the same time, so each run closes only its own sockets and apps.
+    const apps: FastifyInstance[] = [];
+    const sockets: WebSocket[] = [];
+    options.onTestFinished(async () => {
+      for (const ws of sockets) {
+        if (
+          ws.readyState === WebSocket.OPEN ||
+          ws.readyState === WebSocket.CONNECTING
+        ) {
+          ws.terminate();
+        }
+      }
+      for (const app of apps) {
+        await app.close();
+      }
+    });
+
     const wavBytes = new Uint8Array(await readFile(SPEECH_NORMAL_WAV));
     const parsedWav = parseWav(wavBytes);
     expect(parsedWav.sampleRate).toBe(16_000);
@@ -647,10 +648,12 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
       console.info("[turn_db_flush]", JSON.stringify(flushDurationsMs));
   }
 
-  it(
+  // Each run streams the recording in real time and mostly waits.
+  it.concurrent(
     "streams speech-normal.wav through agent runtime on fake adapters with tool turns and strict margins",
-    async () => {
+    async ({ onTestFinished }) => {
       await runRecordedAudioScenario({
+        onTestFinished,
         createVadAdapter: (labels) => new FakeVadAdapter({ labels }),
         vadLabel: "fake-vad",
       });
@@ -658,10 +661,11 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
     30_000,
   );
 
-  it(
+  it.concurrent(
     "streams speech-normal.wav through real Silero VadSegmenter with fake STT/LLM/TTS, tool turns, and strict margins",
-    async () => {
+    async ({ onTestFinished }) => {
       await runRecordedAudioScenario({
+        onTestFinished,
         createVadAdapter: () => new SileroVadSegmenterAdapter(),
         vadLabel: "silero-vad",
       });

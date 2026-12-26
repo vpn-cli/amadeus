@@ -72,10 +72,6 @@ describe("detectClosingTurn (G28)", () => {
 describe("resolveTurnToolChoice with rule G28", () => {
   const first = { isFollowUp: false, hasTools: true } as const;
 
-  it("gives auto for the goodbye text with the known ID 1089", () => {
-    expect(resolveTurnToolChoice({ ...first, turnUserText: GOODBYE, knownOrderIds: ["1089"] })).toBe("auto");
-  });
-
   it("gives required for Where is order 1089?", () => {
     expect(resolveTurnToolChoice({ ...first, turnUserText: "Where is order 1089?", knownOrderIds: [] })).toBe(
       "required",

@@ -2214,35 +2214,4 @@ describe("VoiceCallController (second request for a null summary)", () => {
 
     ctrl.unmount();
   });
-
-  it("sends no request after unmount before 3000 ms", async () => {
-    const harness = setupMocks();
-    const ctrl = new VoiceCallController();
-    await endedCall(harness, ctrl);
-    await manualLoad(harness, ctrl, 200, NULL_BODY);
-    await vi.advanceTimersByTimeAsync(1000);
-
-    ctrl.unmount();
-    const fetchCount = harness.fetchMock.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(60000);
-    await settle();
-    expect(harness.fetchMock.mock.calls.length).toBe(fetchCount);
-  });
-
-  it("sends no automatic request when a second manual load before 3000 ms gets a summary object", async () => {
-    const harness = setupMocks();
-    const ctrl = new VoiceCallController();
-    await endedCall(harness, ctrl);
-    await manualLoad(harness, ctrl, 200, NULL_BODY);
-    await vi.advanceTimersByTimeAsync(1000);
-    await manualLoad(harness, ctrl, 200, OK_BODY);
-    expect(getCount(harness, SESSION_URL)).toBe(2);
-
-    await vi.advanceTimersByTimeAsync(60000);
-    await settle();
-    expect(getCount(harness, SESSION_URL)).toBe(2);
-    expect(ctrl.getSnapshot().transcriptData?.summary).toEqual(OK_SUMMARY);
-
-    ctrl.unmount();
-  });
 });

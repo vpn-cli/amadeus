@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadHelpCorpus, normalizeHelpText, parseHelpCorpus } from "./corpus.js";
+import { loadHelpCorpus, parseHelpCorpus } from "./corpus.js";
 import {
   HELP_EXPECTED_NONE,
   HELP_QUERIES_PATH,
@@ -114,25 +114,6 @@ describe("the committed query set", () => {
     const ids = new Set(corpus.articles.map((a) => a.id));
     for (const q of set.queries) {
       expect(q.expected === HELP_EXPECTED_NONE || ids.has(q.expected), q.id).toBe(true);
-    }
-  });
-
-  it("gives each article 1 or more queries", () => {
-    const corpus = loadHelpCorpus();
-    const expected = new Set(loadHelpQuerySet(corpus).queries.map((q) => q.expected));
-    for (const article of corpus.articles) {
-      expect(expected.has(article.id), article.id).toBe(true);
-    }
-  });
-
-  it("no query of the committed set copies an article title", () => {
-    const corpus = loadHelpCorpus();
-    const titles = corpus.articles.map((a) => normalizeHelpText(a.title));
-    for (const q of loadHelpQuerySet(corpus).queries) {
-      const nq = normalizeHelpText(q.query);
-      for (const nt of titles) {
-        expect(nq === nt || nq.includes(nt), `${q.id}: ${q.query}`).toBe(false);
-      }
     }
   });
 

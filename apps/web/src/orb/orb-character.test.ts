@@ -1,3 +1,4 @@
+// @vitest-environment node
 import type { SessionState } from "@amadeus/protocol";
 import { describe, expect, it } from "vitest";
 import {

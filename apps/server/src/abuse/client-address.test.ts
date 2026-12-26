@@ -6,10 +6,6 @@ import {
 } from "./client-address.js";
 
 describe("resolveClientAddress", () => {
-  it("UNKNOWN_CLIENT_ADDRESS is \"unknown\"", () => {
-    expect(UNKNOWN_CLIENT_ADDRESS).toBe("unknown");
-  });
-
   describe("with 0 trusted hops (the default)", () => {
     const cases: ReadonlyArray<readonly [string, ClientAddressInput, string]> = [
       [

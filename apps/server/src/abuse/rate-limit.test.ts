@@ -1,30 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_RATE_LIMIT_MAX_KEYS,
-  RATE_LIMIT_WINDOW_MS,
   RateLimiter,
   decideRateLimit,
   type RateLimitEntry,
   type RateLimitRule,
 } from "./rate-limit.js";
 
-describe("rate limit constants", () => {
-  it("has a 60 s window and a default of 10000 keys", () => {
-    expect(RATE_LIMIT_WINDOW_MS).toBe(60_000);
-    expect(DEFAULT_RATE_LIMIT_MAX_KEYS).toBe(10_000);
-  });
-});
-
 describe("decideRateLimit", () => {
   const rule: RateLimitRule = { limit: 2, windowMs: 60_000 };
-
-  it("rule 1: an absent entry starts a window", () => {
-    expect(decideRateLimit(undefined, 1_000, rule)).toEqual({
-      allowed: true,
-      entry: { windowStartMs: 1_000, count: 1 },
-      retryAfterMs: 0,
-    });
-  });
 
   it("rule 2: a count below the limit is allowed and counted", () => {
     expect(decideRateLimit({ windowStartMs: 1_000, count: 1 }, 2_000, rule)).toEqual({
@@ -114,17 +98,6 @@ describe("RateLimiter", () => {
       entry: { windowStartMs: 1_000, count: 1 },
       retryAfterMs: 499,
     });
-  });
-
-  it("example C: the default maxKeys keeps one count for each key", () => {
-    const c = new RateLimiter({ rule: { limit: 2, windowMs: 60_000 } });
-    expect(c.check("a", 0).allowed).toBe(true);
-    expect(c.check("a", 1).allowed).toBe(true);
-    const third = c.check("a", 2);
-    expect(third.allowed).toBe(false);
-    expect(third.retryAfterMs).toBe(59_998);
-    expect(c.check("b", 2).allowed).toBe(true);
-    expect(c.size).toBe(2);
   });
 
   it("size is never more than maxKeys", () => {

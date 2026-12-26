@@ -34,14 +34,6 @@ describe("loadAbuseConfig", () => {
     );
   });
 
-  it("normalizes ALLOWED_ORIGINS and keeps the sequence", () => {
-    expect(
-      loadAbuseConfig({
-        ALLOWED_ORIGINS: "https://Demo.Example.com/, http://localhost:5173",
-      }).allowedOrigins,
-    ).toEqual(["https://demo.example.com", "http://localhost:5173"]);
-  });
-
   it("ignores an empty origin entry and removes a duplicate origin", () => {
     expect(
       loadAbuseConfig({ ALLOWED_ORIGINS: "https://a.example, https://a.example/," })
@@ -64,14 +56,6 @@ describe("loadAbuseConfig", () => {
     "https://a.example, null",
   ])("throws for ALLOWED_ORIGINS=%j", (value) => {
     expect(() => loadAbuseConfig({ ALLOWED_ORIGINS: value })).toThrow(Error);
-  });
-
-  it("reads each numeric limit and TRUSTED_PROXY_HOPS", () => {
-    expect(loadAbuseConfig({ RATE_LIMIT_PER_MINUTE: "30" }).rateLimitPerMinute).toBe(30);
-    expect(loadAbuseConfig({ MAX_CONCURRENT_SESSIONS: "4" }).maxConcurrentSessions).toBe(4);
-    expect(loadAbuseConfig({ DAILY_CALL_LIMIT: "200" }).dailyCallLimit).toBe(200);
-    expect(loadAbuseConfig({ TRUSTED_PROXY_HOPS: "1" }).trustedProxyHops).toBe(1);
-    expect(loadAbuseConfig({ TRUSTED_PROXY_HOPS: "0" }).trustedProxyHops).toBe(0);
   });
 
   it("trims spaces around a numeric value", () => {

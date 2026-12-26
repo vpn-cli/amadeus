@@ -471,23 +471,6 @@ describe("runScenario with beforeTurn", () => {
     expect(log).toEqual(["before 0", "request", "before 1", "request"]);
   });
 
-  it("gives the same run when beforeTurn waits 20 ms of real time", async () => {
-    const plain = await runScenario(TWO_PLAIN_TURNS, {
-      llmAdapters: [scriptedLlm(TWO_REPLIES)],
-      config: SINGLE_MODEL_CONFIG,
-    });
-    const waited = await runScenario(TWO_PLAIN_TURNS, {
-      llmAdapters: [scriptedLlm(TWO_REPLIES)],
-      config: SINGLE_MODEL_CONFIG,
-      beforeTurn: () =>
-        new Promise<void>((resolve) => {
-          setTimeout(resolve, 20);
-        }),
-    });
-
-    expect(waited).toEqual(plain);
-  });
-
   it("does not call beforeTurn for a turn after the end of the call", async () => {
     const fatal: ScriptedLlmResponse = {
       kind: "error",

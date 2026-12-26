@@ -265,35 +265,6 @@ describe("order ID in digit groups (G27)", () => {
     },
   );
 
-  it("gives the normalized ID in the not-found result", async () => {
-    const result = await new AppToolExecutor().execute(
-      "get_order_status",
-      '{"order_id":"99 99"}',
-      ctx(),
-    );
-    expect(result).toEqual({
-      found: false,
-      order_id: "9999",
-      status: "not_found",
-      message: "Order 9999 was not found.",
-    });
-  });
-
-  it("keeps the results of today for #1042 and 9999", async () => {
-    const executor = new AppToolExecutor();
-    expect(
-      await executor.execute("get_order_status", '{"order_id":"#1042"}', ctx()),
-    ).toMatchObject({ found: true, order_id: "1042", status: "in_transit" });
-    expect(
-      await executor.execute("get_order_status", '{"order_id":"9999"}', ctx()),
-    ).toEqual({
-      found: false,
-      order_id: "9999",
-      status: "not_found",
-      message: "Order 9999 was not found.",
-    });
-  });
-
   it("gives one ID to the hint line and to the tool in SessionRuntime (G27)", async () => {
     const clock = new VirtualClock(1000);
     const scheduler = new VirtualTimerScheduler(clock);

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { eyeLids, MAX_EYE_SIZE } from "./orb-eyes.js";
 

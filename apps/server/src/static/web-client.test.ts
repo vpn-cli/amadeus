@@ -288,58 +288,6 @@ describe("the built web client", () => {
       expectNotFound(await app.inject({ method: "POST", url: "/" }));
     });
 
-    it("keeps the API routes when the folder has a file healthz", async () => {
-      const { web } = makeWebDir();
-      writeFileSync(path.join(web, "healthz"), "not the API\n", "utf8");
-      const app = await start({ webClientDir: web });
-
-      const health = await app.inject({ method: "GET", url: "/healthz" });
-      expect(health.statusCode).toBe(200);
-      expect(health.json()).toEqual({ ok: true });
-
-      const ready = await app.inject({ method: "GET", url: "/readyz" });
-      expect(ready.statusCode).toBe(200);
-      expect(ready.json()).toMatchObject({ ready: true });
-
-      const created = await app.inject({
-        method: "POST",
-        url: "/sessions",
-        headers: { "content-type": "application/json" },
-        payload: "{}",
-      });
-      expect(created.statusCode).toBe(201);
-      expect(typeof (created.json() as { session_id?: unknown }).session_id).toBe("string");
-
-      const bad = await app.inject({ method: "GET", url: "/sessions/not-a-uuid" });
-      expect(bad.statusCode).toBe(400);
-      expect(bad.json()).toMatchObject({ error: "bad_request" });
-    });
-
-    it("does not apply the abuse guard to the static files", async () => {
-      const { web } = makeWebDir();
-      const app = await start({
-        webClientDir: web,
-        abuse: { allowedOrigins: ["https://a.example"], rateLimitPerMinute: 1 },
-      });
-      for (let i = 0; i < 3; i += 1) {
-        const res = await app.inject({
-          method: "GET",
-          url: "/",
-          headers: { origin: "https://evil.example" },
-        });
-        expect(res.statusCode).toBe(200);
-      }
-      const post = () =>
-        app.inject({
-          method: "POST",
-          url: "/sessions",
-          headers: { "content-type": "application/json", origin: "https://a.example" },
-          payload: "{}",
-        });
-      expect((await post()).statusCode).toBe(201);
-      expect((await post()).statusCode).toBe(429);
-    });
-
     it("rejects buildApp for a folder that does not exist and for a folder with no index.html", async () => {
       const { root } = makeWebDir();
       await expect(

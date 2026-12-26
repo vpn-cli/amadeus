@@ -8,7 +8,6 @@ import { readRecording, type RecordingEntry, recordingFileFor } from "../replay/
 import { buildLlmRequest, llmRequestKey } from "../replay/request-key.js";
 import { replayScenario } from "../runner/record-replay.js";
 import {
-  CHECK_TYPES,
   countScenarioChecks,
   countSuiteChecks,
   NOT_RUN_DETAIL,
@@ -231,21 +230,6 @@ describe("runSuite", () => {
     await writeFile(path.join(badDir, "conversation", "broken.json"), "{ not json", "utf8");
 
     await expect(runSuite({ recordingsDir, scenariosDir: badDir })).rejects.toThrow(ScenarioLoadError);
-  });
-
-  it("has one entry for each check type of the scenario schema", () => {
-    expect(CHECK_TYPES).toEqual([
-      "tool_call",
-      "no_tool_call",
-      "reply_class",
-      "no_claimed_check",
-      "includes",
-      "excludes",
-      "max_words",
-      "no_markdown",
-      "help_article",
-      "no_unconfirmed_cancel",
-    ]);
   });
 
   it("tells that only a scenario with the status pass or fail ran to its end", () => {

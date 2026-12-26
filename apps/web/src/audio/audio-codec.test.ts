@@ -1,3 +1,4 @@
+// @vitest-environment node
 import {
   AGENT_AUDIO_KIND,
   MIC_FRAME_BYTES,

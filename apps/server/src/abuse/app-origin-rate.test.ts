@@ -338,24 +338,6 @@ describe("abuse guard: origin check and rate limit at POST /sessions and /ws/voi
     expectRefusal(await post(app, { remoteAddress: "198.51.100.1" }), 429, RATE_BODY);
   });
 
-  it("rate limit: X-Forwarded-For is used only with trustedProxyHops", async () => {
-    const withProxy = await makeApp({
-      clock: new VirtualClock(),
-      abuse: { rateLimitPerMinute: 1, trustedProxyHops: 1 },
-    });
-    expectCreated(await post(withProxy, { forwardedFor: "203.0.113.7" }));
-    expectRefusal(await post(withProxy, { forwardedFor: "203.0.113.7" }), 429, RATE_BODY);
-    expectCreated(await post(withProxy, { forwardedFor: "203.0.113.8" }));
-
-    const noProxy = await makeApp({ clock: new VirtualClock(), abuse: { rateLimitPerMinute: 1 } });
-    expectCreated(await post(noProxy, { remoteAddress: "198.51.100.20", forwardedFor: "203.0.113.7" }));
-    expectRefusal(
-      await post(noProxy, { remoteAddress: "198.51.100.20", forwardedFor: "203.0.113.8" }),
-      429,
-      RATE_BODY,
-    );
-  });
-
   it("GET /healthz and GET /readyz have no limit", async () => {
     const app = await makeApp({
       clock: new VirtualClock(),

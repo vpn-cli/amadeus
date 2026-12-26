@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { playTurnTimeline, seekAndPlay, type ReplayMedia } from "./replay-control.js";
 import type { TurnTimeline } from "./turn-timeline.js";
