@@ -441,14 +441,14 @@ test("each agent gets the work tree, the run folder and the lessons file", async
   }
 });
 
-test("the orchestrator runs on fable at xhigh, the other roles on opus at high, and args.roles can change a role", async () => {
+test("the orchestrator runs on opus at xhigh, the other roles on opus at high, and args.roles can change a role", async () => {
   const h = await finish(BASE, twoSubtasks());
   for (const c of h.calls) {
     const orchestrator = c.label.startsWith("orchestrator:");
-    assert.deepEqual([c.model, c.effort], orchestrator ? ["fable", "xhigh"] : ["opus", "high"], c.label);
+    assert.deepEqual([c.model, c.effort], orchestrator ? ["opus", "xhigh"] : ["opus", "high"], c.label);
   }
-  const o = await finish({ ...BASE, roles: { worker: { model: "fable" } } }, twoSubtasks());
-  assert.deepEqual([o.call("worker:S1#1").model, o.call("worker:S1#1").effort], ["fable", "high"]);
+  const o = await finish({ ...BASE, roles: { worker: { model: "sonnet" } } }, twoSubtasks());
+  assert.deepEqual([o.call("worker:S1#1").model, o.call("worker:S1#1").effort], ["sonnet", "high"]);
   assert.equal(o.call("verifier:S1#1").model, "opus");
   await assert.rejects(start({ ...BASE, roles: { boss: {} } }, twoSubtasks()).result, /Unknown role "boss"/);
 });

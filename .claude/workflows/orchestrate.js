@@ -5,8 +5,8 @@ export const meta = {
   whenToUse:
     'Invoked by /orchestrate. Requires args {task, cwd, branch, runDir, lessonsPath}. Optional args: heavyLock, push, planOnly, approved, maxSubtasks, maxRetries, maxFixRounds, roles. Returns the run record. The calling session writes the handoff entry and opens the pull request.',
   phases: [
-    { title: 'Plan', detail: 'the orchestrator divides the task into small subtasks', model: 'fable' },
-    { title: 'Evals', detail: 'the orchestrator writes the evals of the full task before code exists', model: 'fable' },
+    { title: 'Plan', detail: 'the orchestrator divides the task into small subtasks', model: 'opus' },
+    { title: 'Evals', detail: 'the orchestrator writes the evals of the full task before code exists', model: 'opus' },
     { title: 'Verifier', detail: 'the verifier writes the checks of each subtask from the plan and the evals, before code exists', model: 'opus' },
     { title: 'Work', detail: 'one worker for each subtask, then the verifier; a failure starts a retry', model: 'opus' },
     { title: 'Judge', detail: 'the judge runs the evals on the final solution; a failure starts a fix round', model: 'opus' },
@@ -26,9 +26,9 @@ const ARGS = typeof args === 'string' ? (() => { try { return JSON.parse(args) }
 
 // ---- roles ------------------------------------------------------------------
 // The one place that sets the model and the effort of each role.
-// args.roles can override an entry, for example {worker: {model: 'fable'}}.
+// args.roles can override an entry, for example {worker: {model: 'sonnet'}}.
 const ROLES = {
-  orchestrator: { model: 'fable', effort: 'xhigh' },
+  orchestrator: { model: 'opus', effort: 'xhigh' },
   worker: { model: 'opus', effort: 'high' },
   verifier: { model: 'opus', effort: 'high' },
   judge: { model: 'opus', effort: 'high' },
