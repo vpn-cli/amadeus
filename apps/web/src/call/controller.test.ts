@@ -1724,6 +1724,117 @@ describe("VoiceCallController (the key summary of GET /sessions/<id>)", () => {
   });
 });
 
+describe("VoiceCallController (session data fetcher for the inspector)", () => {
+  const SESSION_ID = "11111111-1111-4111-8111-111111111111";
+  const TOKEN = "v1.1767225600000.Ab+c/d=e&f?g#h";
+  const ENCODED_TOKEN = "v1.1767225600000.Ab%2Bc%2Fd%3De%26f%3Fg%23h";
+
+  function mockCreateSession(harness: ControllerTestHarness, body: unknown): void {
+    harness.fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 201,
+      json: async () => body,
+    });
+  }
+
+  function mockDataResponse(harness: ControllerTestHarness): { status: number } {
+    const response = { status: 200, ok: true, json: async () => ({}), blob: async () => new Blob() };
+    harness.fetchMock.mockResolvedValueOnce(response);
+    return response;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("gives null before a call has a session ID", () => {
+    setupMocks();
+    const ctrl = new VoiceCallController();
+    expect(ctrl.getSnapshot().sessionId).toBeNull();
+    expect(ctrl.getSessionDataFetcher()).toBeNull();
+    ctrl.unmount();
+  });
+
+  it("gives a fetcher that sends the token of POST /sessions with the signal", async () => {
+    const harness = setupMocks();
+    mockCreateSession(harness, {
+      session_id: SESSION_ID,
+      token: TOKEN,
+      token_expires_at: 1767225600000,
+    });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const fetcher = ctrl.getSessionDataFetcher();
+    expect(fetcher).not.toBeNull();
+
+    const response = mockDataResponse(harness);
+    const signal = new AbortController().signal;
+    const result = await fetcher!("/record", signal);
+
+    expect(result).toBe(response);
+    const lastCall = harness.fetchMock.mock.calls.at(-1)!;
+    expect(lastCall).toHaveLength(2);
+    expect(lastCall[0]).toBe(`/sessions/${SESSION_ID}/record?token=${ENCODED_TOKEN}`);
+    expect(lastCall[1]).toEqual({ signal });
+    expect((lastCall[1] as { signal: AbortSignal }).signal).toBe(signal);
+
+    ctrl.unmount();
+  });
+
+  it("gives a fetcher with no query when POST /sessions gave no token", async () => {
+    const harness = setupMocks();
+    mockCreateSession(harness, { session_id: SESSION_ID });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const fetcher = ctrl.getSessionDataFetcher();
+    expect(fetcher).not.toBeNull();
+
+    mockDataResponse(harness);
+    const signal = new AbortController().signal;
+    await fetcher!("/record", signal);
+    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([`/sessions/${SESSION_ID}/record`, { signal }]);
+
+    mockDataResponse(harness);
+    await fetcher!("", signal);
+    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([`/sessions/${SESSION_ID}`, { signal }]);
+
+    ctrl.unmount();
+  });
+
+  it("changes no state and keeps the token out of the snapshot", async () => {
+    const harness = setupMocks();
+    mockCreateSession(harness, {
+      session_id: SESSION_ID,
+      token: TOKEN,
+      token_expires_at: 1767225600000,
+    });
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const listener = vi.fn();
+    const unsubscribe = ctrl.subscribe(listener);
+    const before = ctrl.getSnapshot();
+
+    const fetcher = ctrl.getSessionDataFetcher();
+
+    expect(fetcher).not.toBeNull();
+    expect(ctrl.getSnapshot()).toBe(before);
+    expect(listener).not.toHaveBeenCalled();
+    const json = JSON.stringify(ctrl.getSnapshot());
+    expect(json).not.toContain(TOKEN);
+    expect(json).not.toContain(ENCODED_TOKEN);
+    expect(Object.keys(fetcher!)).toEqual([]);
+
+    unsubscribe();
+    ctrl.unmount();
+  });
+});
+
 describe("VoiceCallController (second request for a null summary)", () => {
   const SESSION_ID = "11111111-1111-4111-8111-111111111111";
   const NEW_SESSION_ID = "22222222-2222-4222-8222-222222222222";

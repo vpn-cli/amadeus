@@ -167,7 +167,7 @@ When the server has no token secret, the routes have no authentication. Then eac
 - Only agent-mode calls get a record. Echo-mode calls get no record.
 - The server does not delete records. You must delete them yourself.
 - The record has no database table, and `GET /sessions/:id` does not show it.
-- The inspector page in `apps/web` is not part of this work.
+- The inspector page in `apps/web` is not part of this work. [call-inspector.md](call-inspector.md) describes that page.
 
 ## Delete the records
 

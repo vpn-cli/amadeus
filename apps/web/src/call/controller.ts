@@ -30,6 +30,10 @@ import {
 } from "../audio/vad-detector.js";
 import type { PlaybackWorkletOutboundMessage } from "../audio/playback.worklet.js";
 import playbackWorkletUrl from "../audio/playback.worklet.js?worker&url";
+import {
+  createSessionDataFetcher,
+  type SessionDataFetcher,
+} from "./session-data.js";
 
 export type ConnectionStatus =
   | "idle"
@@ -627,6 +631,20 @@ export class VoiceCallController {
       gainNode.gain.value = next ? 0 : 1;
     }
     this.#setSnapshot({ outputMuted: next }, true);
+  };
+
+  /**
+   * Gives a fetcher for the data routes of the current session (the call inspector), or
+   * null if no call has a session ID. The fetcher holds the session ID and the private
+   * session token of this time in a closure, so the token is not in the snapshot. This
+   * method changes no state.
+   */
+  readonly getSessionDataFetcher = (): SessionDataFetcher | null => {
+    const sessionId = this.#snapshot.sessionId;
+    if (sessionId === null) {
+      return null;
+    }
+    return createSessionDataFetcher(sessionId, this.#sessionToken);
   };
 
   readonly loadTranscript = async (): Promise<void> => {
