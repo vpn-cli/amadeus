@@ -10,6 +10,11 @@ import {
   toStageErrorDetails,
   type RuntimeExecutorContext,
 } from "./context.js";
+import {
+  closeTurnDetector,
+  openPolicyVadSegmenter,
+  openTurnDetector,
+} from "./turn-detector.js";
 
 const WS_PING_INTERVAL_MS = 5000;
 
@@ -19,8 +24,16 @@ type PrewarmableLlmAdapter = LlmAdapter & {
 
 /**
  * Pre-warms VAD, STT, TTS, and LLM providers in parallel with one retry on failure.
+ * With turnDetection, the VAD is the policy segmenter on turnDetection.vadAdapter,
+ * and the detector session opens 1 time with no second try.
  */
 export function runPrewarm(ctx: RuntimeExecutorContext): void {
+  const turnDetection = ctx.turnDetection;
+  const scoreSource = turnDetection ? openTurnDetector(ctx) : null;
+  const openVad = (): Promise<VadSegmenter> =>
+    turnDetection && scoreSource
+      ? openPolicyVadSegmenter(turnDetection, scoreSource)
+      : ctx.vadAdapter.open();
   const prewarmableLlm = ctx.llmAdapters.find(
     (adapter): adapter is PrewarmableLlmAdapter & {
       prewarm: (signal?: AbortSignal) => Promise<void>;
@@ -42,7 +55,7 @@ export function runPrewarm(ctx: RuntimeExecutorContext): void {
 
     try {
       const results = await Promise.all([
-        ctx.vadAdapter.open().then((s) => {
+        openVad().then((s) => {
           vad = s;
           return s;
         }),
@@ -89,11 +102,13 @@ export function runPrewarm(ctx: RuntimeExecutorContext): void {
     } catch (firstErr) {
       ctx.log.warn({ err: firstErr }, "prewarm_attempt_1_failed");
       if (ctx.isClosed()) {
+        closeTurnDetector(ctx);
         return;
       }
       try {
         opened = await openOnce();
       } catch (secondErr) {
+        closeTurnDetector(ctx);
         if (ctx.isClosed()) {
           return;
         }
@@ -110,6 +125,7 @@ export function runPrewarm(ctx: RuntimeExecutorContext): void {
     }
 
     if (ctx.isClosed()) {
+      closeTurnDetector(ctx);
       await Promise.allSettled([
         opened.vad.close(),
         opened.stt.close(),
@@ -230,6 +246,7 @@ export function closeProviders(ctx: RuntimeExecutorContext): void {
     return;
   }
   ctx.markProvidersClosed();
+  closeTurnDetector(ctx);
   const { vad, stt, tts } = ctx.clearSessions();
 
   if (vad) {

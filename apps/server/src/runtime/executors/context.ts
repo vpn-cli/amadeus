@@ -17,10 +17,13 @@ import {
   type TtsAdapter,
   type TtsSession,
   type TtsTurn,
+  type TurnDetectorAdapter,
+  type VadAdapter,
   type VadSegmenter,
   type VadSegmenterAdapter,
 } from "../../adapters/types.js";
 import type { TurnTimer } from "../../metrics/turn-timer.js";
+import type { TurnPolicyConfig } from "../../vad/turn-policy.js";
 import type { CallRecordPort } from "../../record/call-recorder.js";
 import {
   BASE_SYSTEM_PROMPT_V3,
@@ -33,6 +36,7 @@ import type {
 } from "../../session/types.js";
 import type { Clock } from "../clock.js";
 import type { TimerScheduler } from "../timers.js";
+import type { TurnDetectorController } from "../turn-detector-controller.js";
 import type { TurnStore } from "../turn-store.js";
 
 export const DEFAULT_PROMPT_VERSION = PROMPT_VERSION;
@@ -83,6 +87,30 @@ export interface AudioSinkPort {
   };
 }
 
+/**
+ * The end-of-turn policy with a turn detector. With these options, the VAD
+ * segmenter of the call is a PolicyVadSegmenter: it applies
+ * decideEndOfTurn(silenceMs, score, policy) at each silent VAD window.
+ */
+export interface TurnDetectionOptions {
+  /** The VAD of the call. It gives the probability of each 512-sample window. */
+  readonly vadAdapter: VadAdapter;
+  readonly detector: TurnDetectorAdapter;
+  readonly policy: TurnPolicyConfig;
+  /** The time limit of one score call, in ms. */
+  readonly scoreTimeoutMs: number;
+}
+
+/** The turn detector state of one call. Only the executors in turn-detector.ts change it. */
+export interface TurnDetectorRuntimeState {
+  /** The controller of the call. It is null before the open resolves and after a failed open. */
+  controller: TurnDetectorController | null;
+  /** True after the call end or a failed prewarm. A session that opens after this closes at once. */
+  closed: boolean;
+  /** True after the first turn_detector_error of the call. */
+  errorReported: boolean;
+}
+
 export interface SessionRuntimeOptions {
   readonly sessionId: string;
   readonly config: SessionConfig;
@@ -108,6 +136,11 @@ export interface SessionRuntimeOptions {
    * not set, the present fallback clip plays for each cause.
    */
   readonly agentErrorClip?: Uint8Array;
+  /**
+   * The end-of-turn policy with a turn detector. If it is not set, the end of
+   * a user turn is the fixed wait of the VAD segmenter, as before.
+   */
+  readonly turnDetection?: TurnDetectionOptions;
 }
 
 export interface PendingToolCall {
@@ -172,6 +205,10 @@ export interface RuntimeExecutorContext {
    * not set, the present fallback clip plays for each cause.
    */
   readonly agentErrorClip?: Uint8Array;
+  /** The end-of-turn policy with a turn detector. Not set: the path with no detector. */
+  readonly turnDetection?: TurnDetectionOptions;
+  /** The turn detector state of the call. It is set only with turnDetection. */
+  readonly turnDetectorState?: TurnDetectorRuntimeState;
 
   readonly abortControllers: Map<string, AbortController>;
   readonly pendingReplyTexts: Map<string, string>;

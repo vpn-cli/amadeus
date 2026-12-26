@@ -7,6 +7,7 @@ import {
   NULL_STAGES_TURN,
   PLAIN_TURN,
   TOOL_TURN,
+  TOOL_TURN_WITH_OFFSETS,
 } from "../waterfall/fixtures.js";
 import { LatencyWaterfall } from "./LatencyWaterfall.js";
 
@@ -370,5 +371,29 @@ describe("LatencyWaterfall", () => {
     expect(marksOf("3")).toContain("detect_to_stop_ms");
     expect(marksOf("4")).toEqual(["vad_end_ms", "stt_final_ms"]);
     expect(marksOf("5")).toEqual([]);
+  });
+
+  it("draws the tool bar and the first_sentence bar solid at their start offsets", () => {
+    const container = renderWaterfall([TOOL_TURN_WITH_OFFSETS]);
+    const tool = rowByStage(container, "tool");
+    expect(tool.getAttribute("data-placed")).toBe("true");
+    expect(textOf(tool, "waterfall-start")).toBe("1106.5 ms");
+    expect(fillOf(tool).style.left).toBe("75.09%");
+    expect(fillOf(tool).style.width).toBe("17.78%");
+
+    const firstSentence = rowByStage(container, "first_sentence");
+    expect(firstSentence.getAttribute("data-placed")).toBe("true");
+    expect(textOf(firstSentence, "waterfall-start")).toBe("1368.5 ms");
+    expect(fillOf(firstSentence).style.left).toBe("92.87%");
+    expect(fillOf(firstSentence).style.width).toBe("0.03%");
+  });
+
+  it("keeps the tool bar and the first_sentence bar outlined when the start fields are null", () => {
+    const container = renderWaterfall([TOOL_TURN]);
+    for (const stage of ["tool", "first_sentence"]) {
+      const row = rowByStage(container, stage);
+      expect(row.getAttribute("data-placed"), `data-placed of ${stage}`).toBe("false");
+      expect(textOf(row, "waterfall-start"), `start text of ${stage}`).toBe("not in the event");
+    }
   });
 });

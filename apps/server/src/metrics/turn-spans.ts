@@ -18,7 +18,10 @@ export interface SpanSpec {
 
 export interface TurnSpanPlan {
   readonly turn: SpanSpec;
-  /** Children of the turn span: stage spans, then one `tool_call` span for each tool call. */
+  /**
+   * Children of the turn span: stage spans, then the `turn_detector` span if the turn
+   * has a detector mark, then one `tool_call` span for each tool call.
+   */
   readonly stages: readonly SpanSpec[];
   readonly isError: boolean;
 }
@@ -130,6 +133,28 @@ export function buildTurnSpanPlan(input: TurnSpanInput): TurnSpanPlan {
         attributes,
       });
     }
+  }
+
+  if (
+    marks !== undefined &&
+    isFiniteNumber(marks.tTurnDetector) &&
+    isFiniteNumber(marks.turnDetectorMs) &&
+    marks.turnDetectorMs >= 0
+  ) {
+    const attributes: Record<string, SpanAttributeValue> = {
+      "amadeus.turn_id": turnId,
+      "amadeus.turn_detector_ms": marks.turnDetectorMs,
+      "amadeus.turn_detector_calls": marks.turnDetectorCalls,
+    };
+    if (isFiniteNumber(marks.turnDetectorScore)) {
+      attributes["amadeus.turn_detector_score"] = marks.turnDetectorScore;
+    }
+    stages.push({
+      name: "turn_detector",
+      startMs: marks.tTurnDetector - marks.turnDetectorMs,
+      endMs: marks.tTurnDetector,
+      attributes,
+    });
   }
 
   for (const call of toolCalls) {

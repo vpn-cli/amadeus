@@ -237,6 +237,10 @@ export function handleAgentVoiceConnection(
     ...(adapters.agentErrorClip !== undefined
       ? { agentErrorClip: adapters.agentErrorClip }
       : {}),
+    // The end-of-turn policy with a turn detector. Not set: the fixed wait of the VAD.
+    ...(adapters.turnDetection !== undefined
+      ? { turnDetection: adapters.turnDetection }
+      : {}),
   });
   runtimeRef.current = runtime;
 

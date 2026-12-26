@@ -10,6 +10,7 @@ import {
   toStageErrorDetails,
   type RuntimeExecutorContext,
 } from "./context.js";
+import { runTurnDetectorSttEvent } from "./turn-detector.js";
 
 /**
  * The turn id of the last `runBurstSttPreroll` call of each runtime context.
@@ -130,6 +131,7 @@ export function handleSttEvent(
   ctx: RuntimeExecutorContext,
   ev: SttEvent,
 ): void {
+  runTurnDetectorSttEvent(ctx, ev);
   const at = ctx.clock.now();
   switch (ev.type) {
     case "partial":

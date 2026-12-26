@@ -172,6 +172,8 @@ export const TurnMetricsEventSchema = z.object({
   llm_first_token_ms: z.number().nonnegative().nullable(),
   first_sentence_ms: z.number().nonnegative().nullable(),
   tool_ms: z.number().nonnegative().nullable(),
+  first_sentence_start_ms: z.number().nonnegative().nullable().default(null),
+  tool_start_ms: z.number().nonnegative().nullable().default(null),
   ack_audio_ms: z.number().nonnegative().nullable(),
   tts_first_audio_ms: z.number().nonnegative().nullable(),
   total_ms: z.number().nonnegative().nullable(),

@@ -12,7 +12,7 @@ You are the session that starts the run. The workflow does the work. You prepare
 
 | # | Stage | Agent | Result |
 |---|---|---|---|
-| 1 | Plan | orchestrator (Fable, xhigh) | Small subtasks. Each has files, interfaces, acceptance criteria. |
+| 1 | Plan | orchestrator (Opus, xhigh) | Small subtasks. Each has files, interfaces, acceptance criteria. |
 | 2 | Evals | orchestrator | Evals for the full task, written from the task text before code exists. |
 | 3 | Verifier | verifier | Checks for each subtask, written from the plan and the evals before code exists. Test files of the verifier are locked. A worker sees the checks, not the evals. |
 | 4 | Work | worker, then verifier | One subtask at a time. The verifier commits and pushes a subtask that passes. A failure goes to a new worker. |
@@ -82,7 +82,7 @@ The agents do not do these steps and do not guess their results. They do all oth
 | `maxSubtasks` | 8 | Maximum number of subtasks in the plan. |
 | `maxRetries` | 2 | Retries of one subtask after a verifier failure. |
 | `maxFixRounds` | 1 | Fix rounds after a judge failure. |
-| `roles` | see the script | Model or effort of a role, for example `{worker: {model: "fable"}}`. |
+| `roles` | see the script | Model or effort of a role, for example `{worker: {model: "sonnet"}}`. |
 
 ## Status of the result
 

@@ -12,7 +12,8 @@ import { turnDetectorAbortError, turnDetectorError } from "./errors.js";
  * `scoreTurnText` for the transcript of the input. It reads no audio, and it
  * uses no model and no network. See docs/turn-policy.md.
  *
- * No runtime module calls this adapter yet. The server uses the fixed wait.
+ * The runtime calls this adapter when TURN_DETECTOR selects a detector. Else the
+ * server uses the fixed wait.
  */
 export class TextRuleTurnDetectorAdapter implements TurnDetectorAdapter {
   readonly name = "text-rule";

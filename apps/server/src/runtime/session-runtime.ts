@@ -52,6 +52,12 @@ import {
   scheduleTimeout,
 } from "./executors/lifecycle.js";
 import { runStartLlm } from "./executors/llm.js";
+import {
+  createTurnDetectorState,
+  runAbortTurnDetector,
+  runFeedTurnDetector,
+  runStartTurnDetector,
+} from "./executors/turn-detector.js";
 import { executeStoreEffect } from "./executors/store.js";
 import { runFailPendingTools, runTools } from "./executors/tools.js";
 import {
@@ -216,6 +222,12 @@ export class SessionRuntime {
       systemPrompt: options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
       ...(options.agentErrorClip !== undefined
         ? { agentErrorClip: options.agentErrorClip }
+        : {}),
+      ...(options.turnDetection !== undefined
+        ? {
+            turnDetection: options.turnDetection,
+            turnDetectorState: createTurnDetectorState(),
+          }
         : {}),
       abortControllers: this.#abortControllers,
       pendingReplyTexts: this.#pendingReplyTexts,
@@ -595,6 +607,7 @@ export class SessionRuntime {
 
       case "abort_turn":
         abortTurnRequests(this.#ctx, effect.turnId);
+        runAbortTurnDetector(this.#ctx, effect.turnId);
         this.#audioSink.abortTurn(effect.turnId);
         for (const streamKey of this.#replyStreams.keys()) {
           if (streamKey.startsWith(`${effect.turnId}:`)) {
@@ -609,6 +622,7 @@ export class SessionRuntime {
 
       case "feed_stt":
         runFeedStt(this.#ctx, effect.micSeq);
+        runFeedTurnDetector(this.#ctx, effect.micSeq);
         return;
 
       case "burst_stt_preroll": {
@@ -622,6 +636,7 @@ export class SessionRuntime {
           }
         }
         runBurstSttPreroll(this.#ctx, effect.turnId);
+        runStartTurnDetector(this.#ctx, effect.turnId);
         return;
       }
 

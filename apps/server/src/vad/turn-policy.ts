@@ -7,8 +7,8 @@ import { DEFAULT_SEGMENTER_CONFIG } from "./segmenter.js";
  * detector score to an end-of-turn decision. With no score, the decision is
  * the fixed wait of the server segmenter (`endSilenceMs`).
  *
- * No runtime module calls this function yet. A detector in the runtime needs
- * the proposed `TurnDetector` interface (see docs/turn-policy.md).
+ * The runtime calls this function at each silent VAD window of a user turn
+ * when TURN_DETECTOR selects a detector (see docs/turn-policy.md).
  */
 
 export type TurnDecision = "end" | "wait";

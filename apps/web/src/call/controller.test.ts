@@ -1473,6 +1473,8 @@ describe("VoiceCallController (turn metrics for the waterfall)", () => {
       llm_first_token_ms: 140,
       first_sentence_ms: 12,
       tool_ms: null,
+      first_sentence_start_ms: null,
+      tool_start_ms: null,
       ack_audio_ms: null,
       tts_first_audio_ms: 95,
       total_ms: totalMs,
@@ -1516,7 +1518,7 @@ describe("VoiceCallController (turn metrics for the waterfall)", () => {
     sendServerJson(ws, turn2);
 
     expect(ctrl.getSnapshot().turnMetrics).toEqual([turn1, turn2]);
-    expect(Object.keys(ctrl.getSnapshot().turnMetrics[1]!)).toHaveLength(17);
+    expect(Object.keys(ctrl.getSnapshot().turnMetrics[1]!)).toHaveLength(19);
 
     ctrl.unmount();
   });

@@ -176,6 +176,8 @@ function metrics(turnId: number, totalMs: number | null): Record<string, unknown
     llm_first_token_ms: 150,
     first_sentence_ms: 0,
     tool_ms: null,
+    first_sentence_start_ms: null,
+    tool_start_ms: null,
     ack_audio_ms: null,
     tts_first_audio_ms: 90,
     total_ms: totalMs,
@@ -216,7 +218,7 @@ describe("VoiceCallController (locked: turn metrics for the waterfall)", () => {
     const list = ctrl.getSnapshot().turnMetrics;
     expect(list).toEqual([first, second]);
     expect(Object.keys(list[0]!).sort()).toEqual(Object.keys(first).sort());
-    expect(Object.keys(list[0]!)).toHaveLength(17);
+    expect(Object.keys(list[0]!)).toHaveLength(19);
     expect(ctrl.getSnapshot().turnLatencies.map((e) => e.turnId)).toEqual([1, 2]);
     ctrl.unmount();
   });

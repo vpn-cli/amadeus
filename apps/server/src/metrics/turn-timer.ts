@@ -12,6 +12,11 @@ interface TurnTimingEntry {
   llmFirstTokenMs: number | null;
   firstSentenceMs: number | null;
   tToolComplete: number | null;
+  /**
+   * Copy of the tToolComplete mark that tool_ms used (start of the tool bar).
+   * It is not a new stage: later tool calls can write tToolComplete again.
+   */
+  tToolStart: number | null;
   toolMs: number | null;
   ackAudioMs: number | null;
   tFirstFlushSent: number | null;
@@ -27,6 +32,14 @@ interface TurnTimingEntry {
   tFirstAckSent: number | null;
   /** End mark of tts_first_audio_ms and total_ms: first reply frame written to WS. */
   tFirstReplySent: number | null;
+  /** End mark of the newest turn detector score call with a result (monotonic ms). */
+  tTurnDetector: number | null;
+  /** Duration of the newest turn detector score call with a result, in ms. */
+  turnDetectorMs: number | null;
+  /** Result of the newest turn detector score call: 0 to 1, or null for no score. */
+  turnDetectorScore: number | null;
+  /** The number of turn detector score calls with a result in the turn. */
+  turnDetectorCalls: number;
 }
 
 /**
@@ -50,6 +63,7 @@ function createEmptyEntry(): TurnTimingEntry {
     llmFirstTokenMs: null,
     firstSentenceMs: null,
     tToolComplete: null,
+    tToolStart: null,
     toolMs: null,
     ackAudioMs: null,
     tFirstFlushSent: null,
@@ -61,6 +75,10 @@ function createEmptyEntry(): TurnTimingEntry {
     tFirstSentence: null,
     tFirstAckSent: null,
     tFirstReplySent: null,
+    tTurnDetector: null,
+    turnDetectorMs: null,
+    turnDetectorScore: null,
+    turnDetectorCalls: 0,
   };
 }
 
@@ -74,6 +92,16 @@ function median(values: readonly number[]): number {
     return sorted[mid]!;
   }
   return (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/**
+ * Returns the offset of a monotonic mark from t0_server, or null if one of the 2 marks is absent.
+ */
+function offsetFromT0(mark: number | null, t0Server: number | null): number | null {
+  if (mark === null || t0Server === null) {
+    return null;
+  }
+  return Math.max(0, mark - t0Server);
 }
 
 /**
@@ -162,6 +190,7 @@ export class TurnTimer {
     if (isFollowUp) {
       if (entry.tToolComplete !== null && entry.toolMs === null) {
         entry.toolMs = Math.max(0, at - entry.tToolComplete);
+        entry.tToolStart = entry.tToolComplete;
         entry.tFollowUpFirst = at;
       }
     } else if (entry.tLlmFirstContentOrTool === null) {
@@ -188,6 +217,7 @@ export class TurnTimer {
     if (isFollowUp) {
       if (entry.tToolComplete !== null && entry.toolMs === null) {
         entry.toolMs = Math.max(0, at - entry.tToolComplete);
+        entry.tToolStart = entry.tToolComplete;
         entry.tFollowUpFirst = at;
       }
     } else if (entry.tLlmFirstContentOrTool === null) {
@@ -250,6 +280,23 @@ export class TurnTimer {
     }
   }
 
+  /**
+   * Records the result of one turn detector score call (the turn detector stage).
+   * The marks keep the newest call and count the calls. buildMetrics does not use them.
+   */
+  recordTurnDetectorScore(
+    turnId: number,
+    at: number,
+    durationMs: number,
+    score: number | null,
+  ): void {
+    const entry = this.getOrCreate(turnId);
+    entry.tTurnDetector = at;
+    entry.turnDetectorMs = durationMs;
+    entry.turnDetectorScore = score;
+    entry.turnDetectorCalls += 1;
+  }
+
   recordInterrupt(turnId: number, detectToStopMs: number): void {
     const entry = this.getOrCreate(turnId);
     entry.detectToStopMs = detectToStopMs;
@@ -271,6 +318,11 @@ export class TurnTimer {
       llm_first_token_ms: entry.llmFirstTokenMs,
       first_sentence_ms: entry.firstSentenceMs,
       tool_ms: entry.toolMs,
+      first_sentence_start_ms: offsetFromT0(entry.tLlmFirstContent, entry.t0Server),
+      tool_start_ms: offsetFromT0(
+        entry.tToolStart ?? entry.tToolComplete,
+        entry.t0Server,
+      ),
       ack_audio_ms: entry.ackAudioMs,
       tts_first_audio_ms: entry.ttsFirstAudioMs,
       total_ms: entry.totalMs,

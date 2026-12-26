@@ -1,10 +1,16 @@
 import type { FastifyBaseLogger } from "fastify";
 import { z } from "zod";
 import type { Clock } from "../runtime/clock.js";
+import type { TurnDetectionOptions } from "../runtime/executors/context.js";
 import type { TimerScheduler } from "../runtime/timers.js";
 import { DEFAULT_LLM_MODELS, DEFAULT_SESSION_CONFIG } from "../session/config.js";
 import type { SessionConfig } from "../session/types.js";
 import { selectSystemPrompt } from "../pipeline/prompt.js";
+import {
+  DEFAULT_TURN_POLICY_CONFIG,
+  requiredSilenceMs,
+  type TurnPolicyConfig,
+} from "../vad/turn-policy.js";
 import { loadActionToolConfig } from "../tools/action-config.js";
 import { loadHelpSearchConfig } from "../tools/help/config.js";
 import { loadHelpCorpus } from "../tools/help/corpus.js";
@@ -31,7 +37,15 @@ import { FakeToolExecutor } from "./fakes/fake-tools.js";
 import { FakeTtsAdapter } from "./fakes/fake-tts.js";
 import { FakeVadAdapter } from "./fakes/fake-vad.js";
 import {
+  DEFAULT_TURN_DETECTOR_TIMEOUT_MS,
+  MAX_TURN_DETECTOR_TIMEOUT_MS,
+  type TurnDetectorConfig,
+  type TurnDetectorName,
+} from "./turn-detector/config.js";
+import { TextRuleTurnDetectorAdapter } from "./turn-detector/text-rule.js";
+import {
   preloadSileroModel,
+  SileroVadAdapter,
   SileroVadSegmenterAdapter,
   type SileroModelCache,
 } from "./vad/silero.js";
@@ -144,6 +158,11 @@ export interface AgentAdaptersBundle {
    * when the TTS provider is Deepgram and the clip file is in the repo.
    */
   readonly agentErrorClip?: Uint8Array;
+  /**
+   * The end-of-turn policy with a turn detector. It is set only when the detector
+   * selection is "text-rule" and the VAD is Silero. Not set: the fixed wait of the VAD.
+   */
+  readonly turnDetection?: TurnDetectionOptions;
 }
 
 export interface AdapterFactoryContext {
@@ -183,6 +202,11 @@ export interface PreparedAgentAdapters {
    * runs on the main thread: VAD_WORKERS is 0 or has no value, or the VAD is not Silero.
    */
   readonly vadWorkers: number;
+  /**
+   * The active turn detector of each call: "text-rule" only when the detector
+   * selection is "text-rule" and the VAD is Silero. Else "off" (the fixed wait of the VAD).
+   */
+  readonly turnDetector: TurnDetectorName;
   /** Stops the workers of the Silero pool, if one is in use. A second call resolves. */
   readonly close: () => Promise<void>;
 }
@@ -248,6 +272,89 @@ export function resolveTtsVoice(
   return TtsVoiceSchema.parse(voice);
 }
 
+const TURN_DETECTOR_NAMES: readonly TurnDetectorName[] = ["off", "text-rule"];
+
+/** A time in ms from min to max, written with digits only. No value: the default. */
+function parseTurnMs(
+  name: string,
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const value = emptyToUndefined(raw);
+  if (value === undefined) {
+    return fallback;
+  }
+  const ms = Number(value);
+  if (!/^\d+$/.test(value) || ms < min || ms > max) {
+    throw new Error(`${name} must be an integer from ${min} to ${max} in ms, written with digits only, or no value. Got ${JSON.stringify(value)}.`);
+  }
+  return ms;
+}
+
+/** A threshold from 0 to 1: digits, or digits, "." and digits. No value: the default. */
+function parseTurnThreshold(name: string, raw: string | undefined, fallback: number): number {
+  const value = emptyToUndefined(raw);
+  if (value === undefined) {
+    return fallback;
+  }
+  const threshold = Number(value);
+  if (!/^\d+(\.\d+)?$/.test(value) || threshold > 1) {
+    throw new Error(`${name} must be a decimal number from 0 to 1 (for example 0.7), or no value. Got ${JSON.stringify(value)}.`);
+  }
+  return threshold;
+}
+
+/**
+ * Reads the turn detector config (docs/turn-policy.md). Only this file reads the
+ * selection of the detector.
+ *
+ * TURN_DETECTOR: "off" or "text-rule". Default "off". The 4 policy variables and
+ * TURN_DETECTOR_TIMEOUT_MS have the defaults of DEFAULT_TURN_POLICY_CONFIG and
+ * DEFAULT_TURN_DETECTOR_TIMEOUT_MS. No variable changes endSilenceMs. No value, an
+ * empty value or spaces only give the default. The loader examines each variable,
+ * also when the detector is off. A wrong value throws an Error that names the
+ * variable. An invalid policy throws an Error that starts with "Invalid turn policy config:".
+ * No production value is selected: each default wait is the fixed wait of 550 ms.
+ */
+export function loadTurnDetectorConfig(
+  env: Record<string, string | undefined> = process.env,
+): TurnDetectorConfig {
+  const detectorValue = emptyToUndefined(env.TURN_DETECTOR) ?? "off";
+  const detector = TURN_DETECTOR_NAMES.find((name) => name === detectorValue);
+  if (detector === undefined) {
+    throw new Error(`TURN_DETECTOR must be "off" or "text-rule", or no value. Got ${JSON.stringify(detectorValue)}.`);
+  }
+  const defaults = DEFAULT_TURN_POLICY_CONFIG;
+  const policy: TurnPolicyConfig = {
+    endSilenceMs: defaults.endSilenceMs,
+    completeThreshold: parseTurnThreshold("TURN_COMPLETE_THRESHOLD", env.TURN_COMPLETE_THRESHOLD, defaults.completeThreshold),
+    completeSilenceMs: parseTurnMs("TURN_COMPLETE_SILENCE_MS", env.TURN_COMPLETE_SILENCE_MS, defaults.completeSilenceMs, 0, Number.MAX_SAFE_INTEGER),
+    incompleteThreshold: parseTurnThreshold("TURN_INCOMPLETE_THRESHOLD", env.TURN_INCOMPLETE_THRESHOLD, defaults.incompleteThreshold),
+    incompleteSilenceMs: parseTurnMs("TURN_INCOMPLETE_SILENCE_MS", env.TURN_INCOMPLETE_SILENCE_MS, defaults.incompleteSilenceMs, 0, Number.MAX_SAFE_INTEGER),
+  };
+  const scoreTimeoutMs = parseTurnMs(
+    "TURN_DETECTOR_TIMEOUT_MS",
+    env.TURN_DETECTOR_TIMEOUT_MS,
+    DEFAULT_TURN_DETECTOR_TIMEOUT_MS,
+    1,
+    MAX_TURN_DETECTOR_TIMEOUT_MS,
+  );
+  try {
+    requiredSilenceMs(null, policy);
+  } catch (err) {
+    throw new Error(
+      // requiredSilenceMs throws only a RangeError.
+      `Invalid turn policy config: ${(err as Error).message}. ` +
+        `The rules: TURN_COMPLETE_SILENCE_MS <= ${policy.endSilenceMs} <= TURN_INCOMPLETE_SILENCE_MS, ` +
+        "and TURN_INCOMPLETE_THRESHOLD < TURN_COMPLETE_THRESHOLD.",
+      { cause: err },
+    );
+  }
+  return { detector, policy, scoreTimeoutMs };
+}
+
 function requireEnvKey(
   env: Record<string, string | undefined>,
   envVarName: string,
@@ -279,6 +386,8 @@ export function prepareAgentAdapters(options: {
 } = {}): PreparedAgentAdapters {
   const env = options.env ?? process.env;
   const selection = resolveAdapterSelection(env);
+  // A wrong value or an invalid policy throws here, so the server does not start.
+  const turnDetectorConfig = loadTurnDetectorConfig(env);
 
   // The keyless demo: read the script one time, before the first call. A bad
   // script file stops the start with the error of loadDemoScript.
@@ -371,6 +480,32 @@ export function prepareAgentAdapters(options: {
   }
   let poolClose: Promise<void> | null = null;
 
+  // The turn detector applies the policy at each Silero window, so it is active
+  // only with the Silero VAD. With the fake VAD, the fixed wait stays.
+  const turnDetectorOn =
+    turnDetectorConfig.detector === "text-rule" && selection.vad === "silero";
+  if (turnDetectorConfig.detector !== "off" && !turnDetectorOn) {
+    options.logger?.warn(
+      { detector: turnDetectorConfig.detector, vad: selection.vad },
+      "turn_detector_needs_silero",
+    );
+  }
+  if (turnDetectorOn) {
+    const policy = turnDetectorConfig.policy;
+    options.logger?.info(
+      {
+        detector: turnDetectorConfig.detector,
+        end_silence_ms: policy.endSilenceMs,
+        complete_silence_ms: policy.completeSilenceMs,
+        incomplete_silence_ms: policy.incompleteSilenceMs,
+        complete_threshold: policy.completeThreshold,
+        incomplete_threshold: policy.incompleteThreshold,
+        score_timeout_ms: turnDetectorConfig.scoreTimeoutMs,
+      },
+      "turn_detector_on",
+    );
+  }
+
   // The help search needs a real LLM. With the fake LLM, the fake tools and the default prompt stay.
   // The demo LLM is not a real LLM either: the demo keeps only get_order_status.
   const realLlm = selection.llm !== "fake" && selection.llm !== "demo";
@@ -419,6 +554,7 @@ export function prepareAgentAdapters(options: {
     systemPrompt,
     promptVersion,
     vadWorkers,
+    turnDetector: turnDetectorOn ? "text-rule" : "off",
     createAdapters: (ctx: AdapterFactoryContext): AgentAdaptersBundle => {
       const vadAdapter: VadSegmenterAdapter =
         selection.vad === "fake"
@@ -506,6 +642,17 @@ export function prepareAgentAdapters(options: {
         systemPrompt,
         promptVersion,
         ...(agentErrorClip !== undefined ? { agentErrorClip } : {}),
+        ...(turnDetectorOn
+          ? {
+              turnDetection: {
+                // The same model as the VAD of the call: the pool, or the model of preloadModels.
+                vadAdapter: sileroPool ?? new SileroVadAdapter(sileroOptions),
+                detector: new TextRuleTurnDetectorAdapter(),
+                policy: turnDetectorConfig.policy,
+                scoreTimeoutMs: turnDetectorConfig.scoreTimeoutMs,
+              },
+            }
+          : {}),
       };
     },
     preloadModels: async (): Promise<readonly string[]> => {
