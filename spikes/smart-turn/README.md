@@ -225,7 +225,7 @@ Run each command from the repo root.
 
 ## Work that is not done
 
-- The `TurnDetector` interface. It needs approval from Vipin, see `docs/turn-policy.md`.
+- A Smart Turn adapter behind the `TurnDetector` interface. The interface is on `main` (pull request #60, merge commit `3dd243d`).
 - A detector in the runtime.
 - The spike for Deepgram Flux.
 - New labeled clips.
