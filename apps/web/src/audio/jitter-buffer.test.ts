@@ -269,3 +269,121 @@ describe("PlaybackRingBuffer (60 ms pre-buffer, per-turn playedSamples, overflow
     expect(ring.getStats().underruns).toBe(1);
   });
 });
+
+function makeRamp(count: number): Float32Array {
+  const out = new Float32Array(count);
+  for (let i = 0; i < count; i += 1) {
+    out[i] = (i + 1) / 10_000;
+  }
+  return out;
+}
+
+describe("PlaybackRingBuffer pause and resume (two-stage barge-in)", () => {
+  it("renders zeros in the pause and continues at the first unplayed sample after resume", () => {
+    const ring = new PlaybackRingBuffer(4800, 256);
+    const source = makeRamp(2000);
+    const out = new Float32Array(128);
+    ring.push(1, source);
+
+    const k = 4;
+    for (let i = 0; i < k; i += 1) {
+      expect(ring.renderQuantum(out)).toBe(128);
+    }
+    expect(out[127]).toBe(source[k * 128 - 1]);
+
+    expect(ring.pauseTurn(1)).toBe(true);
+    for (let i = 0; i < 3; i += 1) {
+      out.fill(0.7);
+      expect(ring.renderQuantum(out)).toBe(0);
+      expect(out.every((v) => v === 0)).toBe(true);
+    }
+
+    expect(ring.resumeTurn(1)).toBe(true);
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(out[0]).toBe(source[k * 128]);
+    expect(out[127]).toBe(source[(k + 1) * 128 - 1]);
+  });
+
+  it("does not count played samples or underruns during the pause", () => {
+    const ring = new PlaybackRingBuffer(4800, 256);
+    const out = new Float32Array(128);
+    ring.push(1, makeRamp(600));
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(ring.renderQuantum(out)).toBe(128);
+
+    expect(ring.pauseTurn(1)).toBe(true);
+    const playedBefore = ring.getPlayedSamples(1);
+    const underrunsBefore = ring.getStats().underruns;
+    expect(playedBefore).toBe(256);
+    expect(underrunsBefore).toBe(0);
+
+    // 20 quanta is more than the 344 buffered samples: without the pause this would underrun.
+    for (let i = 0; i < 20; i += 1) {
+      ring.renderQuantum(out);
+      expect(ring.getPlayedSamples(1)).toBe(playedBefore);
+    }
+    expect(ring.getPlayedSamples(1)).toBe(playedBefore);
+    expect(ring.getStats().underruns).toBe(underrunsBefore);
+    expect(ring.getStats().bufferedSamples).toBe(600 - 256);
+  });
+
+  it("keeps pushes in the pause up to the upper bound of the ring capacity and refuses the push that does not fit", () => {
+    const capacity = 1200;
+    const ring = new PlaybackRingBuffer(capacity, 256);
+    const source = makeRamp(500);
+    const out = new Float32Array(128);
+    ring.push(1, source);
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(ring.pauseTurn(1)).toBe(true);
+
+    // 244 buffered. Push 240-sample frames until the ring is full.
+    const frame = makeSamples(240, -0.5);
+    let accepted = 0;
+    while (ring.getStats().bufferedSamples + frame.length <= capacity) {
+      expect(ring.push(1, frame)).toBe(true);
+      accepted += 1;
+    }
+    expect(accepted).toBe(3);
+    const bufferedBefore = ring.getStats().bufferedSamples;
+    expect(bufferedBefore).toBe(244 + 3 * 240);
+
+    expect(ring.push(1, frame)).toBe(false);
+    expect(ring.getStats().bufferedSamples).toBe(bufferedBefore);
+    expect(ring.getStats().overflows).toBe(0);
+    expect(ring.isPaused()).toBe(true);
+
+    expect(ring.resumeTurn(1)).toBe(true);
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(out[0]).toBe(source[256]);
+  });
+
+  it("interruptTurn in the pause gives the played samples of the pause and removes the kept audio", () => {
+    const ring = new PlaybackRingBuffer(4800, 256);
+    const out = new Float32Array(128);
+    ring.push(1, makeRamp(1000));
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(ring.pauseTurn(1)).toBe(true);
+    expect(ring.push(1, makeSamples(480, 0.3))).toBe(true);
+    expect(ring.renderQuantum(out)).toBe(0);
+
+    expect(ring.interruptTurn(1)).toBe(256);
+    expect(ring.getStats().bufferedSamples).toBe(0);
+    expect(ring.isPaused()).toBe(false);
+  });
+
+  it("does not pause when pauseTurn gets a turn that is not active", () => {
+    const ring = new PlaybackRingBuffer(4800, 256);
+    const source = makeRamp(1000);
+    const out = new Float32Array(128);
+    ring.push(1, source);
+
+    expect(ring.pauseTurn(9)).toBe(false);
+    expect(ring.isPaused()).toBe(false);
+    expect(ring.renderQuantum(out)).toBe(128);
+    expect(out[0]).toBe(source[0]);
+    expect(out[127]).toBe(source[127]);
+    expect(ring.getPlayedSamples(1)).toBe(128);
+  });
+});

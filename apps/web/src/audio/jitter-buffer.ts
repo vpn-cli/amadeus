@@ -157,6 +157,12 @@ export interface RingRenderStats {
 /**
  * Fixed-capacity circular Float32 ring buffer with 60 ms pre-buffer priming,
  * oldest-sample drop on overflow, per-turn played-sample tracking, and fast turn flush.
+ *
+ * Pause (two-stage barge-in): pauseTurn() stops the playback of the active turn and
+ * keeps the audio that was not played. In the pause, renderQuantum() gives silence and
+ * counts no played samples and no underruns. A push in the pause is kept up to the ring
+ * capacity; a push that does not fit is refused (push returns false) and nothing changes.
+ * resumeTurn() continues at the first sample that was not played.
  */
 export class PlaybackRingBuffer {
   readonly #ring: Float32Array;
@@ -168,6 +174,7 @@ export class PlaybackRingBuffer {
   #primed = false;
   #activeTurnId: number | null = null;
   #drainedTurnId: number | null = null;
+  #paused = false;
   readonly #playedSamplesByTurn = new Map<number, number>();
   #underruns = 0;
   #overflows = 0;
@@ -187,6 +194,7 @@ export class PlaybackRingBuffer {
     this.#bufferedSamples = 0;
     this.#primed = false;
     this.#drainedTurnId = null;
+    this.#paused = false;
   }
 
   flushTurn(turnId: number | null): void {
@@ -205,6 +213,31 @@ export class PlaybackRingBuffer {
     return playedSamples;
   }
 
+  /**
+   * Pauses the playback of the active turn. Returns true when turnId is the active
+   * turn (also when the ring is already paused). Otherwise it changes nothing.
+   */
+  pauseTurn(turnId: number): boolean {
+    if (this.#activeTurnId === null || this.#activeTurnId !== turnId) {
+      return false;
+    }
+    this.#paused = true;
+    return true;
+  }
+
+  /** Stops the pause of turnId. Returns false when the ring is not paused for turnId. */
+  resumeTurn(turnId: number): boolean {
+    if (!this.#paused || this.#activeTurnId !== turnId) {
+      return false;
+    }
+    this.#paused = false;
+    return true;
+  }
+
+  isPaused(): boolean {
+    return this.#paused;
+  }
+
   drainTurn(turnId: number): void {
     if (this.#activeTurnId === turnId) {
       this.#drainedTurnId = turnId;
@@ -215,23 +248,33 @@ export class PlaybackRingBuffer {
     return turnId !== null && this.#drainedTurnId === turnId;
   }
 
-  push(turnId: number, samples: Float32Array): void {
+  /**
+   * Stores samples for turnId. A different turn flushes the ring first (this also
+   * stops a pause). Returns false only in a pause, when the samples do not fit in
+   * the free capacity: then no sample is stored and no state changes.
+   */
+  push(turnId: number, samples: Float32Array): boolean {
     if (turnId !== this.#activeTurnId) {
       this.flushTurn(turnId);
     }
     const incoming = samples.length;
     if (incoming === 0) {
-      return;
+      return true;
     }
 
-    if (incoming >= this.#capacity) {
+    if (this.#paused && this.#bufferedSamples + incoming > this.#capacity) {
+      return false;
+    }
+
+    // In a pause the samples fit here, so the oldest-sample drop below never runs.
+    if (!this.#paused && incoming >= this.#capacity) {
       this.#overflows += 1;
       this.clearRing();
       const tail = samples.subarray(incoming - this.#capacity);
       this.#ring.set(tail, 0);
       this.#writeIdx = 0;
       this.#bufferedSamples = this.#capacity;
-      return;
+      return true;
     }
 
     if (this.#bufferedSamples + incoming > this.#capacity) {
@@ -248,9 +291,15 @@ export class PlaybackRingBuffer {
     }
     this.#writeIdx = (this.#writeIdx + incoming) % this.#capacity;
     this.#bufferedSamples += incoming;
+    return true;
   }
 
   renderQuantum(dest: Float32Array): number {
+    if (this.#paused) {
+      // Silence. No played samples, no underrun and no change of the prebuffer state.
+      dest.fill(0);
+      return 0;
+    }
     const quantumLength = dest.length;
     if (
       !this.#primed &&

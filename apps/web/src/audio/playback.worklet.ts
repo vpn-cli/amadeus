@@ -28,6 +28,14 @@ export type PlaybackWorkletInboundMessage =
       turnId: number;
     }
   | {
+      type: "pause";
+      turnId: number;
+    }
+  | {
+      type: "resume";
+      turnId: number;
+    }
+  | {
       type: "stop";
     };
 
@@ -46,6 +54,15 @@ export type PlaybackWorkletOutboundMessage =
       type: "interrupted";
       turnId: number;
       playedSamples: number;
+    }
+  | {
+      type: "paused";
+      turnId: number;
+      playedSamples: number;
+    }
+  | {
+      type: "pause_overflow";
+      turnId: number;
     };
 
 class PlaybackProcessor extends AudioWorkletProcessor {
@@ -58,6 +75,8 @@ class PlaybackProcessor extends AudioWorkletProcessor {
   private lastWindowRmsDb = MIN_RMS_DB;
   private maxWindowRmsDb = MIN_RMS_DB;
   private stopped = false;
+  // A maximum of 1 pause_overflow message for each pause.
+  private pauseOverflowPosted = false;
 
   constructor(options?: AudioWorkletNodeOptions) {
     super(options);
@@ -92,13 +111,39 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         return;
       }
 
+      if (msg.type === "pause") {
+        this.ring.pauseTurn(msg.turnId);
+        this.pauseOverflowPosted = false;
+        const pausedMsg: PlaybackWorkletOutboundMessage = {
+          type: "paused",
+          turnId: msg.turnId,
+          playedSamples: this.ring.getPlayedSamples(msg.turnId),
+        };
+        this.port.postMessage(pausedMsg);
+        return;
+      }
+
+      if (msg.type === "resume") {
+        this.ring.resumeTurn(msg.turnId);
+        this.postStats();
+        return;
+      }
+
       if (msg.type === "drain") {
         this.ring.drainTurn(msg.turnId);
         return;
       }
 
       if (msg.type === "push") {
-        this.ring.push(msg.turnId, msg.samples);
+        const stored = this.ring.push(msg.turnId, msg.samples);
+        if (!stored && this.ring.isPaused() && !this.pauseOverflowPosted) {
+          this.pauseOverflowPosted = true;
+          const overflowMsg: PlaybackWorkletOutboundMessage = {
+            type: "pause_overflow",
+            turnId: msg.turnId,
+          };
+          this.port.postMessage(overflowMsg);
+        }
       }
     };
   }
