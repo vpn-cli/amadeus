@@ -417,6 +417,8 @@ export class DbTurnStore implements TurnStore {
         llm_first_token_ms: null,
         first_sentence_ms: null,
         tool_ms: null,
+        first_sentence_start_ms: null,
+        tool_start_ms: null,
         ack_audio_ms: null,
         tts_first_audio_ms: null,
         total_ms: null,

@@ -48,6 +48,8 @@ function metricsFor(turnId: number): StoredTurnMetrics {
     llm_first_token_ms: 20,
     first_sentence_ms: 10,
     tool_ms: null,
+    first_sentence_start_ms: null,
+    tool_start_ms: null,
     ack_audio_ms: null,
     tts_first_audio_ms: 30,
     total_ms: 676,

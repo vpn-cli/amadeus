@@ -14,6 +14,7 @@ import {
   SessionStateSchema,
   SessionTokenSchema,
   TranscriptItemSchema,
+  TurnMetricsEventSchema,
   TurnOutcomeSchema,
   VoiceWsQuerySchema,
   type ClientJsonEvent,
@@ -22,6 +23,7 @@ import {
   type ResumeEvent,
   type ServerJsonEvent,
   type TranscriptItem,
+  type TurnMetricsEvent,
   type VoiceWsQuery,
 } from "./index.js";
 
@@ -111,6 +113,8 @@ describe("protocol JSON event schemas", () => {
       llm_first_token_ms: 447,
       first_sentence_ms: 24,
       tool_ms: null,
+      first_sentence_start_ms: null,
+      tool_start_ms: null,
       ack_audio_ms: null,
       tts_first_audio_ms: 107,
       total_ms: 1234,
@@ -212,6 +216,8 @@ describe("protocol JSON event schemas", () => {
       llm_first_token_ms: null,
       first_sentence_ms: null,
       tool_ms: null,
+      first_sentence_start_ms: null,
+      tool_start_ms: null,
       ack_audio_ms: null,
       tts_first_audio_ms: null,
       total_ms: null,
@@ -491,6 +497,8 @@ describe("protocol JSON event schemas", () => {
           llm_first_token_ms: null,
           first_sentence_ms: null,
           tool_ms: null,
+          first_sentence_start_ms: null,
+          tool_start_ms: null,
           ack_audio_ms: null,
           tts_first_audio_ms: null,
           total_ms: null,
@@ -835,5 +843,114 @@ describe("resume event (contract proposal 3)", () => {
 
   it("ServerJsonEventSchema rejects resume", () => {
     expect(ServerJsonEventSchema.safeParse(validResume).success).toBe(false);
+  });
+});
+
+describe("turn_metrics start offsets (wfall-4)", () => {
+  // The 17 keys of the event before the 2 start offsets were added.
+  const oldEvent = {
+    type: "turn_metrics",
+    turn_id: 3,
+    t0_seq: 40,
+    vad_end_ms: 576,
+    stt_final_ms: 82.5,
+    llm_first_token_ms: 640,
+    first_sentence_ms: 12,
+    tool_ms: 262,
+    ack_audio_ms: 60,
+    tts_first_audio_ms: 95,
+    total_ms: 1250,
+    total_client_ms: 1310,
+    client_latency_source: "outputLatency",
+    detect_to_stop_ms: null,
+    llm_provider: "fake:locked",
+    outcome: "ok",
+    interrupted: false,
+  } as const;
+
+  const OFFSET_FIELDS = ["first_sentence_start_ms", "tool_start_ms"] as const;
+
+  it("parses a turn_metrics event with no start offset field, and both fields are null", () => {
+    expect(Object.keys(oldEvent)).toHaveLength(17);
+    const expected = { ...oldEvent, first_sentence_start_ms: null, tool_start_ms: null };
+
+    const direct = TurnMetricsEventSchema.parse(jsonRoundTrip(oldEvent));
+    expect(direct.first_sentence_start_ms).toBeNull();
+    expect(direct.tool_start_ms).toBeNull();
+    expect(Object.keys(direct)).toHaveLength(19);
+    expect(direct).toEqual(expected);
+
+    const viaUnion = ServerJsonEventSchema.parse(jsonRoundTrip(oldEvent));
+    expect(viaUnion.type).toBe("turn_metrics");
+    if (viaUnion.type === "turn_metrics") {
+      expect(viaUnion.first_sentence_start_ms).toBeNull();
+      expect(viaUnion.tool_start_ms).toBeNull();
+    }
+    expect(Object.keys(viaUnion)).toHaveLength(19);
+    expect(viaUnion).toEqual(expected);
+  });
+
+  it("round-trips a turn_metrics event with both start offsets set through JSON", () => {
+    const event: TurnMetricsEvent = {
+      ...oldEvent,
+      first_sentence_start_ms: 876.5,
+      tool_start_ms: 776.25,
+    };
+    const parsed = ServerJsonEventSchema.parse(JSON.parse(JSON.stringify(event)));
+    expect(parsed).toEqual(event);
+    expect(TurnMetricsEventSchema.parse(JSON.parse(JSON.stringify(event)))).toEqual(event);
+
+    const zeros: TurnMetricsEvent = { ...oldEvent, first_sentence_start_ms: 0, tool_start_ms: 0 };
+    expect(ServerJsonEventSchema.parse(JSON.parse(JSON.stringify(zeros)))).toEqual(zeros);
+
+    for (const field of OFFSET_FIELDS) {
+      const one = { ...oldEvent, [field]: 0 };
+      const parsedOne = TurnMetricsEventSchema.parse(jsonRoundTrip(one));
+      expect(parsedOne[field]).toBe(0);
+      const other = field === "tool_start_ms" ? "first_sentence_start_ms" : "tool_start_ms";
+      expect(parsedOne[other]).toBeNull();
+    }
+  });
+
+  it("rejects a negative start offset and a start offset that is not a number", () => {
+    for (const field of OFFSET_FIELDS) {
+      for (const bad of [-1, "12"]) {
+        const input = { ...oldEvent, [field]: bad };
+        expect(TurnMetricsEventSchema.safeParse(input).success).toBe(false);
+        expect(ServerJsonEventSchema.safeParse(input).success).toBe(false);
+      }
+    }
+  });
+
+  it("GetSessionResponseSchema: a metrics item with no start offset field parses with null, and set values round-trip", () => {
+    // A metrics item of GET /sessions/:id has no type and no interrupted key.
+    const oldItem = Object.fromEntries(
+      Object.entries(oldEvent).filter(([key]) => key !== "type" && key !== "interrupted"),
+    );
+    expect(Object.keys(oldItem)).toHaveLength(15);
+    const body = (metrics: readonly object[]) => ({
+      session: {
+        id: "11111111-1111-4111-8111-111111111111",
+        started_at: 1000,
+        ended_at: 2000,
+        end_reason: "user_end_call",
+        timezone: "UTC",
+        config: {},
+      },
+      transcript: [],
+      metrics,
+      errors: [],
+    });
+
+    const oldParsed = GetSessionResponseSchema.parse(jsonRoundTrip(body([oldItem])));
+    const oldMetric = oldParsed.metrics[0]!;
+    expect(oldMetric.first_sentence_start_ms).toBeNull();
+    expect(oldMetric.tool_start_ms).toBeNull();
+    expect(Object.keys(oldMetric)).toHaveLength(17);
+    expect(oldMetric).toEqual({ ...oldItem, first_sentence_start_ms: null, tool_start_ms: null });
+
+    const setItem = { ...oldItem, first_sentence_start_ms: 876.5, tool_start_ms: 776.25 };
+    const setParsed = GetSessionResponseSchema.parse(jsonRoundTrip(body([setItem])));
+    expect(setParsed.metrics).toEqual([setItem]);
   });
 });

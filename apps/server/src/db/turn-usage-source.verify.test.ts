@@ -168,8 +168,9 @@ describe("turn_usage source columns", () => {
         .filter((d) => d.isDirectory())
         .map((d) => d.name)
         .sort();
-      expect(names).toHaveLength(6);
+      expect(names).toHaveLength(7);
       expect(names[5]).toBe("20261224110000_add_turn_usage_source");
+      expect(names[6]).toBe("20261226130000_add_turn_metrics_start_offsets");
       for (const name of names.slice(0, 5)) {
         cpSync(path.join(DEFAULT_MIGRATIONS_FOLDER, name), path.join(oldFolder, name), {
           recursive: true,

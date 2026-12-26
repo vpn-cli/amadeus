@@ -121,7 +121,9 @@ function startOf(stage: WaterfallStage, event: TurnMetricsEvent): number | null 
       return start < 0 ? null : start;
     }
     case "tool":
+      return event.tool_start_ms;
     case "first_sentence":
+      return event.first_sentence_start_ms;
     case "detect_to_stop":
       return null;
   }
@@ -151,11 +153,14 @@ function startOf(stage: WaterfallStage, event: TurnMetricsEvent): number | null 
  * - The stt_final bar starts at tVadEnd, thus at vad_end_ms.
  * - The llm_first_token bar starts at tSttFinal, thus at vad_end_ms + stt_final_ms.
  *   If one of the 2 values is null, the bar has no start.
- * (c) The tool, first_sentence and detect_to_stop bars have no start (null):
- *   - The start marks tToolComplete and tLlmFirstContent are not in the event, and no
- *     other field gives them. The function does not derive a start from other fields.
- *   - detect_to_stop_ms is a time that the client measured and sent in the interrupt
- *     event (recordInterrupt). It has no mark on the time axis of the server.
+ * (c) The tool bar starts at tool_start_ms (tToolComplete - t0Server). The first_sentence
+ *   bar starts at first_sentence_start_ms (tLlmFirstContent - t0Server). The server sets
+ *   the 2 fields in TurnTimer.buildMetrics.
+ *   - If one of the 2 fields is null (an old event, or a turn with no tool call), that bar
+ *     has no start. The function does not derive a start from other fields.
+ *   - The detect_to_stop bar has no start (null). detect_to_stop_ms is a time that the client
+ *     measured and sent in the interrupt event (recordInterrupt). It has no mark on the time
+ *     axis of the server.
  * (d) The tts_first_audio bar starts at total_ms - tts_first_audio_ms. recordFirstReplySent
  *     sets ttsFirstAudioMs and totalMs from the same `at` (tFirstReplySent), so this bar ends
  *     at total_ms. If total_ms is null, or if the result is less than 0, the bar has no start.
