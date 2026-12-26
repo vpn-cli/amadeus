@@ -139,6 +139,8 @@ Gemini, Cloudflare and local entries do not change. This example has the chain `
 
 With the default chain of 3 Groq models and 2 fallback keys, the chain has 9 entries. The `llm_budget` of 3,500 ms does not change. A skipped entry uses no time.
 
+The failover rules of section 1 do not change. Thus a first-token timeout or an error on one key also starts the next entry. That entry is usually the same model on the next key. After a first-token timeout of 2,000 ms, only 1,500 ms of the budget is left for that entry.
+
 The rate-limit memory keeps one state for each key alias and model (section 3). Thus a limit on `GROQ_API_KEY` does not skip the same model on `GROQ_API_KEY_2`.
 
 ### Logs and records
