@@ -81,6 +81,8 @@ Each item of `turns` has these fields:
 
 The field `agent_at_mic_ms` is optional in the schema. A file of version 1 without it stays valid.
 
+When `agent_at_mic_ms` is a number, the inspector plays the caller audio and the agent audio of the turn on one time line. The agent audio starts when the caller audio reaches the position `agent_at_mic_ms`. The inspector shows this replay only when it has the 2 WAV files of the record. An old file has no `agent_at_mic_ms`, so the inspector keeps the present replay of one file at a time. When the value is `null`, the inspector also keeps the present replay. [call-inspector.md](call-inspector.md) gives the steps of this replay.
+
 ### Rules for the offsets
 
 All offsets are in ms from the start of the audio data of the file. Each offset is between 0 and the `duration_ms` of its file.
