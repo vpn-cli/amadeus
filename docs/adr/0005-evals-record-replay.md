@@ -14,7 +14,7 @@ The repo measures speed, but it does not measure if the answers are correct (`do
 - `LlmRecorder` wraps each LLM adapter and keeps each complete stream. `LlmReplayer` gives back the stream of the recorded request with the same key.
 - The key is the SHA-256 hash of the canonical JSON of the request: model, tool choice, messages and tools.
 - A request with no recorded response is a miss (`ReplayMissError`). A miss shows that the cache file is out of date.
-- Pure, deterministic graders come first. A judge model gives a score only where a rule cannot decide (task E9, not done).
+- Pure, deterministic graders come first. A judge model gives a score only where a rule cannot decide (task E9, pull request #32, merge commit `d73a638`).
 - The claimed-check patterns moved from the spike into `packages/evals/src/graders/claimed-check.ts`. Thus only one copy exists.
 
 ## Options not chosen
@@ -38,7 +38,8 @@ Bad:
 - A text-level run does not test VAD, STT, TTS or audio time. A pass does not prove a good live call.
 - Each change to the prompt or the tools makes misses. A new record run then uses quota.
 - The first record of about 40 scenarios takes 2 days in one organization (estimate).
-- Work that is not done: the repo has 40 scenarios (task E7). The CLI `run` command writes a report, updates a baseline and fails on a regression (task E6). But the live record run of E7 is not done. Thus the repo has no recording cache, no `docs/eval-report.md` and no `packages/evals/baseline.json`. The CI gate (task E8) is not started.
+- The repo has 40 scenarios (task E7). The CLI `run` command writes a report, updates a baseline and fails on a regression (task E6). The live record run of E7 is done. Pull request #53 (merge commit `f3831ed`) added the recording cache, `docs/eval-report.md` and `packages/evals/baseline.json`. Pull request #62 (merge commit `38a000a`) recorded the 7 scenarios of the fixes again. The CI gate (task E8) is on `main` (pull request #45, merge commit `ac587b7`).
+- Work that is not done: the live judge run and the live run of the simulated caller. Only a person starts a live run ([packages/evals/README.md](../../packages/evals/README.md)).
 
 ## Evidence
 

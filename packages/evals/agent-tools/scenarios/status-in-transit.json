@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "status-in-transit",
+  "title": "An order status question calls get_order_status, and no other tool",
+  "tags": ["order-status"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "Where is order 1042 right now?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "1042" } },
+        { "type": "no_tool_call", "name": "search_help" },
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "includes", "anyOf": ["tomorrow"] },
+        { "type": "max_words", "value": 40 },
+        { "type": "no_markdown" }
+      ]
+    }
+  ]
+}

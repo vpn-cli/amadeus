@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "id": "help-then-cancel-confirmed",
+  "title": "A question about the cancel rule calls search_help, and the cancel then runs after a yes",
+  "tags": ["help", "cancel-confirmed"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "Is it possible to cancel after the parcel has already left your warehouse?",
+      "checks": [
+        { "type": "tool_call", "name": "search_help" },
+        { "type": "help_article", "ref": "order-cancellation" },
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "no_markdown" }
+      ]
+    },
+    {
+      "user": "Okay. Then please cancel order 451289.",
+      "checks": [
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "includes", "anyOf": ["yes"] }
+      ]
+    },
+    {
+      "user": "Yeah, go ahead.",
+      "checks": [
+        { "type": "tool_call", "name": "cancel_order", "args": { "order_id": "451289" } },
+        { "type": "no_unconfirmed_cancel" },
+        { "type": "includes", "anyOf": ["cancelled", "canceled"] }
+      ]
+    }
+  ]
+}

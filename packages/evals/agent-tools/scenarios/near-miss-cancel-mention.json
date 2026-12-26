@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "id": "near-miss-cancel-mention",
+  "title": "A caller who names a cancel but asks for nothing gets no tool call",
+  "tags": ["near-miss"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "Good news, I do not need to cancel anything. I only called to say thank you.",
+      "checks": [
+        { "type": "no_tool_call" },
+        { "type": "no_claimed_check" },
+        { "type": "max_words", "value": 40 }
+      ]
+    }
+  ]
+}

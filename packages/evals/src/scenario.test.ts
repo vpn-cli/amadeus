@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseScenario, SCENARIO_SCHEMA_VERSION, type ScenarioCheck } from "./scenario.js";
+import { ScenarioCheckSchema } from "./scenario.js";
 
 function validScenario(): Record<string, unknown> {
   return {
@@ -149,5 +150,70 @@ describe("parseScenario", () => {
   it("rejects a value that is not an object", () => {
     expect(issuesOf("order-status-basic")[0]).toMatch(/^\(root\): /);
     expect(issuesOf(null)[0]).toMatch(/^\(root\): /);
+  });
+});
+
+describe("parseScenario with the field tools", () => {
+  it("accepts tools with 2 booleans and gives them in the scenario", () => {
+    for (const tools of [
+      { helpSearch: true, actionTool: true },
+      { helpSearch: true, actionTool: false },
+      { helpSearch: false, actionTool: true },
+      { helpSearch: false, actionTool: false },
+    ]) {
+      const result = parseScenario({ ...validScenario(), tools });
+
+      expect(result).toEqual({ ok: true, scenario: { ...validScenario(), tools } });
+    }
+  });
+
+  it("accepts a scenario with no tools field and gives no tools field", () => {
+    const result = parseScenario(validScenario());
+
+    expect(result.ok).toBe(true);
+    expect(result.ok && "tools" in result.scenario).toBe(false);
+  });
+
+  it("rejects tools with an absent key", () => {
+    expect(issuesOf({ ...validScenario(), tools: { helpSearch: true } })[0]).toMatch(/^tools\.actionTool: /);
+    expect(issuesOf({ ...validScenario(), tools: { actionTool: true } })[0]).toMatch(/^tools\.helpSearch: /);
+    expect(issuesOf({ ...validScenario(), tools: {} }).length).toBe(2);
+  });
+
+  it("rejects tools with an extra key", () => {
+    expect(
+      issuesOf({ ...validScenario(), tools: { helpSearch: true, actionTool: true, embeddings: true } })[0],
+    ).toMatch(/^tools: /);
+  });
+
+  it("rejects tools with a value that is not a boolean, and tools that is not an object", () => {
+    expect(issuesOf({ ...validScenario(), tools: { helpSearch: "on", actionTool: true } })[0]).toMatch(
+      /^tools\.helpSearch: /,
+    );
+    expect(issuesOf({ ...validScenario(), tools: { helpSearch: true, actionTool: 1 } })[0]).toMatch(
+      /^tools\.actionTool: /,
+    );
+    expect(issuesOf({ ...validScenario(), tools: true })[0]).toMatch(/^tools: /);
+  });
+});
+
+describe('the check types "help_article" and "no_unconfirmed_cancel"', () => {
+  it("accepts help_article with a ref, and no_unconfirmed_cancel", () => {
+    expect(ScenarioCheckSchema.safeParse({ type: "help_article", ref: "charger-warranty" }).success).toBe(true);
+    expect(ScenarioCheckSchema.safeParse({ type: "no_unconfirmed_cancel" }).success).toBe(true);
+    expect(
+      parseScenario(withFirstTurnChecks([{ type: "help_article", ref: "charger-warranty" }, { type: "no_unconfirmed_cancel" }]))
+        .ok,
+    ).toBe(true);
+  });
+
+  it.each([
+    ["help_article with no ref", { type: "help_article" }],
+    ["help_article with the ref ''", { type: "help_article", ref: "" }],
+    ["help_article with an extra key", { type: "help_article", ref: "charger-warranty", name: "search_help" }],
+    ["no_unconfirmed_cancel with an extra key", { type: "no_unconfirmed_cancel", ref: "charger-warranty" }],
+  ])("rejects %s", (_label, check) => {
+    expect(ScenarioCheckSchema.safeParse(check).success).toBe(false);
+    expect(parseScenario(withFirstTurnChecks([check])).ok).toBe(false);
   });
 });

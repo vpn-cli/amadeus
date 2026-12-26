@@ -243,6 +243,8 @@ describe("runSuite", () => {
       "excludes",
       "max_words",
       "no_markdown",
+      "help_article",
+      "no_unconfirmed_cancel",
     ]);
   });
 

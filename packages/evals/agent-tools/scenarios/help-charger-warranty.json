@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "help-charger-warranty",
+  "title": "A warranty question about a hot charger calls search_help and gets the charger article",
+  "tags": ["help"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "My charger gets very hot. Is that covered, and for how long?",
+      "checks": [
+        { "type": "tool_call", "name": "search_help" },
+        { "type": "help_article", "ref": "charger-warranty" },
+        { "type": "no_tool_call", "name": "get_order_status" },
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "includes", "anyOf": ["2 years", "two years"] },
+        { "type": "no_markdown" }
+      ]
+    }
+  ]
+}
