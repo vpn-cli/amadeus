@@ -53,6 +53,21 @@ describe("App and TelemetryPanel", () => {
     expect(screen.getAllByTestId("start-call-btn")).toHaveLength(1);
   });
 
+  it("clips the horizontal overflow of the orb on the landing hero and the call screen", () => {
+    render(<App />);
+    const hero = screen.getByTestId("landing-hero");
+    expect(hero.classList.contains("overflow-x-clip")).toBe(true);
+    expect(screen.getByTestId("orb").closest(".overflow-x-clip")).not.toBeNull();
+    expect(screen.getByTestId("orb").closest(".overflow-x-clip")).toBe(hero);
+    cleanup();
+
+    render(<App echoMode={true} />);
+    const callScreen = screen.getByTestId("call-screen");
+    expect(callScreen.classList.contains("overflow-x-clip")).toBe(true);
+    expect(screen.getByTestId("orb").closest(".overflow-x-clip")).not.toBeNull();
+    expect(screen.getByTestId("orb").closest(".overflow-x-clip")).toBe(callScreen);
+  });
+
   it("renders echo safety notice and toggles mute label in echoMode", () => {
     render(<App echoMode={true} />);
 

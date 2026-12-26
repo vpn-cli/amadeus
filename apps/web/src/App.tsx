@@ -152,8 +152,8 @@ export function App({ mode, echoMode, initialView }: AppProps) {
           data-view={view}
           className={
             view === "landing"
-              ? "relative flex min-h-dvh flex-col items-center justify-center px-gutter pt-20 pb-12"
-              : "mx-auto flex min-h-dvh max-w-3xl flex-col items-center px-gutter pt-24 pb-16"
+              ? "relative flex min-h-dvh flex-col items-center justify-center overflow-x-clip px-gutter pt-20 pb-12"
+              : "mx-auto flex min-h-dvh max-w-3xl flex-col items-center overflow-x-clip px-gutter pt-24 pb-16"
           }
         >
           <Orb
