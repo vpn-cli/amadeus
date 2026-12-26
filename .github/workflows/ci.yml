@@ -46,29 +46,24 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      # The server, audio and protocol tests run one time only, in the job "coverage",
+      # in parallel with this job. A new package is in this step by default.
+      - name: Test (web and evals)
+        run: pnpm -r --filter "!@amadeus/server" --filter "!@amadeus/audio" --filter "!@amadeus/protocol" test
+
+      # Fake agents only. No model call and no key.
+      - name: Workflow script tests
+        run: pnpm test:workflow
+
       # Replay only: no secret, no key and no live call. With no recording and no baseline,
       # the script prints "eval gate: not run" and gives exit code 0.
       - name: Eval gate (replay)
         run: node packages/evals/scripts/ci-gate.mjs
 
-      - name: Server coverage
-        run: pnpm --filter @amadeus/server exec vitest run --coverage
-
-      - name: Audio coverage
-        run: pnpm -C packages/audio exec vitest run --coverage
-
-      # packages/protocol is a human-owned contract, so the options and the thresholds of its coverage run are here, not in a file below it.
-      # Thresholds: measured value (2026-12-26), rounded down, minus 1 point.
-      - name: Protocol coverage
-        run: pnpm -C packages/protocol exec vitest run --coverage --coverage.provider=v8 "--coverage.include=src/**/*.ts" "--coverage.exclude=src/**/*.test.ts" --coverage.reporter=text --coverage.reporter=json-summary --coverage.thresholds.statements=97 --coverage.thresholds.branches=94 --coverage.thresholds.functions=99 --coverage.thresholds.lines=97
-
-      # The table also shows the values of a failed coverage gate. tee also writes it to the log.
-      - name: Coverage summary
-        if: ${{ !cancelled() }}
-        run: pnpm -C apps/server exec tsx scripts/coverage-summary.ts | tee -a "$GITHUB_STEP_SUMMARY"
-
-  # The tests of web, evals and the workflow script. They run next to the job `ci`, so nothing waits for them.
-  test:
+  # The server tests are the longest step. They run with coverage in their own job,
+  # so they do not wait for the other steps and do not run 2 times.
+  # The audio and protocol coverage runs are here too, because the summary reads all 3 reports.
+  coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -89,14 +84,21 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Each test runs one time. The 3 coverage steps of the job `ci` run all tests of server, audio and protocol.
-      # This step runs the other packages. A new package is in this step by default.
-      - name: Test
-        run: pnpm -r --filter '!@amadeus/server' --filter '!@amadeus/audio' --filter '!@amadeus/protocol' test
+      - name: Server coverage
+        run: pnpm --filter @amadeus/server exec vitest run --coverage
 
-      # Fake agents only. No model call and no key.
-      - name: Workflow script tests
-        run: pnpm test:workflow
+      - name: Audio coverage
+        run: pnpm -C packages/audio exec vitest run --coverage
+
+      # packages/protocol is a human-owned contract, so the options and the thresholds of its coverage run are here, not in a file below it.
+      # Thresholds: measured value (2026-12-26), rounded down, minus 1 point.
+      - name: Protocol coverage
+        run: pnpm -C packages/protocol exec vitest run --coverage --coverage.provider=v8 "--coverage.include=src/**/*.ts" "--coverage.exclude=src/**/*.test.ts" --coverage.reporter=text --coverage.reporter=json-summary --coverage.thresholds.statements=97 --coverage.thresholds.branches=94 --coverage.thresholds.functions=99 --coverage.thresholds.lines=97
+
+      # The table also shows the values of a failed coverage gate. tee also writes it to the log.
+      - name: Coverage summary
+        if: ${{ !cancelled() }}
+        run: pnpm -C apps/server exec tsx scripts/coverage-summary.ts | tee -a "$GITHUB_STEP_SUMMARY"
 
   e2e:
     runs-on: ubuntu-latest

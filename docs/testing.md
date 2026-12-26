@@ -20,8 +20,9 @@ Start each command from the repo root. No layer needs an API key, except the liv
 
 The CI steps of the layers are in `.github/workflows/ci.yml`:
 
-- The steps `Server coverage`, `Audio coverage` and `Protocol coverage` of the job `ci` run the layers of rows 1 to 4 and of row 7. They run all tests of `apps/server`, `packages/audio` and `packages/protocol`.
-- The step `Test` of the job `test` runs the tests of the other packages. Each test runs one time.
+- The step `Test (web and evals)` of the job `ci` runs the tests of `apps/web` and `packages/evals`.
+- The job `coverage` runs the tests of `apps/server`, `packages/audio` and `packages/protocol` one time, with coverage.
+- Together, these 2 jobs run the layers of rows 1 to 4 and of row 7. The 2 jobs run in parallel.
 - The step `Build the web client` of the job `e2e` makes 1 build for the e2e steps. The steps `E2E (echo mode)`, `E2E (phone checks)` and `E2E (agent mode, fake adapters)` of the job `e2e` run the layer of row 5.
 - The step `Eval gate (replay)` of the job `ci` runs the layer of row 6.
 
@@ -43,9 +44,9 @@ The script does not give the name of a locked test: the verifier selects it. Som
 
 ## Coverage
 
-The job `ci` measures the code coverage of `apps/server`, `packages/audio` and `packages/protocol`. If a value is below its threshold, the step fails.
+The job `coverage` measures the code coverage of `apps/server`, `packages/audio` and `packages/protocol`. If a value is below its threshold, the step fails.
 
-The steps of the job `ci` in `.github/workflows/ci.yml` are:
+The steps of the job `coverage` in `.github/workflows/ci.yml` are:
 
 - The step `Server coverage` runs `pnpm --filter @amadeus/server exec vitest run --coverage`.
 - The step `Audio coverage` runs `pnpm -C packages/audio exec vitest run --coverage`.
