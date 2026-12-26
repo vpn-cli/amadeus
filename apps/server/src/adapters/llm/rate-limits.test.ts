@@ -41,6 +41,15 @@ describe("rate-limits constants and key", () => {
       "groq|https://example.test/v1|openai/gpt-oss-20b",
     );
   });
+
+  it("adds the key alias at the end of the key; with no alias, the key is as before", () => {
+    expect(
+      llmRateLimitKey("groq", "https://example.test/v1", "openai/gpt-oss-20b", "GROQ_API_KEY_2"),
+    ).toBe("groq|https://example.test/v1|openai/gpt-oss-20b|GROQ_API_KEY_2");
+    expect(
+      llmRateLimitKey("groq", "https://example.test/v1", "openai/gpt-oss-20b", undefined),
+    ).toBe("groq|https://example.test/v1|openai/gpt-oss-20b");
+  });
 });
 
 describe("parseResetDurationMs", () => {
@@ -273,5 +282,16 @@ describe("LlmRateLimitRegistry", () => {
     registry.noteRateLimited(KEY, headers({ "retry-after": "7" }));
     expect(registry.waitMs(KEY)).toBe(7_000);
     expect(registry.waitMs(other)).toBe(0);
+  });
+
+  it("keeps a separate wait for each key alias of the same model", () => {
+    const { registry } = registryAt(0);
+    const base = ["groq", "http://127.0.0.1:1/openai/v1", "qwen/qwen3.8-27b"] as const;
+    const keyOne = llmRateLimitKey(...base, "GROQ_API_KEY");
+    const keyTwo = llmRateLimitKey(...base, "GROQ_API_KEY_2");
+    registry.noteRateLimited(keyOne, headers({ "retry-after": "60" }));
+    expect(registry.waitMs(keyOne)).toBe(60_000);
+    expect(registry.waitMs(keyTwo)).toBe(0);
+    expect(registry.waitMs(KEY)).toBe(0);
   });
 });
