@@ -20,6 +20,9 @@
 **/*.sqlite3
 apps/server/data
 
+# Downloaded model files. The build argument HELP_EMBEDDINGS=minilm downloads them in the image.
+apps/server/models
+
 # Private notes and folders that the image does not need.
 handoff
 .git
