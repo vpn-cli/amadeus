@@ -37,7 +37,7 @@ The pool has these rules:
 - The `VadSegmenterAdapter` interface ([types.ts](../apps/server/src/adapters/types.ts)), the pipeline and the session code did not change in this task.
 
 [silero-pool.test.ts](../apps/server/src/adapters/vad/silero-pool.test.ts) has the tests of these rules.
-For each of the 25 fixture WAV files of [fixtures/audio](../fixtures/audio), it compares the probability of each window from the pool and from the main-thread path.
+For each of the 26 fixture WAV files of [fixtures/audio](../fixtures/audio), it compares the probability of each window from the pool and from the main-thread path.
 The values are equal for each file.
 A second test sends the windows of 3 sessions to one worker in turn, and the states of the sessions do not mix.
 
