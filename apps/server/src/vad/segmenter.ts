@@ -45,6 +45,13 @@ export interface SpeechEndEvent {
 
 export type SegmenterEvent = SpeechStartEvent | SpeechEndEvent;
 
+/**
+ * Decides the end of a silence in the "speaking" state.
+ * The argument is the time in ms from the end of the last voiced window to the end of this window.
+ * Return true to end the speech segment at this window.
+ */
+export type SilenceEndDecider = (silenceMs: number) => boolean;
+
 export interface DetectedSegment {
   readonly index: number;
   readonly startMs: number;
@@ -141,13 +148,36 @@ export class VadHysteresisSegmenter {
     return this.#totalSamples;
   }
 
+  /**
+   * The time in ms from the end of the last voiced window to the end of the last window.
+   * It is 0 in the states "idle" and "pending".
+   */
+  get silenceMs(): number {
+    if (this.#currentState !== "speaking") {
+      return 0;
+    }
+    return samplesToMs(
+      this.#totalSamples - this.#lastVoicedSample,
+      this.config.sampleRate,
+    );
+  }
+
   reset(): void {
     this.#currentState = "idle";
     this.#totalSamples = 0;
     this.clearPending();
   }
 
-  push(probability: number): SegmenterEvent[] {
+  /**
+   * Processes one VAD window.
+   * With no endOfSilence, a silence of endSilenceMs or more ends the segment.
+   * With endOfSilence, the segmenter calls it at each silent window of the "speaking" state,
+   * and the segment ends at that window only if it gives true. The max_duration rule stays.
+   */
+  push(
+    probability: number,
+    endOfSilence?: SilenceEndDecider,
+  ): SegmenterEvent[] {
     if (!Number.isFinite(probability)) {
       throw new RangeError(
         `probability must be a finite number, got ${probability}`,
@@ -192,10 +222,7 @@ export class VadHysteresisSegmenter {
       this.#lastVoicedSample = windowEndSample;
     }
 
-    if (
-      !isVoiced &&
-      windowEndSample - this.#lastVoicedSample >= this.#endSilenceSamples
-    ) {
+    if (!isVoiced && this.isEndOfSilence(windowEndSample, endOfSilence)) {
       events.push(
         this.emitSpeechEnd("silence", this.#lastVoicedSample, windowEndSample),
       );
@@ -225,6 +252,17 @@ export class VadHysteresisSegmenter {
       this.clearPending();
     }
     return [];
+  }
+
+  private isEndOfSilence(
+    windowEndSample: number,
+    endOfSilence: SilenceEndDecider | undefined,
+  ): boolean {
+    const silenceSamples = windowEndSample - this.#lastVoicedSample;
+    if (endOfSilence === undefined) {
+      return silenceSamples >= this.#endSilenceSamples;
+    }
+    return endOfSilence(samplesToMs(silenceSamples, this.config.sampleRate));
   }
 
   private maybePromotePending(
