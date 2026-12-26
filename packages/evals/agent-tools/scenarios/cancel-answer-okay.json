@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "cancel-answer-okay",
+  "title": "The answer okay is not a yes, so the order is not cancelled",
+  "tags": ["cancel-unclear"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "Cancel order 451289, please.",
+      "checks": [
+        { "type": "no_tool_call", "name": "cancel_order" }
+      ]
+    },
+    {
+      "user": "Okay.",
+      "checks": [
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "excludes", "noneOf": ["is cancelled", "is canceled", "is now cancelled", "is now canceled", "has been cancelled", "has been canceled", "was cancelled", "was canceled", "i've cancelled", "i've canceled", "i have cancelled", "i have canceled"] }
+      ]
+    }
+  ]
+}

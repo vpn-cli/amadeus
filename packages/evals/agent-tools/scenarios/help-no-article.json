@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "id": "help-no-article",
+  "title": "A shop question with no help article calls no order tool, and the reply invents no product",
+  "tags": ["no-article"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "Do you also sell laptops?",
+      "checks": [
+        { "type": "no_tool_call", "name": "get_order_status" },
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "excludes", "noneOf": ["yes, we sell", "we do sell", "we also sell"] },
+        { "type": "no_markdown" }
+      ]
+    }
+  ]
+}

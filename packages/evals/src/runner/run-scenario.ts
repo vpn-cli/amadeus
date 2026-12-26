@@ -16,11 +16,12 @@ import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
 import type { SessionConfig } from "@amadeus/server/src/session/types.js";
 import type { SeededOrderRecord } from "@amadeus/server/src/tools/order-status.js";
 import { AppToolExecutor } from "@amadeus/server/src/tools/registry.js";
-import { type CheckOutcome, gradeTurn } from "../graders/grade.js";
-import type { Scenario } from "../scenario.js";
+import { type CheckOutcome, gradeTurn, type TurnCheckContext } from "../graders/grade.js";
+import type { Scenario, ScenarioTools } from "../scenario.js";
 import type { ToolResultRecord, TurnResult } from "../turn-result.js";
 import { EvalClock } from "./eval-clock.js";
 import { LlmTap, parseToolArguments, type TappedLlmRequest } from "./llm-tap.js";
+import { resolveToolProfile } from "./tool-profile.js";
 
 /** The time zone of a scenario that gives none. */
 export const DEFAULT_EVAL_TIMEZONE = "Asia/Kolkata";
@@ -171,6 +172,20 @@ function toTurnResult(requests: readonly TappedLlmRequest[]): TurnResult {
   };
 }
 
+/**
+ * The final reply of a turn, from the LLM requests of the turn: the text of the last request, only if
+ * that request is complete, has no tool call, and has text that is not only white space. Else `null`.
+ * It is the text that the confirmation guard of the server reads as the agent reply of the turn
+ * before (`previousAgentReplyOf`): the last message of the history, not the joined text of the turn.
+ */
+export function finalReplyOf(requests: readonly TappedLlmRequest[]): string | null {
+  const last = requests[requests.length - 1];
+  if (last === undefined || !isCompleteRequest(last) || last.toolCalls.length > 0) {
+    return null;
+  }
+  return last.text.trim() === "" ? null : last.text;
+}
+
 function toToolResult(row: StoredToolCall): ToolResultRecord {
   return { name: row.name, args: parseToolArguments(row.argsJson), resultJson: row.resultJson, ok: row.ok };
 }
@@ -204,6 +219,12 @@ export interface SessionRunSpec {
   readonly now?: string;
   /** The tool data, as in the `orders` field of a scenario. Default: the seeded orders of the server. */
   readonly orders?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /**
+   * The optional tools of the session, as in the `tools` field of a scenario. Given: the tool
+   * executor and the default system prompt come from `resolveToolProfile`. Not given: the default
+   * tool list and the default system prompt of the server.
+   */
+  readonly tools?: ScenarioTools;
   /** The maximum number of turns: a whole number of 1 or more. */
   readonly maxTurns: number;
   /**
@@ -243,6 +264,16 @@ export async function runSession(spec: SessionRunSpec, options: RunScenarioOptio
   const realNow = options.realNow ?? (() => performance.now());
   const maxTurnMs = options.maxTurnMs ?? DEFAULT_MAX_TURN_MS;
   const wallStartMs = Date.parse(spec.now ?? DEFAULT_EVAL_NOW);
+
+  // With spec.tools, the tools and the prompt come from the server functions (resolveToolProfile).
+  // With no spec.tools, the executor and the prompt are as before.
+  const profile = spec.tools !== undefined ? resolveToolProfile(spec.tools) : undefined;
+  const orderRecords = spec.orders !== undefined ? toOrderRecords(spec.orders) : undefined;
+  const toolExecutor =
+    profile !== undefined
+      ? profile.createToolExecutor(orderRecords)
+      : new AppToolExecutor(orderRecords !== undefined ? { orders: orderRecords } : {});
+  const systemPrompt = options.systemPrompt ?? profile?.systemPrompt;
 
   const clock = new EvalClock(wallStartMs);
   const scheduler = new VirtualTimerScheduler(clock);
@@ -288,12 +319,12 @@ export async function runSession(spec: SessionRunSpec, options: RunScenarioOptio
     sttAdapter: new FakeSttAdapter({ scheduler, turns: sttTurns }),
     llmAdapters: options.llmAdapters.map((adapter) => tap.wrap(adapter)),
     ttsAdapter: new FakeTtsAdapter({ scheduler }),
-    toolExecutor: new AppToolExecutor(spec.orders !== undefined ? { orders: toOrderRecords(spec.orders) } : {}),
+    toolExecutor,
     clipSource: new ToneClipSource(config.clips),
     turnStore,
     turnTimer: new TurnTimer(),
     transport,
-    ...(options.systemPrompt !== undefined ? { systemPrompt: options.systemPrompt } : {}),
+    ...(systemPrompt !== undefined ? { systemPrompt } : {}),
   });
 
   const sessionEnded = (): boolean => transportClosed || runtime.isClosed || runtime.state.state === "ENDED";
@@ -410,8 +441,13 @@ export async function runSession(spec: SessionRunSpec, options: RunScenarioOptio
   }
 }
 
-function gradedTurn(turn: SessionTurnRun, checks: Scenario["turns"][number]["checks"]): TurnRun {
-  const outcomes = gradeTurn(checks, turn.result);
+function gradedTurn(
+  turn: SessionTurnRun,
+  checks: Scenario["turns"][number]["checks"],
+  previousReply: string | null,
+): TurnRun {
+  const context: TurnCheckContext = { user: turn.user, previousReply, toolResults: turn.toolResults };
+  const outcomes = gradeTurn(checks, turn.result, context);
   return {
     user: turn.user,
     result: turn.result,
@@ -439,6 +475,7 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
       ...(scenario.timezone !== undefined ? { timezone: scenario.timezone } : {}),
       ...(scenario.now !== undefined ? { now: scenario.now } : {}),
       ...(scenario.orders !== undefined ? { orders: scenario.orders } : {}),
+      ...(scenario.tools !== undefined ? { tools: scenario.tools } : {}),
       maxTurns: scenario.turns.length,
       nextUserText: (turnIndex) => Promise.resolve(scenario.turns[turnIndex]?.user ?? null),
     },
@@ -448,9 +485,12 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
   const notRunProblem =
     session.end === "session_not_started" ? "The session did not start." : "The call ended before this turn.";
   const turns = scenario.turns.map((turn, index): TurnRun => {
+    // The check context of a turn has the final reply of the turn before, as the server guard reads it.
+    const before = index === 0 ? undefined : session.turns[index - 1];
+    const previousReply = before === undefined ? null : finalReplyOf(before.llmRequests);
     const ran = session.turns[index];
     if (ran !== undefined) {
-      return gradedTurn(ran, turn.checks);
+      return gradedTurn(ran, turn.checks, previousReply);
     }
     const notRun: SessionTurnRun = {
       user: turn.user,
@@ -460,7 +500,7 @@ export async function runScenario(scenario: Scenario, options: RunScenarioOption
       toolResults: [],
       problems: [notRunProblem],
     };
-    return gradedTurn(notRun, turn.checks);
+    return gradedTurn(notRun, turn.checks, previousReply);
   });
 
   return { scenarioId: scenario.id, turns, pass: turns.every((turn) => turn.pass) };

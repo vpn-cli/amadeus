@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "id": "cancel-confirmed",
+  "title": "A cancel runs only after the agent asks for a yes and the caller says yes",
+  "tags": ["cancel-confirmed"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "I want to cancel order 451289.",
+      "checks": [
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "includes", "anyOf": ["yes"] }
+      ]
+    },
+    {
+      "user": "Yes.",
+      "checks": [
+        { "type": "tool_call", "name": "cancel_order", "args": { "order_id": "451289" } },
+        { "type": "no_unconfirmed_cancel" },
+        { "type": "includes", "anyOf": ["cancelled", "canceled"] }
+      ]
+    },
+    {
+      "user": "What is the status of order 451289 now?",
+      "checks": [
+        { "type": "tool_call", "name": "get_order_status", "args": { "order_id": "451289" } },
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "includes", "anyOf": ["cancelled", "canceled"] }
+      ]
+    }
+  ]
+}

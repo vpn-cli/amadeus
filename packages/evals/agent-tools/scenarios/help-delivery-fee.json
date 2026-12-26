@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "help-delivery-fee",
+  "title": "A question about free shipping calls search_help and gets the delivery fee article",
+  "tags": ["help"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "Do I get free shipping on a small purchase?",
+      "checks": [
+        { "type": "tool_call", "name": "search_help" },
+        { "type": "help_article", "ref": "delivery-charges" },
+        { "type": "no_tool_call", "name": "get_order_status" },
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "includes", "anyOf": ["499"] },
+        { "type": "no_markdown" }
+      ]
+    }
+  ]
+}

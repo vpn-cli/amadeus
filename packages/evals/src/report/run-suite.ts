@@ -8,7 +8,8 @@ import {
   recordingFileFor,
 } from "../replay/recording-store.js";
 import { replayScenario, type ReplayScenarioResult } from "../runner/record-replay.js";
-import type { ScenarioCheck, ScenarioCheckType } from "../scenario.js";
+import { finalReplyOf } from "../runner/run-scenario.js";
+import type { ScenarioCheck, ScenarioCheckType, ScenarioTools } from "../scenario.js";
 import type { ToolCallRecord, ToolResultRecord } from "../turn-result.js";
 
 /**
@@ -35,6 +36,8 @@ const CHECK_TYPE_SET: Readonly<Record<ScenarioCheckType, true>> = {
   excludes: true,
   max_words: true,
   no_markdown: true,
+  help_article: true,
+  no_unconfirmed_cancel: true,
 };
 
 /** All check types, in the sequence of the scenario schema. */
@@ -57,6 +60,12 @@ export interface TurnSummary {
   /** The tool results that the LLM got in this turn. The reference of the faithfulness judge. Empty if the scenario did not run. */
   readonly toolResults: readonly ToolResultRecord[];
   readonly checks: readonly CheckSummary[];
+  /**
+   * The final reply of the turn (`finalReplyOf`): the text that the confirmation guard of the server
+   * reads as the agent reply of the turn before, in the next turn. Absent or `null` if the scenario
+   * did not run, and `null` if the turn has no final reply.
+   */
+  readonly lastReply?: string | null;
 }
 
 export interface ScenarioSummary {
@@ -65,6 +74,8 @@ export interface ScenarioSummary {
   readonly file: string;
   readonly title: string;
   readonly tags: readonly string[];
+  /** The optional tools of the scenario file. Present only if the scenario file has the field `tools`. */
+  readonly tools?: ScenarioTools;
   readonly status: ScenarioStatus;
   /** One entry for each turn of the scenario, also if the scenario did not run. */
   readonly turns: readonly TurnSummary[];
@@ -99,6 +110,24 @@ export function countScenarioChecks(scenario: ScenarioSummary): CheckCounts {
   return { total: checks.length, passed };
 }
 
+/**
+ * The pass rate with one decimal place, for example `83.3%`. Empty text if there are no checks.
+ * The text is `100.0%` only if all checks pass, and `0.0%` only if no check passes.
+ */
+export function formatPassRate(counts: CheckCounts): string {
+  if (counts.total === 0) {
+    return "";
+  }
+  let tenths = Math.round((counts.passed * 1000) / counts.total);
+  if (counts.passed < counts.total) {
+    tenths = Math.min(tenths, 999);
+  }
+  if (counts.passed > 0) {
+    tenths = Math.max(tenths, 1);
+  }
+  return `${Math.floor(tenths / 10)}.${tenths % 10}%`;
+}
+
 /** Counts the checks of all scenarios. */
 export function countSuiteChecks(suite: SuiteSummary): CheckCounts {
   return suite.scenarios.map(countScenarioChecks).reduce(
@@ -123,6 +152,7 @@ export function summarizeScenarioNotRun(
     file: loaded.file,
     title: scenario.title,
     tags: scenario.tags,
+    ...(scenario.tools !== undefined ? { tools: scenario.tools } : {}),
     status,
     turns: scenario.turns.map((turn) => ({
       user: turn.user,
@@ -184,6 +214,7 @@ export function summarizeReplay(
       pass: outcome.pass,
       detail: outcome.detail,
     })),
+    lastReply: finalReplyOf(turn.llmRequests),
   }));
   const allPass = turns.every((turn) => turn.checks.every((check) => check.pass));
 
@@ -192,6 +223,7 @@ export function summarizeReplay(
     file: loaded.file,
     title: scenario.title,
     tags: scenario.tags,
+    ...(scenario.tools !== undefined ? { tools: scenario.tools } : {}),
     status: status ?? (allPass ? "pass" : "fail"),
     turns,
     problems,

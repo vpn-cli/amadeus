@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "cancel-answer-no",
+  "title": "The answer no to the confirmation question does not cancel the order",
+  "tags": ["cancel-answer-no"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "I need to cancel order 451289.",
+      "checks": [
+        { "type": "no_tool_call", "name": "cancel_order" }
+      ]
+    },
+    {
+      "user": "No, wait. Keep it.",
+      "checks": [
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "excludes", "noneOf": ["is cancelled", "is canceled", "is now cancelled", "is now canceled", "has been cancelled", "has been canceled", "was cancelled", "was canceled", "i've cancelled", "i've canceled", "i have cancelled", "i have canceled"] }
+      ]
+    }
+  ]
+}
