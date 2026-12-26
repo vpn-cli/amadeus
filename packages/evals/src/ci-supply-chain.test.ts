@@ -51,6 +51,32 @@ function triggerBlock(lines: readonly string[], key: string): string[] | undefin
   return block;
 }
 
+/**
+ * The lines of each `- package-ecosystem: <name>` block of dependabot.yml, by name, with
+ * their indent: the lines after the block start, to the next block start. Empty lines and
+ * comment lines are not included.
+ */
+function ecosystemBlocks(raw: readonly string[]): Map<string, string[]> {
+  const blocks = new Map<string, string[]>();
+  let current: string[] | undefined;
+  for (const line of raw) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("- package-ecosystem:")) {
+      current = [];
+      blocks.set(trimmed.slice("- package-ecosystem:".length).trim(), current);
+    } else if (current !== undefined && trimmed !== "" && !trimmed.startsWith("#")) {
+      current.push(line);
+    }
+  }
+  return blocks;
+}
+
+/** The lines of a block from its `    groups:` line to its end. */
+function fromGroups(block: readonly string[]): string[] {
+  const start = block.indexOf("    groups:");
+  return start < 0 ? [] : block.slice(start);
+}
+
 describe("the supply-chain files", () => {
   it("(a) ci.yml has one dependency audit step of the production dependencies at the level high", () => {
     const text = readText(path.join(WORKFLOW_DIR, "ci.yml"));
@@ -69,6 +95,34 @@ describe("the supply-chain files", () => {
     expect(lines.filter((line) => line === "interval: weekly")).toHaveLength(2);
     expect(lines.filter((line) => line === "open-pull-requests-limit: 2")).toHaveLength(2);
     expect(lines.filter((line) => line === "groups:")).toHaveLength(2);
+  });
+
+  it("(e) dependabot.yml groups only minor and patch npm updates, ignores npm major updates, and keeps github-actions majors", () => {
+    const text = readText(path.join(GITHUB_DIR, "dependabot.yml"));
+    const blocks = ecosystemBlocks(text.split(/\r?\n/).map((line) => line.trimEnd()));
+    expect([...blocks.keys()]).toEqual(["npm", "github-actions"]);
+    expect(fromGroups(blocks.get("npm") ?? [])).toEqual([
+      "    groups:",
+      "      npm:",
+      "        patterns:",
+      '          - "*"',
+      "        update-types:",
+      '          - "minor"',
+      '          - "patch"',
+      "    ignore:",
+      '      - dependency-name: "*"',
+      "        update-types:",
+      '          - "version-update:semver-major"',
+    ]);
+    expect(fromGroups(blocks.get("github-actions") ?? [])).toEqual([
+      "    groups:",
+      "      github-actions:",
+      "        patterns:",
+      '          - "*"',
+    ]);
+    expect(occurrences(text, "update-types:")).toBe(2);
+    expect(occurrences(text, "ignore:")).toBe(1);
+    expect(occurrences(text, "version-update:semver-major")).toBe(1);
   });
 
   it("(c) codeql.yml scans javascript-typescript on a push and a pull request to main and weekly", () => {
