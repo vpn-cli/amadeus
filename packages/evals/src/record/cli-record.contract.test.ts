@@ -335,7 +335,7 @@ describe("record --live with a stream that is not complete", () => {
       expect(linesOf(run.stdout)).toContain(`Record requests sent to ${TEST_MODEL}: 9. Scenarios recorded: 2 of 3.`);
       for (const id of SEED_IDS) {
         const failover = (live.adapters.get(id) ?? []).slice(1);
-        expect(failover.map((adapter) => adapter.recordedCalls.length)).toEqual([0, 0, 0]);
+        expect(failover.map((adapter) => adapter.recordedCalls.length)).toEqual([0, 0]);
       }
       expectNoStackTrace(run);
     }, TIMEOUT_MS);

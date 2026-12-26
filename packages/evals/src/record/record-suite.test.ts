@@ -189,7 +189,7 @@ describe("recordSuite", () => {
       ]);
       for (const id of SEED_IDS) {
         const failover = (factory.adapters.get(id) ?? []).slice(1);
-        expect(failover.map((adapter) => adapter.recordedCalls.length)).toEqual([0, 0, 0]);
+        expect(failover.map((adapter) => adapter.recordedCalls.length)).toEqual([0, 0]);
       }
     }, TIMEOUT_MS);
 
