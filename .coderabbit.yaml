@@ -1,0 +1,187 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit review settings for amadeus (real-time voice agent).
+# The rules below repeat the non-negotiables of AGENTS.md and .agents/rules/.
+# The reviews are advisory: no setting here blocks a merge.
+
+language: en-US
+tone_instructions: >-
+  Write short comments in plain, simple English. Report real defects, contract
+  breaks and rule breaks first. Skip style points that ESLint already checks.
+  Give the file, the line and the fix.
+
+reviews:
+  profile: chill
+  auto_approvals:
+    enabled: false
+  # Keep the PR description as the author wrote it. The summary goes in the walkthrough.
+  high_level_summary: true
+  high_level_summary_in_walkthrough: true
+  collapse_walkthrough: true
+  sequence_diagrams: true
+  changed_files_summary: true
+  estimate_code_review_effort: true
+  poem: false
+  in_progress_fortune: false
+  review_details: false
+  suggested_reviewers: false
+  auto_assign_reviewers: false
+  enable_prompt_for_ai_agents: true
+  # The CodeRabbit check never fails a PR: an error ends as neutral, a rate limit as success.
+  fail_commit_status: false
+
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    ignore_title_keywords:
+      - WIP
+      - DO NOT MERGE
+    # CI tests each dependency bump. Keep the review quota for code changes.
+    ignore_usernames:
+      - dependabot[bot]
+
+  path_filters:
+    - "!**/pnpm-lock.yaml"
+    - "!**/dist/**"
+    - "!**/coverage/**"
+    - "!**/*.wav"
+    - "!**/*.onnx"
+    - "!**/*.png"
+    - "!**/*.jpg"
+    - "!**/*.webp"
+    - "!spikes/**/out/**"
+
+  path_instructions:
+    - path: "packages/protocol/**"
+      instructions: |
+        This is a human-owned contract, shared by apps/server and apps/web.
+        Flag every change of a schema, an event name or a field, and ask for the
+        owner approval in the PR description. The binary agent_audio header is
+        10 bytes, little endian: u8 kind=1, u8 version=1, u32 turn_id, u32 seq.
+        Flag any other layout.
+    - path: "apps/server/src/adapters/types.ts"
+      instructions: |
+        This is a human-owned contract (call-scoped adapter sessions with turns).
+        Flag every change of an interface, and ask for the owner approval in the
+        PR description.
+    - path: "apps/server/src/{session/reducer.ts,vad/segmenter.ts,pipeline/chunker.ts}"
+      instructions: |
+        This file must stay pure. Flag any I/O, timer, Date.now(), performance.now(),
+        Math.random() or import of a module with side effects. Side effects belong
+        in session/runtime.ts.
+    - path: "apps/server/src/{pipeline,session,vad}/**"
+      instructions: |
+        Import adapter interfaces from adapters/types.ts only. Flag an import of a
+        vendor SDK, a vendor URL or a concrete adapter file. Every async operation
+        in a turn must accept the AbortSignal of the turn and stop promptly on abort.
+        A new pipeline stage must record a mark in metrics/turn-timer.ts.
+    - path: "apps/server/src/adapters/**"
+      instructions: |
+        Vendor SDKs, endpoints and API keys belong only in
+        adapters/<kind>/<vendor>.ts. Only adapters/factory.ts reads *_PROVIDER
+        config. Send KeepAlive on STT (/v1/listen) only, never on TTS (/v1/speak);
+        TTS uses a WebSocket ping. Every request must pass the AbortSignal on.
+        Flag a log line that prints a key value; logs may name a key alias only.
+    - path: "**/*.{test,spec}.{ts,tsx}"
+      instructions: |
+        No test may need an API key or make a real network call. Adapters are
+        tested against a local mock ws server or a mocked fetch, including abort.
+        Prefer app.inject over fetch for HTTP tests of the server. Flag a test
+        that was removed, skipped or made weaker without a reason.
+    - path: "packages/audio/**"
+      instructions: |
+        Client to server audio is PCM16LE, mono, 16 kHz, 20 ms frames of 640 bytes.
+        Server to client audio is PCM16LE, mono, 24 kHz. The resampler and its
+        low-pass filter are pure functions. Flag a guessed sample rate or frame size.
+    - path: "apps/web/**"
+      instructions: |
+        Read docs/design-system.md and apps/web/src/styles/tokens.css. Flag a
+        hard-coded color or spacing value; use a token. The film grain overlay
+        (body::after in apps/web/src/index.css) is locked by the owner: do not
+        suggest a change to it or its removal. The mic sends raw 640 B frames
+        only after session_ready.
+    - path: "{docs/**/*.md,README.md}"
+      instructions: |
+        New text follows ASD-STE100 (.agents/rules/ste.md): a maximum of 25 words
+        in a description sentence and 20 in an instruction, no contractions, and
+        none of the words ensure, verify, utilize, leverage, commence, initiate,
+        terminate, facilitate or perform. Each measured number needs its unit and
+        its sample size (n). Do not ask to rewrite old text only for style.
+    - path: ".github/workflows/**"
+      instructions: |
+        CI must stay keyless: no job may need a provider API key. Flag a new
+        secret, a pull_request_target trigger or a third-party action without a
+        pinned version.
+
+  pre_merge_checks:
+    title:
+      mode: warning
+      requirements: >-
+        Use the Conventional Commits form type(scope): summary, with a type from
+        feat, fix, refactor, perf, test, docs, style, build, ci or chore.
+    description:
+      mode: warning
+    custom_checks:
+      - name: Human-owned contracts
+        mode: warning
+        instructions: >-
+          Pass if the PR changes no file below packages/protocol/ and does not
+          change apps/server/src/adapters/types.ts. If it changes one of them,
+          pass only if the PR description says that the PR changes a human-owned
+          contract.
+      - name: Keyless tests
+        mode: warning
+        instructions: >-
+          Fail if a changed test file reads a real provider API key from the
+          environment or a .env file, or sends a request to a real provider host.
+          Mock servers on localhost and mocked fetch are allowed.
+      - name: Adapter boundary
+        mode: warning
+        instructions: >-
+          Fail if a changed file outside apps/server/src/adapters/ imports a vendor
+          SDK or contains a vendor API URL. Files below apps/server/src/adapters/
+          are allowed to do this.
+      - name: No AI attribution
+        mode: warning
+        instructions: >-
+          Fail if the PR description or a commit message contains a
+          Co-Authored-By line for an AI assistant, or a "Generated with" line
+          that names an AI tool.
+
+  tools:
+    eslint:
+      enabled: true
+    gitleaks:
+      enabled: true
+    actionlint:
+      enabled: true
+    shellcheck:
+      enabled: true
+    yamllint:
+      enabled: true
+    hadolint:
+      enabled: true
+    # The repo uses ESLint. Other JS linters and prose linters only add noise here.
+    biome:
+      enabled: false
+    oxc:
+      enabled: false
+    markdownlint:
+      enabled: false
+    languagetool:
+      enabled: false
+
+chat:
+  art: false
+  auto_reply: true
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - AGENTS.md
+      - .agents/rules/*.md
+      - docs/ARCHITECTURE.md
+      - docs/design-system.md
+  learnings:
+    scope: local
