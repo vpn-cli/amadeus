@@ -9,7 +9,11 @@ import {
   detectOrderIntent,
   extractOrderIdsFromUserText,
 } from "../../pipeline/order-intent.js";
-import { buildSystemPromptWithTime } from "../../pipeline/prompt.js";
+import {
+  buildContextLines,
+  buildSystemPromptWithTime,
+} from "../../pipeline/prompt.js";
+import { DEFAULT_HISTORY_TOKEN_CAP } from "../turn-store.js";
 import {
   emitStageError,
   getOrCreateAbortController,
@@ -87,24 +91,47 @@ function getOrCreateReplyStream(
 
 /**
  * Builds the prompt message list for a turn, including prior history and tool follow-ups.
+ * - `system_end` (default): [system prompt + context lines, ...history, user, ...tool messages].
+ * - `before_user` (G31): [system prompt, ...history, context lines as a system message, user,
+ *   ...tool messages]. The start of the request stays the same during a call, for a prompt cache.
+ * The history has at most `ctx.historyTokenCap` estimated tokens (default DEFAULT_HISTORY_TOKEN_CAP).
  */
 export function buildLlmMessages(
   ctx: RuntimeExecutorContext,
   turnId: number,
 ): readonly LlmMessage[] {
   const state = ctx.getState();
-  const systemContent = buildSystemPromptWithTime(
-    ctx.systemPrompt,
-    state.timezone || "UTC",
-    ctx.clock.wallNow(),
-    ctx.getKnownOrderIds(),
+  const timezone = state.timezone || "UTC";
+  const wallNow = ctx.clock.wallNow();
+  const knownOrderIds = ctx.getKnownOrderIds();
+  const history = ctx.turnStore.getLlmHistory(
+    ctx.historyTokenCap ?? DEFAULT_HISTORY_TOKEN_CAP,
   );
-  const history = ctx.turnStore.getLlmHistory();
-  const messages: LlmMessage[] = [
-    { role: "system", content: systemContent },
-    ...history,
-    { role: "user", content: state.turnUserText },
-  ];
+  const userMessage: LlmMessage = { role: "user", content: state.turnUserText };
+  const messages: LlmMessage[] =
+    ctx.contextPlacement === "before_user"
+      ? [
+          { role: "system", content: ctx.systemPrompt },
+          ...history,
+          {
+            role: "system",
+            content: buildContextLines(timezone, wallNow, knownOrderIds),
+          },
+          userMessage,
+        ]
+      : [
+          {
+            role: "system",
+            content: buildSystemPromptWithTime(
+              ctx.systemPrompt,
+              timezone,
+              wallNow,
+              knownOrderIds,
+            ),
+          },
+          ...history,
+          userMessage,
+        ];
   const toolCtx = ctx.toolContexts.get(turnId);
   if (toolCtx) {
     messages.push(...toolCtx.messages);

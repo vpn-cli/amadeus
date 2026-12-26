@@ -1,7 +1,9 @@
 /**
  * G29 (amends G16b, DESIGN.md §3.2): pure helpers for the lookahead hold of a short
- * reaction (for example "No worries!") before a pre-tool lead-in sentence (for example
+ * reaction (for example "Sorry about that!") before a pre-tool lead-in sentence (for example
  * "Let me pull that up for you."). No I/O, no timers, no clock.
+ * The prompt voice-v4 permits a reaction only for good news, a done action or an apology
+ * (VOICE_V4_REACTION_EXAMPLES in prompt.ts).
  */
 
 /** A held sentence of 1 to this many words (divided at white space) is a short reaction. */

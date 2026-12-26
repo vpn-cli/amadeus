@@ -39,6 +39,24 @@ export const CANCEL_ORDER_DEFINITION: ToolDefinition = {
   },
 };
 
+/** tools-v5 (G31): the same name and argument schema as CANCEL_ORDER_DEFINITION, with shorter descriptions. */
+export const CANCEL_ORDER_DEFINITION_V2: ToolDefinition = {
+  name: "cancel_order",
+  description:
+    "Cancel a processing order by its ID. Call it only after you repeated the order ID and the user said yes.",
+  parametersJsonSchema: {
+    type: "object",
+    properties: {
+      order_id: {
+        type: "string",
+        description: "The confirmed order ID, e.g. '1042'.",
+      },
+    },
+    required: ["order_id"],
+    additionalProperties: false,
+  },
+};
+
 export interface CancelOrderDoneResult {
   readonly cancelled: true;
   readonly order_id: string;

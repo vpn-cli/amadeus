@@ -223,6 +223,12 @@ export class SessionRuntime {
       ...(options.agentErrorClip !== undefined
         ? { agentErrorClip: options.agentErrorClip }
         : {}),
+      ...(options.contextPlacement !== undefined
+        ? { contextPlacement: options.contextPlacement }
+        : {}),
+      ...(options.historyTokenCap !== undefined
+        ? { historyTokenCap: options.historyTokenCap }
+        : {}),
       ...(options.turnDetection !== undefined
         ? {
             turnDetection: options.turnDetection,

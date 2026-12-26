@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Tool, ToolContext, ToolDefinition } from "../adapters/types.js";
 import {
   CANCEL_ORDER_DEFINITION,
+  CANCEL_ORDER_DEFINITION_V2,
   CANCEL_ORDER_TOOL_NAME,
   CancelOrderArgsSchema,
   cancelOrderConfirmationRequired,
@@ -23,6 +24,7 @@ import {
 import type { HelpRetriever } from "./help/retriever.js";
 import {
   SEARCH_HELP_DEFINITION,
+  SEARCH_HELP_DEFINITION_V2,
   SEARCH_HELP_TOOL_NAME,
   SearchHelpArgsSchema,
   createSearchHelpTool,
@@ -75,24 +77,87 @@ export const TOOLS_V4_HELP_ACTION_DEFINITIONS: readonly ToolDefinition[] = [
   CANCEL_ORDER_DEFINITION,
 ];
 
-/** Gives one of the 4 constant definition lists. Both options off: TOOLS_V4_DEFINITIONS, as on main. */
+/**
+ * G31: tools-v5 has the names, the order and the argument schemas of tools-v4, with shorter
+ * descriptions. The prompt voice-v4 uses it. tools-v4 stays the default.
+ */
+export const TOOL_SCHEMA_VERSION_V5 = "tools-v5" as const;
+
+/** The names of the tool definition versions that a call can select. */
+export type ToolsVersionName = "tools-v4" | "tools-v5";
+
+const GET_ORDER_STATUS_DEFINITION_V5: ToolDefinition = {
+  name: "get_order_status",
+  description: "Get the shipping status of an order by its ID.",
+  parametersJsonSchema: {
+    type: "object",
+    properties: {
+      order_id: {
+        type: "string",
+        description: "The order ID, e.g. '1042'.",
+      },
+    },
+    required: ["order_id"],
+    additionalProperties: false,
+  },
+};
+
+export const TOOLS_V5_DEFINITIONS: readonly ToolDefinition[] = [GET_ORDER_STATUS_DEFINITION_V5];
+
+export const TOOLS_V5_HELP_DEFINITIONS: readonly ToolDefinition[] = [
+  GET_ORDER_STATUS_DEFINITION_V5,
+  SEARCH_HELP_DEFINITION_V2,
+];
+
+export const TOOLS_V5_ACTION_DEFINITIONS: readonly ToolDefinition[] = [
+  GET_ORDER_STATUS_DEFINITION_V5,
+  CANCEL_ORDER_DEFINITION_V2,
+];
+
+export const TOOLS_V5_HELP_ACTION_DEFINITIONS: readonly ToolDefinition[] = [
+  GET_ORDER_STATUS_DEFINITION_V5,
+  SEARCH_HELP_DEFINITION_V2,
+  CANCEL_ORDER_DEFINITION_V2,
+];
+
+/** The tools-v5 definitions, to find the version of a definition list. */
+const TOOLS_V5_OBJECTS: ReadonlySet<ToolDefinition> = new Set(TOOLS_V5_HELP_ACTION_DEFINITIONS);
+
+/**
+ * Gives one of the 8 constant definition lists. Both options off and no version: TOOLS_V4_DEFINITIONS,
+ * as on main. The default version is "tools-v4".
+ */
 export function toolDefinitionsFor(options: {
   readonly helpSearch: boolean;
   readonly actionTool: boolean;
+  readonly version?: ToolsVersionName;
 }): readonly ToolDefinition[] {
+  if (options.version === TOOL_SCHEMA_VERSION_V5) {
+    if (options.actionTool) {
+      return options.helpSearch ? TOOLS_V5_HELP_ACTION_DEFINITIONS : TOOLS_V5_ACTION_DEFINITIONS;
+    }
+    return options.helpSearch ? TOOLS_V5_HELP_DEFINITIONS : TOOLS_V5_DEFINITIONS;
+  }
   if (options.actionTool) {
     return options.helpSearch ? TOOLS_V4_HELP_ACTION_DEFINITIONS : TOOLS_V4_ACTION_DEFINITIONS;
   }
   return options.helpSearch ? TOOLS_V4_HELP_DEFINITIONS : TOOLS_V4_DEFINITIONS;
 }
 
-/** Gives the tool schema version label of a definition list. */
+/**
+ * Gives the tool schema version label of a definition list: "tools-v4" with "+help-v1" and "+action-v1",
+ * or "tools-v5" with "+help-v2" and "+action-v2".
+ */
 export function toolSchemaVersionOf(
   definitions: readonly ToolDefinition[],
 ): string {
-  const help = definitions.some((d) => d.name === SEARCH_HELP_TOOL_NAME) ? "+help-v1" : "";
-  const action = definitions.some((d) => d.name === CANCEL_ORDER_TOOL_NAME) ? "+action-v1" : "";
-  return `${TOOL_SCHEMA_VERSION}${help}${action}`;
+  const v5 = definitions.some((d) => TOOLS_V5_OBJECTS.has(d));
+  const hasHelp = definitions.some((d) => d.name === SEARCH_HELP_TOOL_NAME);
+  const hasAction = definitions.some((d) => d.name === CANCEL_ORDER_TOOL_NAME);
+  if (v5) {
+    return `${TOOL_SCHEMA_VERSION_V5}${hasHelp ? "+help-v2" : ""}${hasAction ? "+action-v2" : ""}`;
+  }
+  return `${TOOL_SCHEMA_VERSION}${hasHelp ? "+help-v1" : ""}${hasAction ? "+action-v1" : ""}`;
 }
 
 /** The confirmation inputs of a plain `execute` call: no question and no yes, so the guard refuses. */
@@ -117,6 +182,8 @@ export interface AppToolExecutorOptions {
    * Not true: as on main, and `cancel_order` is an unknown tool.
    */
   readonly actionTool?: boolean;
+  /** The version of the definition lists. Not given: "tools-v4", as on main. */
+  readonly toolsVersion?: ToolsVersionName;
 }
 
 /**
@@ -162,6 +229,7 @@ export class AppToolExecutor implements ConfirmingToolExecutor {
     this.definitions = toolDefinitionsFor({
       helpSearch: options.helpRetriever !== undefined,
       actionTool,
+      ...(options.toolsVersion !== undefined ? { version: options.toolsVersion } : {}),
     });
   }
 
