@@ -4,7 +4,8 @@ import type { FallbackCause } from "../session/types.js";
  * Text of the agent error clip. It plays after a failure of the LLM, tool or
  * TTS stage, so it does not say that the caller was not heard.
  */
-export const AGENT_ERROR_CLIP_TEXT = "Sorry, I had a problem on my side. Could you say that again?";
+export const AGENT_ERROR_CLIP_TEXT =
+  "Sorry, I am having trouble on my side. Please try again in a moment.";
 
 /**
  * The fallback clip that plays:

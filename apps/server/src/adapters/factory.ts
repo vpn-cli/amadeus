@@ -30,7 +30,11 @@ import {
   toolDefinitionsFor,
   toolSchemaVersionOf,
 } from "../tools/registry.js";
-import { FileClipSource, loadAgentErrorClip } from "./clips/file.js";
+import {
+  AGENT_ERROR_CLIP_FILENAME,
+  FileClipSource,
+  loadAgentErrorClip,
+} from "./clips/file.js";
 import { DEFAULT_EMBEDDINGS_MODEL_DIR } from "./embeddings/minilm-files.js";
 import {
   loadMiniLmOnnxEmbeddingsAdapter,
@@ -565,6 +569,11 @@ export function prepareAgentAdapters(options: {
   /** The demo script file of VOICE_ADAPTERS=demo. Default: DEMO_SCRIPT_PATH. */
   readonly demoScriptPath?: string;
   /**
+   * Loads the audio of the agent error clip. It is called only with the
+   * Deepgram TTS. Default: loadAgentErrorClip of adapters/clips/file.ts.
+   */
+  readonly loadAgentErrorClip?: () => Uint8Array | undefined;
+  /**
    * Loads the embeddings adapter of the minilm help retriever in preloadModels().
    * Default: the MiniLM ONNX adapter with the model files of helpEmbeddingsDir.
    */
@@ -709,7 +718,13 @@ export function prepareAgentAdapters(options: {
   const fileClipSource =
     selection.tts === "deepgram" ? new FileClipSource() : undefined;
   const agentErrorClip =
-    selection.tts === "deepgram" ? loadAgentErrorClip() : undefined;
+    selection.tts === "deepgram"
+      ? (options.loadAgentErrorClip ?? loadAgentErrorClip)()
+      : undefined;
+  if (selection.tts === "deepgram" && agentErrorClip === undefined) {
+    // Without this audio, an LLM, tool or TTS failure plays the not-heard clip.
+    options.logger?.warn({ file: AGENT_ERROR_CLIP_FILENAME }, "agent_error_clip_missing");
+  }
   const sileroOptions =
     options.sileroModelCache !== undefined
       ? { modelCache: options.sileroModelCache }
