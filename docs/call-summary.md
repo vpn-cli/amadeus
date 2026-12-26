@@ -271,3 +271,24 @@ summary: z
 ```
 
 The value is null when no summary is stored. With this change, `GET /sessions/:id` gives the summary (see "Key summary of GET /sessions/:id"). The web client does not show it yet.
+
+## Unslop audit of the web view
+
+On 2026-12-26, the skill `unslop` audited the summary view of the web client. The author of the skill is Damir Sokolovsky, and its licence is CC BY 4.0. This audit was design pass 2 of the summary view.
+
+The scope of the audit was apps/web/src/components/CallSummary.tsx and the line of apps/web/src/components/TranscriptView.tsx that mounts the component.
+
+The audit used 3 images from the summary e2e run with the fake adapters. The option `--summary-shot=` gives the file name of the first image. The first image shows the fake summary with an intent and a result. The second image shows a fixed summary with 2 orders and a follow-up. The third image shows a fixed failed summary. No image is from a real call.
+
+Step 3 of the skill gave the result light slop. The view uses only tokens, one neutral panel and sentence case. It has no glow, no emoji, no icon and no motion. The audit found 4 small signs. The repair changed one class in CallSummary.tsx. It did not change the direction, the palette or the fonts.
+
+| Id | Pass | Where | Finding | State |
+| --- | --- | --- | --- | --- |
+| U1 | spacing | apps/web/src/components/CallSummary.tsx | The status line of a failed or skipped summary had 12 px of horizontal padding. The text of the panels below it starts at 16 px. | Fixed: the class px-3 of the status line is now px-4, so the text of all panels starts on one line. |
+| U2 | layout | apps/web/src/components/CallSummary.tsx | The status of each order starts after its order_id, so the statuses are not in one column when the IDs have different lengths. | Not fixed: a true column needs an arbitrary grid value or a new token. The token rules forbid the value, and this task adds no token. |
+| U3 | copy | apps/web/src/components/CallSummary.tsx | The fallback text 'No status' starts with a capital letter, but the order statuses from the model are lower case. | Not fixed: 'No status' is a fixed text of the DOM contract, and the tests use it. |
+| U4 | copy | apps/web/src/components/CallSummary.tsx | Each status line ends with a period, but the skill wants no period at the end of a short label. | Not fixed: the 7 status lines are fixed texts of the DOM contract, and the tests use them. |
+
+Findings: 4. Fixed: 1. Not fixed: 3.
+
+Outside the scope: the heading 'Saved Transcript' and the title 'Call Ended' use title case. The transcript labels, for example '#1 USER (REPLY)', use the class uppercase. The audit did not repair these signs.

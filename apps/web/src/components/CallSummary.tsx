@@ -57,7 +57,7 @@ export function CallSummary({ summary }: CallSummaryProps) {
         <p
           data-testid="call-summary-status-line"
           data-reason={summary.reason ?? "none"}
-          className="rounded-md border border-line px-3 py-2 text-xs text-muted"
+          className="rounded-md border border-line px-4 py-2 text-xs text-muted"
         >
           {summaryStatusLine(summary.status, summary.reason)}
         </p>
