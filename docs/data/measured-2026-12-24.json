@@ -1,0 +1,260 @@
+{
+  "version": 1,
+  "measuredOn": "2026-12-24",
+  "liveCall1": {
+    "sessionId": "6c7ebd54-3570-4e5f-9a9b-935bca170206",
+    "commit": "77e1a29",
+    "llmModels": [
+      "qwen/qwen3.8-27b",
+      "openai/gpt-oss-120b",
+      "openai/gpt-oss-20b"
+    ],
+    "cost": {
+      "priceTableCommit": "7fe05aa",
+      "callDurationS": 74.991,
+      "lines": [
+        {
+          "stage": "stt",
+          "adapter": "deepgram-nova-3",
+          "audioS": 27.7,
+          "source": "adapter",
+          "costUsd": 0.003555
+        },
+        {
+          "stage": "llm",
+          "adapter": "groq",
+          "model": "openai/gpt-oss-20b",
+          "promptTokens": 725,
+          "completionTokens": 90,
+          "requests": 1,
+          "requestsWithoutUsage": 0,
+          "costUsd": 0.000156
+        },
+        {
+          "stage": "llm",
+          "adapter": "groq",
+          "model": "qwen/qwen3.8-27b",
+          "promptTokens": 10358,
+          "completionTokens": 269,
+          "requests": 12,
+          "requestsWithoutUsage": 1,
+          "costUsd": 0.009362
+        },
+        {
+          "stage": "tts",
+          "adapter": "deepgram-aura-2",
+          "chars": 545,
+          "source": "adapter",
+          "costUsd": 0.01635
+        }
+      ],
+      "totalCostUsd": 0.029423,
+      "costPerMinuteUsd": 0.023541
+    },
+    "turns": [
+      {
+        "turn_id": 1,
+        "outcome": "ok",
+        "vad_end_ms": 561.8715999999986,
+        "stt_final_ms": 85.65629999998782,
+        "llm_first_token_ms": 205.5414000000019,
+        "tool_ms": null,
+        "tts_first_audio_ms": 125.22739999998885,
+        "total_ms": 978.9307999999874,
+        "total_client_ms": 1027.5
+      },
+      {
+        "turn_id": 2,
+        "outcome": "interrupted",
+        "vad_end_ms": 561.065499999997,
+        "stt_final_ms": 154.70500000000175,
+        "llm_first_token_ms": 395.6777000000002,
+        "tool_ms": 315.35689999999886,
+        "tts_first_audio_ms": 121.00650000000314,
+        "total_ms": 1551.9487999999983,
+        "total_client_ms": 1597.7000000029802
+      },
+      {
+        "turn_id": 4,
+        "outcome": "ok",
+        "vad_end_ms": 581.6883999999991,
+        "stt_final_ms": 104.54279999999562,
+        "llm_first_token_ms": 418.1082000000024,
+        "tool_ms": null,
+        "tts_first_audio_ms": 124.54750000000058,
+        "total_ms": 1229.0030999999872,
+        "total_client_ms": 1278
+      },
+      {
+        "turn_id": 5,
+        "outcome": "fallback",
+        "vad_end_ms": 581.5731999999989,
+        "stt_final_ms": 120.24790000000212,
+        "llm_first_token_ms": 291.6435999999958,
+        "tool_ms": 271.7505000000092,
+        "tts_first_audio_ms": null,
+        "total_ms": null,
+        "total_client_ms": null
+      },
+      {
+        "turn_id": 7,
+        "outcome": "ok",
+        "vad_end_ms": 581.7902000000031,
+        "stt_final_ms": 112.42819999999483,
+        "llm_first_token_ms": 374.0112000000081,
+        "tool_ms": 222.21350000001257,
+        "tts_first_audio_ms": 129.2781999999861,
+        "total_ms": 1422.352199999994,
+        "total_client_ms": 1469.5
+      },
+      {
+        "turn_id": 8,
+        "outcome": "ok",
+        "vad_end_ms": 581.9372000000003,
+        "stt_final_ms": 107.15419999998994,
+        "llm_first_token_ms": 240.79330000000482,
+        "tool_ms": null,
+        "tts_first_audio_ms": 129.02650000000722,
+        "total_ms": 1059.0270000000019,
+        "total_client_ms": 1108.1000000089407
+      },
+      {
+        "turn_id": 9,
+        "outcome": "ok",
+        "vad_end_ms": 561.2551999999996,
+        "stt_final_ms": 105.7554999999993,
+        "llm_first_token_ms": 423.2688999999955,
+        "tool_ms": null,
+        "tts_first_audio_ms": 121.85560000000987,
+        "total_ms": 1212.2214999999997,
+        "total_client_ms": 1260.800000011921
+      },
+      {
+        "turn_id": 10,
+        "outcome": "ok",
+        "vad_end_ms": 583.4934999999823,
+        "stt_final_ms": 113.54080000001704,
+        "llm_first_token_ms": 254.43779999998515,
+        "tool_ms": null,
+        "tts_first_audio_ms": 117.33629999999539,
+        "total_ms": 1068.8953999999794,
+        "total_client_ms": 1116
+      }
+    ],
+    "errors": [
+      {
+        "turn_id": 5,
+        "stage": "tts",
+        "code": "tts_timeout"
+      }
+    ]
+  },
+  "bargeIn": {
+    "tree": "f31c668",
+    "passRule": {
+      "medianMaxMs": 114.3,
+      "p90MaxMs": 134,
+      "misfires": 0
+    },
+    "cpuBefore": {
+      "sampleS": 2,
+      "percent": [
+        100,
+        100,
+        100,
+        100
+      ]
+    },
+    "trials": [
+      {
+        "trial": 1,
+        "onset_to_stop_ms": 122.5,
+        "audioCtxLatencyMs": 40,
+        "triggers": 1,
+        "misfires": 0
+      },
+      {
+        "trial": 2,
+        "onset_to_stop_ms": 122.9,
+        "audioCtxLatencyMs": 40,
+        "triggers": 1,
+        "misfires": 0
+      },
+      {
+        "trial": 3,
+        "onset_to_stop_ms": 101.8,
+        "audioCtxLatencyMs": 40,
+        "triggers": 1,
+        "misfires": 0
+      },
+      {
+        "trial": 4,
+        "onset_to_stop_ms": 102.5,
+        "audioCtxLatencyMs": 40,
+        "triggers": 1,
+        "misfires": 0
+      },
+      {
+        "trial": 5,
+        "onset_to_stop_ms": 101.3,
+        "audioCtxLatencyMs": 40,
+        "triggers": 1,
+        "misfires": 0
+      },
+      {
+        "trial": 6,
+        "onset_to_stop_ms": 112.1,
+        "audioCtxLatencyMs": 40,
+        "triggers": 1,
+        "misfires": 0
+      },
+      {
+        "trial": 7,
+        "onset_to_stop_ms": 92,
+        "audioCtxLatencyMs": 208,
+        "triggers": 1,
+        "misfires": 0
+      },
+      {
+        "trial": 8,
+        "onset_to_stop_ms": 93,
+        "audioCtxLatencyMs": 208,
+        "triggers": 1,
+        "misfires": 0
+      },
+      {
+        "trial": 9,
+        "onset_to_stop_ms": 113.4,
+        "audioCtxLatencyMs": 40,
+        "triggers": 1,
+        "misfires": 0
+      },
+      {
+        "trial": 10,
+        "onset_to_stop_ms": 123.6,
+        "audioCtxLatencyMs": 40,
+        "triggers": 1,
+        "misfires": 0
+      }
+    ],
+    "reported": {
+      "n": 10,
+      "onset_to_stop_ms": {
+        "median": 107.3,
+        "p90": 123,
+        "max": 123.6
+      },
+      "detect_to_stop_ms": {
+        "median": 0.2,
+        "p90": 0.3,
+        "max": 0.3
+      },
+      "onset_to_stop_acoustic_ms": {
+        "median": 158,
+        "max": 301
+      },
+      "triggers": 10,
+      "misfires": 0
+    }
+  }
+}
