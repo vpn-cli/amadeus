@@ -15,6 +15,8 @@
     "cost": "tsx scripts/call-cost.ts",
     "load-test": "tsx scripts/load-test.ts",
     "help-search-report": "tsx scripts/help-search-report.ts",
+    "help-retriever-compare": "tsx scripts/help-retriever-compare.ts",
+    "model:embeddings": "tsx scripts/download-embeddings-model.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

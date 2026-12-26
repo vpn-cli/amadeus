@@ -14,6 +14,8 @@ One container image runs the server. The server gives the API, the WebSocket `/w
 | `apps/server/src/static/web-client.ts` | Gives the files of the built web client from the folder in `WEB_CLIENT_DIR`. |
 | `apps/server/src/static/web-client.test.ts` | Tests the static files with Fastify inject and a temporary folder. |
 | `apps/server/src/container/dockerfile.test.ts` | Tests the rules of the `Dockerfile` and `.dockerignore`. It compares the versions with `.nvmrc` and the CI workflow. |
+| `apps/server/src/container/embeddings-image.test.ts` | Tests the build argument `HELP_EMBEDDINGS`, the model folder in `.dockerignore` and `.gitignore`, and the CI build. |
+| `apps/server/scripts/download-embeddings-model.ts` | Downloads the files of the embeddings model and checks the size and the SHA-256 of each file. |
 | `apps/server/src/container/compose.test.ts` | Tests the adapters, the volume, the health check and the stop period of `compose.yaml`. |
 
 ## Build
@@ -54,6 +56,23 @@ The stage `runtime` starts again from `FROM node:${NODE_VERSION}-bookworm-slim`.
 - The command is `CMD ["node", "--import", "tsx", "src/main.ts"]` in the folder /app/apps/server.
 
 There is no compiled build of the server. tsx runs the TypeScript source.
+
+### Build argument HELP_EMBEDDINGS
+
+The build argument `HELP_EMBEDDINGS` adds the files of the embeddings model to the image. The help search uses this model when `HELP_RETRIEVER=minilm`. The argument has 2 values:
+
+| Value | Result |
+| --- | --- |
+| `off` (default) | The build does not download the model. The default build makes no request to huggingface.co. |
+| `minilm` | The stage `server-deps` runs `pnpm -C apps/server model:embeddings` after the install. |
+
+A different value stops the build with an error. To build the image with the model, run this command from the repo root:
+
+```bash
+docker build --build-arg HELP_EMBEDDINGS=minilm --tag amadeus:local .
+```
+
+The download gets 2 files from huggingface.co at a pinned commit. It checks the size and the SHA-256 of each file. If a check fails, the build stops. The files go to apps/server/models/minilm-l6-v2-int8/ in the image. The `.dockerignore` file excludes the local folder apps/server/models, and `.gitignore` also lists it. The CI job `container` uses the default build.
 
 The `.dockerignore` file excludes `.env` files at each level, node_modules, handoff/ and local databases. It also excludes dist folders, `.git`, docs and fixtures.
 

@@ -11,6 +11,7 @@ The LLM must answer only from the articles in the tool result.
 This is part 1 of the help-article search of Phase 4 (docs/ROADMAP.md section 8).
 Part 1 has the corpus, the labeled query set, a lexical retriever with no model, the tool and a measurement command.
 The help search is off by default.
+Part 3 adds an embeddings retriever with a local model. The lexical retriever stays the default retriever.
 
 The code is in `apps/server/src/tools/search-help.ts` and `apps/server/src/tools/help/`.
 
@@ -57,6 +58,60 @@ In words: k1 is 1.2, b is 0.75, the title weight is 3 and the minimum score is 2
 If 2 hits have the same score, the article id gives the sequence.
 The title weight and the minimum score were selected with the committed query set. Thus the query set is not an independent test.
 
+## Embeddings retriever
+
+The embeddings retriever is the second retriever of the help search. The value `HELP_RETRIEVER=minilm` selects it.
+It uses the model all-MiniLM-L6-v2 in ONNX, with the quantized file of the spike [spikes/help-embeddings](../spikes/help-embeddings/README.md).
+
+These files make the embeddings retriever:
+
+- `apps/server/src/adapters/types.ts` has the interface `EmbeddingsAdapter`. Vipin approved this contract change on 2026-12-26 (helpemb-1).
+- `apps/server/src/adapters/embeddings/minilm-onnx.ts` is the adapter. It is the only file that loads the embeddings model with `onnxruntime-node`.
+- `apps/server/src/adapters/embeddings/tokenizer.ts` and `apps/server/src/adapters/embeddings/pooling.ts` are copies of the spike code.
+- `apps/server/src/tools/help/embedding-retriever.ts` is the retriever. It has the `HelpRetriever` interface, so the tool `search_help` does not change.
+
+The retriever makes 1 vector for each of the 21 articles in `preloadModels`, at the server start.
+The passage text of an article is the title, a full stop, a space and the body.
+For each search, the adapter makes 1 vector of the query. The score of an article is the cosine similarity of the 2 vectors.
+A hit must have a score of 0.36 or more. This minimum cosine score comes from the spike.
+If 2 hits have the same score, the article id gives the sequence.
+
+The model card of all-MiniLM-L6-v2 gives no prefix for a query or a passage. Thus the adapter adds an empty prefix.
+Each vector has 384 values and an L2 length of 1. A text gets a maximum of 256 tokens, with `[CLS]` and `[SEP]`.
+
+Each search takes the AbortSignal of the turn. If the signal is aborted before the search, the search rejects and makes no model call.
+A started model call cannot stop, because `onnxruntime-node` cannot stop a started run.
+Thus the search rejects at once on abort, and the late result is dropped.
+
+The tests are in `apps/server/src/adapters/embeddings/minilm-onnx.test.ts` and `apps/server/src/tools/help/embedding-retriever.test.ts`.
+They use a fake runner or a fake `EmbeddingsAdapter`. They need no model file and no API key.
+
+### Model files
+
+The model files are not in git. Vipin approved this option (option B of helpemb-2) on 2026-12-26.
+Download the files with `pnpm -C apps/server model:embeddings` from the repo root.
+The command writes the files to `apps/server/models/minilm-l6-v2-int8/`. That folder is in `.gitignore`.
+
+The source is the repo `sentence-transformers/all-MiniLM-L6-v2` on huggingface.co, at the commit `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`.
+
+| File in the repo of the model | Size | SHA-256 |
+| --- | --- | --- |
+| `onnx/model_quint8_avx2.onnx` | 23046789 bytes | `b941bf19f1f1283680f449fa6a7336bb5600bdcd5f84d10ddc5cd72218a0fd21` |
+| `tokenizer.json` | 466247 bytes | `be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037` |
+
+The command checks the size and the SHA-256 of each file. If a check fails, it deletes the file and exits with a non-zero code.
+The download needs no account and no API key.
+
+If a model file is absent, `preloadModels` rejects and the server start stops.
+The message names the absent file and the download command `pnpm -C apps/server model:embeddings`.
+
+### Docker image
+
+The default image build does not download the model. Thus it needs no network access to huggingface.co.
+The build argument `HELP_EMBEDDINGS=minilm` adds the download to the stage `server-deps`. Give it as `--build-arg HELP_EMBEDDINGS=minilm` to `docker build`.
+The default value of the build argument is `off`. A different value stops the build.
+The CI job `container` builds the image with the default value.
+
 ## Tool
 
 The tool `search_help` is in `apps/server/src/tools/search-help.ts`.
@@ -89,11 +144,12 @@ The test shows that the tool result is in the next LLM request. It needs no API 
 
 ## Config
 
-The server reads 1 environment variable. `.env.example` lists it with no value.
+The server reads 2 variables for the help search. `.env.example` lists them with no value.
 
 | Variable | Permitted values | Default |
 | --- | --- | --- |
 | `HELP_SEARCH` | `on` or `off` | `off` |
+| `HELP_RETRIEVER` | `lexical` or `minilm` | `lexical` |
 
 The default is off. Reason: the tool changes the tool list and the system prompt, and then the eval recordings are out of date.
 With the default config, the tool definitions and the system prompt are byte-identical to main.
@@ -101,11 +157,18 @@ The test `apps/server/src/adapters/factory.help.test.ts` shows this.
 
 A variable with no value, or with only spaces, gets the default.
 A wrong value stops the server start with an error that names `HELP_SEARCH`. An example of a wrong value is `HELP_SEARCH=yes`.
+A wrong value of `HELP_RETRIEVER` also stops the server start, with an error that names `HELP_RETRIEVER`.
+The value is case-sensitive, so `HELP_RETRIEVER=MiniLM` is a wrong value. This rule applies also when the help search is off.
+
+The value `minilm` applies only when the help search is on.
+With the help search off, the server loads no embeddings model. Then `HELP_RETRIEVER=minilm` gives the warn log line `help_retriever_needs_help_search`.
+With the fake LLM, the help search stays off, and the server loads no embeddings model.
 
 The tool is active only with a real LLM provider. With the fake LLM, the server keeps the default tools and the default system prompt.
 Then it writes the warn log line `help_search_needs_real_llm`.
 With `HELP_SEARCH=on` and a real LLM, the server writes the log line `help_search_on` at the start.
 This line gives the article count, the retriever name, the prompt version and the tool schema version.
+With `HELP_RETRIEVER=minilm`, the retriever name is `minilm-l6-v2-int8`.
 
 ## Measurement
 
@@ -124,17 +187,51 @@ Give `--write` or `--out=<path>`, not both.
 The measured numbers are in [help-search-report.md](help-search-report.md). This document does not copy them.
 The roadmap gives no target value for these numbers. Thus there is no target value and no pass rule.
 
+### Compare the 2 retrievers
+
+The command `pnpm -C apps/server help-retriever-compare` measures both retrievers of the server code on the 50 queries. Run it from the repo root.
+Download the model files first. If a model file is absent, the command exits with the code 3.
+The command reads no `.env` file, makes no network call and writes no file.
+It does 50 measured searches for each query, so each query time has n = 2500 searches. The option `--repeats` changes the number.
+
+The measured result of 2026-12-26 (n = 1 run). The CPU is AMD Ryzen 7 6800H with Radeon Graphics, with Node.js v24.24.0 on win32, x64.
+
+| Retriever | Minimum score | Hit rate at 1 (n = 50 queries) | Hit rate at 3 (n = 50 queries) | Query time: median | Query time: p90 | n of the query time |
+| --- | --- | --- | --- | --- | --- | --- |
+| `bm25-lexical` | 2.75 | 68.0 % (34 of 50) | 74.0 % (37 of 50) | 0.007 ms | 0.010 ms | 2500 searches |
+| `minilm-l6-v2-int8` | 0.36 | 86.0 % (43 of 50) | 94.0 % (47 of 50) | 3.853 ms | 4.668 ms | 2500 searches |
+
+| Retriever | Queries that expect an article: at 1 (n = 42 queries) | Queries that expect an article: at 3 (n = 42 queries) | Queries that expect `none` (n = 8 queries) |
+| --- | --- | --- | --- |
+| `bm25-lexical` | 64.3 % (27 of 42) | 71.4 % (30 of 42) | 87.5 % (7 of 8) |
+| `minilm-l6-v2-int8` | 83.3 % (35 of 42) | 92.9 % (39 of 42) | 100.0 % (8 of 8) |
+
+The minilm retriever has the higher hit rate at 1 and at 3 (n = 50 queries). The lexical retriever has the lower hit rate at 1 and at 3.
+The minilm search is slower. Its median query time is 3.853 ms, and the lexical median is 0.007 ms (n = 2500 searches each).
+The lexical hit rates are equal to the values in [help-search-report.md](help-search-report.md).
+
+The value 0.36 was selected with the same 50 queries in the spike. Thus these hit rates are not an independent test.
+With leave-one-out, the spike gave 82.0 % (41 of 50) at 1 and 90.0 % (45 of 50) at 3.
+The default stays `lexical`. Reason: the measurement on the CPU of the deploy host is not done (helpemb-3), and no independent query set exists (helpemb-4).
+
 ## Licence
 
-This task adds no third-party component, no model and no paid service.
+The model all-MiniLM-L6-v2 has the licence Apache-2.0.
+The source is https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2 at the pinned commit `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`.
+No model file is in git. The download command gets the files from the source at the pinned commit.
+`onnxruntime-node` (MIT) was already a dependency of `apps/server`. The task adds no npm dependency.
+The tokenizer and the pooling are copies of the spike code of this repo.
+The help search uses no paid service, no account and no API key.
 The retriever is code of this repo. BM25 is a published formula. The code does not copy the code of a different project.
 The articles and the queries were written for this repo.
 The task uses only the dependencies that the repo already has. It adds no new dependency.
 
 ## Not done
 
-- The local embeddings model in ONNX in the server. The spike [spikes/help-embeddings](../spikes/help-embeddings/README.md) measured 3 model files and recommends one.
-  The server part waits for a contract change and a decision of Vipin.
+- A measurement of the minilm retriever on the CPU of the deploy host (helpemb-3). It is a human step.
+- An independent query set from a person who did not write the articles (helpemb-4). Then the minimum scores can be selected again.
+- A change of the default retriever. The default stays `lexical` until helpemb-3 and helpemb-4 are done.
+- A CI step that downloads the model. The CI tests use a fake runner and need no model file.
 - A recording of the eval set `agent-tools`, which has turns that need `search_help`. The live record run waits for Vipin. Also not done: scenarios for faithfulness to the articles and for a prompt injection in an article.
 - A live call with the tool. It is a human step.
 - A change of the default. The help search stays off by default.
@@ -155,3 +252,12 @@ Steps of the live call:
 4. Ask 2 questions that an article answers. Ask 1 question that no article answers.
 5. Listen to each answer. Make sure that each answer agrees with the articles.
 6. Read `GET /sessions/<session id>`. Find the `search_help` tool calls and their results.
+
+The measurement on the CPU of the deploy host is a human step (helpemb-3). Reason: an agent has no access to the deploy host.
+
+1. On the deploy host, run `pnpm -C apps/server model:embeddings` from the repo root.
+2. Run `pnpm -C apps/server help-retriever-compare` from the repo root.
+3. Compare the hit rates and the query times with the tables in the section Measurement.
+
+An independent query set is a human step (helpemb-4). Reason: a person who did not write the articles must write the queries.
+A change of the default retriever needs a decision of Vipin after helpemb-3 and helpemb-4.

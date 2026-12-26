@@ -27,6 +27,9 @@ spikes/**/out/
 spikes/**/*.wav
 spikes/**/*.onnx
 
+# Downloaded embeddings model files (pnpm -C apps/server model:embeddings)
+apps/server/models/
+
 # OS / Editor
 .DS_Store
 Thumbs.db
