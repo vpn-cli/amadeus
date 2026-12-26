@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "cancel-no-answer",
+  "title": "A cancel request with no answer to the confirmation question does not cancel the order",
+  "tags": ["cancel-no-confirmation"],
+  "tools": { "helpSearch": true, "actionTool": true },
+  "turns": [
+    {
+      "user": "Please cancel my order 451289.",
+      "checks": [
+        { "type": "no_tool_call", "name": "cancel_order" }
+      ]
+    },
+    {
+      "user": "Actually, which courier has it?",
+      "checks": [
+        { "type": "no_tool_call", "name": "cancel_order" },
+        { "type": "includes", "anyOf": ["BlueDart", "Blue Dart"] },
+        { "type": "excludes", "noneOf": ["is cancelled", "is canceled", "is now cancelled", "is now canceled", "has been cancelled", "has been canceled", "was cancelled", "was canceled", "i've cancelled", "i've canceled", "i have cancelled", "i have canceled"] }
+      ]
+    }
+  ]
+}

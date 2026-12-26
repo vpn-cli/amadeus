@@ -135,7 +135,7 @@ The task uses only the dependencies that the repo already has. It adds no new de
 
 - The local embeddings model in ONNX in the server. The spike [spikes/help-embeddings](../spikes/help-embeddings/README.md) measured 3 model files and recommends one.
   The server part waits for a contract change and a decision of Vipin.
-- New eval scenarios: tool selection, faithfulness to the articles and prompt injection in an article or a query.
+- A recording of the eval set `agent-tools`, which has turns that need `search_help`. The live record run waits for Vipin. Also not done: scenarios for faithfulness to the articles and for a prompt injection in an article.
 - A live call with the tool. It is a human step.
 - A change of the default. The help search stays off by default.
 - The tool `search_help` with the fake LLM. With the fake LLM, the help search stays off.

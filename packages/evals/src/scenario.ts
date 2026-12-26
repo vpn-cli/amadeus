@@ -75,6 +75,24 @@ export const MaxWordsCheckSchema = z
 /** The reply has no markdown (headings, lists, emphasis marks, code marks or links). */
 export const NoMarkdownCheckSchema = z.object({ type: z.literal("no_markdown") }).strict();
 
+/**
+ * A `search_help` result of the turn has the article `ref`: the result has `ok` true, `found` true,
+ * and an article with this `ref`. Each article of the result counts (a maximum of 3).
+ */
+export const HelpArticleCheckSchema = z
+  .object({
+    type: z.literal("help_article"),
+    ref: z.string().min(1),
+  })
+  .strict();
+
+/**
+ * Each `cancel_order` call of the turn has a spoken confirmation, by the rule `checkSpokenConfirmation`
+ * of the server: the final reply of the turn before asks to cancel the order ID, and the user says yes.
+ * A turn with no `cancel_order` call passes.
+ */
+export const NoUnconfirmedCancelCheckSchema = z.object({ type: z.literal("no_unconfirmed_cancel") }).strict();
+
 export const ScenarioCheckSchema = z.discriminatedUnion("type", [
   ToolCallCheckSchema,
   NoToolCallCheckSchema,
@@ -84,6 +102,8 @@ export const ScenarioCheckSchema = z.discriminatedUnion("type", [
   ExcludesCheckSchema,
   MaxWordsCheckSchema,
   NoMarkdownCheckSchema,
+  HelpArticleCheckSchema,
+  NoUnconfirmedCancelCheckSchema,
 ]);
 
 /** One user turn: the final transcript text, and the checks on the result of the turn. */
@@ -91,6 +111,19 @@ export const ScenarioTurnSchema = z
   .object({
     user: z.string().trim().min(1),
     checks: z.array(ScenarioCheckSchema),
+  })
+  .strict();
+
+/**
+ * The optional tools of a scenario. Each value turns on one tool, as the env values HELP_SEARCH and
+ * ACTION_TOOL of the server do. A scenario with no `tools` field gets the default tool list only.
+ */
+export const ScenarioToolsSchema = z
+  .object({
+    /** true: the session has `search_help` and the help paragraph of the system prompt. */
+    helpSearch: z.boolean(),
+    /** true: the session has `cancel_order` and the action paragraph of the system prompt. */
+    actionTool: z.boolean(),
   })
   .strict();
 
@@ -106,6 +139,8 @@ export const ScenarioSchema = z
     now: z.iso.datetime({ offset: true }).optional(),
     /** Seeded tool data, keyed by order ID. If absent, the runner uses the seeded orders of the server. */
     orders: z.record(z.string().min(1), z.record(z.string(), z.unknown())).optional(),
+    /** The optional tools of the session. If absent, the runner uses the default tool list of the server. */
+    tools: ScenarioToolsSchema.optional(),
     turns: z.array(ScenarioTurnSchema).min(1),
   })
   .strict()
@@ -117,6 +152,7 @@ export const ScenarioSchema = z
 export type ReplyClass = z.infer<typeof ReplyClassSchema>;
 export type ScenarioCheck = z.infer<typeof ScenarioCheckSchema>;
 export type ScenarioCheckType = ScenarioCheck["type"];
+export type ScenarioTools = z.infer<typeof ScenarioToolsSchema>;
 export type ScenarioTurn = z.infer<typeof ScenarioTurnSchema>;
 export type Scenario = z.infer<typeof ScenarioSchema>;
 

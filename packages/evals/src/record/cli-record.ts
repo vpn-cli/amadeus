@@ -13,9 +13,9 @@ import {
   withoutKey,
 } from "../cli-shared.js";
 import { runCallerRecordCommand } from "../caller/cli-caller-record.js";
-import { DEFAULT_SCENARIOS_DIR, type LoadedScenario, loadScenarios, ScenarioLoadError } from "../loader.js";
-import { DEFAULT_RECORDINGS_DIR } from "../replay/recording-store.js";
+import { type LoadedScenario, loadScenarios, ScenarioLoadError } from "../loader.js";
 import { runSuite, type ScenarioStatus } from "../report/run-suite.js";
+import { CONVERSATION_SET, takeSetOption } from "../sets.js";
 import { formatRecordPlan, formatRecordSelection, planRecord, selectRecordScenarios } from "./plan.js";
 import { type RecordedScenario, recordSuite } from "./record-suite.js";
 import { RECORD_MIN_REQUEST_INTERVAL_MS, RECORD_RATE_LIMIT_MAX_RETRIES } from "./request-pacing.js";
@@ -25,6 +25,9 @@ import { RECORD_MIN_REQUEST_INTERVAL_MS, RECORD_RATE_LIMIT_MAX_RETRIES } from ".
  * the scenarios with no valid recording, and sends no request. Only with `--live` does it read the
  * remaining requests of the model, record the scenarios that fit (ROADMAP section 5.4), and print
  * the scenarios that stay for the next day. Only a person starts a live run.
+ *
+ * The option `--set=<name>` gives the default scenario directory and recording directory of a
+ * named set (sets.ts). The record command of the simulated caller (`--caller`) does not take it.
  */
 
 /** The command line of the record command. A path option is `null` if the command line does not give it. */
@@ -136,14 +139,20 @@ export async function runRecordCommand(argv: readonly string[], io: CliIo): Prom
   if (argv.includes("--caller")) {
     return runCallerRecordCommand(argv, io);
   }
-  const args = parseRecordArgs(argv);
+  const setArgs = takeSetOption(argv);
+  if (setArgs.problem !== null) {
+    io.stderr(`${setArgs.problem}\n\n${CLI_USAGE}`);
+    return CLI_EXIT_USAGE;
+  }
+  const set = setArgs.set ?? CONVERSATION_SET;
+  const args = parseRecordArgs(setArgs.rest);
   if (args.problem !== null) {
     io.stderr(`${args.problem}\n\n${CLI_USAGE}`);
     return CLI_EXIT_USAGE;
   }
 
-  const scenariosDir = args.dir === null ? DEFAULT_SCENARIOS_DIR : path.resolve(io.cwd, args.dir);
-  const recordingsDir = args.recordings === null ? DEFAULT_RECORDINGS_DIR : path.resolve(io.cwd, args.recordings);
+  const scenariosDir = args.dir === null ? set.scenariosDir : path.resolve(io.cwd, args.dir);
+  const recordingsDir = args.recordings === null ? set.recordingsDir : path.resolve(io.cwd, args.recordings);
 
   let loaded: readonly LoadedScenario[];
   let statusByFile: Map<string, ScenarioStatus>;

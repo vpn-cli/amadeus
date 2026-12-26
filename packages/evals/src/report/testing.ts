@@ -5,7 +5,7 @@ import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
 import { DEFAULT_SCENARIOS_DIR, loadScenarios } from "../loader.js";
 import { type Recording, recordingFileFor, writeRecording } from "../replay/recording-store.js";
 import { recordScenario } from "../runner/record-replay.js";
-import type { ScenarioCheck, ScenarioCheckType } from "../scenario.js";
+import type { ScenarioCheck, ScenarioCheckType, ScenarioTools } from "../scenario.js";
 import type { ToolCallRecord, ToolResultRecord } from "../turn-result.js";
 import type { ScenarioStatus, ScenarioSummary, SuiteSummary } from "./run-suite.js";
 
@@ -130,6 +130,8 @@ export const DEFAULT_CHECKS: Readonly<{ [Type in ScenarioCheckType]: Extract<Sce
   excludes: { type: "excludes", noneOf: ["yesterday"] },
   max_words: { type: "max_words", value: 40 },
   no_markdown: { type: "no_markdown" },
+  help_article: { type: "help_article", ref: "charger-warranty" },
+  no_unconfirmed_cancel: { type: "no_unconfirmed_cancel" },
 };
 
 function checkOf(spec: ScenarioCheckType | ScenarioCheck): ScenarioCheck {
@@ -146,6 +148,10 @@ export interface SummaryExtras {
   readonly toolResults?: readonly (readonly ToolResultRecord[])[];
   readonly models?: readonly string[];
   readonly recordedAt?: string | null;
+  /** The field `tools` of the scenario. Absent: the summary has no key `tools`. */
+  readonly tools?: ScenarioTools;
+  /** The final reply of each turn (`lastReply`). Absent: the turns have no key `lastReply`; a short array gives `null`. */
+  readonly lastReplies?: readonly (string | null)[];
 }
 
 /**
@@ -165,6 +171,7 @@ export function scenarioSummary(
     file: `conversation/${id}.json`,
     title: `Title of ${id}`,
     tags: extras.tags ?? ["test"],
+    ...(extras.tools !== undefined ? { tools: extras.tools } : {}),
     status: status ?? (allPass ? "pass" : "fail"),
     turns: turns.map((turn, index) => ({
       user: extras.users?.[index] ?? `User text ${index + 1}`,
@@ -175,6 +182,7 @@ export function scenarioSummary(
         const check = checkOf(spec);
         return { check, type: check.type, pass, detail: pass ? `Detail of ${check.type}.` : `Reason of ${check.type}.` };
       }),
+      ...(extras.lastReplies !== undefined ? { lastReply: extras.lastReplies[index] ?? null } : {}),
     })),
     problems,
     models: extras.models ?? ["model-a"],

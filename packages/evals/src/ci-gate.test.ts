@@ -8,6 +8,7 @@ import { CLI_EXIT_GATE_FAILED, CLI_EXIT_OK, CLI_EXIT_RECORDING_PROBLEM, CLI_EXIT
 import { DEFAULT_RECORDINGS_DIR } from "./replay/recording-store.js";
 import { DEFAULT_BASELINE_FILE } from "./report/baseline.js";
 import { CLAIMED_CHECK_RESPONSES, copySeedScenarios, GOOD_RESPONSES, recordToDir } from "./report/testing.js";
+import { AGENT_TOOLS_SET, CONVERSATION_SET, EVAL_SETS } from "./sets.js";
 
 const PACKAGE_DIR = fileURLToPath(new URL("..", import.meta.url));
 const GATE_SCRIPT = path.join(PACKAGE_DIR, "scripts", "ci-gate.mjs");
@@ -188,5 +189,94 @@ describe("the CI gate script", () => {
     // The default paths of the script are the default paths of the run command.
     expect(path.relative(PACKAGE_DIR, DEFAULT_RECORDINGS_DIR)).toBe("recordings");
     expect(path.relative(PACKAGE_DIR, DEFAULT_BASELINE_FILE)).toBe("baseline.json");
+  }, 60_000);
+});
+
+describe("the CI gate script with the eval sets", () => {
+  const AGENT_TOOLS_NOT_RUN = "eval gate (agent-tools): not run";
+  let dir: string;
+  let pkg: string;
+  let copy: string;
+
+  beforeEach(async () => {
+    dir = await realpath(await mkdtemp(path.join(tmpdir(), "amadeus-evals-ci-gate-sets-")));
+    pkg = path.join(dir, "pkg");
+    copy = path.join(pkg, "scripts", "ci-gate.mjs");
+    await mkdir(path.dirname(copy), { recursive: true });
+    await copyFile(GATE_SCRIPT, copy);
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  /** The path of a set in the folder of the copy: the same path relative to the package folder. */
+  function inCopy(file: string): string {
+    return path.join(pkg, path.relative(PACKAGE_DIR, file));
+  }
+
+  it("examines each set of EVAL_SETS with the paths of the set, and exits 0 with no recording and no baseline", () => {
+    const run = startGate(copy, []);
+
+    expect(run.status).toBe(CLI_EXIT_OK);
+    expect(run.stderr).toBe("");
+    // The table of the script has the sets of EVAL_SETS, in the same sequence and with the same paths.
+    const label = (name: string): string => (name === CONVERSATION_SET.name ? NOT_RUN : `eval gate (${name}): not run`);
+    expect(run.stdout).toBe(
+      EVAL_SETS.map(
+        (set) =>
+          `${label(set.name)}\nNo recording is in ${inCopy(set.recordingsDir)}, and the baseline ${inCopy(set.baselineFile)} does not exist.\n`,
+      ).join(""),
+    );
+    expect(stdoutLines(run)[2]).toBe(AGENT_TOOLS_NOT_RUN);
+    expect(stdoutLines(run)[0]).toBe(NOT_RUN);
+  }, 60_000);
+
+  it("examines the agent-tools set after a failed conversation gate, and gives the first exit code that is not 0", async () => {
+    await writeFile(path.join(pkg, "baseline.json"), "{}\n", "utf8");
+
+    const run = startGate(copy, []);
+
+    expect(run.status).not.toBe(CLI_EXIT_OK);
+    expect(run.stdout).not.toContain(NOT_RUN);
+    expect(stdoutLines(run).filter((line) => line !== "")).toEqual([
+      AGENT_TOOLS_NOT_RUN,
+      `No recording is in ${inCopy(AGENT_TOOLS_SET.recordingsDir)}, and the baseline ${inCopy(AGENT_TOOLS_SET.baselineFile)} does not exist.`,
+    ]);
+  }, 60_000);
+
+  it("starts the run command of agent-tools for a baseline of the set, and keeps the not-run line of conversation", async () => {
+    await mkdir(path.join(pkg, "agent-tools"), { recursive: true });
+    await writeFile(path.join(pkg, "agent-tools", "baseline.json"), "{}\n", "utf8");
+
+    const run = startGate(copy, []);
+
+    expect(run.status).not.toBe(CLI_EXIT_OK);
+    expect(stdoutLines(run)[0]).toBe(NOT_RUN);
+    expect(run.stdout).not.toContain(AGENT_TOOLS_NOT_RUN);
+  }, 60_000);
+
+  it("examines one gate with --set=agent-tools and path options", () => {
+    const recordingsDir = path.join(dir, "recordings");
+    const baselineFile = path.join(dir, "baseline.json");
+
+    const run = startGate(GATE_SCRIPT, [
+      "--set=agent-tools",
+      `--dir=${AGENT_TOOLS_SET.scenariosDir}`,
+      `--recordings=${recordingsDir}`,
+      `--baseline=${baselineFile}`,
+    ]);
+
+    expect(run.status).toBe(CLI_EXIT_OK);
+    expect(run.stdout).toBe(
+      `${AGENT_TOOLS_NOT_RUN}\nNo recording is in ${recordingsDir}, and the baseline ${baselineFile} does not exist.\n`,
+    );
+  }, 60_000);
+
+  it("starts the run command for an unknown set name, which gives exit code 2", () => {
+    const run = startGate(GATE_SCRIPT, ["--set=nope"]);
+
+    expect(run.status).toBe(CLI_EXIT_USAGE);
+    expect(run.stdout).not.toContain("not run");
   }, 60_000);
 });

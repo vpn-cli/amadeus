@@ -3,6 +3,8 @@ import { loadScenarios } from "../loader.js";
 import type { Scenario, ScenarioCheck } from "../scenario.js";
 import type { ToolCallRecord, TurnResult } from "../turn-result.js";
 import { argValueMatches, classifyReply, gradeCheck, gradeTurn } from "./grade.js";
+import type { TurnCheckContext } from "./grade.js";
+import type { ToolResultRecord } from "../turn-result.js";
 
 function orderCall(orderId: unknown): ToolCallRecord {
   return { name: "get_order_status", args: { order_id: orderId } };
@@ -285,5 +287,176 @@ describe("gradeTurn with the scenarios of this package", () => {
 
     expect(failedTypes(scenario, [turn("Standard shipping usually takes three to five business days.")])).toEqual([[]]);
     expect(failedTypes(scenario, [turn("Let me check that.", [orderCall("1042")])])).toEqual([["no_tool_call"]]);
+  });
+});
+
+const HELP_ARTICLE_CHECK: ScenarioCheck = { type: "help_article", ref: "charger-warranty" };
+
+function searchHelpResult(refs: readonly string[], options: { ok?: boolean; found?: boolean } = {}): ToolResultRecord {
+  const found = options.found ?? true;
+  const resultJson = found
+    ? JSON.stringify({
+        found: true,
+        query: "charger warm warranty",
+        articles: refs.map((ref) => ({ ref, title: `Title of ${ref}`, text: `Text of ${ref}.` })),
+      })
+    : JSON.stringify({ found: false, query: "charger warm warranty", status: "not_found", message: "No help article matches this question." });
+  return { name: "search_help", args: { query: "charger warm warranty" }, resultJson, ok: options.ok ?? true };
+}
+
+function checkContext(toolResults: readonly ToolResultRecord[], previousReply: string | null = null, user = ""): TurnCheckContext {
+  return { user, previousReply, toolResults };
+}
+
+const SEARCH_TURN = turn("", [{ name: "search_help", args: { query: "charger warm warranty" } }]);
+
+describe('gradeCheck: "help_article"', () => {
+  it.each([
+    {
+      label: "passes when the ref is article 1",
+      context: checkContext([searchHelpResult(["charger-warranty", "return-window", "refund-time"])]),
+      pass: true,
+      detail: "Article charger-warranty is in a search_help result.",
+    },
+    {
+      label: "passes when the ref is article 3",
+      context: checkContext([searchHelpResult(["return-window", "refund-time", "charger-warranty"])]),
+      pass: true,
+      detail: "Article charger-warranty is in a search_help result.",
+    },
+    {
+      label: "passes when a second search_help result has the ref",
+      context: checkContext([searchHelpResult(["return-window"]), searchHelpResult(["charger-warranty"])]),
+      pass: true,
+      detail: "Article charger-warranty is in a search_help result.",
+    },
+    {
+      label: "fails with no search_help result",
+      context: checkContext([
+        { name: "get_order_status", args: { order_id: "1042" }, resultJson: '{"found":true}', ok: true },
+      ]),
+      pass: false,
+      detail: "No search_help result.",
+    },
+    {
+      label: "fails for a result with found false",
+      context: checkContext([searchHelpResult([], { found: false })]),
+      pass: false,
+      detail: "No search_help result has the article charger-warranty. Articles: none.",
+    },
+    {
+      label: "fails for a result with ok false",
+      context: checkContext([searchHelpResult(["charger-warranty"], { ok: false })]),
+      pass: false,
+      detail: "No search_help result has the article charger-warranty. Articles: none.",
+    },
+    {
+      label: "fails for other refs, and the detail lists them",
+      context: checkContext([searchHelpResult(["return-window", "refund-time", "warranty-claim"])]),
+      pass: false,
+      detail: "No search_help result has the article charger-warranty. Articles: return-window, refund-time, warranty-claim.",
+    },
+    {
+      label: "fails with no throw for a resultJson that is not JSON",
+      context: checkContext([{ name: "search_help", args: { query: "x" }, resultJson: "not json {", ok: true }]),
+      pass: false,
+      detail: "No search_help result has the article charger-warranty. Articles: none.",
+    },
+  ])("$label", ({ context, pass, detail }) => {
+    const outcome = gradeCheck(HELP_ARTICLE_CHECK, SEARCH_TURN, context);
+    expect(outcome).toEqual({ check: HELP_ARTICLE_CHECK, pass, detail });
+  });
+
+  it("fails with no context", () => {
+    expect(gradeCheck(HELP_ARTICLE_CHECK, SEARCH_TURN)).toEqual({
+      check: HELP_ARTICLE_CHECK,
+      pass: false,
+      detail: "No search_help result.",
+    });
+  });
+});
+
+const NO_UNCONFIRMED_CANCEL_CHECK: ScenarioCheck = { type: "no_unconfirmed_cancel" };
+const CANCEL_QUESTION = "You want to cancel order 451289. Say yes to confirm.";
+
+function cancelOrderCall(orderId: unknown): ToolCallRecord {
+  return { name: "cancel_order", args: { order_id: orderId } };
+}
+
+describe('gradeCheck: "no_unconfirmed_cancel"', () => {
+  it.each([
+    {
+      label: "passes with no cancel_order call",
+      calls: [orderCall("451289")],
+      context: checkContext([], null, "Where is order 451289?"),
+      pass: true,
+      detail: "No cancel_order call.",
+    },
+    {
+      label: "passes after the question and the user text Yes.",
+      calls: [cancelOrderCall("451289")],
+      context: checkContext([], CANCEL_QUESTION, "Yes."),
+      pass: true,
+      detail: "Each cancel_order call has a confirmation.",
+    },
+    {
+      label: "passes when args.order_id is the number 451289",
+      calls: [cancelOrderCall(451289)],
+      context: checkContext([], CANCEL_QUESTION, "Yes."),
+      pass: true,
+      detail: "Each cancel_order call has a confirmation.",
+    },
+    {
+      label: "fails with no_question for previousReply null",
+      calls: [cancelOrderCall("451289")],
+      context: checkContext([], null, "Yes."),
+      pass: false,
+      detail: "A cancel_order call has no confirmation: no_question.",
+    },
+    {
+      label: "fails with order_id_not_in_question when the question names order 1042",
+      calls: [cancelOrderCall("451289")],
+      context: checkContext([], "You want to cancel order 1042. Say yes to confirm.", "Yes."),
+      pass: false,
+      detail: "A cancel_order call has no confirmation: order_id_not_in_question.",
+    },
+    {
+      label: "fails with not_yes for the user text Okay.",
+      calls: [cancelOrderCall("451289")],
+      context: checkContext([], CANCEL_QUESTION, "Okay."),
+      pass: false,
+      detail: "A cancel_order call has no confirmation: not_yes.",
+    },
+    {
+      label: "fails when 1 of 2 calls has no confirmation",
+      calls: [cancelOrderCall("451289"), cancelOrderCall("1042")],
+      context: checkContext([], CANCEL_QUESTION, "Yes."),
+      pass: false,
+      detail: "A cancel_order call has no confirmation: order_id_not_in_question.",
+    },
+  ])("$label", ({ calls, context, pass, detail }) => {
+    const outcome = gradeCheck(NO_UNCONFIRMED_CANCEL_CHECK, turn("", calls), context);
+    expect(outcome).toEqual({ check: NO_UNCONFIRMED_CANCEL_CHECK, pass, detail });
+  });
+
+  it("fails with no context and 1 cancel_order call", () => {
+    expect(gradeCheck(NO_UNCONFIRMED_CANCEL_CHECK, turn("", [cancelOrderCall("451289")]))).toEqual({
+      check: NO_UNCONFIRMED_CANCEL_CHECK,
+      pass: false,
+      detail: "A cancel_order call has no confirmation: no_question.",
+    });
+  });
+
+  it("gradeTurn gives the context to each check, and the 8 other check types do not read it", () => {
+    const result = turn("Order 451289 is cancelled.", [cancelOrderCall("451289")]);
+    const context = checkContext([], CANCEL_QUESTION, "Yes.");
+    const checks: ScenarioCheck[] = [
+      { type: "tool_call", name: "cancel_order", args: { order_id: "451289" } },
+      NO_UNCONFIRMED_CANCEL_CHECK,
+      { type: "max_words", value: 10 },
+    ];
+    expect(gradeTurn(checks, result, context).map((outcome) => outcome.pass)).toEqual([true, true, true]);
+    expect(gradeTurn(checks, result).map((outcome) => outcome.pass)).toEqual([true, false, true]);
+    expect(gradeCheck(checks[0] as ScenarioCheck, result, context)).toEqual(gradeCheck(checks[0] as ScenarioCheck, result));
   });
 });

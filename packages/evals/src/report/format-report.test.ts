@@ -584,3 +584,49 @@ describe("firstBaselineSection", () => {
     expect(report.endsWith("\n\n")).toBe(false);
   });
 });
+
+describe("formatReport and formatRunText for a set with an optional tool", () => {
+  const TOOLS_SUITE = suiteOf(
+    scenarioSummary(
+      "help-question",
+      [[[{ type: "tool_call", name: "search_help" }, true]], [[{ type: "no_tool_call" }, false]]],
+      "fail",
+      [],
+      { tools: { helpSearch: true, actionTool: true } },
+    ),
+  );
+
+  it("puts the section Tool selection between the check types and the scenarios, with the full table", () => {
+    const report = formatReport(TOOLS_SUITE, checkGate(TOOLS_SUITE, null));
+    const lines = report.split("\n");
+    const start = lines.indexOf("## Tool selection");
+
+    expect(lines.indexOf("## Result by check type")).toBeLessThan(start);
+    expect(lines.indexOf("## Scenarios")).toBeGreaterThan(start);
+    expect(lines).toContain("The gate does not use these counts.");
+    expect(lines).toContain("Only the scenarios that ran to their end are in these counts: 1 of 1.");
+    expect(lines).toContain("Tool selection: 1 of 2 turns with a tool check are correct (50.0%, n = 2 turns).");
+    expect(lines).toContain("| Turns with a tool check that are correct | 1 of 2 (50.0%) | 2 turns |");
+    expect(lines).toContain("| `cancel_order` calls of the LLM with no confirmation | 0 of 0 | 0 calls |");
+    expect(lines).toContain("| Cancels that ran with no confirmation | 0 of 0 | 0 cancels |");
+    expect(lines).toContain("| `search_help` | 1 | 1 of 1 (100.0%) |");
+    expect(lines).toContain("| No tool call | 1 | 0 of 1 (0.0%) |");
+    const callsHeading = lines.indexOf("### cancel_order calls with no confirmation");
+    expect(lines.slice(callsHeading, callsHeading + 3)).toEqual(["### cancel_order calls with no confirmation", "", "None."]);
+  });
+
+  it("keeps the report and the run text of a suite with all tools off equal to a suite with no field tools", () => {
+    const off = suiteOf(
+      scenarioSummary("alpha", [[["tool_call", true]]], undefined, [], { tools: { helpSearch: false, actionTool: false } }),
+    );
+    const plain = suiteOf(scenarioSummary("alpha", [[["tool_call", true]]]));
+
+    expect(formatReport(off, checkGate(off, null))).toBe(formatReport(plain, checkGate(plain, null)));
+    expect(formatRunText(off, checkGate(off, null))).toBe(formatRunText(plain, checkGate(plain, null)));
+  });
+
+  it("gives the same report with options {} as with no options", () => {
+    const gate = checkGate(TOOLS_SUITE, null);
+    expect(formatReport(TOOLS_SUITE, gate, undefined, undefined, undefined, {})).toBe(formatReport(TOOLS_SUITE, gate));
+  });
+});
