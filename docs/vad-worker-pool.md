@@ -17,6 +17,7 @@ The [capacity report](capacity-report.md) gives the measured result, and section
 - A wrong value stops the server start. A wrong value is not an integer from 0 to 16, or it has characters other than digits.
 - [pool-config.test.ts](../apps/server/src/adapters/vad/pool-config.test.ts) and [factory.vad-pool.test.ts](../apps/server/src/adapters/factory.vad-pool.test.ts) have the tests of these rules.
 - `.env.example` lists the variable ([.env.example](../.env.example)).
+- `ORT_DISABLE_TELEMETRY` with the value 1 turns off the telemetry of ONNX Runtime. If the variable has no value, the server sets 1 (see section 4).
 - This task did not change the default. The decision about the default is of Vipin (see section 8).
 
 ## 3. Design
@@ -60,6 +61,22 @@ The prototype ran on Windows with Node.js v24.24.0 and `onnxruntime-node` 1.31.1
 - A worker with `unref()` that ran an inference when the main thread ended gave a crash exit code in 1 of 2 tries (n = 2).
 - The shutdown message stopped the worker in 10 of 10 tries, and the process continued (n = 10).
 
+The telemetry of ONNX Runtime can stop the exit of the process.
+The comment at the top of [ort-telemetry.ts](../apps/server/src/adapters/vad/ort-telemetry.ts) gives the facts of a prototype of 2026-12-26.
+The prototype ran on Windows 11 with Node.js v24.24.0 and `onnxruntime-node` 1.31.1.
+
+- On Windows, `onnxruntime-node` 1.31.1 starts a telemetry upload approximately 10 s after the first session.
+- A process exit 9500 ms after the first session did not end: 0 of 3 tries gave an OS exit (n = 3 tries).
+- In these tries, the JS exit event came, and the process stayed with 1 thread.
+- The exit 8500 ms and 10500 ms after the first session gave exit code 0 in 3 of 3 tries (n = 3 tries each).
+- The server sets `ORT_DISABLE_TELEMETRY=1` on the main thread before the first session, if the variable has no value.
+- The pool also sets it before the start of a worker, because a worker gets a copy of the variables of the main thread.
+- With the value 1 before the first session, the exit at 9500 ms gave exit code 0 in 3 of 3 tries (n = 3 tries).
+- The server keeps a value that the environment gives. The value 0 keeps the telemetry on: 0 of 3 tries gave an OS exit (n = 3 tries).
+
+[vad-exit-check.test.ts](../apps/server/scripts/vad-exit-check.test.ts) has the test of this rule.
+It ends a process with 1 VAD worker after the model load, and it requires exit code 0.
+
 ## 5. Runtimes
 
 - Vitest: [silero-pool.test.ts](../apps/server/src/adapters/vad/silero-pool.test.ts) starts real worker threads under Vitest. A worker thread does not get the module loader of Vitest. Thus the worker file has no relative import.
@@ -78,38 +95,43 @@ The result of a config is the minimum of the results of its runs, and n is the n
 
 | VAD workers | Logical processors | Runs (n) | Result (calls) | Result of each run (calls) |
 | --- | --- | --- | --- | --- |
-| 0 | 1 | 5 | 7 | 121, 122, 7, 55, 36 |
+| 0 | 1 | 7 | 7 | 121, 122, 7, 55, 36, 109, 106 |
 | 1 | 1 | 3 | 39 | 50, 39, 48 |
-| 1 | 2 | 3 | 0 | 0, 47, 31 |
-| 2 | 3 | 3 | 15 | 59, 15, 160 |
+| 1 | 2 | 2 | 95 | 95, 97 |
+| 2 | 3 | 2 | 224 | 229, 224 |
 
+Section 4 of the report gives the base result as its result line: 7 concurrent calls on one core (n = 7 runs).
 The base is the config with 0 VAD workers on 1 logical processor, which is the path of today.
-The base has the 2 runs of part 1 of 2026-12-24 and the 3 runs of part 2.
-The next sentences compare the result of each config with VAD workers to the result of the base.
+The base has the 2 runs of part 1 of 2026-12-24, 3 runs of part 2 and 2 runs of part 2b.
+The next lines are a copy of the comparison in section 4 of the report.
 
-1 VAD worker, 1 logical processor (n = 3 runs): 32 calls (457.1 %) more than the base (n = 5 runs).
-1 VAD worker, 2 logical processors (n = 3 runs): 7 calls (100.0 %) fewer than the base (n = 5 runs), so the pool gave no gain.
-2 VAD workers, 3 logical processors (n = 3 runs): 8 calls (114.3 %) more than the base (n = 5 runs).
+The next sentences compare each config that has VAD workers with the config that has 0 VAD workers and one logical processor.
+The config with 1 VAD worker and 1 logical processor has a result of 39 calls (n = 3 runs).
+That is 32 calls more than the 7 calls with 0 VAD workers (n = 7 runs): a gain.
+The results of the runs of the two configs overlap, so the load of the machine can be the cause of the difference.
+The config with 1 VAD worker and 2 logical processors has a result of 95 calls (n = 2 runs).
+That is 88 calls more than the 7 calls with 0 VAD workers (n = 7 runs): a gain.
+The results of the runs of the two configs overlap, so the load of the machine can be the cause of the difference.
+The config with 2 VAD workers and 3 logical processors has a result of 224 calls (n = 2 runs).
+That is 217 calls more than the 7 calls with 0 VAD workers (n = 7 runs): a gain.
+The results of the runs of the two configs do not overlap.
 
-Other programs disturbed some runs, and the note file [conditions-part2.txt](capacity-runs/conditions-part2.txt) gives the conditions.
-A step that failed `generator_late` had late mic frames from the load generator, so the machine and not only the server was slow.
+The runs of part 2b give the core limit with the number form of `--cpus`, for example `--cpus=2`.
+The base result comes from one run, [part2-w0-p1-run-1](capacity-runs/part2-w0-p1-run-1.json), which gave 7 calls (n = 1 run).
+The base runs gave 7 to 122 calls (n = 7 runs).
+The runs with 1 VAD worker on 2 logical processors gave 95 to 97 calls (n = 2 runs).
+The runs with 2 VAD workers on 3 logical processors gave 224 to 229 calls (n = 2 runs).
+A config with more logical processors gives more CPU time to all threads of the server process.
+Thus a gain does not prove that the VAD workers are the cause.
+No run has 0 VAD workers with 2 or 3 logical processors (see section 8).
 
-- [part2-w0-p1-run-1](capacity-runs/part2-w0-p1-run-1.json) gave 7 calls (n = 1 run). The CPU load of the machine before the run was 80.1 % (n = 1 sample of 1 s).
-- In that run, the step of 8 calls had a response time p95 of 2432.4 ms (n = 79 turns).
-- [part2-w1-p2-run-1](capacity-runs/part2-w1-p2-run-1.json) gave 0 calls (n = 1 run). Each step from 8 calls to 1 call failed `generator_late`.
-- In that run, the step of 1 call had a mic frame lateness p99 of 23.6 ms (n = 1500 frames).
-- [part2-w2-p3-run-2](capacity-runs/part2-w2-p3-run-2.json) gave 15 calls (n = 1 run). Its step of 16 calls failed `generator_late`, with a mic frame lateness p99 of 12.9 ms (n = 24000 frames).
-- In [part2-w2-p3-run-1](capacity-runs/part2-w2-p3-run-1.json), [part2-w0-p1-run-3](capacity-runs/part2-w0-p1-run-3.json) and [part2-w2-p3-run-3](capacity-runs/part2-w2-p3-run-3.json), one step failed `generator_late` too (64, 37, 162 calls).
-- [part2-w1-p1-run-2](capacity-runs/part2-w1-p1-run-2.json) started after 40 tries with a mean CPU load of 30 % or more (n = 6 samples of 5 s for each try).
-
-The result of the base, 7 calls (n = 1 run), comes from the disturbed run [part2-w0-p1-run-1](capacity-runs/part2-w0-p1-run-1.json).
-The base runs gave 7 to 122 calls (n = 5 runs).
-The runs with 2 VAD workers on 3 logical processors gave 15 to 160 calls (n = 3 runs).
-Each of these 2 spreads is larger than each difference above.
-Thus these runs do not show a gain or a loss of the pool.
-A run on an idle machine or on the deploy host can give the data for the decision about the default.
-Section 4 of the report gives the base result as its result line: 7 concurrent calls on one core (n = 5 runs).
+Other programs ran on the machine during the runs.
+The note files [conditions-part2.txt](capacity-runs/conditions-part2.txt) and [conditions-part2b.txt](capacity-runs/conditions-part2b.txt) give the conditions.
 The options of each run are in its Command row of the report.
+
+On 2026-12-25, 6 runs gave the core limit as a list of processor indexes.
+Their files are in the folder list-form, and the report does not read them.
+The file [about.txt](capacity-runs/list-form/about.txt) lists these runs.
 
 ## 7. Licences
 
@@ -120,10 +142,11 @@ The options of each run are in its Command row of the report.
 
 ## 8. Limits and work that is not done
 
-- The default of `VAD_WORKERS` stays 0. The decision about the default is of Vipin, with the data of section 6.
-- The machine was not idle during the runs. The note file [conditions-part2.txt](capacity-runs/conditions-part2.txt) gives the conditions.
-- The mapping of the logical processors 0, 2 and 4 to physical cores was not measured. Two of them can be on one core.
-- No run used real adapters for STT, LLM and TTS.
+- Human step: the decision about the default of `VAD_WORKERS`. The default stays 0. The decision is of Vipin, with the data of section 6.
+- Human step: a run with real adapters for STT, LLM and TTS. No run used real adapters, because such a run needs API keys.
+- The machine was not idle during the runs. The note files [conditions-part2.txt](capacity-runs/conditions-part2.txt) and [conditions-part2b.txt](capacity-runs/conditions-part2b.txt) give the conditions.
+- The option `--cpus=2` gives the logical processors 0 and 1, which can be the 2 hardware threads of one core. The mapping to physical cores was not measured.
+- No run has 0 VAD workers with 2 or 3 logical processors. Thus the runs do not separate the effect of the VAD workers from the effect of more logical processors.
 - README.md does not list `VAD_WORKERS` in its table of variables yet.
 - The pool does not join inferences into a batch. Each window is one inference.
 - The pool does not move a session to a different worker, and it does not change the thread counts of onnxruntime.
