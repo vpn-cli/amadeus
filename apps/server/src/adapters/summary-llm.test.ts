@@ -245,10 +245,10 @@ describe("createSummaryLlmAdapter: groq provider", () => {
   });
 
   it("a model with only a non-groq entry gets no reasoning options", () => {
-    const geminiEntry = DEFAULT_LLM_MODELS.find((m) => m.provider !== "groq");
-    expect(geminiEntry).toBeDefined();
+    const model = "models/gemini-3.5-flash-lite";
+    expect(DEFAULT_LLM_MODELS.some((m) => m.provider === "groq" && m.model === model)).toBe(false);
     createSummaryLlmAdapter({
-      model: geminiEntry!.model,
+      model,
       scheduler: newScheduler(),
       env: GROQ_ENV,
     });

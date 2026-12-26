@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { LlmModelEntry, SessionConfig, SessionContext } from "./types.js";
 
-export const LlmProviderSchema = z.enum(["groq", "gemini"]);
+export const LlmProviderSchema = z.enum(["groq", "gemini", "cloudflare", "local"]);
 
 export const LlmReasoningFormatSchema = z.enum(["parsed", "hidden"]);
 
@@ -28,6 +28,10 @@ export function parseLlmModels(input: unknown): readonly LlmModelEntry[] {
   }));
 }
 
+/**
+ * The default LLM failover chain: 3 Groq models. LLM_MODELS can give a different
+ * chain with gemini, cloudflare or local entries (docs/llm-failover.md).
+ */
 export const DEFAULT_LLM_MODELS: readonly LlmModelEntry[] = parseLlmModels([
   {
     provider: "groq",
@@ -46,11 +50,6 @@ export const DEFAULT_LLM_MODELS: readonly LlmModelEntry[] = parseLlmModels([
     model: "openai/gpt-oss-20b",
     reasoningEffort: "low",
     reasoningFormat: "parsed",
-  },
-  {
-    provider: "gemini",
-    model: "models/gemini-3.5-flash-lite",
-    reasoningEffort: "minimal",
   },
 ]);
 

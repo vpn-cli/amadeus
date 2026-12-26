@@ -12,6 +12,7 @@ import { SystemClock } from "../runtime/clock.js";
 import { SessionRuntime } from "../runtime/session-runtime.js";
 import { NodeTimerScheduler } from "../runtime/timers.js";
 import { InMemoryTurnStore } from "../runtime/turn-store.js";
+import { DEFAULT_LLM_MODELS } from "../session/config.js";
 import {
   prepareAgentAdapters,
   resolveAdapterSelection,
@@ -91,22 +92,17 @@ describe("adapter factory (I9)", () => {
     }
   });
 
-  it("filters Gemini entries out of SessionConfig.llmModels once and logs skipped entries", () => {
+  it("keeps the 3 Groq entries of the default chain and logs no skipped entries", () => {
     const { logger, warnings } = createTestLogger();
     const prepared = prepareAgentAdapters({
       env: { LLM_PROVIDER: "groq", GROQ_API_KEY: "test-groq-key" },
       logger,
     });
 
+    expect(prepared.sessionConfig.llmModels).toEqual(DEFAULT_LLM_MODELS);
     expect(prepared.sessionConfig.llmModels.every((m) => m.provider === "groq")).toBe(true);
     expect(prepared.sessionConfig.llmModels).toHaveLength(3);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]!.msg).toBe("skipped_unsupported_llm_models");
-    expect(warnings[0]!.obj).toEqual({
-      skippedModels: [
-        { provider: "gemini", model: "models/gemini-3.5-flash-lite" },
-      ],
-    });
+    expect(warnings).toHaveLength(0);
   });
 
   it("builds fake adapters in default mode without API keys", () => {

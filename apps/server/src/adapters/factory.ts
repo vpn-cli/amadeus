@@ -3,8 +3,12 @@ import { z } from "zod";
 import type { Clock } from "../runtime/clock.js";
 import type { TurnDetectionOptions } from "../runtime/executors/context.js";
 import type { TimerScheduler } from "../runtime/timers.js";
-import { DEFAULT_LLM_MODELS, DEFAULT_SESSION_CONFIG } from "../session/config.js";
-import type { SessionConfig } from "../session/types.js";
+import {
+  DEFAULT_LLM_MODELS,
+  DEFAULT_SESSION_CONFIG,
+  parseLlmModels,
+} from "../session/config.js";
+import type { LlmModelEntry, LlmProvider, SessionConfig } from "../session/types.js";
 import { selectSystemPrompt } from "../pipeline/prompt.js";
 import {
   DEFAULT_TURN_POLICY_CONFIG,
@@ -39,7 +43,11 @@ import { DemoSttAdapter } from "./fakes/demo-stt.js";
 import { DemoTtsAdapter } from "./fakes/demo-tts.js";
 import { FakeLlmAdapter } from "./fakes/fake-llm.js";
 import { FakeSttAdapter } from "./fakes/fake-stt.js";
+import { createCloudflareLlmAdapter } from "./llm/cloudflare.js";
+import { createGeminiLlmAdapter, normalizeGeminiModelId } from "./llm/gemini.js";
 import { createGroqHttpAgent, GroqLlmAdapter } from "./llm/groq.js";
+import { createLocalLlmAdapter, parseLocalLlmBaseUrl } from "./llm/local.js";
+import { LlmRateLimitRegistry } from "./llm/rate-limits.js";
 import { DeepgramSttAdapter } from "./stt/deepgram.js";
 import { GroqWhisperSttAdapter } from "./stt/groq-whisper.js";
 import { DEFAULT_TTS_MODEL, DeepgramTtsAdapter } from "./tts/deepgram.js";
@@ -371,6 +379,57 @@ export function loadTurnDetectorConfig(
   return { detector, policy, scoreTimeoutMs };
 }
 
+/**
+ * The variables that each LLM provider needs. An LLM_MODELS entry is removed when
+ * one of the variables of its provider is not set (no value after trim).
+ */
+export const LLM_PROVIDER_ENV_VARS: Readonly<Record<LlmProvider, readonly string[]>> =
+  Object.freeze({
+    groq: Object.freeze(["GROQ_API_KEY"]),
+    gemini: Object.freeze(["GEMINI_API_KEY"]),
+    cloudflare: Object.freeze(["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"]),
+    local: Object.freeze(["LOCAL_LLM_BASE_URL"]),
+  });
+
+/**
+ * Reads the LLM failover chain from LLM_MODELS: a JSON array of entries
+ * { provider, model, reasoningEffort, reasoningFormat? } (docs/llm-failover.md).
+ * Gives undefined when LLM_MODELS is absent or empty after trim. A value that is
+ * not valid JSON or not a valid chain throws an Error that starts with
+ * "Invalid LLM_MODELS". The message never holds the text of the value.
+ */
+export function loadLlmModels(
+  env: Record<string, string | undefined>,
+): readonly LlmModelEntry[] | undefined {
+  const raw = emptyToUndefined(env.LLM_MODELS);
+  if (raw === undefined) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Invalid LLM_MODELS: the value is not valid JSON. Give a JSON array of chain entries.");
+  }
+  try {
+    return parseLlmModels(parsed);
+  } catch (err) {
+    const detail =
+      err instanceof z.ZodError
+        ? err.issues
+            .map((issue) => `${issue.path.length > 0 ? issue.path.join(".") : "(root)"}: ${issue.message}`)
+            .join("; ")
+        : "the value is not a valid chain";
+    throw new Error(`Invalid LLM_MODELS: ${detail}`, { cause: err });
+  }
+}
+
+interface SkippedLlmModel {
+  readonly provider: LlmProvider;
+  readonly model: string;
+  readonly missingEnv: readonly string[];
+}
+
 function requireEnvKey(
   env: Record<string, string | undefined>,
   envVarName: string,
@@ -383,8 +442,9 @@ function requireEnvKey(
 }
 
 /**
- * Validates required provider keys, filters unsupported llmModels entries once,
- * and returns a per-session adapter factory.
+ * Validates required provider keys, builds the LLM failover chain once (from
+ * baseConfig.llmModels, LLM_MODELS or DEFAULT_LLM_MODELS), and returns a
+ * per-session adapter factory.
  */
 export function prepareAgentAdapters(options: {
   readonly env?: Record<string, string | undefined>;
@@ -406,6 +466,12 @@ export function prepareAgentAdapters(options: {
   readonly loadEmbeddingsAdapter?: () => Promise<EmbeddingsAdapter>;
   /** The folder of the MiniLM model files. Default: DEFAULT_EMBEDDINGS_MODEL_DIR. */
   readonly helpEmbeddingsDir?: string;
+  /**
+   * The rate-limit memory of the LLM models. Each LLM adapter of each call gets
+   * this object, so a model at its limit is skipped in all calls of the process.
+   * Default: one new LlmRateLimitRegistry for this prepareAgentAdapters call.
+   */
+  readonly llmRateLimits?: LlmRateLimitRegistry;
 } = {}): PreparedAgentAdapters {
   const env = options.env ?? process.env;
   const selection = resolveAdapterSelection(env);
@@ -449,25 +515,50 @@ export function prepareAgentAdapters(options: {
   }
 
   let effectiveModels = rawConfig.llmModels;
+  let geminiApiKey: string | undefined;
+  let cloudflareAccountId: string | undefined;
+  let cloudflareApiToken: string | undefined;
+  let localLlmBaseUrl: string | undefined;
   if (selection.llm === "groq") {
-    const groqOnly = rawConfig.llmModels.filter((m) => m.provider === "groq");
-    const skipped = rawConfig.llmModels.filter((m) => m.provider !== "groq");
-    if (skipped.length > 0) {
-      options.logger?.warn(
-        {
-          skippedModels: skipped.map((m) => ({
-            provider: m.provider,
-            model: m.model,
-          })),
-        },
-        "skipped_unsupported_llm_models",
+    // LLM_MODELS is read only for a real LLM. A wrong value throws here, so the server does not start.
+    const chain =
+      options.baseConfig?.llmModels ?? loadLlmModels(env) ?? DEFAULT_LLM_MODELS;
+    const kept: LlmModelEntry[] = [];
+    const skipped: SkippedLlmModel[] = [];
+    for (const entry of chain) {
+      const model =
+        entry.provider === "gemini" ? normalizeGeminiModelId(entry.model) : entry.model;
+      const missingEnv = LLM_PROVIDER_ENV_VARS[entry.provider].filter(
+        (name) => emptyToUndefined(env[name]) === undefined,
       );
+      if (missingEnv.length > 0) {
+        skipped.push({ provider: entry.provider, model, missingEnv });
+      } else {
+        kept.push(model === entry.model ? entry : { ...entry, model });
+      }
     }
-    if (groqOnly.length === 0) {
-      throw new Error("No Groq entries configured in SessionConfig.llmModels");
+    if (skipped.length > 0) {
+      // Variable names only, never a value.
+      options.logger?.warn({ skippedModels: skipped }, "skipped_llm_models_missing_env");
     }
-    effectiveModels = groqOnly;
+    if (kept.length === 0) {
+      throw new Error("No usable entries in SessionConfig.llmModels");
+    }
+    // Each value is read one time, here. The loop above removed each entry with an unset variable.
+    if (kept.some((m) => m.provider === "gemini")) {
+      geminiApiKey = requireEnvKey(env, "GEMINI_API_KEY");
+    }
+    if (kept.some((m) => m.provider === "cloudflare")) {
+      cloudflareAccountId = requireEnvKey(env, "CLOUDFLARE_ACCOUNT_ID");
+      cloudflareApiToken = requireEnvKey(env, "CLOUDFLARE_API_TOKEN");
+    }
+    if (kept.some((m) => m.provider === "local")) {
+      // A wrong LOCAL_LLM_BASE_URL throws here, so the server does not start.
+      localLlmBaseUrl = parseLocalLlmBaseUrl(requireEnvKey(env, "LOCAL_LLM_BASE_URL"));
+    }
+    effectiveModels = kept;
   }
+  const llmRateLimits = options.llmRateLimits ?? new LlmRateLimitRegistry();
 
   const sessionConfig: SessionConfig = {
     ...rawConfig,
@@ -610,6 +701,49 @@ export function prepareAgentAdapters(options: {
     );
   }
 
+  // One adapter for each chain entry, by its provider. Each adapter gets the shared
+  // dispatcher, the logger and the rate-limit memory of the process.
+  const createChainLlmAdapter = (entry: LlmModelEntry): LlmAdapter => {
+    const shared = {
+      promptVersion,
+      dispatcher: groqDispatcher!,
+      rateLimits: llmRateLimits,
+      ...(options.logger !== undefined ? { logger: options.logger } : {}),
+    };
+    switch (entry.provider) {
+      case "groq":
+        return new GroqLlmAdapter({
+          apiKey: groqApiKey!,
+          model: entry.model,
+          reasoningEffort: entry.reasoningEffort,
+          ...(entry.reasoningFormat !== undefined
+            ? { reasoningFormat: entry.reasoningFormat }
+            : {}),
+          ...shared,
+        });
+      case "gemini":
+        return createGeminiLlmAdapter({
+          apiKey: geminiApiKey!,
+          model: entry.model,
+          reasoningEffort: entry.reasoningEffort,
+          ...shared,
+        });
+      case "cloudflare":
+        return createCloudflareLlmAdapter({
+          accountId: cloudflareAccountId!,
+          apiToken: cloudflareApiToken!,
+          model: entry.model,
+          ...shared,
+        });
+      case "local":
+        return createLocalLlmAdapter({
+          baseUrl: localLlmBaseUrl!,
+          model: entry.model,
+          ...shared,
+        });
+    }
+  };
+
   return {
     selection,
     ttsVoice,
@@ -651,22 +785,7 @@ export function prepareAgentAdapters(options: {
           ? [new DemoLlmAdapter({ scheduler: ctx.scheduler })]
           : selection.llm === "fake"
           ? [new FakeLlmAdapter({ scheduler: ctx.scheduler })]
-          : sessionConfig.llmModels.map(
-              (entry) =>
-                new GroqLlmAdapter({
-                  apiKey: groqApiKey!,
-                  model: entry.model,
-                  reasoningEffort: entry.reasoningEffort,
-                  promptVersion,
-                  ...(entry.reasoningFormat !== undefined
-                    ? { reasoningFormat: entry.reasoningFormat }
-                    : {}),
-                  dispatcher: groqDispatcher!,
-                  ...(options.logger !== undefined
-                    ? { logger: options.logger }
-                    : {}),
-                }),
-            );
+          : sessionConfig.llmModels.map((entry) => createChainLlmAdapter(entry));
 
       const ttsAdapter: TtsAdapter =
         selection.tts === "demo"
