@@ -328,7 +328,7 @@ YOUR JOB NOW: PLAN. Do not write product code. Do not change a file in the work 
 ${TASK_BLOCK}
 
 1. Read AGENTS.md, the part of docs/ARCHITECTURE.md for this task, and the code that the task touches.
-2. Divide the task into at most ${maxSubtasks} small subtasks. One subtask is one commit with one purpose. A worker agent with no memory of this plan does each subtask, so each subtask must be complete in itself.
+2. Divide the task into at most ${maxSubtasks} small subtasks. One subtask is one commit with one purpose. Use as few subtasks as the task needs: each subtask adds a worker and a verifier. Put all the doc changes of the task (files in docs/, the ROADMAP row, README.md) in one subtask. A worker agent with no memory of this plan does each subtask, so each subtask must be complete in itself.
 3. For each subtask give:
    - files: the exact repo-relative paths that the worker can make or change, test files included. No globs.
    - interfaces: the exact names, signatures and paths that a check or a later subtask uses. The verifier writes its checks from this text before the code exists, so be exact.
@@ -453,7 +453,7 @@ STATUS OF EACH SUBTASK:
 ${fence('SUBTASKS', subtaskStatus)}
 
 1. Run 'git -C ${cwd} status --short' (it must print nothing) and 'git -C ${cwd} log --oneline -20'.
-2. Gates. Do the steps of .agents/skills/check/SKILL.md in the work tree. If package.json does not have a script that the skill names, skip that step and say so.
+2. Gates. In the work tree, run 'pnpm -r typecheck' and 'pnpm lint'. Then run the tests of each changed package and of each package that depends on it: 'pnpm -r --workspace-concurrency=1 --filter "...[$(git merge-base origin/main HEAD)]" --filter "!amadeus" test'. If no package changed, say so. Do not run the tests of the other packages: CI runs the full suite on the pull request before the merge.
 3. For each eval, do "how" exactly. Give the verdict "pass", "fail", "needs-human" (kind "human") or "cannot-judge" (the eval cannot be run as it is written; say why). Give evidence for each verdict: the command, the exit code, the lines.
 4. Verdict of the run: "pass" only when each gate passes and each "must" eval has the verdict "pass" or "needs-human". A "cannot-judge" on a "must" eval makes the run "fail".
 5. failures: one entry for each failed eval or gate, written for the agent that plans the repair: what you saw, what you expected, and where.
