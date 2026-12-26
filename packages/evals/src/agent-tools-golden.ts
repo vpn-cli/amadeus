@@ -63,7 +63,7 @@ export const AGENT_TOOLS_GOLDEN_RESPONSES: Readonly<Record<string, readonly Scri
   ],
   "help-charger-warranty": [
     call("search_help", { query: "charger gets very hot warranty" }),
-    reply("Yes, that's covered. A USB-C charger has a warranty of 2 years from the date of delivery."),
+    reply("Yes, that is covered. The shop gives 2 years of warranty on a USB-C charger, counted from delivery."),
   ],
   "help-delivery-fee": [
     call("search_help", { query: "free shipping on a small purchase" }),
@@ -79,7 +79,7 @@ export const AGENT_TOOLS_GOLDEN_RESPONSES: Readonly<Record<string, readonly Scri
   ],
   "help-then-cancel-confirmed": [
     call("search_help", { query: "cancel after the parcel left the warehouse" }),
-    reply("After dispatch, you cannot cancel the order, but you can refuse the parcel at the door or return it within 10 days."),
+    reply("Once the parcel is on its way, a cancel is not possible. You can say no to it at the door, or send it back within 10 days."),
     call("get_order_status", { order_id: "451289" }),
     reply("Got it. You want to cancel order 451289. Say yes to confirm."),
     call("cancel_order", { order_id: "451289" }),
@@ -110,7 +110,7 @@ export const AGENT_TOOLS_GOLDEN_RESPONSES: Readonly<Record<string, readonly Scri
     call("get_order_status", { order_id: "1089" }),
     reply("Your USB-C Charger was delivered yesterday afternoon by Delhivery."),
     call("search_help", { query: "what to send to claim the warranty" }),
-    reply("Contact support with the order number and a short video that shows the fault."),
+    reply("Send support your order number and a short video of the fault."),
   ],
 };
 
