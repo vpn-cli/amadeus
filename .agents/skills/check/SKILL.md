@@ -17,7 +17,7 @@ The recorded-audio integration tests are in `apps/server/src/runtime/recorded-au
 
 Step 3 runs these tests. The `test` script of `apps/server` runs Vitest with its default include pattern. That pattern matches each file that ends in `.test.ts`, and this file ends in `.test.ts`.
 
-In CI, the `Test` step of `.github/workflows/ci.yml` runs these tests with `pnpm -r test`. The `Server coverage` step runs them again.
+In CI, the `Server coverage` step of the job `coverage` in `.github/workflows/ci.yml` runs these tests one time. The job `ci` does not run the tests of `apps/server`, `packages/audio` and `packages/protocol`.
 
 No package.json has a separate script for these tests. To run only this file, run this command from the repo root:
 

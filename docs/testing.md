@@ -20,7 +20,9 @@ Start each command from the repo root. No layer needs an API key, except the liv
 
 The CI steps of the layers are in `.github/workflows/ci.yml`:
 
-- The step `Test` of the job `ci` runs the layers of rows 1 to 4 and of row 7.
+- The step `Test (web and evals)` of the job `ci` runs the tests of `apps/web` and `packages/evals`.
+- The job `coverage` runs the tests of `apps/server`, `packages/audio` and `packages/protocol` one time, with coverage.
+- Together, these 2 jobs run the layers of rows 1 to 4 and of row 7. The 2 jobs run in parallel.
 - The steps `E2E (echo mode)` and `E2E (agent mode, fake adapters)` of the job `e2e` run the layer of row 5.
 - The step `Eval gate (replay)` of the job `ci` runs the layer of row 6.
 
@@ -36,15 +38,15 @@ The rules are in `.claude/workflows/orchestrate.js`, at lines 359, 409 and 433:
 - Line 409 is a rule for the worker: "Do not change a locked file".
 - Line 433 is a rule for the check of the verifier: each locked file "must be identical to its copy".
 
-The worker writes its own tests in the `*.test.ts` file next to the locked test. Thus the 2 files test the same module, and the step `Test` runs both.
+The worker writes its own tests in the `*.test.ts` file next to the locked test. Thus the 2 files test the same module, and CI runs both.
 
 The script does not give the name of a locked test: the verifier selects it. Some locked tests have the name `*.locked.test.ts`. Other locked tests have a first comment line that starts with `Locked test of subtask`.
 
 ## Coverage
 
-The job `ci` measures the code coverage of `apps/server`, `packages/audio` and `packages/protocol`. If a value is below its threshold, the step fails.
+The job `coverage` measures the code coverage of `apps/server`, `packages/audio` and `packages/protocol`. If a value is below its threshold, the step fails.
 
-The steps of the job `ci` in `.github/workflows/ci.yml` are:
+The steps of the job `coverage` in `.github/workflows/ci.yml` are:
 
 - The step `Server coverage` runs `pnpm --filter @amadeus/server exec vitest run --coverage`.
 - The step `Audio coverage` runs `pnpm -C packages/audio exec vitest run --coverage`.
