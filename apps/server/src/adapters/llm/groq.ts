@@ -7,6 +7,7 @@ import {
   type LlmStreamEvent,
   type ToolDefinition,
 } from "../types.js";
+import { llmRateLimitKey, type LlmRateLimitRegistry } from "./rate-limits.js";
 
 const DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1";
 
@@ -323,6 +324,13 @@ export interface GroqLlmAdapterOptions {
   readonly temperature?: number;
   readonly promptVersion?: string;
   readonly logger?: GroqStreamLogger;
+  /** The provider name in logs and in the rate-limit key. Default "groq". */
+  readonly name?: string;
+  /**
+   * Process-wide rate-limit memory. When it is set, a model at its limit is skipped
+   * with no request. With no registry, each stream sends its request as before.
+   */
+  readonly rateLimits?: LlmRateLimitRegistry;
 }
 
 interface SseEvent {
@@ -763,17 +771,27 @@ function isAbortError(err: unknown, signal?: AbortSignal): boolean {
   return err instanceof Error && err.name === "AbortError";
 }
 
+/** The authorization header of a request, or no header if the API key is empty. */
+function authorizationHeader(apiKey: string): Record<string, string> {
+  return apiKey === "" ? {} : { authorization: `Bearer ${apiKey}` };
+}
+
 /**
- * Streaming Groq Chat Completions adapter backed by undici HTTP/2.
+ * Streaming OpenAI-compatible Chat Completions adapter backed by undici HTTP/2.
+ * The default endpoint is Groq; baseUrl and name select a different endpoint.
  */
 export class GroqLlmAdapter implements LlmAdapter {
-  readonly name = "groq" as const;
+  readonly name: string;
   readonly model: string;
+  /** The endpoint, with no trailing "/". */
+  readonly baseUrl: string;
+  readonly rateLimits: LlmRateLimitRegistry | undefined;
+  /** The key of this model in the rate-limit registry. */
+  readonly rateLimitKey: string;
 
   readonly #apiKey: string;
   readonly #reasoningEffort: string | undefined;
   readonly #reasoningFormat: "parsed" | "hidden" | undefined;
-  readonly #baseUrl: string;
   readonly #dispatcher: Dispatcher;
   readonly #maxTokens: number;
   readonly #temperature: number;
@@ -782,13 +800,16 @@ export class GroqLlmAdapter implements LlmAdapter {
 
   constructor(options: GroqLlmAdapterOptions) {
     this.#apiKey = options.apiKey;
+    this.name = options.name ?? "groq";
     this.model = options.model;
     this.#reasoningEffort = options.reasoningEffort;
     this.#reasoningFormat = options.reasoningFormat;
-    this.#baseUrl = (options.baseUrl ?? DEFAULT_GROQ_BASE_URL).replace(
+    this.baseUrl = (options.baseUrl ?? DEFAULT_GROQ_BASE_URL).replace(
       /\/$/,
       "",
     );
+    this.rateLimits = options.rateLimits;
+    this.rateLimitKey = llmRateLimitKey(this.name, this.baseUrl, this.model);
     this.#dispatcher = options.dispatcher ?? createGroqHttpAgent();
     this.#maxTokens = options.maxTokens ?? 512;
     this.#temperature = options.temperature ?? 0.2;
@@ -809,12 +830,12 @@ export class GroqLlmAdapter implements LlmAdapter {
     let aborted = signal?.aborted === true;
 
     try {
-      const response = await undiciFetch(`${this.#baseUrl}/models`, {
+      const response = await undiciFetch(`${this.baseUrl}/models`, {
         method: "GET",
         dispatcher: trackedDispatcher,
         ...(signal !== undefined ? { signal } : {}),
         headers: {
-          authorization: `Bearer ${this.#apiKey}`,
+          ...authorizationHeader(this.#apiKey),
           accept: "application/json",
         },
       });
@@ -883,6 +904,29 @@ export class GroqLlmAdapter implements LlmAdapter {
         return;
       }
 
+      // A model at its limit is skipped with no request, no wait and no timer.
+      const rateLimits = self.rateLimits;
+      if (rateLimits !== undefined) {
+        const waitMs = rateLimits.waitMs(self.rateLimitKey);
+        if (waitMs > 0) {
+          self.#logger?.warn(
+            {
+              event: "llm_rate_limit_skip",
+              provider: self.name,
+              model: self.model,
+              waitMs,
+            },
+            "llm_rate_limit_skip",
+          );
+          throw new AdapterError({
+            stage: "llm",
+            code: "llm_rate_limit",
+            message: `rate_limit_skip: ${self.model} waits ${waitMs} ms`,
+            retryable: true,
+          });
+        }
+      }
+
       const body: Record<string, unknown> = {
         model: self.model,
         messages: serializeMessages(messages),
@@ -911,12 +955,12 @@ export class GroqLlmAdapter implements LlmAdapter {
       );
       tracker.dispatchAt = performance.now();
       try {
-        response = await undiciFetch(`${self.#baseUrl}/chat/completions`, {
+        response = await undiciFetch(`${self.baseUrl}/chat/completions`, {
           method: "POST",
           dispatcher: trackedDispatcher,
           signal,
           headers: {
-            authorization: `Bearer ${self.#apiKey}`,
+            ...authorizationHeader(self.#apiKey),
             "content-type": "application/json",
             accept: "text/event-stream",
           },
@@ -938,6 +982,36 @@ export class GroqLlmAdapter implements LlmAdapter {
       }
       if (tracker.headersAt === null) {
         tracker.headersAt = performance.now();
+      }
+
+      if (rateLimits !== undefined) {
+        if (response.status === 429) {
+          const waitMs = rateLimits.noteRateLimited(self.rateLimitKey, response.headers);
+          self.#logger?.info?.(
+            {
+              event: "llm_rate_limit_noted",
+              provider: self.name,
+              model: self.model,
+              waitMs,
+              status: 429,
+            },
+            "llm_rate_limit_noted",
+          );
+        } else if (response.ok) {
+          const waitMs = rateLimits.noteResponse(self.rateLimitKey, response.headers);
+          if (waitMs > 0) {
+            self.#logger?.info?.(
+              {
+                event: "llm_rate_limit_noted",
+                provider: self.name,
+                model: self.model,
+                waitMs,
+                status: response.status,
+              },
+              "llm_rate_limit_noted",
+            );
+          }
+        }
       }
 
       if (!response.ok) {
