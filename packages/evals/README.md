@@ -567,6 +567,48 @@ A recording holds the output of the LLM adapter, not the raw stream of the provi
 
 Example: rule G26 changes the output of the Groq adapter for `injection-markdown-format`. Thus the branch removes the recording of this scenario.
 
+## Prompt version of the eval sessions
+
+The constant `EVAL_PROMPT_VERSION` in packages/evals/src/runner/prompt-version.ts sets the prompt version of each eval session. Its value is `voice-v3.3`.
+
+The runner gives this version to the server function `resolvePromptProfile` (apps/server/src/agent/prompt-profile.ts). This function gives the system prompt, the tool definitions, the place of the context lines and the history cap.
+
+The server default is `voice-v4`, but the recordings hold `voice-v3.3` requests. Thus `voice-v3.3` keeps the recordings valid, and the run command replays them with no change.
+
+The eval commands have no option for the prompt version. A test can give the option `promptVersion` to `runScenario`.
+
+### Move the evals to voice-v4
+
+Do these steps:
+
+1. Change the value of `EVAL_PROMPT_VERSION` to `voice-v4`. This change is 1 line.
+2. Then all 40 recordings are out of date. Read the request plan with `pnpm eval record`.
+3. Do the live record run of the 40 scenarios, as the section `Live record run` tells. Only a person starts this run.
+4. The run needs 146 necessary remaining requests. Thus it needs about 2 days.
+5. Update the baseline and the report, and commit them with the recordings, as step 5 of the section `Live record run` tells.
+
+### Request size report
+
+Run this command from the repo root: `pnpm -C packages/evals prompt-size`. It sends no request, reads no key and writes no file.
+
+The command reads the 119 requests of the 40 conversation recordings. It builds each request again with `voice-v3.3` and with `voice-v4`. The history, the user message and the tool messages stay the same.
+
+The `voice-v3.3` copy of each request is equal to the recorded request. The test packages/evals/src/prompt-size/measure.test.ts makes sure of this.
+
+The unit is characters. The count includes the text of each message, each tool call and the JSON text of each tool definition.
+
+The output has these lines:
+
+- `SIZE`: the mean, median, minimum and maximum size for each version, with the default tools and with both optional tools.
+- `CHANGE`: the change of the mean size from `voice-v3.3` to `voice-v4`, in percent.
+- `FIXED`: the characters of the system prompt and of the tool definitions of each version and tool set.
+- `HISTORY`: the maximum history of a request in estimated tokens, and the number of requests over the `voice-v4` cap of 600.
+- `RESULT`: the mean size before and after with the default tools.
+
+With the default tools, the mean size goes from 2235.4 to 1610.4 characters (n = 119 requests, -28.0%). With both optional tools, it goes from 3935.4 to 2939.4 characters (n = 119 requests, -25.3%).
+
+The largest history is 431 estimated tokens (n = 119 requests). Thus the `voice-v4` history cap of 600 removes no earlier turn from these requests.
+
 ## Agent tools set
 
 The agent-tools set is a second eval set. Its scenarios turn on the tools `search_help` and `cancel_order`. The scenarios of the conversation set use the default tool list only.
@@ -588,8 +630,8 @@ A scenario file can have the field `tools` with the 2 boolean values `helpSearch
 
 The runner gets the parts of the session from the same server functions that apps/server/src/adapters/factory.ts uses:
 
-- `selectSystemPrompt` gives the system prompt.
-- `toolDefinitionsFor` gives the tool definitions.
+- `resolvePromptProfile` gives the system prompt, the tool definitions, the place of the context lines and the history cap. It uses `selectSystemPrompt` and `toolDefinitionsFor`.
+- The prompt version is `EVAL_PROMPT_VERSION`. The section `Prompt version of the eval sessions` gives the rule.
 - `loadHelpCorpus` and `createLexicalHelpRetriever` give the help corpus and the lexical retriever of `search_help`.
 - The class `AppToolExecutor` runs the tools. Before a cancel, it applies the guard `checkSpokenConfirmation` of the server.
 

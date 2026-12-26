@@ -14,13 +14,14 @@ import { VirtualTimerScheduler } from "@amadeus/server/src/runtime/timers.js";
 import { InMemoryTurnStore, type StoredToolCall } from "@amadeus/server/src/runtime/turn-store.js";
 import { DEFAULT_SESSION_CONFIG } from "@amadeus/server/src/session/config.js";
 import type { SessionConfig } from "@amadeus/server/src/session/types.js";
+import type { PromptVersionName } from "@amadeus/server/src/pipeline/prompt.js";
 import type { SeededOrderRecord } from "@amadeus/server/src/tools/order-status.js";
-import { AppToolExecutor } from "@amadeus/server/src/tools/registry.js";
 import { type CheckOutcome, gradeTurn, type TurnCheckContext } from "../graders/grade.js";
 import type { Scenario, ScenarioTools } from "../scenario.js";
 import type { ToolResultRecord, TurnResult } from "../turn-result.js";
 import { EvalClock } from "./eval-clock.js";
 import { LlmTap, parseToolArguments, type TappedLlmRequest } from "./llm-tap.js";
+import { EVAL_PROMPT_VERSION } from "./prompt-version.js";
 import { resolveToolProfile } from "./tool-profile.js";
 
 /** The time zone of a scenario that gives none. */
@@ -73,8 +74,14 @@ export interface RunScenarioOptions {
   readonly realNow?: () => number;
   /** Default: the default session config of the server. */
   readonly config?: SessionConfig;
-  /** Default: the default system prompt of the server. */
+  /** Default: the system prompt of the prompt profile of the session (see `promptVersion`). */
   readonly systemPrompt?: string;
+  /**
+   * The prompt version of the session. The system prompt, the tool definitions, the place of the
+   * context lines and the history cap come from `resolveToolProfile` with this version.
+   * Default: `EVAL_PROMPT_VERSION`.
+   */
+  readonly promptVersion?: PromptVersionName;
   /** Default: `DEFAULT_MAX_TURN_MS`. */
   readonly maxTurnMs?: number;
   /**
@@ -220,9 +227,9 @@ export interface SessionRunSpec {
   /** The tool data, as in the `orders` field of a scenario. Default: the seeded orders of the server. */
   readonly orders?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /**
-   * The optional tools of the session, as in the `tools` field of a scenario. Given: the tool
-   * executor and the default system prompt come from `resolveToolProfile`. Not given: the default
-   * tool list and the default system prompt of the server.
+   * The optional tools of the session, as in the `tools` field of a scenario. Not given: both
+   * tools off (the default tool list). The tool executor, the default system prompt, the place of
+   * the context lines and the history cap come from `resolveToolProfile` with these tools.
    */
   readonly tools?: ScenarioTools;
   /** The maximum number of turns: a whole number of 1 or more. */
@@ -265,15 +272,14 @@ export async function runSession(spec: SessionRunSpec, options: RunScenarioOptio
   const maxTurnMs = options.maxTurnMs ?? DEFAULT_MAX_TURN_MS;
   const wallStartMs = Date.parse(spec.now ?? DEFAULT_EVAL_NOW);
 
-  // With spec.tools, the tools and the prompt come from the server functions (resolveToolProfile).
-  // With no spec.tools, the executor and the prompt are as before.
-  const profile = spec.tools !== undefined ? resolveToolProfile(spec.tools) : undefined;
+  // One profile for each session: the request settings come from the server (resolvePromptProfile).
+  const profile = resolveToolProfile(
+    spec.tools ?? { helpSearch: false, actionTool: false },
+    options.promptVersion ?? EVAL_PROMPT_VERSION,
+  );
   const orderRecords = spec.orders !== undefined ? toOrderRecords(spec.orders) : undefined;
-  const toolExecutor =
-    profile !== undefined
-      ? profile.createToolExecutor(orderRecords)
-      : new AppToolExecutor(orderRecords !== undefined ? { orders: orderRecords } : {});
-  const systemPrompt = options.systemPrompt ?? profile?.systemPrompt;
+  const toolExecutor = profile.createToolExecutor(orderRecords);
+  const systemPrompt = options.systemPrompt ?? profile.systemPrompt;
 
   const clock = new EvalClock(wallStartMs);
   const scheduler = new VirtualTimerScheduler(clock);
@@ -324,7 +330,9 @@ export async function runSession(spec: SessionRunSpec, options: RunScenarioOptio
     turnStore,
     turnTimer: new TurnTimer(),
     transport,
-    ...(systemPrompt !== undefined ? { systemPrompt } : {}),
+    systemPrompt,
+    contextPlacement: profile.contextPlacement,
+    historyTokenCap: profile.historyTokenCap,
   });
 
   const sessionEnded = (): boolean => transportClosed || runtime.isClosed || runtime.state.state === "ENDED";
