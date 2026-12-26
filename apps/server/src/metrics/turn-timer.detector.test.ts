@@ -4,7 +4,10 @@ import { TurnTimer } from "./turn-timer.js";
 // Locked test of the verifier (run 20261226-1012-turnrt, subtask S3).
 // The turn detector stage: its marks in the turn timer. The turn_metrics event gets no new key.
 
-/** The keys of buildMetrics at the base commit e1488fe (the turn_metrics event with no "type"). */
+/**
+ * The keys of buildMetrics at the base commit e1488fe (the turn_metrics event with no "type"),
+ * plus the 2 start offsets of the approved contract change wfall-4.
+ */
 const BASE_METRIC_KEYS = [
   "turn_id",
   "t0_seq",
@@ -13,6 +16,8 @@ const BASE_METRIC_KEYS = [
   "llm_first_token_ms",
   "first_sentence_ms",
   "tool_ms",
+  "first_sentence_start_ms",
+  "tool_start_ms",
   "ack_audio_ms",
   "tts_first_audio_ms",
   "total_ms",
