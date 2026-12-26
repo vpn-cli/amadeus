@@ -27,7 +27,13 @@ The failover rules did not change:
 - If a model gives an error or a timeout before its first token, the runtime starts the next model of the chain.
 - If a model is at its rate limit, the adapter skips it with no request (section 3). The runtime then starts the next model.
 - The first-token timeout is 2,000 ms for each model. All models of one request share the `llm_budget` of 3,500 ms.
-- If each model of the chain is skipped or refused, the runtime plays the fallback clip and goes back to `LISTENING`. The fallback text did not change.
+- If each model of the chain is skipped or refused, the runtime plays the fallback clip and goes back to `LISTENING`.
+
+The cause of the failure selects the fallback clip ([prompt-v4.md](prompt-v4.md)):
+
+- A failure of the LLM chain (a rate limit, a timeout or a provider error) gives the agent error clip. Its text is "Sorry, I am having trouble on my side. Please try again in a moment.".
+- Audio that the agent did not hear or did not understand gives the clip "Sorry, I didn't catch that, could you repeat?".
+- Each clip plays with no LLM request. Until the file `fallback-error.pcm` is in the repo, the second clip plays for each cause.
 
 ## 2. How to turn on each provider
 
@@ -215,13 +221,51 @@ The results are:
 
 The mock times are not live times. In live call 3 of 2026-12-26, Groq refused a model 19 times from turn 8. The median `llm_first_token_ms` went from 390.8 ms (n = 7 turns) to 859.7 ms (n = 7 turns). On 2 turns, all 3 models were refused, and the fallback clip played.
 
+### Speed test from India (2026-12-26)
+
+Vipin ran a speed test from India on 2026-12-26 with real keys. Each provider got 20 requests (n = 20 requests for each provider). The outputs are `speedtest-2026-12-26.txt` and `speedtest-cloudflare-2026-12-26.txt` in the local handoff folder (not in git).
+
+| Provider and model | Requests ok | First token median | First token p90 | First token min | Total median | Tool calls |
+| --- | --- | --- | --- | --- | --- | --- |
+| `gemini` `gemini-3.5-flash-lite` | 20 of 20 | 2681.1 ms | 4027.1 ms | 521.0 ms | 2888.0 ms | 7 |
+| `cloudflare` `@cf/google/gemma-4-26b-a4b-it` | 16 of 20 | 3435.1 ms | 7663.9 ms | 1139.7 ms | 3609.2 ms | 0 |
+
+The results are:
+
+- Gemini `gemini-3.5-flash-lite`: 20 of 20 requests were ok (n = 20 requests). The first token median was 2681.1 ms, the p90 was 4027.1 ms and the min was 521.0 ms. The total median was 2888.0 ms. The replies had 7 tool calls in 20 requests.
+- Cloudflare `@cf/google/gemma-4-26b-a4b-it`: 16 of 20 requests were ok (n = 20 requests). The replies had 0 tool calls in 20 requests.
+- The Cloudflare times are of the 16 requests that were ok (n = 16 requests). The first token median was 3435.1 ms, the p90 was 7663.9 ms and the min was 1139.7 ms. The total median was 3609.2 ms.
+- 4 of 20 Cloudflare requests failed (n = 20 requests). Requests 8 and 18 gave `length_no_output`: the stream got to `max_tokens` with no text and no tool call. Requests 13 and 14 gave no token.
+
+### Why the chain is 3 Groq models, then Gemini
+
+The Groq models are first because they are fast. The Groq first-token median was 394.1 ms (n = 60 turns, [latency-report.md](latency-report.md)).
+
+The first-token timeout is 2,000 ms for each model. The Gemini median of 2681.1 ms (n = 20 requests) is above this limit. Thus Gemini is too slow as a first model.
+
+Gemini is good as the last model. It is used only when the 3 Groq models are at their rate limits, as in live call 3. It then gives a reply when its first token comes in less than 2,000 ms. If it does not, the agent error clip plays, as without Gemini.
+
+Cloudflare is not in the chain for 3 reasons:
+
+- It is slow. Its first-token median was 3435.1 ms (n = 16 requests).
+- 4 of 20 requests failed (n = 20 requests).
+- It made 0 tool calls in 20 requests (n = 20 requests). Thus it cannot look up an order.
+
+The code default chain did not change. It has the 3 Groq models only. This chain is a recommendation. To use it, put this line in `.env`, and set `GEMINI_API_KEY`:
+
+```
+LLM_MODELS=[{"provider":"groq","model":"qwen/qwen3.8-27b","reasoningEffort":"low","reasoningFormat":"parsed"},{"provider":"groq","model":"openai/gpt-oss-120b","reasoningEffort":"low","reasoningFormat":"parsed"},{"provider":"groq","model":"openai/gpt-oss-20b","reasoningEffort":"low","reasoningFormat":"parsed"},{"provider":"gemini","model":"gemini-3.5-flash-lite","reasoningEffort":"minimal"}]
+```
+
+Read the data rule of Gemini in section 5 before you use this chain. The free tier of Gemini can use the speech of a caller to train models.
+
 ## 8. Open items for Vipin
 
 - Decide about the extra keys `GEMINI_API_KEY_2` to `GEMINI_API_KEY_4`. The terms of Google forbid more projects to get more limit (terms risk). The server does not use these keys.
 - The extra Groq keys `GROQ_API_KEY_2` and `GROQ_API_KEY_3` are decided: Vipin accepted the terms risk on 2026-12-27 (section 4). Set `GROQ_API_KEY_FALLBACKS` in `.env` to use them.
 - Do a live call with `GROQ_API_KEY_FALLBACKS` set. Make sure that a 429 on one key goes to the next key. The tests use a mock server only.
 - Get a free Gemini key and a free Cloudflare account and API token, if you want those entries. The Gemini key needs no payment card. The research found no card rule for the Workers Free plan of Cloudflare.
-- Do a first-token test of Gemini and Cloudflare from India with real keys (n = 20 requests or more for each model). Then fix their order in the chain.
+- The speed test of Gemini and Cloudflare from India was done on 2026-12-26 ([speed test](#speed-test-from-india-2026-12-26)). The recommended chain is 3 Groq models, then Gemini. Decide if you set this `LLM_MODELS` chain in `.env`.
 - Run the eval sets of `packages/evals` for each new model before it goes into the chain. The tool-call quality changes from model to model.
 - Do a live call with the new chain.
 - The support of `reasoning_effort` and `stream_options` on the Gemini, Cloudflare and local endpoints is not tested live. The unit tests use mock servers only.
