@@ -241,6 +241,13 @@ export function handleAgentVoiceConnection(
     ...(adapters.turnDetection !== undefined
       ? { turnDetection: adapters.turnDetection }
       : {}),
+    // The request layout of the prompt version (G31). Not set: the layout of voice-v3.3.
+    ...(adapters.contextPlacement !== undefined
+      ? { contextPlacement: adapters.contextPlacement }
+      : {}),
+    ...(adapters.historyTokenCap !== undefined
+      ? { historyTokenCap: adapters.historyTokenCap }
+      : {}),
   });
   runtimeRef.current = runtime;
 

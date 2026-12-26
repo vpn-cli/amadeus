@@ -100,7 +100,8 @@ export interface TurnStore {
   addUsage(delta: UsageDelta): void;
 }
 
-const DEFAULT_HISTORY_TOKEN_CAP = 1500;
+/** The history cap of an LLM request, in estimated tokens, when a call gives no cap (voice-v3.3). */
+export const DEFAULT_HISTORY_TOKEN_CAP = 1500;
 const CHARS_PER_TOKEN = 4;
 const MESSAGE_TOKEN_OVERHEAD = 4;
 

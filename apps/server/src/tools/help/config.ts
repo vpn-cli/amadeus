@@ -1,8 +1,8 @@
 /**
- * Help search config from the environment. The help search is off by default,
- * because the tool search_help changes the tool list and the system prompt, and
- * then the eval recordings are out of date. A wrong value throws, so that a typing
- * error does not change the behavior without a message.
+ * Help search config from the environment. The default comes from the caller: the
+ * factory gives the default of the prompt version (on for voice-v4, off for
+ * voice-v3.3, so that the eval recordings of voice-v3.3 still replay). A wrong value
+ * throws, so that a typing error does not change the behavior without a message.
  */
 export interface HelpSearchConfig {
   /** true: the tool search_help and the help paragraph are in each call (with a real LLM only). */
@@ -21,14 +21,17 @@ function valueOf(raw: string | undefined): string | undefined {
 }
 
 /**
- * Parses HELP_SEARCH. "on" gives enabled true. "off", no value, "" or only spaces
- * give enabled false. A different value throws an Error that names HELP_SEARCH.
+ * Parses HELP_SEARCH. "on" gives enabled true. "off" gives enabled false. No value,
+ * "" or only spaces give the default: enabled true when defaultEnabled is true, else
+ * enabled false. A different value throws an Error that names HELP_SEARCH.
  */
 export function loadHelpSearchConfig(
   env: Record<string, string | undefined> = process.env,
+  defaultEnabled = false,
 ): HelpSearchConfig {
   const value = valueOf(env.HELP_SEARCH);
-  if (value === undefined || value === "off") return HELP_SEARCH_CONFIG_OFF;
+  if (value === undefined) return defaultEnabled ? { enabled: true } : HELP_SEARCH_CONFIG_OFF;
+  if (value === "off") return HELP_SEARCH_CONFIG_OFF;
   if (value === "on") return { enabled: true };
   throw new Error(`HELP_SEARCH must be "on" or "off", not ${JSON.stringify(value)}`);
 }

@@ -1,3 +1,4 @@
+import { isGoodbyeOnly } from "../pipeline/closing-turn.js";
 import { computeHeardPrefix } from "./heard.js";
 import type {
   Effect,
@@ -271,8 +272,59 @@ export function clearActiveTurnFields(state: SessionContext): SessionContext {
 }
 
 /**
+ * Answers a goodbye-only user turn with the pre-rendered goodbye clip ([PROPOSED G30]).
+ * No LLM request is sent, and the call does not end: there is no goodbyeTurnId
+ * and no goodbye_close timer, so PLAYBACK_DONE of the clip gives LISTENING.
+ */
+export function startGoodbyeReply(
+  state: SessionContext,
+  text: string,
+  preEffects: readonly Effect[] = [],
+): ReduceResult {
+  const turnId = state.captureTurnId!;
+  const clipTurnId = state.nextTurnId;
+  const nextState: SessionContext = {
+    ...clearActiveTurnFields(state),
+    state: "SPEAKING",
+    activeTurnId: clipTurnId,
+    activeTurnKind: "clip",
+    nextTurnId: clipTurnId + 1,
+    captureTurnId: null,
+    captureOrigin: null,
+    finalizeAt: null,
+    turnUserText: "",
+    captureFinalText: "",
+    heldFinalText: "",
+    lastInterimText: "",
+    bufferedPartials: [],
+    sttTurnOpen: false,
+    echoSuspect: false,
+    fallbackPending: false,
+    fallbackDeferredSource: null,
+    goodbyeTurnId: null,
+    goodbyeEndReason: null,
+  };
+
+  return {
+    state: nextState,
+    effects: [
+      ...preEffects,
+      { type: "send_transcript_final", turnId, text },
+      { type: "upsert_user_turn", turnId, text },
+      { type: "log", level: "info", event: "goodbye_reply", turnId },
+      { type: "flush_turn_metrics", turnId, outcome: "ok", interrupted: false },
+      { type: "store_clip_turn", turnId: clipTurnId, clip: "goodbye" },
+      { type: "send_audio_start", turnId: clipTurnId, kind: "clip" },
+      { type: "send_clip", turnId: clipTurnId, clip: "goodbye" },
+      { type: "send_agent_audio_end", turnId: clipTurnId },
+    ],
+  };
+}
+
+/**
  * Promotes an open capture into a THINKING reply turn ([DECIDED R12, N3, N4]).
  * Shared by Row 13 (STT_FINAL), Row 27 (INTERRUPT with heldFinalText), and Row 28.
+ * A goodbye-only text ([PROPOSED G30]) gets the goodbye clip with no LLM request.
  */
 export function startTurn(
   state: SessionContext,
@@ -281,6 +333,9 @@ export function startTurn(
   config: SessionConfig,
   preEffects: readonly Effect[] = [],
 ): ReduceResult {
+  if (isGoodbyeOnly(text)) {
+    return startGoodbyeReply(state, text, preEffects);
+  }
   const turnId = state.captureTurnId!;
   const nextReqGen = state.reqGen + 1;
 

@@ -27,7 +27,7 @@ const HELP_PROMPT_SHA256 = "97982fefd31d4dca6ee8ff8567c9c3c652a7213118b4956ffcae
 const HELP_TOOLS_SHA256 = "f66d66a355535c57010e8780f2e10bba03e8be3e02c0279a994f25277fa5f6cc";
 const DOWNLOAD_COMMAND = "pnpm -C apps/server model:embeddings";
 
-const GROQ = { LLM_PROVIDER: "groq", GROQ_API_KEY: "test-key" } as const;
+const GROQ = { LLM_PROVIDER: "groq", GROQ_API_KEY: "test-key", PROMPT_VERSION: "voice-v3.3" } as const;
 const MINILM_ON = { ...GROQ, HELP_SEARCH: "on", HELP_RETRIEVER: "minilm" } as const;
 
 interface LogCall {

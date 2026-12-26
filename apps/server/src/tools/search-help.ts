@@ -63,6 +63,23 @@ export const SEARCH_HELP_DEFINITION: ToolDefinition = {
   },
 };
 
+/** tools-v5 (G31): the same name and argument schema as SEARCH_HELP_DEFINITION, with shorter descriptions. */
+export const SEARCH_HELP_DEFINITION_V2: ToolDefinition = {
+  name: "search_help",
+  description: "Search the shop help articles (delivery, returns, refunds, payment, warranty, account). Not for an order status.",
+  parametersJsonSchema: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description: "A short question, e.g. 'return a damaged item'.",
+      },
+    },
+    required: ["query"],
+    additionalProperties: false,
+  },
+};
+
 /**
  * Gives `text` if it has `maxChars` characters or fewer. If not, it cuts the text
  * at the last space before `maxChars - 3` characters and adds "...".

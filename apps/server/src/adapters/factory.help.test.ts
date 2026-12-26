@@ -30,7 +30,7 @@ const MAIN_PROMPT_SHA256 = "f62cd4f86565b735e2bc10c88e4127912fbdcdf7bd2625449135
 const HELP_PROMPT_SHA256 = "97982fefd31d4dca6ee8ff8567c9c3c652a7213118b4956ffcae641db6ed7470";
 const HELP_TOOLS_SHA256 = "f66d66a355535c57010e8780f2e10bba03e8be3e02c0279a994f25277fa5f6cc";
 
-const E1 = { LLM_PROVIDER: "groq", GROQ_API_KEY: "test-key" } as const;
+const E1 = { LLM_PROVIDER: "groq", GROQ_API_KEY: "test-key", PROMPT_VERSION: "voice-v3.3" } as const;
 const E1_DEFAULT_ENVS: readonly Record<string, string | undefined>[] = [
   { ...E1 },
   { ...E1, HELP_SEARCH: "" },

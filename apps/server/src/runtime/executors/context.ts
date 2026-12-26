@@ -28,6 +28,7 @@ import type { CallRecordPort } from "../../record/call-recorder.js";
 import {
   BASE_SYSTEM_PROMPT_V3,
   PROMPT_VERSION,
+  type ContextPlacement,
 } from "../../pipeline/prompt.js";
 import type {
   ReducerEvent,
@@ -141,6 +142,13 @@ export interface SessionRuntimeOptions {
    * a user turn is the fixed wait of the VAD segmenter, as before.
    */
   readonly turnDetection?: TurnDetectionOptions;
+  /**
+   * Where the time line and the known order IDs line go in each LLM request (G31).
+   * Not set: "system_end", at the end of the system prompt, as before.
+   */
+  readonly contextPlacement?: ContextPlacement;
+  /** The history cap of each LLM request, in estimated tokens. Not set: DEFAULT_HISTORY_TOKEN_CAP (1500). */
+  readonly historyTokenCap?: number;
 }
 
 export interface PendingToolCall {
@@ -209,6 +217,10 @@ export interface RuntimeExecutorContext {
   readonly turnDetection?: TurnDetectionOptions;
   /** The turn detector state of the call. It is set only with turnDetection. */
   readonly turnDetectorState?: TurnDetectorRuntimeState;
+  /** Where the context lines go in each LLM request. Not set: "system_end". */
+  readonly contextPlacement?: ContextPlacement;
+  /** The history cap of each LLM request, in estimated tokens. Not set: DEFAULT_HISTORY_TOKEN_CAP. */
+  readonly historyTokenCap?: number;
 
   readonly abortControllers: Map<string, AbortController>;
   readonly pendingReplyTexts: Map<string, string>;

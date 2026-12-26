@@ -39,7 +39,7 @@ Now the stage of the error selects the cause of the fallback clip. The function 
 | `stt`, and each failure in the state LISTENING | `not_heard` | The present clip (`FALLBACK_CLIP_TEXT`) |
 | `llm`, `tool` or `tts` | `agent_error` | The agent error clip (`AGENT_ERROR_CLIP_TEXT`) |
 
-The text of `AGENT_ERROR_CLIP_TEXT` is "Sorry, I had a problem on my side. Could you say that again?". The audio of the agent error clip is the file `apps/server/src/assets/clips/fallback-error.pcm`.
+The text of `AGENT_ERROR_CLIP_TEXT` is "Sorry, I am having trouble on my side. Please try again in a moment.". At the time of live call 1, the text was "Sorry, I had a problem on my side. Could you say that again?". The audio of the agent error clip is the file `apps/server/src/assets/clips/fallback-error.pcm`.
 
 That file is not in the repo. Until the file is there, the present clip and its text play for each cause. The stored text of a clip turn agrees with the audio that plays.
 

@@ -63,7 +63,7 @@ function factoryOf(env: Record<string, string | undefined>): { readonly prompt: 
 
 describe("resolveToolProfile", () => {
   it("is byte-identical to the server factory with HELP_SEARCH=on and ACTION_TOOL=on", () => {
-    const factory = factoryOf({ LLM_PROVIDER: "groq", GROQ_API_KEY: "test-key", HELP_SEARCH: "on", ACTION_TOOL: "on" });
+    const factory = factoryOf({ LLM_PROVIDER: "groq", GROQ_API_KEY: "test-key", HELP_SEARCH: "on", ACTION_TOOL: "on", PROMPT_VERSION: "voice-v3.3" });
     const profile = resolveToolProfile(BOTH_ON);
 
     expect(profile.systemPrompt).toBe(factory.prompt);
@@ -71,7 +71,7 @@ describe("resolveToolProfile", () => {
   }, 30_000);
 
   it("is byte-identical to the server factory with the default values of HELP_SEARCH and ACTION_TOOL", () => {
-    const factory = factoryOf({ LLM_PROVIDER: "groq", GROQ_API_KEY: "test-key" });
+    const factory = factoryOf({ LLM_PROVIDER: "groq", GROQ_API_KEY: "test-key", PROMPT_VERSION: "voice-v3.3" });
     const profile = resolveToolProfile(BOTH_OFF);
 
     expect(profile.systemPrompt).toBe(factory.prompt);
