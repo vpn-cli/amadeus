@@ -55,7 +55,26 @@ The audio file `apps/server/src/assets/clips/fallback-error.pcm` is not in the r
 
 If the final transcript of a turn is only a goodbye phrase, the agent plays the goodbye clip and sends no LLM request. The clip is `goodbye.pcm` with the text "Goodbye.". It is already in the repo.
 
-The closed list of phrases is `GOODBYE_ONLY_PHRASES` in `apps/server/src/pipeline/closing-turn.ts`. It has 18 phrases, for example "bye", "bye bye", "goodbye" and "thanks bye".
+The closed list of phrases is `GOODBYE_ONLY_PHRASES` in `apps/server/src/pipeline/closing-turn.ts`. It has these 18 phrases, in the order of the code:
+
+- `bye`
+- `bye bye`
+- `bye now`
+- `bye for now`
+- `bye thanks`
+- `bye thank you`
+- `goodbye`
+- `good bye`
+- `ok bye`
+- `okay bye`
+- `ok goodbye`
+- `okay goodbye`
+- `thanks bye`
+- `thanks bye bye`
+- `thanks goodbye`
+- `thank you bye`
+- `thank you bye bye`
+- `thank you goodbye`
 
 The pure function `isGoodbyeOnly` compares the text with the list. These are its rules:
 
