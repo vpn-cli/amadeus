@@ -169,6 +169,8 @@ describe("bench-helpers", () => {
             llm_first_token_ms: 390,
             first_sentence_ms: 0,
             tool_ms: null,
+            first_sentence_start_ms: null,
+            tool_start_ms: null,
             ack_audio_ms: null,
             tts_first_audio_ms: 100,
             total_ms: 1190,

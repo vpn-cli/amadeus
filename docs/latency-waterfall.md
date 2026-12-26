@@ -6,7 +6,7 @@ This file describes the live latency waterfall of the call screen in apps/web. T
 
 The waterfall is on the call screen, in agent mode only. `apps/web/src/App.tsx` mounts `LatencyWaterfall` when the call is not in echo mode.
 
-The only data source is the turn_metrics event (`TurnMetricsEventSchema` of `packages/protocol/src/events.ts`). The server and the event have no change in this task.
+The only data source is the turn_metrics event (`TurnMetricsEventSchema` of `packages/protocol/src/events.ts`). The section "Start offsets of the turn_metrics event (done)" describes the 2 start fields of the event.
 
 The call controller keeps each turn_metrics event of the call in arrival sequence (`apps/web/src/call/controller.ts`). If a second event for the same turn arrives, it replaces the first event. A new call starts with an empty list.
 
@@ -48,6 +48,8 @@ The pure function `buildTurnWaterfall` of `apps/web/src/waterfall/turn-waterfall
 | `tts_first_audio_ms` | duration | `tFirstFlushSent` | `tFirstReplySent` | The time from the first flush to TTS to the first frame of the reply audio on the WebSocket. This bar ends at `total_ms`. |
 | `total_ms` | offset | `t0Server` | `tFirstReplySent` | The server wrote the first frame of the reply audio to the WebSocket. |
 | `detect_to_stop_ms` | duration | none | none | The client measured it and sent it in the interrupt event. The value is null when the turn was not interrupted. |
+| `first_sentence_start_ms` | offset | `t0Server` | `tLlmFirstContent` | The start of the first_sentence bar. The value is null when the turn has no `tLlmFirstContent` mark. |
+| `tool_start_ms` | offset | `t0Server` | `tToolComplete` | The start of the tool bar. The value is null when the turn has no `tToolComplete` mark, for example a turn with no tool call. |
 
 The event has 3 more fields that give no bar:
 
@@ -69,13 +71,13 @@ The time axis of a turn starts at `t0Server` (0 ms). This table gives the start 
 | stt_final | `stt_final_ms` | `vad_end_ms` |
 | llm_first_token | `llm_first_token_ms` | `vad_end_ms` + `stt_final_ms` |
 | ack_audio | `ack_audio_ms` | 0 |
-| tool | `tool_ms` | No start |
-| first_sentence | `first_sentence_ms` | No start |
+| tool | `tool_ms` | `tool_start_ms` |
+| first_sentence | `first_sentence_ms` | `first_sentence_start_ms` |
 | tts_first_audio | `tts_first_audio_ms` | `total_ms` - `tts_first_audio_ms` |
 | total | `total_ms` | 0 |
 | detect_to_stop | `detect_to_stop_ms` | No start |
 
-If a value of a start rule is null, the bar has no start. If the start of the tts_first_audio bar is less than 0, the bar has no start.
+If a value of a start rule is null, the bar has no start. Thus a null start field gives a tool bar or a first_sentence bar with no start. If the start of the tts_first_audio bar is less than 0, the bar has no start.
 
 The end of a bar is its start plus its value. The scale of a turn is the largest end of its bars. For a bar with no start, the function uses the value. If a turn has no bar, its scale is 0.
 
@@ -85,10 +87,11 @@ A solid bar has a start on the time axis. An outlined bar has no start, and it g
 
 ## Limits
 
-- The tool_ms bar and the first_sentence_ms bar have no start. Their start marks tToolComplete and tLlmFirstContent are not in the event (`apps/server/src/metrics/turn-timer.ts`). The function does not derive a start from other fields.
+- The tool bar and the first_sentence bar have a start only when the event has the start field of the bar. An event or a row from before 2026-12-26 has null in the 2 start fields. The function does not derive a start from other fields.
 - detect_to_stop_ms is a time that the client measured and sent in the interrupt event (`recordInterrupt` of `turn-timer.ts`). Thus it has no place on the time axis of the server.
 - total_client_ms is not in the waterfall. `buildMetrics` of `turn-timer.ts` sends null. The client computes its own value in `apps/web/src/call/controller.ts` for the table "Per-Turn Client Latency".
-- `docs/DESIGN.md` section 5.2 and line 12 of `docs/latency-report.md` say that tool_ms includes the tool execution. But the code records tToolComplete after the tool calls return (`apps/server/src/runtime/executors/tools.ts`). Thus tool_ms starts after the tool execution. This task changes no server file and neither of these 2 docs.
+- `docs/DESIGN.md` section 5.2 and line 12 of `docs/latency-report.md` say that tool_ms includes the tool execution. But the code records tToolComplete after the tool calls return (`apps/server/src/runtime/executors/tools.ts`). Thus tool_ms starts after the tool execution. The change of 2026-12-26 did not move this mark, so `tool_start_ms` is also a time after the tool execution.
+- In a turn with 2 tool rounds, `tool_start_ms` uses the tToolComplete mark that `tool_ms` used. This is the last mark before the first output of the follow-up request. The waterfall shows no bar for the second tool round.
 - Each turn has its own time scale. Thus the length of a bar does not compare two turns.
 - The agent e2e test has only plain turns (`apps/web/e2e/agent.e2e.ts`). Only component tests cover a tool turn, an interrupted turn and a turn with null stages.
 - No person examined the waterfall in a real call. That is a human step.
@@ -104,6 +107,12 @@ No new dependency. The waterfall uses only the libraries that `apps/web` had bef
 - The fonts Hanken Grotesk Variable and JetBrains Mono Variable have the licence SIL OFL 1.1 (`docs/design-system.md`).
 
 The colours and the spacing come only from the tokens of `apps/web/src/styles/tokens.css`. This task added no token.
+
+The change of 2026-12-26 adds no dependency and uses no paid service. It changes no component, no CSS file and no token. It uses these tools, which the repo had before:
+
+- drizzle-kit, version 1.0.0-rc.5, licence MIT (`apps/server/node_modules/drizzle-kit/package.json`), for the migration of the table.
+- drizzle-orm, version 1.0.0-rc.5, licence Apache-2.0 (`apps/server/node_modules/drizzle-orm/package.json`), for the 2 columns of the table.
+- zod, version 4.6.7, licence MIT (`packages/protocol/node_modules/zod/package.json`), for the 2 fields of the event.
 
 The repo holds no copy of a design skill. The SKILL.md of `unslop` gives the licence CC BY 4.0 (by Damir Sokolovsky). No SKILL.md of `dataviz` was found on this computer, so this file gives no licence for it.
 
@@ -146,9 +155,17 @@ The tests use fixed turn_metrics events and fake adapters. No test needs an API 
 - `apps/web/src/call/controller.turn-metrics.test.ts` and `apps/web/src/call/controller.test.ts`: tests of the list of turn_metrics events in the call controller.
 - `apps/web/src/waterfall/fixtures.ts`: the fixed test events `PLAIN_TURN`, `TOOL_TURN`, `INTERRUPTED_TURN`, `NULL_STAGES_TURN` and `ALL_NULL_TURN`.
 - `apps/web/e2e/agent.e2e.ts`: the agent e2e test. It examines one waterfall turn for each turn of the call, and the total of each turn.
+- `apps/web/src/waterfall/fixtures.ts` also has 3 fixed test events with start fields: `PLAIN_TURN_WITH_OFFSETS`, `TOOL_TURN_WITH_OFFSETS` and `INTERRUPTED_TURN_WITH_OFFSETS`.
+- The unit tests and the component tests also cover the 2 start fields, with a value and with null.
+- `packages/protocol/src/events.test.ts`: an event with no start field parses, and the 2 fields are null. A round trip keeps the 2 fields when they have a value.
+- `apps/server/src/metrics/turn-timer.test.ts`: a table test of the 2 start fields from `TurnTimer.buildMetrics`. Its rows include a plain turn, a tool turn and barge-in turns.
+- `apps/server/src/db/turn-metrics-offsets.test.ts`: tests of the 2 columns of the table `turn_metrics`. A test reads the 2 values back from a row.
 
 Run these commands from the repo root:
 
+- `pnpm -C packages/protocol exec vitest run src/events.test.ts`
+- `pnpm -C apps/server exec vitest run src/metrics/turn-timer.test.ts`
+- `pnpm -C apps/server exec vitest run src/db/turn-metrics-offsets.test.ts`
 - `pnpm -C apps/web exec vitest run src/waterfall/turn-waterfall.test.ts`
 - `pnpm -C apps/web exec vitest run src/components/LatencyWaterfall.test.tsx`
 - `pnpm --filter @amadeus/web test:e2e`
@@ -160,21 +177,25 @@ The agent e2e test has the option `--waterfall-shot=<file>`. With this option, t
 
 These steps need a person. No agent of this task did them.
 
-1. Look at the waterfall in Chrome during a call. Start the app with pnpm dev from the repo root. Speak 3 turns: a plain turn, a tool turn and a barge-in. Then turn on reduced motion in the operating system, and look at the waterfall again.
+1. Do the live check wfall-2. Look at the waterfall in Chrome during a call. Start the app with pnpm dev from the repo root. Speak 3 turns: a plain turn, a tool turn and a barge-in. Make sure that the tool bar and the first-sentence bar are solid and start at their place. Then turn on reduced motion in the operating system, and look at the waterfall again.
 2. Make a screenshot of the waterfall for the README. README.md has no change in this task.
-3. Make the decision about the proposal of the section "Proposal for the turn_metrics event".
+3. Vipin examines and merges the pull request of the branch `feat/turn-metrics-offsets`. The merge waits for Vipin, because the change is in a human-owned contract.
 
-## Proposal for the turn_metrics event
+## Start offsets of the turn_metrics event (done)
 
-Not done. This change needs a decision of Vipin, because `packages/protocol/**` is a human-owned contract.
+Done (2026-12-26). Vipin approved this change of the human-owned contract `packages/protocol/**` on 2026-12-26, with the words "yes to wfall-4".
 
-The exact change: in `TurnMetricsEventSchema` of `packages/protocol/src/events.ts`, add these 2 fields:
+The change added these 2 fields to `TurnMetricsEventSchema` of `packages/protocol/src/events.ts`:
 
 - `first_sentence_start_ms: z.number().nonnegative().nullable().default(null)`, with the value `tLlmFirstContent - t0Server`.
 - `tool_start_ms: z.number().nonnegative().nullable().default(null)`, with the value `tToolComplete - t0Server`.
 
-The work after the decision:
+The work of the change:
 
-1. `TurnTimer.buildMetrics` of `apps/server/src/metrics/turn-timer.ts` sets the 2 fields.
-2. The SQLite table `turn_metrics` of `apps/server/src/db/schema.ts` gets 2 columns for the 2 fields.
-3. `buildTurnWaterfall` uses the 2 fields as the start of the first_sentence bar and of the tool bar.
+1. `TurnTimer.buildMetrics` of `apps/server/src/metrics/turn-timer.ts` sets the 2 fields from the marks of the timer. If a mark is absent, the field is null.
+2. For a turn with 2 tool rounds, `tool_start_ms` uses the tToolComplete mark that `tool_ms` used.
+3. The SQLite table `turn_metrics` has 2 columns for the 2 fields. The migration `20261226130000_add_turn_metrics_start_offsets` adds them, and an old row keeps null.
+4. Each metrics item of `GET /sessions/:id` also has the 2 fields, because `GetSessionResponseSchema` uses `TurnMetricsEventSchema.omit`.
+5. `buildTurnWaterfall` uses the 2 fields as the start of the tool bar and of the first_sentence bar. A null field keeps the outlined bar.
+
+The pull request changes a human-owned contract. Thus its merge waits for Vipin.

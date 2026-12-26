@@ -121,6 +121,7 @@ describe("buildTurnSpanPlan", () => {
       "amadeus.stt_final_ms": 80,
       "amadeus.llm_first_token_ms": 100,
       "amadeus.first_sentence_ms": 4,
+      "amadeus.first_sentence_start_ms": 756,
       "amadeus.tts_first_audio_ms": 100,
       "amadeus.total_ms": 862,
       "amadeus.llm_provider": "groq/qwen",

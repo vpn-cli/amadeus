@@ -111,6 +111,8 @@ export function makeSession(options: {
       llm_first_token_ms: 190 + turnId * 2,
       first_sentence_ms: 25,
       tool_ms: isTool ? 240 + turnId : null,
+      first_sentence_start_ms: null,
+      tool_start_ms: null,
       ack_audio_ms: isTool ? 820 + turnId : null,
       tts_first_audio_ms: 105,
       total_ms: ov?.totalMs ?? (isTool ? 1200 + turnId : 950 + turnId),
