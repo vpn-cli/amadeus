@@ -65,6 +65,7 @@ A page link has no token. If the server has the value `SESSION_TOKEN_SECRET`, it
 Then the page shows an error that names the token: "The server needs the session token of this call. Open the inspector from the call screen."
 
 The work on the page changed no server file and no file of `packages/protocol`. It also did not change `apps/server/src/adapters/types.ts`.
+The later work of the branch `feat/record-manifest-schema` added `CallRecordManifestSchema` to `packages/protocol`. Vipin approved this change on 2026-12-26 (see [call-record.md](call-record.md)).
 
 ## States of the page
 
@@ -89,6 +90,7 @@ The page sends a request for the audio record only in the state `loaded`. When t
 After the session loads, the page sends `GET /sessions/<id>/record`. If this route gives HTTP 404, the page shows no player and no error.
 
 If the route gives HTTP 200, the page reads the JSON file. It accepts only the form of [call-record.md](call-record.md) and the session ID of the page.
+The page examines the form with `CallRecordManifestSchema.safeParse`. The server uses the same schema of `packages/protocol`.
 Then the page loads the 2 WAV files as blobs. It plays each file from an object URL. When the page closes, it revokes each object URL.
 
 If one WAV file gives HTTP 404, the page shows the player of the other file only. If the 2 WAV files give HTTP 404, the page shows no player.
@@ -101,7 +103,17 @@ Each turn has 2 buttons:
 - "Play caller audio" goes to `start_ms` of the turn in the caller file.
 - "Play agent audio" goes to `start_ms` of the turn in the agent file.
 
-Each button also stops the other player. The 2 files have separate time lines, so the page plays only one file at a time.
+Each button also stops the other player. The 2 files have separate time lines, so each of these 2 buttons plays only one file.
+
+When the record has a number in `agent_at_mic_ms` for the turn, the turn also has the button "Play the turn on one time line". This button plays the 2 files of the turn together:
+
+1. It stops the 2 players.
+2. It plays the caller file from `mic.start_ms` of the turn. If the turn has no mic range, or if `agent_at_mic_ms` is earlier, it starts at `agent_at_mic_ms`.
+3. After a delay of `agent_at_mic_ms` minus the start position of step 2, it plays the agent file from `agent.start_ms` of the turn.
+4. It stops the agent file at `agent.start_ms` plus `played_ms`, and not after `agent.end_ms`. If `played_ms` is `null`, it stops at `agent.end_ms`.
+
+The caller file plays on after the agent file stops. Next to the button, the page shows the position in the caller file where the agent audio starts.
+The button shows only when the page has the 2 WAV files. An old record has no `agent_at_mic_ms`, so each turn keeps only the 2 single-file buttons.
 
 The agent file holds only the agent audio that the server sent. It has no silence between turns.
 After a barge-in, the agent file has more audio than the caller heard.
@@ -111,7 +123,8 @@ The position is not more than `end_ms` of the turn.
 
 ## Limits
 
-- The 2 audio files do not have one time line. The page cannot play the caller and the agent together.
+- An old record has no `agent_at_mic_ms`. For such a record, the page plays only one file at a time.
+- The one time line uses the send time on the server. The page does not add the playback delay of the client.
 - The replay does not stop at the end of a turn. It plays to the end of the file, or until you stop it.
 - The page holds each full WAV file in memory. It does not use HTTP Range requests.
 - The caller file needs 1.92 MB for each minute of audio (16000 x 2 x 60 bytes, 16 kHz PCM16 mono). This is a computed value, not a measured value.
@@ -152,6 +165,11 @@ The tests use fixed responses and a mocked fetch. They need no API key and make 
 - The turn buttons go to `start_ms` in the caller file and in the agent file.
 - Each of the 4 requests sends the token, and the page does not show it.
 - At the close, the page stops its requests and revokes its object URLs.
+
+The counts above are from the branch `feat/call-inspector`. On 2026-12-26, on the branch `feat/record-manifest-schema`, the same command ran 9 test files with 199 tests (n = 1 run). All tests passed. The new tests of this branch also prove these facts:
+
+- The button "Play the turn on one time line" shows only for a turn with a number in `agent_at_mic_ms`. An old record keeps the 2 single-file buttons.
+- The one time line of a turn starts the agent file at `agent_at_mic_ms` of the caller file.
 
 `pnpm -C apps/web exec vitest run src/App.inspector.test.tsx` runs 12 tests of the 2 ways to open the page.
 They prove that the page link sends no token, and that the button of the call screen uses the fetch function of the call controller.
@@ -203,9 +221,10 @@ These 2 steps are open. Only a person can do them.
 
 The pull request waits for Vipin, because it changes apps/web.
 
+In step 2, also click "Play the turn on one time line" for each turn. Listen to the turn, and examine if the agent audio starts at the correct place after the caller.
+
 ## Proposals
 
-- One time line for the 2 audio files. This needs a new field in the JSON file of the server record, for example the call time of each range. The page can then play the caller and the agent together.
-- A shared schema of the JSON file in `packages/protocol`. Now `apps/web/src/inspector/call-record.ts` has its own check of the form. A change of `packages/protocol` is a change of a human-owned contract.
+- A correction of the one time line for the playback delay of the client. Now `agent_at_mic_ms` is the send time on the server.
 - A page link that works with the session token. This is a decision of Vipin, because the token must not be in the page URL now.
 - The call summary and the cost of the call in the page.
