@@ -180,7 +180,7 @@ The first analysis of the pull request gave 0 alerts (n = 1 run). The head run 5
 
 ## Not done
 
-- Dependabot: the first Dependabot run starts after the merge into main.
+- Dependabot: no item is open. Dependabot opened #76, #77, #79, #80 and #89 on 2026-12-26. Pull request #77 is closed, and the other 4 are merged.
 - CodeQL on main: the CodeQL runs on main and on the weekly schedule start after the merge into main.
 - The coverage of `apps/web` and `packages/evals` is not measured, and these packages have no threshold.
 - The advisories of the dev dependencies are not repaired. The dev dependencies are not in the audit gate.
