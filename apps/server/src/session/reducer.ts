@@ -635,11 +635,7 @@ function handleVadSpeechConfirm(state: SessionContext): ReduceResult {
   };
 }
 
-function handleVoicedAfterRef(
-  state: SessionContext,
-  event: Extract<ReducerEvent, { readonly type: "VOICED_AFTER_REF" }>,
-  config: SessionConfig,
-): ReduceResult {
+function handleVoicedAfterRef(state: SessionContext): ReduceResult {
   if (state.state === "IDLE" || state.state === "SPEAKING") {
     return ignored(state);
   }
@@ -648,17 +644,6 @@ function handleVoicedAfterRef(
       return ignored(state);
     }
     const turnId = state.captureTurnId!;
-    if (
-      state.captureOrigin === "playback" &&
-      state.heldFinalText !== "" &&
-      !endsWithGoodbye(state.heldFinalText)
-    ) {
-      // [PROPOSED G32] Voice after the echo reference proves user speech. Keep the held final
-      // of the playback ("wait, where is my order") through the row 27 path.
-      return promoteOrContinueCapture(state, event.at, config, [
-        { type: "log", level: "info", event: "held_final_kept", turnId },
-      ]);
-    }
     const effects: Effect[] = state.bufferedPartials.map((text) => ({
       type: "send_transcript_partial",
       turnId,
@@ -3085,7 +3070,7 @@ function reduceCore(
     case "VAD_SPEECH_CONFIRM":
       return handleVadSpeechConfirm(state);
     case "VOICED_AFTER_REF":
-      return handleVoicedAfterRef(state, event, config);
+      return handleVoicedAfterRef(state);
     case "VAD_END":
       return handleVadEnd(state, event, config);
     case "STT_PARTIAL":

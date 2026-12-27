@@ -279,7 +279,8 @@ function materializeEvent(
       }
     } else {
       const capId = state.captureTurnId;
-      // G32 R2: an echo-suspect capture that holds a final of the playback gets more VOICED_AFTER_REF.
+      // G32 P2: an echo-suspect capture that holds a final of the playback gets more VOICED_AFTER_REF
+      // (row 9 must not move the held final into the capture text).
       const heldFromPlayback = state.captureOrigin === "playback" && state.heldFinalText !== "";
       if (state.echoSuspect && (c < 280 || (heldFromPlayback && c < 500))) {
         event = {
@@ -1068,8 +1069,8 @@ describe("session reducer — property invariants (G9)", () => {
     closeGraceRestarted: 0,
     sttFinalTimeoutInClose: 0,
     closeFallbackClipCleared: 0,
-    closeHeldFinalKept: 0,
     closeKeptOpen: 0,
+    voicedWithHeldFinal: 0,
   };
 
   afterAll(() => {
@@ -1371,7 +1372,8 @@ describe("session reducer — property invariants (G9)", () => {
             // Invariant 21 (G32): a live TIMEOUT(stt_final) in LISTENING finds a confirmed capture that is
             // not an echo suspect, and it clears a close request; a fallback clip clears it;
             // PLAYBACK_DONE never starts a turn from a held final; a held final that does not end
-            // with a goodbye gives no close request (F3); only VOICED_AFTER_REF keeps a held final.
+            // with a goodbye gives no close request (F3); VOICED_AFTER_REF never moves a held final
+            // into the capture text (P2).
             if (
               event.type === "TIMEOUT" &&
               event.key === "stt_final" &&
@@ -1408,13 +1410,14 @@ describe("session reducer — property invariants (G9)", () => {
               expect(prevState.closeAfterPlayback).toBe(true);
               expect(res1.state.closeRequested).toBe(false);
             }
-            if (res1.effects.some((e) => e.type === "log" && e.event === "held_final_kept")) {
-              branchCounts.closeHeldFinalKept += 1;
-              expect(event.type).toBe("VOICED_AFTER_REF");
-              expect(endsWithGoodbye(prevState.heldFinalText)).toBe(false);
-              expect(res1.state.heldFinalText).toBe("");
-              expect(res1.state.echoSuspect).toBe(false);
-              expect(res1.state.closeGracePending).toBe(false);
+            if (event.type === "VOICED_AFTER_REF" && prevState.state === "LISTENING") {
+              expect(res1.state.state).toBe("LISTENING");
+              expect(res1.state.captureFinalText).toBe(prevState.captureFinalText);
+              expect(res1.state.heldFinalText).toBe(prevState.heldFinalText);
+              expect(res1.effects.some((e) => e.type === "start_llm")).toBe(false);
+              if (prevState.echoSuspect && prevState.heldFinalText !== "") {
+                branchCounts.voicedWithHeldFinal += 1;
+              }
             }
 
             // Invariant 18: RESUME keeps state, activeTurnId, reqGen and nextTurnId, and gives only log effects
@@ -1573,10 +1576,10 @@ describe("session reducer — property invariants (G9)", () => {
     expect(branchCounts.closeGraceRestarted).toBeGreaterThan(0);
   });
 
-  it("reaches the G32 branches: TIMEOUT(stt_final) in a close request, a fallback clip that clears it, a close kept open and a kept held final", () => {
+  it("reaches the G32 branches: TIMEOUT(stt_final) in a close request, a fallback clip that clears it, a close kept open and VOICED_AFTER_REF with a held final", () => {
     expect(branchCounts.sttFinalTimeoutInClose).toBeGreaterThan(0);
     expect(branchCounts.closeFallbackClipCleared).toBeGreaterThan(0);
     expect(branchCounts.closeKeptOpen).toBeGreaterThan(0);
-    expect(branchCounts.closeHeldFinalKept).toBeGreaterThan(0);
+    expect(branchCounts.voicedWithHeldFinal).toBeGreaterThan(0);
   });
 });
