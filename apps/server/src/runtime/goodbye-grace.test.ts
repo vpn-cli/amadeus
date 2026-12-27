@@ -2,7 +2,8 @@
 // - G4: speech that starts 950 ms after the goodbye is confirmed about 1226 ms after it, so a
 //   1000 ms grace ends the call first, and the 1500 ms default grace keeps the call open.
 // - G2: a noise capture with an empty final in the grace starts close_grace again, and the call ends.
-// - R2: a question that the STT gives as a held final in the goodbye clip starts a turn, and the call stays open.
+// - R2: a question in the goodbye clip with no INTERRUPT is a held final with no proof of user speech, so the
+//   call ends after the grace. With an INTERRUPT of the clip, the question gets an answer, and the call stays open.
 import type { ServerJsonEvent } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { describe, expect, it } from "vitest";
@@ -53,14 +54,14 @@ interface CallResult {
   readonly closed: boolean;
 }
 
-/** "Bye." at 100-300 ms gets the goodbye clip; a second label follows (after playback_done by default). */
+/** "Bye." at 100-300 ms gets the goodbye clip; a second label follows. */
 async function runGoodbyeCall(
   closeGraceMs: number,
   second: {
     readonly label: VadLabel;
     readonly text: string;
-    /** The session state just after playback_done of the goodbye clip (default LISTENING). */
-    readonly stateAfterPlaybackDone?: "LISTENING" | "THINKING";
+    /** If set, the client interrupts the goodbye clip at this virtual time and sends no playback_done. */
+    readonly interruptAt?: number;
   },
 ): Promise<CallResult> {
   const clock = new VirtualClock();
@@ -114,6 +115,7 @@ async function runGoodbyeCall(
   const frame = new Uint8Array(640);
   let clipTurnId: number | null = null;
   let playbackDoneSent = false;
+  let interruptSent = false;
   // 20 ms frames for 7 s.
   for (let seq = 0; seq < 350; seq += 1) {
     scheduler.advanceBy(20);
@@ -126,7 +128,19 @@ async function runGoodbyeCall(
       }
     }
     if (
+      second.interruptAt !== undefined &&
       clipTurnId !== null &&
+      !interruptSent &&
+      clock.now() >= second.interruptAt
+    ) {
+      expect(rt.state.state).toBe("SPEAKING");
+      rt.handleInterrupt(clipTurnId, 300, 40);
+      interruptSent = true;
+      await flushMicrotasks();
+    }
+    if (
+      clipTurnId !== null &&
+      !interruptSent &&
       !playbackDoneSent &&
       clock.now() >= PLAYBACK_DONE_AT &&
       sentJson.some((e) => e.type === "agent_audio_end" && e.turn_id === clipTurnId)
@@ -135,14 +149,19 @@ async function runGoodbyeCall(
       rt.handlePlaybackDone(clipTurnId, 777);
       playbackDoneSent = true;
       await flushMicrotasks();
-      expect(rt.state.state).toBe(second.stateAfterPlaybackDone ?? "LISTENING");
+      expect(rt.state.state).toBe("LISTENING");
     }
   }
   for (let i = 0; i < 100; i += 1) {
     scheduler.advanceBy(10);
     await flushMicrotasks();
   }
-  expect(playbackDoneSent).toBe(true);
+  if (second.interruptAt === undefined) {
+    expect(playbackDoneSent).toBe(true);
+  } else {
+    expect(interruptSent).toBe(true);
+    expect(playbackDoneSent).toBe(false);
+  }
 
   const result: CallResult = {
     callEndedAt,
@@ -197,13 +216,24 @@ describe("close grace through the session runtime (G32)", () => {
     expect(result.llmUserTexts).toEqual([]);
   });
 
-  it("R2: a question in the goodbye clip (a held final at playback_done) gets an answer, and the call stays open", async () => {
-    const question = "Wait, where is my order";
+  const question = "Wait, where is my order";
+  // VAD_END comes about 576 ms after the end of speech, so the final arrives before playback_done at 2000 ms.
+  const questionInClip = { index: 2, startMs: 1000, endMs: 1300, text: "order" } as const;
+
+  it("R2: a question in the goodbye clip with no INTERRUPT has no proof of user speech, so it is discarded and the call ends", async () => {
+    const result = await runGoodbyeCall(DEFAULT_SESSION_CONFIG.closeGraceMs, { label: questionInClip, text: question });
+    expect(result.callEnded).toEqual([{ type: "call_ended", reason: "user_end_call" }]);
+    expect(result.callEndedAt).toBe(PLAYBACK_DONE_AT + DEFAULT_SESSION_CONFIG.closeGraceMs);
+    expect(result.closed).toBe(true);
+    expect(result.userTurns).toEqual(["Bye."]);
+    expect(result.llmUserTexts).toEqual([]);
+  });
+
+  it("R2: the same question with an INTERRUPT of the goodbye clip gets an answer, and the call stays open", async () => {
     const result = await runGoodbyeCall(DEFAULT_SESSION_CONFIG.closeGraceMs, {
-      // VAD_END comes about 576 ms after the end of speech, so the final arrives before playback_done at 2000 ms.
-      label: { index: 2, startMs: 1000, endMs: 1300, text: "order" },
+      label: questionInClip,
       text: question,
-      stateAfterPlaybackDone: "THINKING",
+      interruptAt: 1300,
     });
     expect(result.callEnded).toEqual([]);
     expect(result.closed).toBe(false);

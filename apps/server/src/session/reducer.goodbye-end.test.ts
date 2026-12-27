@@ -531,7 +531,7 @@ describe("G32: a goodbye-only turn (G30) starts close_grace after the goodbye cl
   });
 });
 
-describe("G32 R2: a held final at PLAYBACK_DONE of a closing turn", () => {
+describe("G32 R2: a held final in the playback of a closing turn", () => {
   const QUESTION = "Wait, where is my order";
 
   it("a held final that ends with a goodbye is discarded, and the call ends after the grace", () => {
@@ -544,40 +544,23 @@ describe("G32 R2: a held final at PLAYBACK_DONE of a closing turn", () => {
     fireGrace(last.state, ev);
   });
 
-  it("a held final with a question starts a turn from its text, and the call stays open", () => {
-    const { last } = runReplyTurn(row("question in the playback", "Okay. Bye bye. Bye.", "Bye!", true, true, {
+  it.each([
+    { name: "a speakerphone echo of the reply", user: "Thanks, that's all.", reply: "You are welcome.", heldText: "You are welcome." },
+    { name: "a question", user: "Okay. Bye bye. Bye.", reply: "Bye!", heldText: QUESTION },
+  ])("$name as a held final with no proof of user speech is discarded at PLAYBACK_DONE, and the call ends", (c) => {
+    const { last, ev } = runReplyTurn(row(c.name, c.user, c.reply, true, true, {
       playbackSpeech: "held_final",
-      heldText: QUESTION,
+      heldText: c.heldText,
     }));
-    expect(last.state).toMatchObject({
-      state: "THINKING",
-      activeTurnId: 3,
-      activeTurnKind: "reply",
-      captureTurnId: null,
-      heldFinalText: "",
-      turnUserText: QUESTION,
-      closeAfterPlayback: false,
-      closeRequested: false,
-      closeGracePending: false,
-    });
-    const types = last.result.effects.map((e) => e.type);
-    expect(types.indexOf("commit_agent_turn")).toBeLessThan(types.indexOf("start_llm"));
-    expect(last.result.effects).toContainEqual({
-      type: "log",
-      level: "info",
-      event: "close_held_final_kept",
-      turnId: CAPTURE_TURN_ID,
-      details: { captureTurnId: 3 },
-    });
-    expect(last.result.effects).toContainEqual({ type: "send_transcript_final", turnId: 3, text: QUESTION });
-    expect(last.result.effects).toContainEqual({ type: "start_llm", turnId: 3, reqGen: last.state.reqGen, modelIndex: 0 });
-    expect(last.result.effects).not.toContainEqual(expect.objectContaining({ event: "close_requested" }));
-    expect(last.result.effects).not.toContainEqual(expect.objectContaining({ event: "held_final_discarded" }));
-    expect(graceSchedules(last.result)).toEqual([]);
-    expectNoClose(last.result);
+    expect(last.result.effects).toContainEqual({ type: "log", level: "debug", event: "held_final_discarded", turnId: 3 });
+    expect(last.result.effects.some((e) => e.type === "start_llm")).toBe(false);
+    expect(last.result.effects).not.toContainEqual(expect.objectContaining({ event: "close_held_final_kept" }));
+    expect(last.state).toMatchObject({ captureTurnId: null, heldFinalText: "" });
+    expectGraceStarted(last);
+    fireGrace(last.state, ev);
   });
 
-  it("a held final with a question and speech after it keeps the text in the capture, with no grace", () => {
+  it("a held question with speech after it stays in the echo-suspect capture; VOICED_AFTER_REF keeps it, and a turn starts", () => {
     const { last, ev } = runReplyTurn(row("question, then more speech", "Okay. Bye bye. Bye.", "Bye!", true, true, {
       playbackSpeech: "held_final_then_speech",
       heldText: QUESTION,
@@ -586,24 +569,82 @@ describe("G32 R2: a held final at PLAYBACK_DONE of a closing turn", () => {
       state: "LISTENING",
       captureTurnId: 3,
       captureOrigin: "playback",
+      heldFinalText: QUESTION,
+      speechInProgress: true,
+      echoSuspect: true,
+      closeRequested: true,
+      closeGracePending: true,
+    });
+    expect(last.result.effects.some((e) => e.type === "set_echo_reference")).toBe(true);
+    const gen = last.state.timerGen.close_grace;
+
+    const voiced = apply(last.state, ev.voicedAfterRef({ captureTurnId: 3 }));
+    expect(voiced.state).toMatchObject({
+      state: "LISTENING",
       captureFinalText: QUESTION,
       heldFinalText: "",
-      speechInProgress: true,
       echoSuspect: false,
+      closeRequested: true,
+      closeGracePending: false,
+    });
+    expect(voiced.result.effects).toContainEqual({ type: "log", level: "info", event: "close_held_final_kept", turnId: 3 });
+    expect(graceCancels(voiced.result)).toEqual([{ type: "cancel_timeout", key: "close_grace", gen }]);
+
+    const end = apply(voiced.state, ev.vadEnd({ turnId: 3 }));
+    const final = apply(end.state, ev.sttFinal({ turnId: 3, text: "number 1042", fromFinalize: true }));
+    const text = `${QUESTION} number 1042`;
+    expect(final.state).toMatchObject({
+      state: "THINKING",
+      activeTurnId: 3,
+      turnUserText: text,
       closeRequested: false,
       closeGracePending: false,
     });
-    expect(last.result.effects.some((e) => e.type === "set_echo_reference")).toBe(false);
-    expect(graceSchedules(last.result)).toEqual([]);
-    expectNoClose(last.result);
-
-    const end = apply(last.state, ev.vadEnd({ turnId: 3 }));
-    const final = apply(end.state, ev.sttFinal({ turnId: 3, text: "", fromFinalize: true }));
-    expect(final.state).toMatchObject({ state: "THINKING", activeTurnId: 3, turnUserText: QUESTION, closeRequested: false });
+    expect(final.result.effects).toContainEqual({ type: "send_transcript_final", turnId: 3, text });
     expect(final.result.effects.some((e) => e.type === "start_llm")).toBe(true);
   });
 
-  it("a held final with a question in the goodbye clip of a goodbye-only turn starts a turn", () => {
+  it("a held question with speech after it and no VOICED_AFTER_REF is discarded as echo, and the call ends", () => {
+    const { last, ev } = runReplyTurn(row("question, then echo", "Okay. Bye bye. Bye.", "Bye!", true, true, {
+      playbackSpeech: "held_final_then_speech",
+      heldText: QUESTION,
+    }));
+    fireGrace(discardEcho(last.state, ev).state, ev);
+  });
+
+  it("a held goodbye with speech after it is not kept after VOICED_AFTER_REF; the next final starts the turn", () => {
+    const { last, ev } = runReplyTurn(row("goodbye, then more speech", "Okay. Bye bye. Bye.", "Bye!", true, true, {
+      playbackSpeech: "held_final_then_speech",
+      heldText: "Okay, bye.",
+    }));
+    const voiced = apply(last.state, ev.voicedAfterRef({ captureTurnId: 3 }));
+    expect(voiced.state).toMatchObject({ echoSuspect: false, captureFinalText: "", closeRequested: true, closeGracePending: false });
+    expect(voiced.result.effects).not.toContainEqual(expect.objectContaining({ event: "close_held_final_kept" }));
+    const end = apply(voiced.state, ev.vadEnd({ turnId: 3 }));
+    const final = apply(end.state, ev.sttFinal({ turnId: 3, text: "Wait, one more thing.", fromFinalize: true }));
+    expect(final.state).toMatchObject({ state: "THINKING", turnUserText: "Wait, one more thing.", closeRequested: false });
+  });
+
+  it("a held question with an INTERRUPT of the closing reply starts a turn from its text (row 27)", () => {
+    const { last } = runReplyTurn(row("question, then INTERRUPT", "Okay. Bye bye. Bye.", "Bye! Thanks for calling.", true, false, {
+      end: "interrupt",
+      playbackSpeech: "held_final",
+      heldText: QUESTION,
+    }));
+    expect(last.state).toMatchObject({
+      state: "THINKING",
+      activeTurnId: 3,
+      turnUserText: QUESTION,
+      closeAfterPlayback: false,
+      closeRequested: false,
+      closeGracePending: false,
+    });
+    expect(last.result.effects).toContainEqual({ type: "send_transcript_final", turnId: 3, text: QUESTION });
+    expect(graceSchedules(last.result)).toEqual([]);
+    expectNoClose(last.result);
+  });
+
+  it.each(["playback_done", "interrupt"] as const)("a held question in the goodbye clip of a goodbye-only turn, then %s", (end) => {
     const ev = createEventFactory(3900, 10);
     let step = apply(listeningCapture(), ev.sttFinal({ turnId: CAPTURE_TURN_ID, text: "Bye.", fromFinalize: true }));
     const clipTurnId = step.state.activeTurnId!;
@@ -613,19 +654,24 @@ describe("G32 R2: a held final at PLAYBACK_DONE of a closing turn", () => {
     step = apply(step.state, ev.sttFinal({ turnId: captureTurnId, text: "Wait, where is my order?", fromFinalize: true }));
     expect(step.state.heldFinalText).toBe("Wait, where is my order?");
 
+    if (end === "interrupt") {
+      const interrupt = apply(step.state, ev.interrupt({ turnId: clipTurnId, playedMs: 300 }));
+      expect(interrupt.state).toMatchObject({
+        state: "THINKING",
+        activeTurnId: captureTurnId,
+        turnUserText: "Wait, where is my order?",
+        closeRequested: false,
+        closeGracePending: false,
+      });
+      expect(graceSchedules(interrupt.result)).toEqual([]);
+      expectNoClose(interrupt.result);
+      return;
+    }
     const done = apply(step.state, ev.playbackDone({ turnId: clipTurnId, playedMs: 777, wsRttMs: 20, at: ev.at(800) }));
-    expect(done.state).toMatchObject({
-      state: "THINKING",
-      activeTurnId: captureTurnId,
-      turnUserText: "Wait, where is my order?",
-      closeRequested: false,
-      closeGracePending: false,
-    });
-    expect(done.result.effects).toContainEqual(
-      expect.objectContaining({ event: "close_held_final_kept", turnId: clipTurnId }),
-    );
-    expect(graceSchedules(done.result)).toEqual([]);
-    expectNoClose(done.result);
+    expect(done.result.effects).toContainEqual({ type: "log", level: "debug", event: "held_final_discarded", turnId: captureTurnId });
+    expect(done.result.effects.some((e) => e.type === "start_llm")).toBe(false);
+    expectGraceStarted(done);
+    fireGrace(done.state, ev);
   });
 
   it("a held final in a turn that is not a closing turn keeps row 26: it is discarded and no turn starts", () => {
@@ -642,7 +688,6 @@ describe("G32 R2: a held final at PLAYBACK_DONE of a closing turn", () => {
     });
     expect(last.result.effects).toContainEqual({ type: "log", level: "debug", event: "held_final_discarded", turnId: 3 });
     expect(last.result.effects.some((e) => e.type === "start_llm")).toBe(false);
-    expect(last.result.effects).not.toContainEqual(expect.objectContaining({ event: "close_held_final_kept" }));
   });
 });
 
