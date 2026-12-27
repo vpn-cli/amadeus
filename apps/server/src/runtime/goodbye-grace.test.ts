@@ -4,6 +4,8 @@
 // - G2: a noise capture with an empty final in the grace starts close_grace again, and the call ends.
 // - R2: a question in the goodbye clip with no INTERRUPT is a held final with no proof of user speech, so the
 //   call ends after the grace. With an INTERRUPT of the clip, the question gets an answer, and the call stays open.
+// - C2: a test that says "gets an answer" also finds the scripted LLM reply in the sent agent_text events,
+//   so a fallback clip with no LLM text cannot pass it.
 import type { ServerJsonEvent } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { describe, expect, it } from "vitest";
@@ -46,10 +48,15 @@ async function flushMicrotasks(rounds = 30): Promise<void> {
 /** The client sends playback_done of the goodbye clip at this virtual time. */
 const PLAYBACK_DONE_AT = 2000;
 
+/** The scripted LLM reply. A turn that gets an answer sends this text in agent_text events. */
+const ANSWER = "Order 1042 arrives tomorrow.";
+
 interface CallResult {
   readonly callEndedAt: number | null;
   readonly callEnded: readonly ServerJsonEvent[];
   readonly llmUserTexts: readonly string[];
+  /** The text of each agent_text event that the server sent. */
+  readonly agentTexts: readonly string[];
   readonly userTurns: readonly string[];
   readonly closed: boolean;
 }
@@ -82,7 +89,7 @@ async function runGoodbyeCall(
   const turnStore = new InMemoryTurnStore();
   const llm = new FakeLlmAdapter({
     scheduler,
-    responses: [{ kind: "reply", text: "Order 1042 arrives tomorrow.", latencyMs: 5 }],
+    responses: [{ kind: "reply", text: ANSWER, latencyMs: 5 }],
   });
   const rt = new SessionRuntime({
     sessionId: "sess-goodbye-grace",
@@ -170,6 +177,7 @@ async function runGoodbyeCall(
       const last = call.messages.at(-1);
       return last !== undefined && last.role === "user" && typeof last.content === "string" ? last.content : "";
     }),
+    agentTexts: sentJson.flatMap((e) => (e.type === "agent_text" ? [e.text] : [])),
     userTurns: turnStore.turns.filter((t) => t.role === "user").map((t) => t.text),
     closed: rt.isClosed,
   };
@@ -190,6 +198,7 @@ describe("close grace through the session runtime (G32)", () => {
     expect(result.closed).toBe(false);
     expect(result.userTurns).toEqual(["Bye.", "Where is order 1042?"]);
     expect(result.llmUserTexts).toEqual(["Where is order 1042?"]);
+    expect(result.agentTexts.join(" ")).toContain(ANSWER);
   });
 
   it("G4 control: with a 1000 ms grace, the same speech is confirmed too late and the call ends first", async () => {
@@ -199,6 +208,7 @@ describe("close grace through the session runtime (G32)", () => {
     expect(result.closed).toBe(true);
     expect(result.userTurns).toEqual(["Bye."]);
     expect(result.llmUserTexts).toEqual([]);
+    expect(result.agentTexts).toEqual([]);
   });
 
   it("G2: a noise capture with an empty final in the grace starts close_grace again, and the call ends", async () => {
@@ -214,6 +224,7 @@ describe("close grace through the session runtime (G32)", () => {
     expect(result.callEndedAt!).toBeLessThan(PLAYBACK_DONE_AT + 500 + DEFAULT_SESSION_CONFIG.sttFinalMs + DEFAULT_SESSION_CONFIG.closeGraceMs + 1000);
     expect(result.userTurns).toEqual(["Bye."]);
     expect(result.llmUserTexts).toEqual([]);
+    expect(result.agentTexts).toEqual([]);
   });
 
   const question = "Wait, where is my order";
@@ -227,6 +238,7 @@ describe("close grace through the session runtime (G32)", () => {
     expect(result.closed).toBe(true);
     expect(result.userTurns).toEqual(["Bye."]);
     expect(result.llmUserTexts).toEqual([]);
+    expect(result.agentTexts).toEqual([]);
   });
 
   it("R2: the same question with an INTERRUPT of the goodbye clip gets an answer, and the call stays open", async () => {
@@ -239,5 +251,6 @@ describe("close grace through the session runtime (G32)", () => {
     expect(result.closed).toBe(false);
     expect(result.userTurns).toEqual(["Bye.", question]);
     expect(result.llmUserTexts).toEqual([question]);
+    expect(result.agentTexts.join(" ")).toContain(ANSWER);
   });
 });
