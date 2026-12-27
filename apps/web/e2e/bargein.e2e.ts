@@ -13,6 +13,7 @@ import {
 } from "@amadeus/audio";
 import { GetSessionResponseSchema, ResumeEventSchema } from "@amadeus/protocol";
 import { chromium } from "playwright";
+import { endCallSafely } from "./call-end.js";
 import { findAlignmentLag } from "../../../spikes/browser-capture/src/alignment.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -655,11 +656,7 @@ async function runSingleBargeInTrial(params: {
       };
     });
 
-    await page.getByTestId("end-call-btn").click();
-    await page.waitForSelector(
-      '[data-testid="connection-status"][data-status="disconnected"]',
-      { timeout: 10_000 },
-    );
+    await endCallSafely(page, 10_000);
 
     assert(
       browserErrors.length === 0,

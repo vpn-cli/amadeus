@@ -33,6 +33,7 @@ import {
   parseWav,
 } from "@amadeus/audio";
 import { chromium, type Page } from "playwright";
+import { endCallSafely } from "./call-end.js";
 import { shrinkPng } from "./png-shrink.js";
 import {
   SHOT_VIEWPORTS,
@@ -690,11 +691,8 @@ async function runViewport(run: RunState, viewport: ShotViewport): Promise<void>
     if (sessionId.length === 0) {
       throw new ShotsFail(`${viewport.tag}: no session ID on the call screen`);
     }
-    await clickWhenEnabled(page, "end-call-btn");
-    await step(`${viewport.tag}: wait for the end of the call`, async () => {
-      await page.waitForSelector('[data-testid="connection-status"][data-status="disconnected"]', {
-        timeout: PAGE_TIMEOUT_MS,
-      });
+    await step(`${viewport.tag}: end the call and wait for its end`, async () => {
+      await endCallSafely(page, PAGE_TIMEOUT_MS);
       await page.waitForSelector('[data-testid="view-transcript-btn"]', { timeout: PAGE_TIMEOUT_MS });
     });
     await clickWhenEnabled(page, "view-transcript-btn");

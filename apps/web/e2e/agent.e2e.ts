@@ -20,6 +20,7 @@ import {
   type Response,
   type Route,
 } from "playwright";
+import { endCallSafely } from "./call-end.js";
 import {
   FAILED_SUMMARY,
   OK_SUMMARY,
@@ -828,11 +829,14 @@ async function main(): Promise<void> {
             const serverState = document
               .querySelector('[data-testid="server-state"]')
               ?.getAttribute("data-state");
+            // Turn 4 of the clip is a goodbye. If the STT gives that text
+            // (rule G32), the server ends the call 1.5 s after the reply, so
+            // ENDED also counts.
             return (
               userFinals >= expected &&
               agentTexts >= expected &&
               playbackDones >= expected &&
-              serverState === "LISTENING"
+              (serverState === "LISTENING" || serverState === "ENDED")
             );
           },
           EXPECTED_TURNS,
@@ -946,11 +950,9 @@ async function main(): Promise<void> {
         });
       }
 
-      await clickWhenEnabled(page, "end-call-btn");
-      await page.waitForSelector(
-        '[data-testid="connection-status"][data-status="disconnected"]',
-        { timeout: 10000 },
-      );
+      // The server can end the call first (rule G32). The end reason is
+      // user_end_call in both cases, so the assertion below stays exact.
+      await endCallSafely(page, 10000);
       await page.waitForSelector('[data-testid="view-transcript-btn"]', {
         timeout: 10000,
       });
