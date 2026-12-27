@@ -31,6 +31,14 @@ import {
 import type { PlaybackWorkletOutboundMessage } from "../audio/playback.worklet.js";
 import playbackWorkletUrl from "../audio/playback.worklet.js?worker&url";
 import {
+  INITIAL_BARGE_IN_STATE,
+  decideBargeIn,
+  resolveBargeInConfig,
+  type BargeInConfig,
+  type BargeInEvent,
+  type BargeInState,
+} from "./barge-in.js";
+import {
   createSessionDataFetcher,
   type SessionDataFetcher,
 } from "./session-data.js";
@@ -146,6 +154,11 @@ export interface VoiceCallControllerOptions {
   readonly createVadDetector?: (
     options: CreateMicVadDetectorOptions,
   ) => Promise<ClientVadDetector>;
+  /**
+   * The barge-in option. If it is absent, the controller reads the page URL
+   * (`?bargein=two-stage&bargein_commit_ms=<ms>`, see ./barge-in.ts). The default is one-stage.
+   */
+  readonly bargeIn?: BargeInConfig;
 }
 
 const FRAME_MS = 20;
@@ -399,6 +412,20 @@ interface PendingInterrupt {
   readonly fallbackTimerId: ReturnType<typeof setTimeout>;
 }
 
+/** The pause of a two-stage barge-in (one turn at a time). */
+interface BargeInPause {
+  readonly turnId: number;
+  /** The state of decideBargeIn (phase "paused"). */
+  state: BargeInState;
+  /** The time from the detection to the post of "pause" (the definition of detect_to_stop_ms). */
+  readonly detectToStopMs: number;
+  /** performance.now() directly after the post of "pause". */
+  readonly pausedAtMs: number;
+  /** playedSamples of the worklet "paused" reply (null until the reply arrives). */
+  pausedPlayedSamples: number | null;
+  readonly commitTimerId: ReturnType<typeof setTimeout>;
+}
+
 interface MutableRuntime {
   ws: WebSocket | null;
   captureCtx: AudioContext | null;
@@ -424,6 +451,7 @@ interface MutableRuntime {
   playbackDoneSentTurns: Set<number>;
   interruptedSentTurns: Set<number>;
   pendingInterrupts: Map<number, PendingInterrupt>;
+  bargeInPause: BargeInPause | null;
   playbackGainMutedForBargeIn: boolean;
   sessionReady: boolean;
   userEnded: boolean;
@@ -481,6 +509,7 @@ function createInitialRuntime(): MutableRuntime {
     playbackDoneSentTurns: new Set(),
     interruptedSentTurns: new Set(),
     pendingInterrupts: new Map(),
+    bargeInPause: null,
     playbackGainMutedForBargeIn: false,
     sessionReady: false,
     userEnded: false,
@@ -534,9 +563,15 @@ export class VoiceCallController {
   readonly #createVadDetector: (
     options: CreateMicVadDetectorOptions,
   ) => Promise<ClientVadDetector>;
+  readonly #bargeIn: BargeInConfig;
 
   constructor(options: VoiceCallControllerOptions = {}) {
     this.#createVadDetector = options.createVadDetector ?? createMicVadDetector;
+    this.#bargeIn =
+      options.bargeIn ??
+      resolveBargeInConfig(
+        typeof window !== "undefined" ? window.location.search : "",
+      );
     const mode: SessionMode =
       options.mode ??
       (options.echoMode !== undefined
@@ -909,6 +944,22 @@ export class VoiceCallController {
           }
           return;
         }
+        if (msg.type === "paused") {
+          const pause = rt.bargeInPause;
+          if (pause !== null && pause.turnId === msg.turnId) {
+            pause.pausedPlayedSamples = msg.playedSamples;
+            rt.playedSamplesByTurn.set(msg.turnId, msg.playedSamples);
+          }
+          return;
+        }
+        if (msg.type === "pause_overflow") {
+          // The kept audio does not fit in the ring: commit the interrupt before the limit.
+          const pause = rt.bargeInPause;
+          if (pause !== null && pause.turnId === msg.turnId) {
+            this.#commitPausedBargeIn();
+          }
+          return;
+        }
         if (msg.type !== "stats") {
           return;
         }
@@ -943,6 +994,9 @@ export class VoiceCallController {
           },
           onVADMisfire: () => {
             this.#handleVadMisfire();
+          },
+          onSpeechEnd: () => {
+            this.#handleVadSpeechEnd();
           },
         });
         if (!this.#mounted || rt.userEnded) {
@@ -1092,6 +1146,7 @@ export class VoiceCallController {
               samples,
             );
             if (outcome.action === "play") {
+              this.#dropPauseForOtherTurn(outcome.turnId);
               this.#restorePlaybackGainIfNeeded();
               if (outcome.flushed) {
                 playbackNode.port.postMessage({
@@ -1221,6 +1276,7 @@ export class VoiceCallController {
             }
             const outcome = rt.streamGate.onAudioStart(msg.turn_id, msg.seq);
             if (outcome.action !== "drop_stale") {
+              this.#dropPauseForOtherTurn(outcome.turnId);
               this.#restorePlaybackGainIfNeeded();
             }
             if (outcome.action === "flush") {
@@ -1456,7 +1512,8 @@ export class VoiceCallController {
 
   #restorePlaybackGainIfNeeded(): void {
     const rt = this.#runtime;
-    if (!rt.playbackGainMutedForBargeIn) {
+    // In a pause, audio of the paused turn goes to the worklet, but the gain stays 0.
+    if (!rt.playbackGainMutedForBargeIn || rt.bargeInPause !== null) {
       return;
     }
     rt.playbackGainMutedForBargeIn = false;
@@ -1483,6 +1540,10 @@ export class VoiceCallController {
 
   #handleVadSpeechRealStart(): void {
     const detectedAt = performance.now();
+    if (this.#bargeIn.mode === "two-stage") {
+      this.#handleTwoStageOnset(detectedAt, this.#bargeIn.commitLimitMs);
+      return;
+    }
     const turnId = this.#getArmedTurnId();
     if (turnId === null) {
       return;
@@ -1500,6 +1561,15 @@ export class VoiceCallController {
 
     const stopAt = performance.now();
     const detectToStopMs = Math.max(0, stopAt - detectedAt);
+    this.#startInterruptSend(turnId, detectToStopMs);
+  }
+
+  /**
+   * The end of the local stop: telemetry, then the WebSocket interrupt after the worklet
+   * "interrupted" reply (or after the 20 ms fallback).
+   */
+  #startInterruptSend(turnId: number, detectToStopMs: number): void {
+    const rt = this.#runtime;
     rt.bargeInCount += 1;
     rt.lastDetectToStopMs = detectToStopMs;
     rt.playbackTurnId = null;
@@ -1521,6 +1591,163 @@ export class VoiceCallController {
       fallbackTimerId,
     });
     this.#syncTelemetry();
+  }
+
+  /**
+   * Two-stage onset: pause the playback of the armed turn and start the commit timer.
+   * A second onset in the pause changes nothing (decideBargeIn gives "none").
+   */
+  #handleTwoStageOnset(detectedAt: number, commitLimitMs: number): void {
+    const rt = this.#runtime;
+    if (rt.bargeInPause !== null) {
+      this.#applyBargeInEvent({ kind: "onset", atMs: detectedAt });
+      return;
+    }
+    const turnId = this.#getArmedTurnId();
+    if (turnId === null) {
+      return;
+    }
+    const decision = decideBargeIn(
+      INITIAL_BARGE_IN_STATE,
+      { kind: "onset", atMs: detectedAt },
+      commitLimitMs,
+    );
+    if (decision.action !== "pause" || decision.state.phase !== "paused") {
+      return;
+    }
+    const onsetAtMs = decision.state.onsetAtMs;
+
+    this.#rampPlaybackGain(0, BARGE_IN_GAIN_RAMP_SEC);
+    rt.playbackNode?.port.postMessage({
+      type: "pause",
+      turnId,
+    });
+    const stopAt = performance.now();
+    const commitTimerId = setTimeout(() => {
+      this.#applyBargeInEvent({
+        kind: "time",
+        atMs: Math.max(performance.now(), onsetAtMs + commitLimitMs),
+      });
+    }, commitLimitMs);
+    rt.bargeInPause = {
+      turnId,
+      state: decision.state,
+      detectToStopMs: Math.max(0, stopAt - detectedAt),
+      pausedAtMs: stopAt,
+      pausedPlayedSamples: null,
+      commitTimerId,
+    };
+  }
+
+  #handleVadSpeechEnd(): void {
+    if (this.#bargeIn.mode !== "two-stage") {
+      return;
+    }
+    this.#applyBargeInEvent({ kind: "speech_end", atMs: performance.now() });
+  }
+
+  /** Gives one event of the paused turn to decideBargeIn and does its action. */
+  #applyBargeInEvent(event: BargeInEvent): void {
+    const pause = this.#runtime.bargeInPause;
+    if (pause === null || this.#bargeIn.mode !== "two-stage") {
+      return;
+    }
+    const decision = decideBargeIn(
+      pause.state,
+      event,
+      this.#bargeIn.commitLimitMs,
+    );
+    if (decision.action === "commit") {
+      this.#commitPausedBargeIn();
+      return;
+    }
+    if (decision.action === "continue") {
+      this.#continuePausedBargeIn();
+      return;
+    }
+    pause.state = decision.state;
+  }
+
+  /** Removes the pause state and stops its commit timer. Gives the removed pause. */
+  #takeBargeInPause(): BargeInPause | null {
+    const rt = this.#runtime;
+    const pause = rt.bargeInPause;
+    if (pause === null) {
+      return null;
+    }
+    clearTimeout(pause.commitTimerId);
+    rt.bargeInPause = null;
+    return pause;
+  }
+
+  /**
+   * Commit: the stop of the one-stage barge-in for the paused turn. The worklet "interrupt"
+   * removes the kept audio. detect_to_stop_ms is the time from the detection to the pause.
+   * The gain is 0 since the pause and stays 0 until the audio of the next turn.
+   */
+  #commitPausedBargeIn(): void {
+    const pause = this.#takeBargeInPause();
+    if (pause === null) {
+      return;
+    }
+    const rt = this.#runtime;
+    const turnId = pause.turnId;
+    rt.interruptedSentTurns.add(turnId);
+    rt.streamGate.markInterrupted(turnId);
+    rt.playbackGainMutedForBargeIn = true;
+    rt.playbackNode?.port.postMessage({
+      type: "interrupt",
+      turnId,
+    });
+    this.#startInterruptSend(turnId, pause.detectToStopMs);
+  }
+
+  /**
+   * Continue: the playback starts again at the first sample that was not played, and the
+   * server gets resume (ResumeEventSchema of @amadeus/protocol).
+   */
+  #continuePausedBargeIn(): void {
+    const pause = this.#takeBargeInPause();
+    if (pause === null) {
+      return;
+    }
+    const rt = this.#runtime;
+    const turnId = pause.turnId;
+    rt.playbackNode?.port.postMessage({
+      type: "resume",
+      turnId,
+    });
+    if (!this.#snapshot.outputMuted) {
+      this.#rampPlaybackGain(1, BARGE_IN_GAIN_RAMP_SEC);
+    }
+    const playedSamples =
+      pause.pausedPlayedSamples ?? rt.playedSamplesByTurn.get(turnId) ?? 0;
+    const pausedMs = Math.max(0, performance.now() - pause.pausedAtMs);
+    const ws = rt.ws;
+    if (!rt.userEnded && ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(
+        JSON.stringify({
+          type: "resume",
+          turn_id: turnId,
+          played_ms: playedSamples / 24,
+          paused_ms: pausedMs,
+        }),
+      );
+    }
+    this.#maybeSendPlaybackDone(turnId);
+  }
+
+  /**
+   * If audio of a different turn starts in a pause, the pause ends with no message for the
+   * paused turn. The gain then comes back with the audio of the new turn.
+   */
+  #dropPauseForOtherTurn(turnId: number): void {
+    const pause = this.#runtime.bargeInPause;
+    if (pause === null || pause.turnId === turnId) {
+      return;
+    }
+    this.#takeBargeInPause();
+    this.#runtime.playbackGainMutedForBargeIn = true;
   }
 
   #sendInterruptMessage(
@@ -1565,7 +1792,8 @@ export class VoiceCallController {
     if (
       rt.userEnded ||
       rt.playbackDoneSentTurns.has(turnId) ||
-      rt.interruptedSentTurns.has(turnId)
+      rt.interruptedSentTurns.has(turnId) ||
+      rt.bargeInPause?.turnId === turnId
     ) {
       return;
     }
@@ -1756,6 +1984,12 @@ export class VoiceCallController {
       clearTimeout(pending.fallbackTimerId);
     }
     rt.pendingInterrupts.clear();
+
+    // The end of the call, an unmount or a socket close in a pause: no resume and no interrupt.
+    if (rt.bargeInPause !== null) {
+      clearTimeout(rt.bargeInPause.commitTimerId);
+      rt.bargeInPause = null;
+    }
 
     const vadDetector = rt.vadDetector;
     rt.vadDetector = null;
