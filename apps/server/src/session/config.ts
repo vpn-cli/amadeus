@@ -113,6 +113,7 @@ export function createInitialContext(
       tts_stall: 0,
       ack_end: 0,
       goodbye_close: 0,
+      close_grace: 0,
       silence: 0,
       max_call: 0,
     },
@@ -138,6 +139,7 @@ export function createInitialContext(
     replyAudioMsTotal: null,
     goodbyeTurnId: null,
     goodbyeEndReason: null,
-    closeAfterReply: false,
+    closeAfterPlayback: false,
+    closeGracePending: false,
   };
 }

@@ -1,4 +1,4 @@
-import { detectClosingTurn, isGoodbyeOnly } from "../pipeline/closing-turn.js";
+import { endsWithGoodbye, isGoodbyeOnly } from "../pipeline/closing-turn.js";
 import { computeHeardPrefix } from "./heard.js";
 import type {
   Effect,
@@ -268,25 +268,29 @@ export function clearActiveTurnFields(state: SessionContext): SessionContext {
     sentences: [],
     sentence1AudioMs: null,
     replyAudioMsTotal: null,
-    closeAfterReply: false,
+    closeAfterPlayback: false,
   };
 }
 
 /**
  * Answers a goodbye-only user turn with the pre-rendered goodbye clip ([PROPOSED G30]).
- * No LLM request is sent. [PROPOSED G32]: the clip is a goodbye clip of startGoodbyeClip
- * with the end reason user_end_call, so PLAYBACK_DONE of the clip or
- * TIMEOUT(goodbye_close) ends the call.
+ * No LLM request is sent. The clip is a normal clip turn: there is no goodbyeTurnId
+ * and no goodbye_close timer, so the user can interrupt it. [PROPOSED G32]:
+ * closeAfterPlayback is true, so PLAYBACK_DONE of the clip starts close_grace.
  */
 export function startGoodbyeReply(
   state: SessionContext,
   text: string,
-  config: SessionConfig,
   preEffects: readonly Effect[] = [],
 ): ReduceResult {
   const turnId = state.captureTurnId!;
-  const cleared: SessionContext = {
+  const clipTurnId = state.nextTurnId;
+  const nextState: SessionContext = {
     ...clearActiveTurnFields(state),
+    state: "SPEAKING",
+    activeTurnId: clipTurnId,
+    activeTurnKind: "clip",
+    nextTurnId: clipTurnId + 1,
     captureTurnId: null,
     captureOrigin: null,
     finalizeAt: null,
@@ -297,22 +301,34 @@ export function startGoodbyeReply(
     bufferedPartials: [],
     sttTurnOpen: false,
     echoSuspect: false,
+    fallbackPending: false,
+    fallbackDeferredSource: null,
+    goodbyeTurnId: null,
+    goodbyeEndReason: null,
+    closeAfterPlayback: true,
   };
 
-  return startGoodbyeClip(cleared, "user_end_call", config, [
-    ...preEffects,
-    { type: "send_transcript_final", turnId, text },
-    { type: "upsert_user_turn", turnId, text },
-    { type: "log", level: "info", event: "goodbye_reply", turnId },
-    { type: "flush_turn_metrics", turnId, outcome: "ok", interrupted: false },
-  ]);
+  return {
+    state: nextState,
+    effects: [
+      ...preEffects,
+      { type: "send_transcript_final", turnId, text },
+      { type: "upsert_user_turn", turnId, text },
+      { type: "log", level: "info", event: "goodbye_reply", turnId },
+      { type: "flush_turn_metrics", turnId, outcome: "ok", interrupted: false },
+      { type: "store_clip_turn", turnId: clipTurnId, clip: "goodbye" },
+      { type: "send_audio_start", turnId: clipTurnId, kind: "clip" },
+      { type: "send_clip", turnId: clipTurnId, clip: "goodbye" },
+      { type: "send_agent_audio_end", turnId: clipTurnId },
+    ],
+  };
 }
 
 /**
  * Promotes an open capture into a THINKING reply turn ([DECIDED R12, N3, N4]).
  * Shared by Row 13 (STT_FINAL), Row 27 (INTERRUPT with heldFinalText), and Row 28.
  * A goodbye-only text ([PROPOSED G30]) gets the goodbye clip with no LLM request.
- * A closing text ([PROPOSED G28]) sets closeAfterReply ([PROPOSED G32]).
+ * A text that ends with a goodbye sets closeAfterPlayback ([PROPOSED G32]).
  */
 export function startTurn(
   state: SessionContext,
@@ -322,7 +338,7 @@ export function startTurn(
   preEffects: readonly Effect[] = [],
 ): ReduceResult {
   if (isGoodbyeOnly(text)) {
-    return startGoodbyeReply(state, text, config, preEffects);
+    return startGoodbyeReply(state, text, preEffects);
   }
   const turnId = state.captureTurnId!;
   const nextReqGen = state.reqGen + 1;
@@ -362,7 +378,7 @@ export function startTurn(
     sentences: [],
     sentence1AudioMs: null,
     replyAudioMsTotal: null,
-    closeAfterReply: detectClosingTurn(text),
+    closeAfterPlayback: endsWithGoodbye(text),
   };
 
   const firstTokenTimer = scheduleTimeout(
@@ -436,6 +452,7 @@ export function enterFallbackClip(
     activeTurnId: clipTurnId,
     activeTurnKind: "clip",
     nextTurnId: clipTurnId + 1,
+    closeAfterPlayback: false, // [PROPOSED G32] a fallback clip never ends the call
   };
 
   const effects: Effect[] = [...preEffects];
@@ -537,6 +554,9 @@ export function buildEndedCleanup(state: SessionContext): {
   }
 
   effects.push(...cancelSessionTimers(state));
+  if (state.closeGracePending) {
+    effects.push(cancelTimeoutEffect(state, "close_grace"));
+  }
 
   const cleared = clearActiveTurnFields(clearCaptureFields(state));
   return {
@@ -547,6 +567,7 @@ export function buildEndedCleanup(state: SessionContext): {
       reqGen: nextReqGen,
       goodbyeTurnId: null,
       goodbyeEndReason: null,
+      closeGracePending: false,
     },
     effects,
   };
@@ -634,34 +655,6 @@ export function startGoodbyeClip(
       { type: "send_clip", turnId: clipTurnId, clip: "goodbye" },
       { type: "send_agent_audio_end", turnId: clipTurnId },
       goodbyeTimer.effect,
-    ],
-  };
-}
-
-/**
- * Ends the call after a goodbye ([DECIDED R12, N7]): row 26 for the goodbye clip,
- * row 34 (TIMEOUT(goodbye_close)), and PLAYBACK_DONE of a closing reply ([PROPOSED G32]).
- */
-export function endCallAfterGoodbye(
-  state: SessionContext,
-  reason: EndReason,
-  at: number,
-  preEffects: readonly Effect[] = [],
-): ReduceResult {
-  return {
-    state: {
-      ...clearActiveTurnFields(state),
-      state: "ENDED",
-      goodbyeTurnId: null,
-      goodbyeEndReason: null,
-    },
-    effects: [
-      ...preEffects,
-      ...cancelSessionTimers(state),
-      { type: "persist_session_end", reason, at },
-      { type: "close_providers" },
-      { type: "send_call_ended", reason },
-      { type: "close_ws", code: 1000 },
     ],
   };
 }

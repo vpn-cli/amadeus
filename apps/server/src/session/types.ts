@@ -25,6 +25,7 @@ export type TimeoutKey =
   | "tts_stall"
   | "ack_end"
   | "goodbye_close"
+  | "close_grace"
   | "silence"
   | "max_call";
 
@@ -136,10 +137,13 @@ export interface SessionContext {
   readonly goodbyeTurnId: number | null;
   readonly goodbyeEndReason: EndReason | null;
   /**
-   * G32: true while the active reply turn is a closing turn (G28) and the LLM
-   * gave no tool call in the turn. PLAYBACK_DONE of such a reply ends the call.
+   * G32: true while the active turn asks for the end of the call after its playback:
+   * the goodbye clip of a goodbye-only turn (G30), or the reply of a turn whose text
+   * ends with a goodbye (endsWithGoodbye) when the LLM gave no tool call in the turn.
    */
-  readonly closeAfterReply: boolean;
+  readonly closeAfterPlayback: boolean;
+  /** G32: true while the close_grace timer runs in LISTENING after the goodbye of the agent. */
+  readonly closeGracePending: boolean;
 }
 
 export type ReducerEvent =

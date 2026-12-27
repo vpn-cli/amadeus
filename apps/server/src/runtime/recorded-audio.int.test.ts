@@ -292,6 +292,7 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
       const firstReplyAtByTurn = new Map<number, number>();
       const currentSegmentByTurn = new Map<number, string>();
       const playbackDoneAtByTurn = new Map<number, number>();
+      const callEndedAtRel: number[] = [];
       const playbackTasks: Promise<void>[] = [];
 
       const jsonWaiters: Array<{
@@ -347,6 +348,9 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
           JSON.parse(rawDataToUtf8(data)),
         );
         jsonEvents.push(parsed);
+        if (parsed.type === "call_ended") {
+          callEndedAtRel.push(rxNow - streamStartMs);
+        }
 
         if ("turn_id" in parsed) {
           const arr = jsonByTurn.get(parsed.turn_id) ?? [];
@@ -433,7 +437,7 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
       }
 
       // Wait for all 4 turns to complete playback. T4 is a closing turn (G28) and its
-      // reply has no question mark, so the server ends the call after its playback (G32).
+      // reply has no question mark, so the server ends the call one grace after its playback (G32).
       await waitFor(
         () =>
           jsonEvents.filter((e) => e.type === "turn_metrics").length === 4 &&
@@ -447,11 +451,17 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
       expect(jsonEvents.filter((e) => e.type === "call_ended")).toEqual([
         { type: "call_ended", reason: "user_end_call" },
       ]);
-      expect(jsonEvents.slice(-3).map((e) => e.type)).toEqual([
+      expect(jsonEvents.slice(-4).map((e) => e.type)).toEqual([
         "turn_metrics",
+        "state",
         "state",
         "call_ended",
       ]);
+      // The close comes one grace (goodbyeCloseGraceMs) after playback_done of T4. 5 ms allows for timer rounding.
+      expect(callEndedAtRel).toHaveLength(1);
+      expect(callEndedAtRel[0]! - playbackDoneAtByTurn.get(4)!).toBeGreaterThanOrEqual(
+        DEFAULT_SESSION_CONFIG.goodbyeCloseGraceMs - 5,
+      );
 
       expect(sessionHandle).not.toBeNull();
       const handle = sessionHandle!;
@@ -467,7 +477,7 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
       ]);
 
       // 2. State sequence per turn: LISTENING -> THINKING -> SPEAKING -> LISTENING.
-      // After the closing turn T4, SPEAKING goes to ENDED (G32).
+      // After the closing turn T4, LISTENING goes to ENDED when close_grace fires (G32).
       const stateSequence = jsonEvents
         .filter((e) => e.type === "state")
         .map((e) => (e as { state: string }).state);
@@ -484,6 +494,7 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
         "LISTENING",
         "THINKING",
         "SPEAKING",
+        "LISTENING",
         "ENDED",
       ]);
 

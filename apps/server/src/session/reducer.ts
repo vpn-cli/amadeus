@@ -7,12 +7,12 @@ import {
   cancelGoodbyeTimers,
   cancelReplyPlaybackTimers,
   cancelRequestTimers,
+  cancelSessionTimers,
   cancelThinkingTimers,
   cancelTimeoutEffect,
   cancelToolTimers,
   clearActiveTurnFields,
   clearCaptureFields,
-  endCallAfterGoodbye,
   enterFallbackClip,
   gateListeningFallback,
   ignored,
@@ -183,7 +183,7 @@ function checkScopeGuard(
         }
         return null;
       }
-      // Session-scoped timer: silence, max_call, goodbye_close
+      // Session-scoped timer: silence, max_call, goodbye_close, close_grace
       if (event.gen !== state.timerGen[event.key]) {
         return stale(state, event.type);
       }
@@ -1030,7 +1030,9 @@ function toolCallAfterReplyText(
   const toolNames = event.calls.map((c) => c.name);
   return {
     // [PROPOSED G32] A tool call in the turn keeps the call open, also when the tool does not run.
-    state: state.closeAfterReply ? { ...state, closeAfterReply: false } : state,
+    state: state.closeAfterPlayback
+      ? { ...state, closeAfterPlayback: false }
+      : state,
     effects: [
       {
         type: "log",
@@ -1082,7 +1084,7 @@ function handleLlmToolCall(
     ...state,
     llmFirstTokenLive: false,
     pendingToolCallIds: event.calls.map((c) => c.callId),
-    closeAfterReply: false, // [PROPOSED G32] a tool call keeps the call open
+    closeAfterPlayback: false, // [PROPOSED G32] a tool call keeps the call open
   };
 
   const toolTimer = scheduleTimeout(nextState, "tool", config.toolMs, turnId);
@@ -1511,15 +1513,32 @@ function handlePlaybackDone(
   const turnId = state.activeTurnId!;
 
   if (state.goodbyeTurnId === turnId) {
-    return endCallAfterGoodbye(
-      state,
-      state.goodbyeEndReason ?? "user_end_call",
-      event.at,
-      cancelGoodbyeTimers(state),
+    const reason = state.goodbyeEndReason ?? "user_end_call";
+    const effects: Effect[] = [
+      ...cancelGoodbyeTimers(state),
+      ...cancelSessionTimers(state),
+    ];
+    effects.push(
+      { type: "persist_session_end", reason, at: event.at },
+      { type: "close_providers" },
+      { type: "send_call_ended", reason },
+      { type: "close_ws", code: 1000 },
     );
+    return {
+      state: {
+        ...clearActiveTurnFields(state),
+        state: "ENDED",
+        goodbyeTurnId: null,
+        goodbyeEndReason: null,
+      },
+      effects,
+    };
   }
 
   const effects: Effect[] = [];
+  // [PROPOSED G32] The goodbye clip of a goodbye-only turn asks for the end of the call.
+  let closeRequested =
+    state.activeTurnKind === "clip" && state.closeAfterPlayback;
   if (state.activeTurnKind === "reply") {
     effects.push(...cancelReplyPlaybackTimers(state, turnId));
     const ackText =
@@ -1550,29 +1569,28 @@ function handlePlaybackDone(
         interrupted: false,
       },
     );
-    // [PROPOSED G32] The full reply of a closing turn played, so the call ends.
-    // An open capture from the playback has no INTERRUPT of the client, so it is discarded.
-    if (state.closeAfterReply && !fullText.includes("?")) {
-      effects.push({
-        type: "log",
-        level: "info",
-        event: "closing_turn_end",
-        turnId,
-        ...(state.captureTurnId !== null
-          ? { details: { discardedCaptureTurnId: state.captureTurnId } }
-          : {}),
-      });
-      return endCallAfterGoodbye(
-        clearCaptureFields(state),
-        "user_end_call",
-        event.at,
-        effects,
-      );
-    }
+    // [PROPOSED G32] A reply with a question keeps the call open.
+    closeRequested = state.closeAfterPlayback && !fullText.includes("?");
   }
 
-  const baseNext = clearActiveTurnFields(state);
+  const listening = playbackDoneToListening(
+    clearActiveTurnFields(state),
+    event,
+    config,
+    effects,
+  );
+  return closeRequested
+    ? startCloseGrace(state, turnId, listening, config)
+    : listening;
+}
 
+/** Row 26 after the turn commit: the state goes back to LISTENING ([DECIDED R4, R9, R11]). */
+function playbackDoneToListening(
+  baseNext: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "PLAYBACK_DONE" }>,
+  config: SessionConfig,
+  effects: Effect[],
+): ReduceResult {
   if (baseNext.captureOrigin === "playback" && baseNext.captureTurnId !== null) {
     if (baseNext.speechInProgress) {
       const refAt = Math.max(
@@ -1618,6 +1636,52 @@ function handlePlaybackDone(
       state: "LISTENING",
     },
     effects,
+  };
+}
+
+/**
+ * [PROPOSED G32] The goodbye of the agent played to its end. If the user speaks in the
+ * playback (an open capture with speech or a held final that is not an echo suspect),
+ * the call goes on. Else close_grace starts; TIMEOUT(close_grace) ends the call.
+ */
+function startCloseGrace(
+  prev: SessionContext,
+  turnId: number,
+  listening: ReduceResult,
+  config: SessionConfig,
+): ReduceResult {
+  const userSpeech =
+    prev.captureOrigin === "playback" &&
+    prev.captureTurnId !== null &&
+    (prev.speechInProgress || prev.heldFinalText !== "") &&
+    !prev.echoSuspect;
+  if (userSpeech) {
+    return {
+      ...listening,
+      effects: [
+        ...listening.effects,
+        {
+          type: "log",
+          level: "info",
+          event: "close_grace_skipped",
+          turnId,
+          details: { captureTurnId: prev.captureTurnId },
+        },
+      ],
+    };
+  }
+  const timer = scheduleTimeout(
+    { ...listening.state, closeGracePending: true },
+    "close_grace",
+    config.goodbyeCloseGraceMs,
+  );
+  return {
+    state: timer.state,
+    effects: [
+      ...listening.effects,
+      { type: "log", level: "info", event: "close_grace_started", turnId },
+      timer.effect,
+    ],
   };
 }
 
@@ -2060,11 +2124,33 @@ function handleTimeout(
       if (state.state !== "SPEAKING" || state.goodbyeTurnId === null) {
         return ignored(state);
       }
-      return endCallAfterGoodbye(
-        state,
-        state.goodbyeEndReason ?? "user_end_call",
-        event.at,
+      const reason = state.goodbyeEndReason ?? "user_end_call";
+      const effects: Effect[] = [...cancelSessionTimers(state)];
+      effects.push(
+        { type: "persist_session_end", reason, at: event.at },
+        { type: "close_providers" },
+        { type: "send_call_ended", reason },
+        { type: "close_ws", code: 1000 },
       );
+      return {
+        state: {
+          ...clearActiveTurnFields(state),
+          state: "ENDED",
+          goodbyeTurnId: null,
+          goodbyeEndReason: null,
+        },
+        effects,
+      };
+    }
+
+    case "close_grace": {
+      // [PROPOSED G32] No user speech in the grace after the goodbye of the agent.
+      if (!state.closeGracePending || state.state !== "LISTENING") {
+        return stale(state, event.type);
+      }
+      return endCallByUser({ ...state, closeGracePending: false }, event.at, [
+        { type: "log", level: "info", event: "closing_turn_end" },
+      ]);
     }
 
     case "silence": {
@@ -2835,12 +2921,25 @@ function handleEndCall(
   state: SessionContext,
   event: Extract<ReducerEvent, { readonly type: "END_CALL" }>,
 ): ReduceResult {
+  return endCallByUser(state, event.at);
+}
+
+/**
+ * Row 42 (END_CALL) and [PROPOSED G32] TIMEOUT(close_grace): the generic ENDED cleanup
+ * (abort, capture timers, aborted flush, timers), then persist and send user_end_call.
+ */
+function endCallByUser(
+  state: SessionContext,
+  at: number,
+  preEffects: readonly Effect[] = [],
+): ReduceResult {
   const cleanup = buildEndedCleanup(state);
   return {
     state: cleanup.state,
     effects: [
+      ...preEffects,
       ...cleanup.effects,
-      { type: "persist_session_end", reason: "user_end_call", at: event.at },
+      { type: "persist_session_end", reason: "user_end_call", at },
       { type: "close_providers" },
       { type: "send_call_ended", reason: "user_end_call" },
       { type: "close_ws", code: 1000 },
@@ -2895,6 +2994,41 @@ function applyDerivedSilence(
   }
 
   return result;
+}
+
+/**
+ * [PROPOSED G32] close_grace stays only while the state is LISTENING with no capture or
+ * with an echo-suspect capture. User speech (VAD_SPEECH_CONFIRM, a capture that is not an
+ * echo suspect) or any other state cancels it, and the call goes on.
+ */
+function applyCloseGraceCancel(result: ReduceResult): ReduceResult {
+  const next = result.state;
+  if (!next.closeGracePending) {
+    return result;
+  }
+  if (
+    next.state === "LISTENING" &&
+    (next.captureTurnId === null || next.echoSuspect)
+  ) {
+    return result;
+  }
+  const effects: Effect[] = [
+    ...result.effects,
+    cancelTimeoutEffect(next, "close_grace"),
+  ];
+  if (next.state !== "ENDED") {
+    effects.push({
+      type: "log",
+      level: "info",
+      event: "close_grace_cancelled",
+      ...(next.captureTurnId !== null ? { turnId: next.captureTurnId } : {}),
+    });
+  }
+  return {
+    ...result,
+    state: { ...next, closeGracePending: false },
+    effects,
+  };
 }
 
 function reduceCore(
@@ -2983,5 +3117,7 @@ export function reduce(
   }
 
   const result = reduceCore(state, event, config);
-  return applyDerivedSilence(state, event, result, config);
+  return applyCloseGraceCancel(
+    applyDerivedSilence(state, event, result, config),
+  );
 }

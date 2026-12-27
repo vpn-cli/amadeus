@@ -33,7 +33,7 @@ interface StepSpec {
   readonly stalePerturb: boolean;
   readonly staleOffset: -1 | 1;
   readonly deltaAt: number;
-  readonly textKind: "empty" | "space" | "short" | "long";
+  readonly textKind: "empty" | "space" | "short" | "long" | "closing" | "goodbye";
   readonly fromFinalize: boolean;
   readonly badFrameLen: boolean;
   readonly badProtocolVer: boolean;
@@ -77,7 +77,7 @@ const stepSpecArb: fc.Arbitrary<StepSpec> = fc.record({
   stalePerturb: fc.integer({ min: 0, max: 99 }).map((n) => n < 12),
   staleOffset: fc.constantFrom<-1 | 1>(-1, 1),
   deltaAt: fc.integer({ min: 0, max: 700 }),
-  textKind: fc.constantFrom<"empty" | "space" | "short" | "long">(
+  textKind: fc.constantFrom<"empty" | "space" | "short" | "long" | "closing" | "goodbye">(
     "empty",
     "space",
     "short",
@@ -86,6 +86,9 @@ const stepSpecArb: fc.Arbitrary<StepSpec> = fc.record({
     "long",
     "long",
     "long",
+    // G32: a text that ends with a goodbye (reply path) and a goodbye-only text (clip path).
+    "closing",
+    "goodbye",
   ),
   fromFinalize: fc.integer({ min: 0, max: 99 }).map((n) => n < 70),
   badFrameLen: fc.integer({ min: 0, max: 99 }).map((n) => n < 2),
@@ -133,6 +136,10 @@ function pickText(kind: StepSpec["textKind"]): string {
       return "check order 1042";
     case "long":
       return "Your order 1042 has shipped. It arrives tomorrow.";
+    case "closing":
+      return "Thanks, that's all.";
+    case "goodbye":
+      return "Okay, bye.";
   }
 }
 
@@ -226,7 +233,10 @@ function materializeEvent(
     }
   } else if (state.state === "LISTENING") {
     if (state.captureTurnId === null) {
-      if (c < 80) {
+      // G32: while close_grace runs, about 30% of the steps fire it and most others are speech that cancels it.
+      if (c < 300 && liveTimers.has("close_grace")) {
+        event = pickTimeout("close_grace");
+      } else if (c < 80) {
         event = {
           type: "MIC_FRAME",
           at,
@@ -939,6 +949,8 @@ function classifyRow(prev: SessionContext, event: ReducerEvent): number {
           return 36;
         case "ack_end":
           return 44;
+        case "close_grace":
+          return 46;
       }
       break;
     case "STAGE_ERROR":
@@ -1006,6 +1018,7 @@ const TIMER_SCOPE_CHECK: Readonly<
   ack_end: isThinkingScopeOpen,
   tts_stall: isReplyPlaybackOpen,
   goodbye_close: isGoodbyeScopeOpen,
+  close_grace: (state) => state.closeGracePending,
   max_call: isSessionScopeOpen,
   silence: (state) => state.state !== "ENDED" && isListeningIdle(state),
 };
@@ -1031,6 +1044,9 @@ describe("session reducer — property invariants (G9)", () => {
     deferredClipAtVadEnd: 0,
     fallbackPendingClearedWithoutClip: 0,
     secondErrorDuringPending: 0,
+    closeGraceStarted: 0,
+    closeGraceFired: 0,
+    closeGraceCancelled: 0,
   };
 
   afterAll(() => {
@@ -1066,7 +1082,7 @@ describe("session reducer — property invariants (G9)", () => {
     console.log(`[property-resume] ${JSON.stringify(resumeCounts)}`);
   });
 
-  it("holds all 18 reducer invariants across state-aware random runs", () => {
+  it("holds all 19 reducer invariants across state-aware random runs", () => {
     fc.assert(
       fc.property(
         fc.array(stepSpecArb, { minLength: 20, maxLength: 60 }),
@@ -1306,6 +1322,21 @@ describe("session reducer — property invariants (G9)", () => {
               expect(res1.state.ackPausedMs).toBe(0);
             }
 
+            // Invariant 19 (G32): close_grace runs only in LISTENING with no capture or an echo-suspect capture
+            if (res1.state.closeGracePending) {
+              expect(res1.state.state).toBe("LISTENING");
+              expect(res1.state.captureTurnId === null || res1.state.echoSuspect).toBe(true);
+            }
+            if (!prevState.closeGracePending && res1.state.closeGracePending) {
+              branchCounts.closeGraceStarted += 1;
+            }
+            if (event.type === "TIMEOUT" && event.key === "close_grace" && res1.state.state === "ENDED") {
+              branchCounts.closeGraceFired += 1;
+            }
+            if (res1.effects.some((e) => e.type === "log" && e.event === "close_grace_cancelled")) {
+              branchCounts.closeGraceCancelled += 1;
+            }
+
             // Invariant 18: RESUME keeps state, activeTurnId, reqGen and nextTurnId, and gives only log effects
             if (event.type === "RESUME") {
               expect(res1.state.state).toBe(prevState.state);
@@ -1453,5 +1484,11 @@ describe("session reducer — property invariants (G9)", () => {
     expect(branchCounts.modelAckStarted).toBeGreaterThan(0);
     expect(branchCounts.clipAckStarted).toBeGreaterThan(0);
     expect(branchCounts.preToolAckDropped).toBeGreaterThan(0);
+  });
+
+  it("reaches the G32 close_grace start, fire and cancel branches", () => {
+    expect(branchCounts.closeGraceStarted).toBeGreaterThan(0);
+    expect(branchCounts.closeGraceFired).toBeGreaterThan(0);
+    expect(branchCounts.closeGraceCancelled).toBeGreaterThan(0);
   });
 });
