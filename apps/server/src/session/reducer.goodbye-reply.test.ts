@@ -1,6 +1,8 @@
 // Locked test of the verifier (run 20261227-0135-promptfix, subtask S2).
 // Changed for rule G32 (Vipin approved "fix both" on 2026-12-27): the call ends after a grace that follows the clip.
 // A goodbye-only turn gets the goodbye clip and no LLM request. The clip is a normal clip turn that the user can interrupt.
+// Changed for round 8 of G32: only the row 13 STT_FINAL path of a listening capture sets closeAfterPlayback.
+// The goodbye clip of row 27 (a held final) and of row 28 (a timeout) does not end the call.
 import { describe, expect, it } from "vitest";
 import { ev, makeContext } from "./__test__/builders.js";
 import { DEFAULT_SESSION_CONFIG } from "./config.js";
@@ -36,7 +38,7 @@ function expectGoodbyeReply(res: ReduceResult, turnId: number, clipTurnId: numbe
   }
 }
 
-function expectGoodbyeState(state: SessionContext, clipTurnId: number): void {
+function expectGoodbyeState(state: SessionContext, clipTurnId: number, closeAfterPlayback: boolean): void {
   expect(state).toMatchObject({
     state: "SPEAKING",
     activeTurnId: clipTurnId,
@@ -56,7 +58,7 @@ function expectGoodbyeState(state: SessionContext, clipTurnId: number): void {
     fallbackDeferredSource: null,
     goodbyeTurnId: null,
     goodbyeEndReason: null,
-    closeAfterPlayback: true,
+    closeAfterPlayback,
     closeRequested: false,
     closeGracePending: false,
   });
@@ -79,7 +81,7 @@ describe("goodbye reply in the reducer (G30)", () => {
     });
     const res = reduce(ctx, ev.sttFinal({ turnId: 2, text: "Bye.", fromFinalize: true, at: 3900 }), DEFAULT_SESSION_CONFIG);
     expectGoodbyeReply(res, 2, 3, "Bye.");
-    expectGoodbyeState(res.state, 3);
+    expectGoodbyeState(res.state, 3, true);
     expect(res.state.reqGen).toBe(ctx.reqGen);
   });
 
@@ -106,7 +108,7 @@ describe("goodbye reply in the reducer (G30)", () => {
       DEFAULT_SESSION_CONFIG,
     );
     expectGoodbyeReply(res, 2, 3, "Goodbye.");
-    expectGoodbyeState(res.state, 3);
+    expectGoodbyeState(res.state, 3, false);
   });
 
   it("#28 TIMEOUT(stt_final) with the capture text 'Thanks, bye!' plays the goodbye clip with no LLM request", () => {
@@ -124,7 +126,7 @@ describe("goodbye reply in the reducer (G30)", () => {
     });
     const res = reduce(ctx, ev.timeout({ key: "stt_final", gen: 1, turnId: 2, at: 4400 }), DEFAULT_SESSION_CONFIG);
     expectGoodbyeReply(res, 2, 3, "Thanks, bye!");
-    expectGoodbyeState(res.state, 3);
+    expectGoodbyeState(res.state, 3, false);
     expect(res.state.reqGen).toBe(ctx.reqGen);
   });
 

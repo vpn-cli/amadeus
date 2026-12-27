@@ -1,5 +1,7 @@
 // Rule G32 (amends G28 and G30): after a goodbye of the user and a goodbye of the agent, the call ends
 // after a grace of config.closeGraceMs (TIMEOUT(close_grace)), unless a new user turn starts.
+// Round 8 (whitelist): only a turn that the row 13 STT_FINAL path of a listening capture started can
+// end the call.
 // Table tests of the pure reducer. No adapter, no timer and no API key.
 import { describe, expect, it } from "vitest";
 import { createEventFactory, makeContext } from "./__test__/builders.js";
@@ -122,6 +124,21 @@ function expectSilenceScheduled(step: Step): void {
   });
 }
 
+/** Plays a reply of a THINKING turn to its PLAYBACK_DONE, with no speech in the playback. */
+function playReply(from: SessionContext, ev: Events, text: string): Step {
+  const turnId = from.activeTurnId!;
+  const reqGen = from.reqGen;
+  expect(from.state).toBe("THINKING");
+  let s = apply(from, ev.llmFirstToken({ turnId, reqGen }));
+  s = apply(s.state, ev.agentSentence({ turnId, reqGen, idx: 0, text }));
+  s = apply(s.state, ev.ttsFirstFlush({ turnId, reqGen }));
+  s = apply(s.state, ev.llmDone({ turnId, reqGen, speakableChars: text.length }));
+  s = apply(s.state, ev.firstAudio({ turnId, reqGen }));
+  s = apply(s.state, ev.ttsDone({ turnId, reqGen, totalBytes: 48_000 }));
+  expect(s.state.state).toBe("SPEAKING");
+  return apply(s.state, ev.playbackDone({ turnId, playedMs: 1000 }));
+}
+
 type ToolUse = "none" | "tool_ran" | "tool_after_reply_text";
 type ReplyEnd = "playback_done" | "interrupt";
 type PlaybackSpeech = "none" | "echo_tail" | "pending_final" | "held_final" | "held_final_then_speech";
@@ -233,6 +250,7 @@ const REPLY_ROWS: readonly ReplyRow[] = [
   row("text ends with have a nice day", "Have a nice day", "You too. Goodbye.", true, true),
   row("courtesy tail after the phrase (G3)", "That's all, thanks", "You are welcome. Goodbye.", true, true),
   row("courtesy tail later (G3)", "See you later", "See you. Goodbye.", true, true),
+  row("thanks, that's all, bye from an STT final (round 8 positive)", "Thanks, that's all, bye", "You are welcome. Goodbye.", true, true),
   row("echo tail of the goodbye in the playback is no clear proof (G1, P1)", "Okay. Bye bye. Bye.", "Bye!", true, false, {
     playbackSpeech: "echo_tail",
   }),
@@ -713,6 +731,59 @@ describe("G32 R2, F3, P1 and P2: a playback capture at the end of a closing turn
     expect(done.result.effects).toContainEqual(expect.objectContaining({ event: "close_kept_open", turnId: clipTurnId }));
     expectKeptOpen(done);
     expectSilenceScheduled(done);
+  });
+
+  it("round 8 F3: an INTERRUPT that promotes a held echo \"Have a great day\" (row 27) cannot end the call", () => {
+    const { last, ev } = runReplyTurn(row("held echo, then INTERRUPT", "Where is order 1042?", "It arrives tomorrow. Have a great day", false, false, {
+      end: "interrupt",
+      playbackSpeech: "held_final",
+      heldText: "Have a great day",
+    }));
+    expect(last.state).toMatchObject({
+      state: "THINKING",
+      activeTurnId: 3,
+      turnUserText: "Have a great day",
+      closeAfterPlayback: false,
+      closeRequested: false,
+    });
+    const done = playReply(last.state, ev, "You too. Goodbye.");
+    expectKeptOpen(done);
+  });
+
+  it.each([
+    { name: "the goodbye clip", interim: "Bye for now", clip: true },
+    { name: "a reply", interim: "Okay, that's all, thanks, bye", clip: false },
+  ])("round 8 F2: row 28 starts $name from an interim text; it cannot end the call", ({ interim, clip }) => {
+    const ev = createEventFactory(3900, 10);
+    // The user said "Bye for now, but where is my order", and the STT final did not come.
+    const partial = apply(listeningCapture(), ev.sttPartial({ turnId: CAPTURE_TURN_ID, text: interim }));
+    const timeout = apply(partial.state, ev.timeout({ key: "stt_final", gen: partial.state.timerGen.stt_final, turnId: CAPTURE_TURN_ID }));
+    expect(timeout.state).toMatchObject({ closeAfterPlayback: false, closeRequested: false });
+    let done: Step;
+    if (clip) {
+      expect(timeout.state).toMatchObject({ state: "SPEAKING", activeTurnKind: "clip" });
+      expect(timeout.result.effects).toContainEqual(expect.objectContaining({ type: "send_clip", clip: "goodbye" }));
+      done = apply(timeout.state, ev.playbackDone({ turnId: timeout.state.activeTurnId!, playedMs: 777 }));
+    } else {
+      expect(timeout.state).toMatchObject({ state: "THINKING", turnUserText: interim });
+      done = playReply(timeout.state, ev, "You are welcome. Goodbye.");
+    }
+    expectKeptOpen(done);
+    expectSilenceScheduled(done);
+  });
+
+  it("round 8: a text that an aborted turn carried (abort-and-merge) cannot end the call", () => {
+    const ev = createEventFactory(3900, 10);
+    const first = apply(listeningCapture(), ev.sttFinal({ turnId: CAPTURE_TURN_ID, text: "Thanks, that's all.", fromFinalize: true }));
+    expect(first.state).toMatchObject({ state: "THINKING", closeAfterPlayback: true, ackPlaying: false });
+    // The user speaks again before the reply: abortThinkingAndMerge carries the text.
+    const merged = apply(first.state, ev.vadSpeechConfirm());
+    expect(merged.state).toMatchObject({ state: "LISTENING", captureOrigin: "listening", turnUserText: "Thanks, that's all." });
+    const end = apply(merged.state, ev.vadEnd({ turnId: merged.state.captureTurnId! }));
+    const final = apply(end.state, ev.sttFinal({ turnId: merged.state.captureTurnId!, text: "Bye.", fromFinalize: true }));
+    expect(final.state).toMatchObject({ state: "THINKING", turnUserText: "Thanks, that's all. Bye.", closeAfterPlayback: false });
+    const done = playReply(final.state, ev, "You are welcome. Goodbye.");
+    expectKeptOpen(done);
   });
 
   it("a held question with an INTERRUPT of the closing reply starts a turn from its text (row 27)", () => {

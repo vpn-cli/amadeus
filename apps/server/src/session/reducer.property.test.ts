@@ -1072,6 +1072,7 @@ describe("session reducer — property invariants (G9)", () => {
     closeKeptOpen: 0,
     openCaptureAtPlaybackDone: 0,
     voicedWithHeldFinal: 0,
+    closeEligibleTurn: 0,
   };
 
   afterAll(() => {
@@ -1374,7 +1375,9 @@ describe("session reducer — property invariants (G9)", () => {
             // not an echo suspect, and it clears a close request; a fallback clip clears it;
             // PLAYBACK_DONE never starts a turn from a held final; a playback capture with a pending or
             // partial result, or with a held final that does not end with a goodbye, gives no close
-            // request (F3, P1); VOICED_AFTER_REF never moves a held final into the capture text (P2).
+            // request (F3, P1); VOICED_AFTER_REF never moves a held final into the capture text (P2);
+            // only the row 13 STT_FINAL path of a listening capture with no carried text sets
+            // closeAfterPlayback (round 8 A).
             if (
               event.type === "TIMEOUT" &&
               event.key === "stt_final" &&
@@ -1423,6 +1426,17 @@ describe("session reducer — property invariants (G9)", () => {
               expect(event.type).toBe("PLAYBACK_DONE");
               expect(prevState.closeAfterPlayback).toBe(true);
               expect(res1.state.closeRequested).toBe(false);
+            }
+            if (res1.state.closeAfterPlayback) {
+              const kept =
+                prevState.closeAfterPlayback && prevState.activeTurnId === res1.state.activeTurnId;
+              if (!kept) {
+                branchCounts.closeEligibleTurn += 1;
+                expect(event.type).toBe("STT_FINAL");
+                expect(prevState.state).toBe("LISTENING");
+                expect(prevState.captureOrigin).toBe("listening");
+                expect(prevState.turnUserText).toBe("");
+              }
             }
             if (event.type === "VOICED_AFTER_REF" && prevState.state === "LISTENING") {
               expect(res1.state.state).toBe("LISTENING");
@@ -1590,11 +1604,12 @@ describe("session reducer — property invariants (G9)", () => {
     expect(branchCounts.closeGraceRestarted).toBeGreaterThan(0);
   });
 
-  it("reaches the G32 branches: TIMEOUT(stt_final) in a close request, a fallback clip that clears it, an open playback capture that keeps the call open and VOICED_AFTER_REF with a held final", () => {
+  it("reaches the G32 branches: TIMEOUT(stt_final) in a close request, a fallback clip that clears it, an open playback capture that keeps the call open VOICED_AFTER_REF with a held final and a close-eligible turn", () => {
     expect(branchCounts.sttFinalTimeoutInClose).toBeGreaterThan(0);
     expect(branchCounts.closeFallbackClipCleared).toBeGreaterThan(0);
     expect(branchCounts.closeKeptOpen).toBeGreaterThan(0);
     expect(branchCounts.openCaptureAtPlaybackDone).toBeGreaterThan(0);
     expect(branchCounts.voicedWithHeldFinal).toBeGreaterThan(0);
+    expect(branchCounts.closeEligibleTurn).toBeGreaterThan(0);
   });
 });

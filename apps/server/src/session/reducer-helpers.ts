@@ -272,16 +272,26 @@ export function clearActiveTurnFields(state: SessionContext): SessionContext {
   };
 }
 
+/** [PROPOSED G32] The facts about the source of the text of a new turn. */
+export interface StartTurnOptions {
+  /**
+   * True only when the text comes from real STT finals of a listening capture, with no text
+   * that an aborted turn carried (row 13). Each other caller leaves it out, so it is false.
+   */
+  readonly closeEligible?: boolean;
+}
+
 /**
  * Answers a goodbye-only user turn with the pre-rendered goodbye clip ([PROPOSED G30]).
  * No LLM request is sent. The clip is a normal clip turn: there is no goodbyeTurnId
  * and no goodbye_close timer, so the user can interrupt it. [PROPOSED G32]:
- * closeAfterPlayback is true, so PLAYBACK_DONE of the clip sets closeRequested.
+ * closeAfterPlayback is true only for a close-eligible text (StartTurnOptions).
  */
 export function startGoodbyeReply(
   state: SessionContext,
   text: string,
   preEffects: readonly Effect[] = [],
+  options: StartTurnOptions = {},
 ): ReduceResult {
   const turnId = state.captureTurnId!;
   const clipTurnId = state.nextTurnId;
@@ -305,7 +315,7 @@ export function startGoodbyeReply(
     fallbackDeferredSource: null,
     goodbyeTurnId: null,
     goodbyeEndReason: null,
-    closeAfterPlayback: true,
+    closeAfterPlayback: options.closeEligible === true,
   };
 
   return {
@@ -328,7 +338,7 @@ export function startGoodbyeReply(
  * Promotes an open capture into a THINKING reply turn ([DECIDED R12, N3, N4]).
  * Shared by Row 13 (STT_FINAL), Row 27 (INTERRUPT with heldFinalText), and Row 28.
  * A goodbye-only text ([PROPOSED G30]) gets the goodbye clip with no LLM request.
- * A text that ends with a goodbye sets closeAfterPlayback ([PROPOSED G32]).
+ * [PROPOSED G32] closeAfterPlayback is true only for a close-eligible text that ends with a goodbye.
  */
 export function startTurn(
   state: SessionContext,
@@ -336,9 +346,11 @@ export function startTurn(
   at: number,
   config: SessionConfig,
   preEffects: readonly Effect[] = [],
+  options: StartTurnOptions = {},
 ): ReduceResult {
+  const closeEligible = options.closeEligible === true;
   if (isGoodbyeOnly(text)) {
-    return startGoodbyeReply(state, text, preEffects);
+    return startGoodbyeReply(state, text, preEffects, { closeEligible });
   }
   const turnId = state.captureTurnId!;
   const nextReqGen = state.reqGen + 1;
@@ -378,7 +390,7 @@ export function startTurn(
     sentences: [],
     sentence1AudioMs: null,
     replyAudioMsTotal: null,
-    closeAfterPlayback: endsWithGoodbye(text),
+    closeAfterPlayback: closeEligible && endsWithGoodbye(text),
   };
 
   const firstTokenTimer = scheduleTimeout(

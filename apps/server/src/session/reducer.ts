@@ -962,7 +962,13 @@ function handleSttFinal(
       };
     }
 
-    return startTurn(state, combined, event.at, config, preEffects);
+    // [PROPOSED G32] Only this path can end the call after the turn: the text comes from real STT
+    // finals of a listening capture, and no aborted turn carried text into it (abortThinkingAndMerge).
+    const closeEligible =
+      state.captureOrigin === "listening" && state.turnUserText === "";
+    return startTurn(state, combined, event.at, config, preEffects, {
+      closeEligible,
+    });
   }
 
   // THINKING (playback-origin) and SPEAKING: [DECIDED G2, G7] judged on (captureFinalText + text)
