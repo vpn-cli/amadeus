@@ -27,11 +27,12 @@ const ARGS = typeof args === 'string' ? (() => { try { return JSON.parse(args) }
 // ---- roles ------------------------------------------------------------------
 // The one place that sets the model and the effort of each role.
 // args.roles can override an entry, for example {worker: {model: 'sonnet'}}.
+// Complex roles (plan and evals, checks, judge) run at xhigh. Simple roles run at high.
 const ROLES = {
-  orchestrator: { model: 'opus', effort: 'high' },
+  orchestrator: { model: 'opus', effort: 'xhigh' },
   worker: { model: 'opus', effort: 'high' },
-  verifier: { model: 'opus', effort: 'high' },
-  judge: { model: 'opus', effort: 'high' },
+  verifier: { model: 'opus', effort: 'xhigh' },
+  judge: { model: 'opus', effort: 'xhigh' },
   lessons: { model: 'opus', effort: 'high' },
 }
 
