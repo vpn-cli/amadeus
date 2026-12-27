@@ -53,6 +53,16 @@ export interface LlmModelEntry {
   readonly reasoningEffort: string;
   readonly reasoningFormat?: LlmReasoningFormat;
   /**
+   * The temperature of each request of this entry, from 0 to 2. Not set: the
+   * default of the adapter (0.2).
+   */
+  readonly temperature?: number;
+  /**
+   * The max_tokens of each request of this entry, a whole number from 16 to 4096.
+   * Not set: the default of the adapter (512).
+   */
+  readonly maxTokens?: number;
+  /**
    * The name of the variable of the API key of this entry, for example
    * GROQ_API_KEY_2. Never a key value. Only the adapter factory sets it, for a
    * groq entry when GROQ_API_KEY_FALLBACKS has names. LLM_MODELS cannot set it.

@@ -413,7 +413,8 @@ export const LLM_PROVIDER_ENV_VARS: Readonly<Record<LlmProvider, readonly string
 
 /**
  * Reads the LLM failover chain from LLM_MODELS: a JSON array of entries
- * { provider, model, reasoningEffort, reasoningFormat? } (docs/llm-failover.md).
+ * { provider, model, reasoningEffort, reasoningFormat?, temperature?, maxTokens? }
+ * (docs/llm-failover.md).
  * Gives undefined when LLM_MODELS is absent or empty after trim. A value that is
  * not valid JSON or not a valid chain throws an Error that starts with
  * "Invalid LLM_MODELS". The message never holds the text of the value.
@@ -891,6 +892,9 @@ export function prepareAgentAdapters(options: {
       dispatcher: groqDispatcher!,
       rateLimits: llmRateLimits,
       ...(options.logger !== undefined ? { logger: options.logger } : {}),
+      // Only an entry with its own value sends it. Else the adapter default stays.
+      ...(entry.temperature !== undefined ? { temperature: entry.temperature } : {}),
+      ...(entry.maxTokens !== undefined ? { maxTokens: entry.maxTokens } : {}),
     };
     switch (entry.provider) {
       case "groq":

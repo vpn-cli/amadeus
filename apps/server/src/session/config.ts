@@ -5,17 +5,36 @@ export const LlmProviderSchema = z.enum(["groq", "gemini", "cloudflare", "local"
 
 export const LlmReasoningFormatSchema = z.enum(["parsed", "hidden"]);
 
+/** The limits of the optional temperature of a chain entry. */
+export const LLM_ENTRY_MIN_TEMPERATURE = 0;
+export const LLM_ENTRY_MAX_TEMPERATURE = 2;
+/** The limits of the optional maxTokens of a chain entry. */
+export const LLM_ENTRY_MIN_MAX_TOKENS = 16;
+export const LLM_ENTRY_MAX_MAX_TOKENS = 4096;
+
 export const LlmModelEntrySchema = z.object({
   provider: LlmProviderSchema,
   model: z.string().trim().min(1),
   reasoningEffort: z.string().trim().min(1),
   reasoningFormat: LlmReasoningFormatSchema.optional(),
+  temperature: z
+    .number()
+    .min(LLM_ENTRY_MIN_TEMPERATURE)
+    .max(LLM_ENTRY_MAX_TEMPERATURE)
+    .optional(),
+  maxTokens: z
+    .number()
+    .int()
+    .min(LLM_ENTRY_MIN_MAX_TOKENS)
+    .max(LLM_ENTRY_MAX_MAX_TOKENS)
+    .optional(),
 });
 
 export const LlmModelsSchema = z.array(LlmModelEntrySchema).min(1);
 
 /**
- * Validates and parses an ordered LLM failover chain configuration.
+ * Validates and parses an ordered LLM failover chain configuration. An entry
+ * with no temperature or maxTokens gets no such key, so the adapter default stays.
  */
 export function parseLlmModels(input: unknown): readonly LlmModelEntry[] {
   return LlmModelsSchema.parse(input).map((entry) => ({
@@ -25,6 +44,8 @@ export function parseLlmModels(input: unknown): readonly LlmModelEntry[] {
     ...(entry.reasoningFormat !== undefined
       ? { reasoningFormat: entry.reasoningFormat }
       : {}),
+    ...(entry.temperature !== undefined ? { temperature: entry.temperature } : {}),
+    ...(entry.maxTokens !== undefined ? { maxTokens: entry.maxTokens } : {}),
   }));
 }
 
