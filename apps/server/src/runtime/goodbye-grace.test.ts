@@ -5,6 +5,7 @@
 // - R2 and F3: a question in the goodbye clip with no INTERRUPT is a held final with no proof of user speech.
 //   It gets no answer, and it is no clear proof of the end, so the call stays open (the silence timer applies).
 //   With an INTERRUPT of the clip, the question gets an answer, and the call stays open.
+// - P1: the same question with a slow STT final (after playback_done) gets no answer, and the call stays open.
 // - C2: a test that says "gets an answer" also finds the scripted LLM reply in the sent agent_text events,
 //   so a fallback clip with no LLM text cannot pass it.
 import type { ServerJsonEvent } from "@amadeus/protocol";
@@ -70,6 +71,8 @@ async function runGoodbyeCall(
     readonly text: string;
     /** If set, the client interrupts the goodbye clip at this virtual time and sends no playback_done. */
     readonly interruptAt?: number;
+    /** The STT latency of the second final, from stt_finalize (default 5 ms). */
+    readonly sttLatencyMs?: number;
   },
 ): Promise<CallResult> {
   const clock = new VirtualClock();
@@ -105,7 +108,7 @@ async function runGoodbyeCall(
       scheduler,
       turns: [
         { text: "Bye.", latencyMs: 5 },
-        { text: second.text, latencyMs: 5 },
+        { text: second.text, latencyMs: second.sttLatencyMs ?? 5 },
       ],
     }),
     llmAdapters: [llm],
@@ -235,6 +238,21 @@ describe("close grace through the session runtime (G32)", () => {
   it("F3: a question in the goodbye clip with no INTERRUPT has no proof of user speech; it gets no answer, and the call stays open", async () => {
     const result = await runGoodbyeCall(DEFAULT_SESSION_CONFIG.closeGraceMs, { label: questionInClip, text: question });
     // The run goes on for 6 s after playback_done, which is more than the 1500 ms grace.
+    expect(result.callEnded).toEqual([]);
+    expect(result.callEndedAt).toBeNull();
+    expect(result.closed).toBe(false);
+    expect(result.userTurns).toEqual(["Bye."]);
+    expect(result.llmUserTexts).toEqual([]);
+    expect(result.agentTexts).toEqual([]);
+  });
+
+  it("P1: the same question with a slow STT final after playback_done gets no answer, and the call stays open", async () => {
+    // VAD_END comes at about 1876 ms, so a 400 ms STT latency gives the final after playback_done at 2000 ms.
+    const result = await runGoodbyeCall(DEFAULT_SESSION_CONFIG.closeGraceMs, {
+      label: questionInClip,
+      text: question,
+      sttLatencyMs: 400,
+    });
     expect(result.callEnded).toEqual([]);
     expect(result.callEndedAt).toBeNull();
     expect(result.closed).toBe(false);

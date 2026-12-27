@@ -1584,18 +1584,12 @@ function handlePlaybackDone(
     closeRequested = state.closeAfterPlayback && !fullText.includes("?");
   }
 
-  // [PROPOSED G32] A held final at PLAYBACK_DONE has no proof of user speech (no INTERRUPT, and
-  // VOICED_AFTER_REF cannot come in SPEAKING), so the row 26 echo rules apply to it, and no turn
-  // starts. A held final that does not end with a goodbye is no clear proof of the end (F3), so the
-  // call stays open: no close request, and the silence timer applies.
+  // [PROPOSED G32] The row 26 echo rules apply to a playback capture as before, and no turn
+  // starts from it. G32 ends a call only with clear proof: a playback capture with a pending or
+  // partial result, or with a held final that does not end with a goodbye, is no clear proof of
+  // the end. Then the call stays open: no close request, and the silence timer applies.
   const baseNext = clearActiveTurnFields(state);
-  if (
-    closeRequested &&
-    baseNext.captureOrigin === "playback" &&
-    baseNext.captureTurnId !== null &&
-    baseNext.heldFinalText !== "" &&
-    !endsWithGoodbye(baseNext.heldFinalText)
-  ) {
+  if (closeRequested && hasOpenPlaybackCapture(baseNext)) {
     closeRequested = false;
     effects.push({
       type: "log",
@@ -1618,6 +1612,26 @@ function handlePlaybackDone(
       { type: "log", level: "info", event: "close_requested", turnId },
     ],
   };
+}
+
+/**
+ * [PROPOSED G32] A playback capture with an open STT turn (speech or a final still to come:
+ * sttTurnOpen, finalizeAt), a partial result (captureFinalText) or a held final, and no held
+ * final that ends with a goodbye. An echo tail at PLAYBACK_DONE is such a capture.
+ */
+function hasOpenPlaybackCapture(state: SessionContext): boolean {
+  if (state.captureOrigin !== "playback" || state.captureTurnId === null) {
+    return false;
+  }
+  if (state.heldFinalText !== "" && endsWithGoodbye(state.heldFinalText)) {
+    return false;
+  }
+  return (
+    state.finalizeAt !== null ||
+    state.sttTurnOpen ||
+    state.captureFinalText !== "" ||
+    state.heldFinalText !== ""
+  );
 }
 
 /** Row 26 after the turn commit: the state goes back to LISTENING ([DECIDED R4, R9, R11]). */

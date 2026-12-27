@@ -1070,6 +1070,7 @@ describe("session reducer — property invariants (G9)", () => {
     sttFinalTimeoutInClose: 0,
     closeFallbackClipCleared: 0,
     closeKeptOpen: 0,
+    openCaptureAtPlaybackDone: 0,
     voicedWithHeldFinal: 0,
   };
 
@@ -1371,9 +1372,9 @@ describe("session reducer — property invariants (G9)", () => {
             }
             // Invariant 21 (G32): a live TIMEOUT(stt_final) in LISTENING finds a confirmed capture that is
             // not an echo suspect, and it clears a close request; a fallback clip clears it;
-            // PLAYBACK_DONE never starts a turn from a held final; a held final that does not end
-            // with a goodbye gives no close request (F3); VOICED_AFTER_REF never moves a held final
-            // into the capture text (P2).
+            // PLAYBACK_DONE never starts a turn from a held final; a playback capture with a pending or
+            // partial result, or with a held final that does not end with a goodbye, gives no close
+            // request (F3, P1); VOICED_AFTER_REF never moves a held final into the capture text (P2).
             if (
               event.type === "TIMEOUT" &&
               event.key === "stt_final" &&
@@ -1398,8 +1399,21 @@ describe("session reducer — property invariants (G9)", () => {
             }
             if (event.type === "PLAYBACK_DONE") {
               expect(res1.effects.some((e) => e.type === "start_llm")).toBe(false);
-              const heldNotGoodbye = prevState.heldFinalText !== "" && !endsWithGoodbye(prevState.heldFinalText);
-              if (heldNotGoodbye && prevState.captureOrigin === "playback" && prevState.captureTurnId !== null) {
+              const heldGoodbye = prevState.heldFinalText !== "" && endsWithGoodbye(prevState.heldFinalText);
+              const openResult =
+                prevState.finalizeAt !== null ||
+                prevState.sttTurnOpen ||
+                prevState.captureFinalText !== "" ||
+                prevState.heldFinalText !== "";
+              if (
+                prevState.state === "SPEAKING" &&
+                res1.state.state === "LISTENING" &&
+                prevState.captureOrigin === "playback" &&
+                prevState.captureTurnId !== null &&
+                openResult &&
+                !heldGoodbye
+              ) {
+                branchCounts.openCaptureAtPlaybackDone += 1;
                 expect(res1.state.closeRequested).toBe(false);
                 expect(res1.state.closeGracePending).toBe(false);
               }
@@ -1576,10 +1590,11 @@ describe("session reducer — property invariants (G9)", () => {
     expect(branchCounts.closeGraceRestarted).toBeGreaterThan(0);
   });
 
-  it("reaches the G32 branches: TIMEOUT(stt_final) in a close request, a fallback clip that clears it, a close kept open and VOICED_AFTER_REF with a held final", () => {
+  it("reaches the G32 branches: TIMEOUT(stt_final) in a close request, a fallback clip that clears it, an open playback capture that keeps the call open and VOICED_AFTER_REF with a held final", () => {
     expect(branchCounts.sttFinalTimeoutInClose).toBeGreaterThan(0);
     expect(branchCounts.closeFallbackClipCleared).toBeGreaterThan(0);
     expect(branchCounts.closeKeptOpen).toBeGreaterThan(0);
+    expect(branchCounts.openCaptureAtPlaybackDone).toBeGreaterThan(0);
     expect(branchCounts.voicedWithHeldFinal).toBeGreaterThan(0);
   });
 });

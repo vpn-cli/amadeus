@@ -104,9 +104,27 @@ function discardEcho(from: SessionContext, ev: Events): Step {
   return end;
 }
 
+/** No close request after PLAYBACK_DONE: no grace, no close and the silence timer runs when the state is idle. */
+function expectKeptOpen(step: Step): void {
+  expect(step.state).toMatchObject({ state: "LISTENING", closeRequested: false, closeGracePending: false });
+  expect(step.result.effects).not.toContainEqual(expect.objectContaining({ event: "close_requested" }));
+  expect(graceSchedules(step.result)).toEqual([]);
+  expectNoClose(step.result);
+}
+
+function expectSilenceScheduled(step: Step): void {
+  expect(step.state.captureTurnId).toBeNull();
+  expect(step.result.effects).toContainEqual({
+    type: "schedule_timeout",
+    key: "silence",
+    delayMs: CONFIG.silenceMs,
+    gen: step.state.timerGen.silence,
+  });
+}
+
 type ToolUse = "none" | "tool_ran" | "tool_after_reply_text";
 type ReplyEnd = "playback_done" | "interrupt";
-type PlaybackSpeech = "none" | "echo_tail" | "held_final" | "held_final_then_speech";
+type PlaybackSpeech = "none" | "echo_tail" | "pending_final" | "held_final" | "held_final_then_speech";
 
 interface ReplyRow {
   readonly name: string;
@@ -173,6 +191,12 @@ function runReplyTurn(r: ReplyRow): {
         expect(step.state).toMatchObject({ captureTurnId, heldFinalText: r.heldText, speechInProgress: true });
       }
     }
+    if (r.playbackSpeech === "pending_final") {
+      // VAD_END in SPEAKING sends stt_finalize; the final has not come at PLAYBACK_DONE.
+      step = apply(step.state, ev.vadEnd({ turnId: step.state.captureTurnId! }));
+      expect(step.state).toMatchObject({ speechInProgress: false, sttTurnOpen: true, heldFinalText: "" });
+      expect(step.state.finalizeAt).not.toBeNull();
+    }
   }
 
   const endEvent: ReducerEvent =
@@ -209,8 +233,15 @@ const REPLY_ROWS: readonly ReplyRow[] = [
   row("text ends with have a nice day", "Have a nice day", "You too. Goodbye.", true, true),
   row("courtesy tail after the phrase (G3)", "That's all, thanks", "You are welcome. Goodbye.", true, true),
   row("courtesy tail later (G3)", "See you later", "See you. Goodbye.", true, true),
-  row("echo tail of the goodbye in the playback (G1)", "Okay. Bye bye. Bye.", "Bye!", true, true, {
+  row("echo tail of the goodbye in the playback is no clear proof (G1, P1)", "Okay. Bye bye. Bye.", "Bye!", true, false, {
     playbackSpeech: "echo_tail",
+  }),
+  row("final still pending at PLAYBACK_DONE is no clear proof (P1)", "Okay. Bye bye. Bye.", "Bye!", true, false, {
+    playbackSpeech: "pending_final",
+  }),
+  row("held goodbye, then more speech: the close request stays (P1)", "Okay. Bye bye. Bye.", "Bye!", true, true, {
+    playbackSpeech: "held_final_then_speech",
+    heldText: "Okay, bye.",
   }),
   row("held final in the playback is discarded as echo (G1)", "Okay. Bye bye. Bye.", "Bye!", true, true, {
     playbackSpeech: "held_final",
@@ -251,7 +282,7 @@ describe("G32: a turn that ends with a goodbye starts close_grace after the agen
       return;
     }
     expectGraceStarted(last);
-    const beforeFire = r.playbackSpeech === "echo_tail" ? discardEcho(last.state, ev).state : last.state;
+    const beforeFire = last.state.echoSuspect ? discardEcho(last.state, ev).state : last.state;
     fireGrace(beforeFire, ev);
   });
 
@@ -279,20 +310,30 @@ describe("G32: a turn that ends with a goodbye starts close_grace after the agen
     ]);
   });
 
-  it("an echo tail in the playback marks the capture as an echo suspect, and close_grace starts (G1)", () => {
-    const { last } = runReplyTurn(REPLY_ROWS.find((r) => r.playbackSpeech === "echo_tail")!);
+  it("an echo tail in the playback marks the capture as an echo suspect; it is no clear proof, so the call stays open (G1, P1)", () => {
+    const { last, ev } = runReplyTurn(REPLY_ROWS.find((r) => r.playbackSpeech === "echo_tail")!);
     expect(last.state).toMatchObject({
       state: "LISTENING",
       captureTurnId: 3,
       captureOrigin: "playback",
       speechInProgress: true,
       echoSuspect: true,
-      closeRequested: true,
-      closeGracePending: true,
     });
     const echoRef = last.result.effects.find((e) => e.type === "set_echo_reference");
     expect(echoRef).toMatchObject({ type: "set_echo_reference", turnId: 3 });
-    expect(last.result.effects).not.toContainEqual(expect.objectContaining({ event: "close_grace_skipped" }));
+    expect(last.result.effects).toContainEqual({
+      type: "log",
+      level: "info",
+      event: "close_kept_open",
+      turnId: CAPTURE_TURN_ID,
+      details: { captureTurnId: 3 },
+    });
+    expectKeptOpen(last);
+
+    const end = apply(last.state, ev.vadEnd({ turnId: 3 }));
+    expect(end.result.effects).toContainEqual(expect.objectContaining({ type: "log", event: "echo_discarded", turnId: 3 }));
+    expectKeptOpen(end);
+    expectSilenceScheduled(end);
   });
 });
 
@@ -359,11 +400,12 @@ describe("G32: events in close_grace", () => {
     fireGrace(empty.state, ev);
   });
 
-  it("echo, then VOICED_AFTER_REF cancels close_grace; a real user turn clears the close request (G1, G2)", () => {
-    const { last, ev } = runReplyTurn(REPLY_ROWS.find((r) => r.playbackSpeech === "echo_tail")!);
+  it("a held goodbye, then speech: VOICED_AFTER_REF cancels close_grace; a real user turn clears the close request (G1, G2)", () => {
+    const { last, ev } = runReplyTurn(REPLY_ROWS.find((r) => r.playbackSpeech === "held_final_then_speech")!);
+    expect(last.state).toMatchObject({ echoSuspect: true, heldFinalText: "Okay, bye.", closeRequested: true, closeGracePending: true });
     const gen = last.state.timerGen.close_grace;
     const voiced = apply(last.state, ev.voicedAfterRef({ captureTurnId: 3 }));
-    expect(voiced.state).toMatchObject({ echoSuspect: false, closeRequested: true, closeGracePending: false });
+    expect(voiced.state).toMatchObject({ echoSuspect: false, captureFinalText: "", closeRequested: true, closeGracePending: false });
     expect(graceCancels(voiced.result)).toEqual([{ type: "cancel_timeout", key: "close_grace", gen }]);
 
     const end = apply(voiced.state, ev.vadEnd({ turnId: 3 }));
@@ -371,6 +413,7 @@ describe("G32: events in close_grace", () => {
     expect(final.state).toMatchObject({
       state: "THINKING",
       activeTurnId: 3,
+      turnUserText: "Wait, one more thing.",
       closeAfterPlayback: false,
       closeRequested: false,
       closeGracePending: false,
@@ -467,7 +510,7 @@ interface ClipRow {
 const CLIP_ROWS: readonly ClipRow[] = [
   { user: "Bye.", end: "played", ended: true },
   { user: "Okay, bye.", end: "interrupted", ended: false },
-  { user: "Thank you, goodbye!", end: "echo_in_clip", ended: true },
+  { user: "Thank you, goodbye!", end: "echo_in_clip", ended: false },
   { user: "Bye bye.", end: "speech_in_grace", ended: false },
 ];
 
@@ -505,14 +548,20 @@ describe("G32: a goodbye-only turn (G30) starts close_grace after the goodbye cl
     }
 
     const done = apply(step.state, ev.playbackDone({ turnId: clipTurnId, playedMs: 777, wsRttMs: 20, at: ev.at(800) }));
+    if (r.end === "echo_in_clip") {
+      // P1: speech at PLAYBACK_DONE is no clear proof of the end.
+      expect(done.state.echoSuspect).toBe(true);
+      expect(done.result.effects).toContainEqual(expect.objectContaining({ event: "close_kept_open", turnId: clipTurnId }));
+      expectKeptOpen(done);
+      const end = apply(done.state, ev.vadEnd({ turnId: done.state.captureTurnId! }));
+      expect(end.result.effects).toContainEqual(expect.objectContaining({ type: "log", event: "echo_discarded" }));
+      expectKeptOpen(end);
+      expectSilenceScheduled(end);
+      return;
+    }
     expectGraceStarted(done);
     expect(done.result.effects).toContainEqual({ type: "log", level: "info", event: "close_requested", turnId: clipTurnId });
 
-    if (r.end === "echo_in_clip") {
-      expect(done.state.echoSuspect).toBe(true);
-      fireGrace(discardEcho(done.state, ev).state, ev);
-      return;
-    }
     if (r.end === "speech_in_grace") {
       const speech = apply(done.state, ev.vadSpeechConfirm());
       expect(speech.state).toMatchObject({
@@ -531,26 +580,8 @@ describe("G32: a goodbye-only turn (G30) starts close_grace after the goodbye cl
   });
 });
 
-describe("G32 R2, F3 and P2: a held final in the playback of a closing turn", () => {
+describe("G32 R2, F3, P1 and P2: a playback capture at the end of a closing turn", () => {
   const QUESTION = "Wait, where is my order";
-
-  /** No close request after PLAYBACK_DONE: no grace, no close and the silence timer runs when the state is idle. */
-  function expectKeptOpen(step: Step): void {
-    expect(step.state).toMatchObject({ state: "LISTENING", closeRequested: false, closeGracePending: false });
-    expect(step.result.effects).not.toContainEqual(expect.objectContaining({ event: "close_requested" }));
-    expect(graceSchedules(step.result)).toEqual([]);
-    expectNoClose(step.result);
-  }
-
-  function expectSilenceScheduled(step: Step): void {
-    expect(step.state.captureTurnId).toBeNull();
-    expect(step.result.effects).toContainEqual({
-      type: "schedule_timeout",
-      key: "silence",
-      delayMs: CONFIG.silenceMs,
-      gen: step.state.timerGen.silence,
-    });
-  }
 
   it("a held final that ends with a goodbye is discarded, and the call ends after the grace", () => {
     const r = REPLY_ROWS.find((x) => x.heldText === "Okay, thanks, bye.")!;
@@ -648,16 +679,40 @@ describe("G32 R2, F3 and P2: a held final in the playback of a closing turn", ()
     expect(final.result.effects).toContainEqual({ type: "send_transcript_final", turnId: 3, text: "And my refund" });
   });
 
-  it("a held goodbye with speech after it is not kept after VOICED_AFTER_REF; the next final starts the turn", () => {
-    const { last, ev } = runReplyTurn(row("goodbye, then more speech", "Okay. Bye bye. Bye.", "Bye!", true, true, {
-      playbackSpeech: "held_final_then_speech",
-      heldText: "Okay, bye.",
-    }));
-    const voiced = apply(last.state, ev.voicedAfterRef({ captureTurnId: 3 }));
-    expect(voiced.state).toMatchObject({ echoSuspect: false, captureFinalText: "", closeRequested: true, closeGracePending: false });
-    const end = apply(voiced.state, ev.vadEnd({ turnId: 3 }));
-    const final = apply(end.state, ev.sttFinal({ turnId: 3, text: "Wait, one more thing.", fromFinalize: true }));
-    expect(final.state).toMatchObject({ state: "THINKING", turnUserText: "Wait, one more thing.", closeRequested: false });
+  it("P1: VAD_END in the playback, then PLAYBACK_DONE before STT_FINAL: no close request, and the late final is stale", () => {
+    const { last, ev } = runReplyTurn(REPLY_ROWS.find((r) => r.playbackSpeech === "pending_final")!);
+    expect(last.result.effects).toContainEqual({
+      type: "log",
+      level: "info",
+      event: "close_kept_open",
+      turnId: CAPTURE_TURN_ID,
+      details: { captureTurnId: 3 },
+    });
+    // Row 26 as before: the capture has no speech and no held final, so it is discarded and no turn starts.
+    expect(last.state).toMatchObject({ captureTurnId: null, captureOrigin: null, sttTurnOpen: false, finalizeAt: null });
+    expect(last.result.effects.some((e) => e.type === "start_llm")).toBe(false);
+    expectKeptOpen(last);
+    expectSilenceScheduled(last);
+
+    const late = apply(last.state, ev.sttFinal({ turnId: 3, text: QUESTION, fromFinalize: true }));
+    expect(late.result.effects.some((e) => e.type === "start_llm")).toBe(false);
+    expect(late.state).toMatchObject({ state: "LISTENING", captureTurnId: null, closeRequested: false, closeGracePending: false });
+    expect(graceSchedules(late.result)).toEqual([]);
+    expectNoClose(late.result);
+  });
+
+  it("P1: in the goodbye clip of a goodbye-only turn, a final that is still pending at PLAYBACK_DONE keeps the call open", () => {
+    const ev = createEventFactory(3900, 10);
+    let step = apply(listeningCapture(), ev.sttFinal({ turnId: CAPTURE_TURN_ID, text: "Bye.", fromFinalize: true }));
+    const clipTurnId = step.state.activeTurnId!;
+    step = apply(step.state, ev.vadSpeechConfirm());
+    const captureTurnId = step.state.captureTurnId!;
+    step = apply(step.state, ev.vadEnd({ turnId: captureTurnId }));
+    expect(step.state).toMatchObject({ state: "SPEAKING", sttTurnOpen: true, heldFinalText: "" });
+    const done = apply(step.state, ev.playbackDone({ turnId: clipTurnId, playedMs: 777, wsRttMs: 20, at: ev.at(800) }));
+    expect(done.result.effects).toContainEqual(expect.objectContaining({ event: "close_kept_open", turnId: clipTurnId }));
+    expectKeptOpen(done);
+    expectSilenceScheduled(done);
   });
 
   it("a held question with an INTERRUPT of the closing reply starts a turn from its text (row 27)", () => {
@@ -776,8 +831,8 @@ describe("G32 F1: slow STT, echo and STT errors in close_grace", () => {
     expectNoClose(late.result);
   });
 
-  it("F1: an echo-suspect capture in the grace gets no stt_final timer; VAD_END discards it as echo, and close_grace continues", () => {
-    const { last, ev } = runReplyTurn(REPLY_ROWS.find((r) => r.playbackSpeech === "echo_tail")!);
+  it("F1: an echo-suspect capture in the grace (a held goodbye, then speech) gets no stt_final timer; VAD_END discards it as echo, and close_grace continues", () => {
+    const { last, ev } = runReplyTurn(REPLY_ROWS.find((r) => r.playbackSpeech === "held_final_then_speech")!);
     expect(last.state).toMatchObject({ echoSuspect: true, closeRequested: true, closeGracePending: true });
     const gen = last.state.timerGen.close_grace;
     const end = apply(last.state, ev.vadEnd({ turnId: 3 }));
