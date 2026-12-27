@@ -16,7 +16,9 @@
     "test:e2e:grain": "vite build && tsx e2e/grain.e2e.ts",
     "test:e2e:phone": "vite build && tsx e2e/phone.e2e.ts",
     "test:e2e:bench": "vite build && tsx e2e/bench.e2e.ts",
-    "test:e2e:bench:pool": "tsx e2e/bench.e2e.ts --pool"
+    "test:e2e:bench:pool": "tsx e2e/bench.e2e.ts --pool",
+    "shots": "vite build && tsx e2e/shots.ts",
+    "shots:check": "vite build && tsx e2e/shots.ts --check"
   },
   "dependencies": {
     "@amadeus/audio": "workspace:*",
