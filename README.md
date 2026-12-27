@@ -300,6 +300,7 @@ Each row is a function of `main`. The Default column gives the state when the va
 | Prompt version | `voice-v4` | `PROMPT_VERSION=voice-v3.3` selects the old prompt of the eval recordings | [prompt-v4.md](docs/prompt-v4.md) |
 | LLM failover chain | The 3 Groq models | `LLM_MODELS` replaces the chain with Groq, Gemini, Cloudflare or local entries | [llm-failover.md](docs/llm-failover.md) |
 | Groq key fallback | Off | `GROQ_API_KEY_FALLBACKS`. Read the terms warning first | [llm-failover.md](docs/llm-failover.md#4-groq-key-fallback) |
+| Local LLM for the call summary and the evals | Off | `CALL_SUMMARY_PROVIDER=local`, `--judge-provider=local` or `--caller-provider=local`, with `LOCAL_LLM_BASE_URL` | [llm-failover.md](docs/llm-failover.md#8-local-llm-for-summary-and-evals) |
 | Live latency waterfall of each turn on the call screen | On in agent mode | The `turn_metrics` event | [latency-waterfall.md](docs/latency-waterfall.md) |
 | Call inspector page of one saved call | Always on | The page URL with `?session=` and a session ID | [call-inspector.md](docs/call-inspector.md) |
 | Latency gate | No server setting | `pnpm bench:gate --snapshot=docs/latency-snapshot.json` | [latency-gate.md](docs/latency-gate.md) |

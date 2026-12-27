@@ -304,6 +304,7 @@ export async function buildApp(
         options.summaryLlm ??
         createSummaryLlmAdapter({
           model: summaryConfig.model,
+          provider: summaryConfig.provider,
           scheduler,
           promptVersion: SUMMARY_PROMPT_VERSION,
           logger: app.log,
@@ -325,6 +326,7 @@ export async function buildApp(
     app.log.info(
       {
         model: summaryConfig.model,
+        provider: summaryConfig.provider,
         prompt_version: SUMMARY_PROMPT_VERSION,
         timeout_ms: summaryConfig.timeoutMs,
       },

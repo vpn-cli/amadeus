@@ -222,6 +222,8 @@ The request plan obeys docs/ROADMAP.md section 5.4. Each model has 100 requests 
 
 The key comes from the environment variable `GROQ_API_KEY_2` (key alias 2). The option `--key-env=<name>` sets a different variable, for example `GROQ_API_KEY_3`. Live evals use key alias 2 or 3, never key alias 1 of the app. If the variable is not set, the command sends no request and gives exit code 2. No output line shows the key.
 
+With `--judge-provider=local` and `--judge-model=<model>`, the judge requests go to the local OpenAI-compatible server of `LOCAL_LLM_BASE_URL`, with no key. Such a run needs no `--remaining` and does not wait between 2 requests. If `LOCAL_LLM_BASE_URL` is not set or not valid, the command gives exit code 2 and sends no request. Use a separate directory with `--judge-recordings`. A judge run writes the file of each scenario again, with the responses of its own judge model only. The command and a measured result are in docs/llm-failover.md, section 8.
+
 The run waits 8000 ms between 2 requests (`JUDGE_REQUEST_DELAY_MS`). This value is an estimate for the limit of 8000 tokens per minute. It is not a measured value. After the first request with no complete response, the run sends no more requests, writes the responses that it has, and gives exit code 6.
 
 At the end, the command writes the judge recording file of each scenario with a new response, and prints the faithfulness line. Then run the run command with `--report` and examine the result.
@@ -436,6 +438,8 @@ The exit codes of a live caller run:
 - The command gives exit code 2 if the key variable is not set, or if the caller model is not valid. Then the command sends no request.
 - The command gives exit code 7 if the remaining requests of a model are not known, or if no call fits. Then no call was recorded.
 - The command gives exit code 8 if one or more selected calls have no complete recording.
+
+With `--caller-provider=local` and `--caller-model=<model>`, the caller requests go to the local OpenAI-compatible server of `LOCAL_LLM_BASE_URL`, with no key. The run then reads no limit of the caller model. The agent model stays on Groq, so the run still needs the key and the limit of the agent model. If `LOCAL_LLM_BASE_URL` is not set or not valid, the command gives exit code 2 and sends no request. The command and the rules are in docs/llm-failover.md, section 8.
 
 ### Caller report
 

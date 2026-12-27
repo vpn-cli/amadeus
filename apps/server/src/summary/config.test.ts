@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { loadSummaryConfig, SUMMARY_CONFIG_OFF } from "./config.js";
+import {
+  DEFAULT_SUMMARY_PROVIDER,
+  loadSummaryConfig,
+  SUMMARY_CONFIG_OFF,
+  SUMMARY_PROVIDERS,
+} from "./config.js";
 
 describe("loadSummaryConfig", () => {
   it("is off by default, with the default model and timeout", () => {
@@ -7,6 +12,7 @@ describe("loadSummaryConfig", () => {
       enabled: false,
       model: "openai/gpt-oss-20b",
       timeoutMs: 15000,
+      provider: "groq",
     });
     expect(loadSummaryConfig({})).toEqual(SUMMARY_CONFIG_OFF);
   });
@@ -49,6 +55,34 @@ describe("loadSummaryConfig", () => {
       expect(() =>
         loadSummaryConfig({ CALL_SUMMARY: "off", CALL_SUMMARY_TIMEOUT_MS: value }),
       ).toThrow(/CALL_SUMMARY_TIMEOUT_MS/);
+    },
+  );
+
+  it("CALL_SUMMARY_PROVIDER is groq by default, and accepts groq and local with a trim", () => {
+    expect(DEFAULT_SUMMARY_PROVIDER).toBe("groq");
+    expect(SUMMARY_PROVIDERS).toEqual(["groq", "local"]);
+    for (const value of [undefined, "", "   "]) {
+      expect(loadSummaryConfig({ CALL_SUMMARY_PROVIDER: value }).provider).toBe("groq");
+    }
+    expect(loadSummaryConfig({ CALL_SUMMARY_PROVIDER: "groq" }).provider).toBe("groq");
+    expect(loadSummaryConfig({ CALL_SUMMARY_PROVIDER: "local" }).provider).toBe("local");
+    expect(loadSummaryConfig({ CALL_SUMMARY_PROVIDER: " local " }).provider).toBe("local");
+    expect(
+      loadSummaryConfig({
+        CALL_SUMMARY: "on",
+        CALL_SUMMARY_MODEL: "qwen3-4b-instruct-2507",
+        CALL_SUMMARY_PROVIDER: "local",
+      }),
+    ).toEqual({ enabled: true, model: "qwen3-4b-instruct-2507", timeoutMs: 15000, provider: "local" });
+  });
+
+  it.each(["Local", "GROQ", "openai", "fake", "local,groq"])(
+    "CALL_SUMMARY_PROVIDER %j throws an Error that names the variable, also when the summary is off",
+    (value) => {
+      expect(() => loadSummaryConfig({ CALL_SUMMARY_PROVIDER: value })).toThrow(/CALL_SUMMARY_PROVIDER/);
+      expect(() =>
+        loadSummaryConfig({ CALL_SUMMARY: "off", CALL_SUMMARY_PROVIDER: value }),
+      ).toThrow(/CALL_SUMMARY_PROVIDER/);
     },
   );
 

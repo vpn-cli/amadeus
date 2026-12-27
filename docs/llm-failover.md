@@ -16,11 +16,21 @@ The default chain has 3 Groq models, in this order:
 
 The variable `LLM_MODELS` replaces the whole default chain. It does not add entries to the default chain. Thus, if you want the Groq models in your chain, put them in `LLM_MODELS`. If `LLM_MODELS` has no value, the server uses the default chain, as before.
 
-`LLM_MODELS` is a JSON array on one line. Each entry has `provider`, `model` and `reasoningEffort`, and an optional `reasoningFormat`. The provider is `groq`, `gemini`, `cloudflare` or `local`. This example has one entry of each provider:
+`LLM_MODELS` is a JSON array on one line. Each entry has `provider`, `model` and `reasoningEffort`. The optional fields are `reasoningFormat`, `temperature` and `maxTokens`. The provider is `groq`, `gemini`, `cloudflare` or `local`. This example has one entry of each provider:
 
 ```
-LLM_MODELS=[{"provider":"groq","model":"qwen/qwen3.8-27b","reasoningEffort":"low","reasoningFormat":"parsed"},{"provider":"gemini","model":"gemini-3.5-flash-lite","reasoningEffort":"minimal"},{"provider":"cloudflare","model":"@cf/google/gemma-4-26b-a4b-it","reasoningEffort":"low"},{"provider":"local","model":"qwen3-4b-instruct-2507","reasoningEffort":"low"}]
+LLM_MODELS=[{"provider":"groq","model":"qwen/qwen3.8-27b","reasoningEffort":"low","reasoningFormat":"parsed"},{"provider":"gemini","model":"gemini-3.5-flash-lite","reasoningEffort":"minimal"},{"provider":"cloudflare","model":"@cf/google/gemma-4-26b-a4b-it","reasoningEffort":"low"},{"provider":"local","model":"qwen3-4b-instruct-2507","reasoningEffort":"low","temperature":0,"maxTokens":128}]
 ```
+
+An entry can set its own request values:
+
+- `temperature`: a number from 0 to 2.
+- `maxTokens`: a whole number from 16 to 4096. The adapter sends it as `max_tokens`.
+- If an entry does not give a value, its adapter uses the default: temperature 0.2 and 512 tokens.
+- The default chain gives no values, so its requests did not change.
+- A value out of these limits stops the server start. The `Invalid LLM_MODELS` error gives the path of the field, for example `0.maxTokens`.
+
+Give a local entry `"temperature":0` and a low `maxTokens`, for example 128. Section 8 gives the measured reasons.
 
 The failover rules did not change:
 
@@ -59,7 +69,7 @@ Rules of the server start:
 - If a variable of a provider has no value, the server removes each entry of that provider from the chain. It logs `skipped_llm_models_missing_env` with the variable names only, never a value.
 - If no entry is left, the server does not start.
 - If `LLM_MODELS` is not valid JSON or not a valid chain, the server does not start. The error message does not show the value.
-- `LOCAL_LLM_BASE_URL` must be an `http` or `https` URL, for example `http://127.0.0.1:8080/v1`. Other values stop the server start.
+- `LOCAL_LLM_BASE_URL` must be an `http` or `https` URL, for example `http://127.0.0.1:8081/v1`. Other values stop the server start.
 
 Rules of each provider:
 
@@ -161,7 +171,7 @@ The rate-limit memory keeps one state for each key alias and model (section 3). 
 
 These parts do not change:
 
-- The call summary uses only `GROQ_API_KEY`.
+- With the groq provider, the call summary uses only `GROQ_API_KEY`.
 - The evals use `GROQ_API_KEY_2` by default, with their own adapter. They do not read `GROQ_API_KEY_FALLBACKS`.
 - If `GROQ_API_KEY_2` is a fallback key, the server and the evals use the same quota.
 - The Railway deploy uses one key ([deploy-railway.md](deploy-railway.md)). Do not set `GROQ_API_KEY_FALLBACKS` there.
@@ -259,7 +269,92 @@ LLM_MODELS=[{"provider":"groq","model":"qwen/qwen3.8-27b","reasoningEffort":"low
 
 Read the data rule of Gemini in section 5 before you use this chain. The free tier of Gemini can use the speech of a caller to train models.
 
-## 8. Open items for Vipin
+## 8. Local LLM for summary and evals
+
+A local LLM is a model on a local OpenAI-compatible server, for example llama-server. It sends no data off the computer. It needs no key and has no daily limit.
+
+The call summary and the evals (the judge and the simulated caller) make no tool calls. Before this change, each of their requests used the free daily limit of a Groq model. Now each of them can use the local server of `LOCAL_LLM_BASE_URL`. The default of each stays Groq.
+
+### Why the local LLM is not a live chain step
+
+The measurement of 2026-12-27 used llama.cpp b13368 with Qwen3-4B-Instruct-2507 Q4_K_M on the laptop GPU. The output files are `llm-step4-latency.txt` and `llm-turns-v4-temp0.txt` in the local handoff folder (not in git).
+
+- With the full request in the prompt cache, the median time to the first token was 26.0 ms (n = 20 turns).
+- With only the system prompt in the cache, the median was 119.8 ms (n = 20 turns). With an empty cache, it was 498.2 ms (n = 20 turns).
+- The model made the correct tool call in 35 of 42 turns that needed a tool call (n = 42 turns).
+
+Thus the local model is fast, but its tool calls are not reliable. A wrong tool call can give a wrong status to the caller. Do not put it first in the chain.
+
+### Request values of a local chain entry
+
+Give a local entry `"temperature":0` and a low `maxTokens`. These are the measured reasons. The file `localuse-reply-tokens.txt` in the local handoff folder holds the commands and the counts.
+
+- 2 turn tests of the prompt `voice-v4` used temperature 0. In each test, 4 of 119 turns ran to the default limit of 512 tokens (n = 119 turns for each test).
+- These 4 turns took 9966.1 ms to 11077.0 ms in the first test (n = 4 turns). They took 11337.1 ms to 12136.2 ms in the second test (n = 4 turns).
+- In the server log of the second test, the longest reply that stopped by itself had 77 tokens (n = 120 requests).
+
+A `maxTokens` of 128 is above this longest reply. With 128, a runaway reply stops after 128 tokens, not after 512 tokens.
+
+### Call summary with the local LLM
+
+Set these variables in `.env`, and start the server again:
+
+```
+LOCAL_LLM_BASE_URL=http://127.0.0.1:8081/v1
+CALL_SUMMARY=on
+CALL_SUMMARY_PROVIDER=local
+CALL_SUMMARY_MODEL=qwen3-4b-instruct-2507
+```
+
+The rules are in [call-summary.md](call-summary.md#config). The summary request keeps temperature 0 and a limit of 1024 tokens. It needs no `GROQ_API_KEY`.
+
+A one-time run on 2026-12-27 used the summary code with `CALL_SUMMARY_PROVIDER=local`: `CallSummarizer`, the summary prompt and the summary parser. It read the 10 newest recorded calls with a user turn from a copy of the local database. The output is `localuse-summary-measure.txt` in the local handoff folder.
+
+- 10 of 10 replies were valid by the summary schema (n = 10 calls).
+- The median latency was 1906.3 ms. The minimum was 1552.0 ms, and the maximum was 3147.8 ms (n = 10 calls).
+- The replies had 59 to 148 completion tokens (n = 10 calls).
+- The default timeout of 15,000 ms was sufficient for each of these calls (n = 10 calls).
+
+The run did not compare the summary text with a Groq summary of the same call.
+
+### Judge with the local LLM
+
+Start the live judge run from the repo root:
+
+```
+node --env-file=.env packages/evals/scripts/run-cli.mjs judge --live --judge-provider=local --judge-model=qwen3-4b-instruct-2507 --judge-recordings=handoff/judge-recordings-local
+```
+
+- The local provider needs `--judge-model`. It reads no key, and it does not need `--remaining`. A given `--remaining` is still checked.
+- The run does not wait between 2 requests, because the local server has no rate limit.
+- Use a separate judge recording directory. A judge run writes the file of each scenario again, with the responses of its own judge model only.
+
+To read the score again, give the same model and directory to the run command: `pnpm eval run --judge-model=qwen3-4b-instruct-2507 --judge-recordings=handoff/judge-recordings-local`.
+
+A local judge run on the conversation set on 2026-12-27 gave these results. The output is `localuse-judge-local.txt` in the local handoff folder.
+
+- 42 of 42 judge requests got a response in the strict format (n = 42 turns). Thus no turn was "not judged".
+- The judge found 35 of 42 turns faithful, which is 83.3% (n = 42 turns).
+- The whole command took 44805 ms (n = 1 run with 42 requests).
+- The run command then replayed the recordings and gave the same faithfulness line (n = 1 run).
+
+The agreement of the local judge with the Groq judge is not measured, because no Groq judge recording exists.
+
+### Simulated caller with the local LLM
+
+Start the live record run of the simulated caller from the repo root:
+
+```
+node --env-file=.env packages/evals/scripts/run-cli.mjs record --caller --live --caller-provider=local --caller-model=qwen3-4b-instruct-2507
+```
+
+- The local provider needs `--caller-model`. The caller requests go to the local server with no key.
+- The run reads no limit of the caller model, because the local server has no daily limit.
+- The agent model stays on Groq. Thus the run still needs `GROQ_API_KEY_2` and the daily limit of the agent model.
+
+No live run of the simulated caller with the local LLM was done. It needs a Groq key and the daily limit of the agent model.
+
+## 9. Open items for Vipin
 
 - Decide about the extra keys `GEMINI_API_KEY_2` to `GEMINI_API_KEY_4`. The terms of Google forbid more projects to get more limit (terms risk). The server does not use these keys.
 - The extra Groq keys `GROQ_API_KEY_2` and `GROQ_API_KEY_3` are decided: Vipin accepted the terms risk on 2026-12-27 (section 4). Set `GROQ_API_KEY_FALLBACKS` in `.env` to use them.
@@ -270,4 +365,7 @@ Read the data rule of Gemini in section 5 before you use this chain. The free ti
 - Do a live call with the new chain.
 - The support of `reasoning_effort` and `stream_options` on the Gemini, Cloudflare and local endpoints is not tested live. The unit tests use mock servers only.
 - The adapter does not read the Gemini `retryDelay` value in the body of a 429 response. It uses the headers or the default wait.
-- The call summary adapter does not use the shared rate-limit memory. It stays on the Groq model of `CALL_SUMMARY_MODEL`.
+- The call summary adapter does not use the shared rate-limit memory. It uses the Groq model of `CALL_SUMMARY_MODEL`, or the local server with `CALL_SUMMARY_PROVIDER=local`.
+- Compare the text of local summaries with Groq summaries of the same calls. The run of section 8 measured only the schema and the latency.
+- Compare the local judge verdicts with the Groq judge on the same turns. The agreement is not measured.
+- Do one record run of the simulated caller with `--caller-provider=local`. It needs `GROQ_API_KEY_2` for the agent model.

@@ -11,6 +11,13 @@ import {
   resolveJudgeRecordingsDir,
   withoutKey,
 } from "../cli-shared.js";
+import type { LlmAdapter } from "@amadeus/server/src/adapters/types.js";
+import {
+  DEFAULT_EVAL_LLM_PROVIDER,
+  type EvalLlmProvider,
+  parseEvalLlmProvider,
+  readLocalLlmBaseUrl,
+} from "../llm-provider.js";
 import { DEFAULT_SCENARIOS_DIR, ScenarioLoadError } from "../loader.js";
 import { DEFAULT_RECORDINGS_DIR } from "../replay/recording-store.js";
 import { formatFaithfulnessLine } from "../report/format-report.js";
@@ -36,6 +43,8 @@ export interface JudgeArgs {
   readonly recordings: string | null;
   readonly judgeRecordings: string | null;
   readonly judgeModel: string | null;
+  /** The provider of the judge model (`--judge-provider=<name>`). Default: groq. */
+  readonly judgeProvider: EvalLlmProvider;
   readonly live: boolean;
   /** The remaining requests of the judge model today (`--remaining=<n>`). */
   readonly remaining: number | null;
@@ -59,6 +68,7 @@ export function parseJudgeArgs(argv: readonly string[]): JudgeArgs {
     judgeRecordings: null,
   };
   let judgeModel: string | null = null;
+  let judgeProvider: EvalLlmProvider = DEFAULT_EVAL_LLM_PROVIDER;
   let live = false;
   let remaining: number | null = null;
   let keyEnv: string = DEFAULT_JUDGE_KEY_ENV;
@@ -86,6 +96,13 @@ export function parseJudgeArgs(argv: readonly string[]): JudgeArgs {
       if (judgeModel === "") {
         fail("The --judge-model option needs a model.");
       }
+    } else if (arg.startsWith("--judge-provider=")) {
+      const provider = parseEvalLlmProvider(arg.slice("--judge-provider=".length));
+      if (provider === null) {
+        fail("The --judge-provider option needs groq or local.");
+      } else {
+        judgeProvider = provider;
+      }
     } else if (arg === "--live") {
       live = true;
     } else if (arg.startsWith("--remaining=")) {
@@ -112,7 +129,10 @@ export function parseJudgeArgs(argv: readonly string[]): JudgeArgs {
   if (remaining !== null && !live) {
     fail("The --remaining option is only for a live run (--live).");
   }
-  return { ...paths, judgeModel, live, remaining, keyEnv, problem };
+  if (judgeProvider === "local" && judgeModel === null) {
+    fail("The --judge-provider=local option needs the --judge-model=<model> option.");
+  }
+  return { ...paths, judgeModel, judgeProvider, live, remaining, keyEnv, problem };
 }
 
 /** The request plan of the judge, in 6 lines. */
@@ -131,6 +151,10 @@ function realNow(): Date {
   return new Date();
 }
 
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 /**
  * Runs the judge command and returns the exit code.
  *
@@ -140,6 +164,10 @@ function realNow(): Date {
  * not set gives exit code 2. Only then does it make the judge adapter, record the judge responses
  * (`recordJudge`) and print the faithfulness line. A request with no complete response gives exit
  * code 6. No output line holds the key.
+ *
+ * With `--judge-provider=local`, the judge requests go to the local server of LOCAL_LLM_BASE_URL.
+ * A live run then needs no `--remaining` (a given value is still checked), reads no key, and does
+ * not wait between 2 requests. LOCAL_LLM_BASE_URL that is not set or not valid gives exit code 2.
  */
 export async function runJudgeCommand(argv: readonly string[], io: CliIo): Promise<number> {
   if (argv.includes("--help")) {
@@ -171,41 +199,72 @@ export async function runJudgeCommand(argv: readonly string[], io: CliIo): Promi
     const suite = await runSuite({ scenariosDir, recordingsDir });
     const plan = await planJudge(suite, { judgeRecordingsDir, config });
     io.stdout(formatJudgePlan(plan));
+    const local = args.judgeProvider === "local";
+    if (local) {
+      io.stdout("Judge provider: local (LOCAL_LLM_BASE_URL, no key, no daily limit)");
+    }
     const notRun = suite.scenarios.filter((scenario) => !scenarioRan(scenario.status)).length;
     if (notRun > 0) {
       io.stdout(`Scenarios that did not run to their end: ${notRun}. Their turns do not go to the judge.`);
     }
 
     if (!args.live) {
-      io.stdout("No request was sent. A live run needs the options --live and --remaining=<n>.");
+      io.stdout(
+        local
+          ? "No request was sent. A live run needs the option --live."
+          : "No request was sent. A live run needs the options --live and --remaining=<n>.",
+      );
       return CLI_EXIT_OK;
     }
     if (plan.planned === 0) {
       io.stdout("No judge request is necessary.");
       return CLI_EXIT_OK;
     }
-    if (args.remaining === null) {
+    // The local server has no daily limit, so a local run does not need --remaining.
+    if (args.remaining === null && !local) {
       io.stderr("The --live option needs the --remaining=<n> option.\nNo request was sent.");
       return CLI_EXIT_USAGE;
     }
-    const budget = checkRequestBudget(plan.planned, args.remaining);
-    if (!budget.ok) {
-      io.stderr(`${budget.problem ?? ""}\nNo request was sent.`);
-      return CLI_EXIT_JUDGE_PLAN_REFUSED;
-    }
-    const apiKey = (io.env ?? process.env)[args.keyEnv];
-    if (apiKey === undefined || apiKey === "") {
-      io.stderr(`The environment variable ${args.keyEnv} is not set. No request was sent.`);
-      return CLI_EXIT_USAGE;
+    if (args.remaining !== null) {
+      const budget = checkRequestBudget(plan.planned, args.remaining);
+      if (!budget.ok) {
+        io.stderr(`${budget.problem ?? ""}\nNo request was sent.`);
+        return CLI_EXIT_JUDGE_PLAN_REFUSED;
+      }
     }
 
-    const createJudgeAdapter = io.createJudgeAdapter ?? (await import("./live-adapter.js")).createLiveJudgeAdapter;
-    const adapter = createJudgeAdapter({ apiKey, config });
+    // The local provider reads no key. An empty key changes no output line in withoutKey.
+    let apiKey = "";
+    let adapter: LlmAdapter;
+    if (local) {
+      const url = await readLocalLlmBaseUrl(io.env ?? process.env);
+      if (url.baseUrl === null) {
+        io.stderr(url.problem);
+        return CLI_EXIT_USAGE;
+      }
+      const createLocal = io.createLocalJudgeAdapter ?? (await import("./live-adapter.js")).createLocalJudgeAdapter;
+      try {
+        adapter = createLocal({ baseUrl: url.baseUrl, config });
+      } catch (err) {
+        io.stderr(`${errorText(err)}\nNo request was sent.`);
+        return CLI_EXIT_USAGE;
+      }
+    } else {
+      apiKey = (io.env ?? process.env)[args.keyEnv] ?? "";
+      if (apiKey === "") {
+        io.stderr(`The environment variable ${args.keyEnv} is not set. No request was sent.`);
+        return CLI_EXIT_USAGE;
+      }
+      const createJudgeAdapter = io.createJudgeAdapter ?? (await import("./live-adapter.js")).createLiveJudgeAdapter;
+      adapter = createJudgeAdapter({ apiKey, config });
+    }
     const result = await recordJudge(suite, {
       adapter,
       recordedAt: (io.now ?? realNow)().toISOString(),
       judgeRecordingsDir,
       config,
+      // The wait keeps a Groq run below the rate limit. The local server has no such limit.
+      ...(local ? { delayMs: 0 } : {}),
       ...(io.sleep === undefined ? {} : { sleep: io.sleep }),
     });
     const lines = [`Judge requests sent: ${result.requestsSent}. Responses recorded: ${result.responsesRecorded}.`];

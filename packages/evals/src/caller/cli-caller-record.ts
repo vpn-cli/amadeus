@@ -12,6 +12,12 @@ import {
   type RecordLive,
   withoutKey,
 } from "../cli-shared.js";
+import {
+  DEFAULT_EVAL_LLM_PROVIDER,
+  type EvalLlmProvider,
+  parseEvalLlmProvider,
+  readLocalLlmBaseUrl,
+} from "../llm-provider.js";
 import { RECORD_MIN_REQUEST_INTERVAL_MS, RECORD_RATE_LIMIT_MAX_RETRIES } from "../record/request-pacing.js";
 import { callerSuite } from "./caller-suite.js";
 import { resolveCallerRecordingsDir, resolvePersonasDir } from "./cli-options.js";
@@ -41,6 +47,8 @@ export interface CallerRecordArgs {
   readonly personas: string | null;
   readonly callerRecordings: string | null;
   readonly callerModel: string | null;
+  /** The provider of the caller model (`--caller-provider=<name>`). Default: groq. */
+  readonly callerProvider: EvalLlmProvider;
   readonly live: boolean;
   /** The environment variable with the API key. */
   readonly keyEnv: string;
@@ -70,6 +78,7 @@ export function parseCallerRecordArgs(argv: readonly string[]): CallerRecordArgs
     callerRecordings: null,
     callerModel: null,
   };
+  let callerProvider: EvalLlmProvider = DEFAULT_EVAL_LLM_PROVIDER;
   let live = false;
   let keyEnv: string = DEFAULT_LIVE_KEY_ENV;
   let command = false;
@@ -90,6 +99,13 @@ export function parseCallerRecordArgs(argv: readonly string[]): CallerRecordArgs
         fail(option.problem);
       }
       values[option.name] = value;
+    } else if (arg.startsWith("--caller-provider=")) {
+      const provider = parseEvalLlmProvider(arg.slice("--caller-provider=".length));
+      if (provider === null) {
+        fail("The --caller-provider option needs groq or local.");
+      } else {
+        callerProvider = provider;
+      }
     } else if (arg === "--live") {
       live = true;
     } else if (arg.startsWith("--key-env=")) {
@@ -106,7 +122,10 @@ export function parseCallerRecordArgs(argv: readonly string[]): CallerRecordArgs
     }
   }
 
-  return { ...values, live, keyEnv, problem };
+  if (callerProvider === "local" && values.callerModel === null) {
+    fail("The --caller-provider=local option needs the --caller-model=<model> option.");
+  }
+  return { ...values, callerProvider, live, keyEnv, problem };
 }
 
 function realNow(): Date {
@@ -164,6 +183,11 @@ async function readRemaining(live: RecordLive, apiKey: string, model: string): P
  * the caller model or of the agent model. After an HTTP 429, it prints a line and sends the same
  * request again, a maximum of `RECORD_RATE_LIMIT_MAX_RETRIES` times. The request totals that it
  * prints include each retry.
+ *
+ * With `--caller-provider=local`, the caller requests go to the local server of LOCAL_LLM_BASE_URL,
+ * with no key. LOCAL_LLM_BASE_URL that is not set or not valid gives exit code 2 before the first
+ * request. The run reads no limit of the caller model, because the local server has no daily
+ * limit. The agent model stays on Groq, with the key and the limit read as before.
  */
 export async function runCallerRecordCommand(argv: readonly string[], io: CliIo): Promise<number> {
   const args = parseCallerRecordArgs(argv);
@@ -206,6 +230,10 @@ export async function runCallerRecordCommand(argv: readonly string[], io: CliIo)
     throw err;
   }
   io.stdout(formatCallerRecordPlan(plan));
+  const local = args.callerProvider === "local";
+  if (local) {
+    io.stdout("Caller provider: local (LOCAL_LLM_BASE_URL, no key, no daily limit)");
+  }
 
   if (!args.live) {
     io.stdout("No request was sent. A live run needs the options --caller and --live.");
@@ -219,6 +247,16 @@ export async function runCallerRecordCommand(argv: readonly string[], io: CliIo)
   if (apiKey === undefined || apiKey === "") {
     io.stderr(`The environment variable ${args.keyEnv} is not set. No request was sent.`);
     return CLI_EXIT_USAGE;
+  }
+
+  let localBaseUrl: string | null = null;
+  if (local) {
+    const url = await readLocalLlmBaseUrl(io.env ?? process.env);
+    if (url.baseUrl === null) {
+      io.stderr(withoutKey(url.problem, apiKey));
+      return CLI_EXIT_USAGE;
+    }
+    localBaseUrl = url.baseUrl;
   }
 
   // After this point, each output text goes through withoutKey.
@@ -240,8 +278,9 @@ export async function runCallerRecordCommand(argv: readonly string[], io: CliIo)
     if (remainingAgent === null) {
       return CLI_EXIT_RECORD_REFUSED;
     }
-    const remainingCaller = await readOrReport(plan.callerModel);
-    if (remainingCaller === null) {
+    // The local server has no daily limit: the run reads no limit of the caller model.
+    const remainingCaller = local ? null : await readOrReport(plan.callerModel);
+    if (!local && remainingCaller === null) {
       return CLI_EXIT_RECORD_REFUSED;
     }
     const selection = selectCallerCalls(plan, { caller: remainingCaller, agent: remainingAgent });
@@ -254,7 +293,12 @@ export async function runCallerRecordCommand(argv: readonly string[], io: CliIo)
     // Only a live run with no scripted caller loads the live caller module.
     const callerFactory = io.createCallerAdapter;
     let createCaller: (personaId: string) => LlmAdapter;
-    if (callerFactory === undefined) {
+    if (localBaseUrl !== null) {
+      const baseUrl = localBaseUrl;
+      const localFactory =
+        io.createLocalCallerAdapter ?? (await import("./live-adapter.js")).createLocalCallerAdapter;
+      createCaller = (personaId) => localFactory({ baseUrl, config, personaId });
+    } else if (callerFactory === undefined) {
       const { createLiveCallerAdapter } = await import("./live-adapter.js");
       createCaller = () => createLiveCallerAdapter({ apiKey, config });
     } else {
