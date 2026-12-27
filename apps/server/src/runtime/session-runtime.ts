@@ -503,6 +503,18 @@ export class SessionRuntime {
     this.#log.warn({ err }, "call_record_port_failed");
   }
 
+  /** Gives the VAD end of a turn (t0Seq) to the record port, if the call has one. */
+  private recordUserSpeechEnd(turnId: number, t0Seq: number): void {
+    if (this.#callRecord === null) {
+      return;
+    }
+    try {
+      this.#callRecord.userSpeechEnd(turnId, t0Seq);
+    } catch (err) {
+      this.reportCallRecordError(err);
+    }
+  }
+
   private processEvent(event: ReducerEvent): void {
     if (this.#closed) {
       this.#log.debug({ eventType: event.type }, "late_runtime_event_dropped");
@@ -681,13 +693,12 @@ export class SessionRuntime {
           this.#clock.now(),
           effect.vadEndMs,
         );
-        if (this.#callRecord !== null) {
-          try {
-            this.#callRecord.userSpeechEnd(effect.turnId, effect.t0Seq);
-          } catch (err) {
-            this.reportCallRecordError(err);
-          }
-        }
+        this.recordUserSpeechEnd(effect.turnId, effect.t0Seq);
+        return;
+
+      case "record_mic_end":
+        // Only the call record: the turn timer keeps its rows for real turns.
+        this.recordUserSpeechEnd(effect.turnId, effect.t0Seq);
         return;
 
       case "upsert_user_turn":
