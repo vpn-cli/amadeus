@@ -4,6 +4,7 @@ const CURLY_APOSTROPHE_RE = /[\u2018\u2019]/g;
 /** The closing phrases of G28, as word lists. G28 finds them at any position; G32 uses the clause rule. */
 const CLOSING_PHRASES: readonly (readonly string[])[] = [
   ["bye"],
+  ["bye", "now"],
   ["goodbye"],
   ["good", "bye"],
   ["see", "you"],

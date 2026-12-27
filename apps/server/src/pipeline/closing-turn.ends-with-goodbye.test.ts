@@ -2,7 +2,7 @@
 // The closing phrase of G28 must start its own clause and end the text (a short courtesy tail is permitted).
 // detectClosingTurn (G28, tool_choice) keeps its match anywhere in the text.
 import { describe, expect, it } from "vitest";
-import { detectClosingTurn, endsWithGoodbye } from "./closing-turn.js";
+import { GOODBYE_ONLY_PHRASES, detectClosingTurn, endsWithGoodbye, isGoodbyeOnly } from "./closing-turn.js";
 
 describe("endsWithGoodbye (G32)", () => {
   it.each([
@@ -35,6 +35,9 @@ describe("endsWithGoodbye (G32)", () => {
     "Take care. Thanks.",
     "That's all, thank you, bye.",
     "Goodbye \u2014 thanks",
+    // C1: bye now (a goodbye-only phrase of G30)
+    "Bye now",
+    "Okay, bye now.",
   ])("'%s' ends with a goodbye", (text) => {
     expect(endsWithGoodbye(text)).toBe(true);
   });
@@ -73,12 +76,21 @@ describe("endsWithGoodbye (G32)", () => {
     expect(endsWithGoodbye("rebye")).toBe(false);
   });
 
+  it("each goodbye-only phrase of G30 also ends with a goodbye, so the 2 lists cannot drift (C1)", () => {
+    expect(GOODBYE_ONLY_PHRASES.length).toBeGreaterThan(0);
+    for (const phrase of GOODBYE_ONLY_PHRASES) {
+      expect(isGoodbyeOnly(phrase), phrase).toBe(true);
+      expect(endsWithGoodbye(phrase), phrase).toBe(true);
+    }
+  });
+
   it("detectClosingTurn still matches a closing phrase anywhere in the text (G28 unchanged)", () => {
     expect(detectClosingTurn("Okay, that's all fine. Tell me about your return policy")).toBe(true);
     expect(detectClosingTurn("please take care of my refund")).toBe(true);
     expect(detectClosingTurn("I see you shipped it")).toBe(true);
     expect(detectClosingTurn("I don't want to say bye")).toBe(true);
     expect(detectClosingTurn("Have a   GREAT evening")).toBe(true);
+    expect(detectClosingTurn("Bye now")).toBe(true);
     expect(detectClosingTurn("That\u2019s all")).toBe(true);
     expect(detectClosingTurn("Bye, where is my order?")).toBe(false);
     expect(detectClosingTurn("I live in Abbye")).toBe(false);
