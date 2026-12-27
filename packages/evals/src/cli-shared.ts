@@ -61,12 +61,30 @@ export interface CliIo {
     readonly config: CallerConfig;
     readonly personaId: string;
   }) => LlmAdapter;
+  /**
+   * Makes the adapter of the judge model for a live judge run with `--judge-provider=local`.
+   * Default: `createLocalJudgeAdapter` of judge/live-adapter.ts. A test gives a scripted judge here.
+   */
+  readonly createLocalJudgeAdapter?: (options: { readonly baseUrl: string; readonly config: JudgeConfig }) => LlmAdapter;
+  /**
+   * Makes the adapter of the caller model for one call of a live record run with
+   * `--caller-provider=local`. Default: `createLocalCallerAdapter` of caller/live-adapter.ts. A test
+   * gives a scripted caller here.
+   */
+  readonly createLocalCallerAdapter?: (options: {
+    readonly baseUrl: string;
+    readonly config: CallerConfig;
+    readonly personaId: string;
+  }) => LlmAdapter;
 }
 
 export const CLI_EXIT_OK = 0;
 /** One or more scenario files are not valid. */
 export const CLI_EXIT_INVALID_SCENARIOS = 1;
-/** The command line is not correct, the judge model is not valid, or the key variable of a live judge run is not set. */
+/**
+ * The command line is not correct, the judge model is not valid, the key variable of a live run is
+ * not set, or LOCAL_LLM_BASE_URL of a live run with the local provider is not set or not valid.
+ */
 export const CLI_EXIT_USAGE = 2;
 /** The gate failed: a regression, a session problem, a baseline that is absent or not valid. */
 export const CLI_EXIT_GATE_FAILED = 3;
@@ -141,6 +159,11 @@ export const CLI_USAGE = [
   "                             this option: planned + 10% + 1 must not be more than <n>.",
   "  --key-env=<name>           The environment variable with the API key of a live run",
   "                             (default: GROQ_API_KEY_2). No output shows the key.",
+  "  --judge-provider=<name>    The provider of the judge model: groq (default) or local. With",
+  "                             local, a live run sends the judge requests to the local",
+  "                             OpenAI-compatible server of LOCAL_LLM_BASE_URL, with no key. It",
+  "                             needs --judge-model, does not need --remaining, and does not",
+  "                             wait between 2 requests.",
   "",
   "Options of the record command:",
   "  --recordings=<path>        The recording directory (default: packages/evals/recordings).",
@@ -150,12 +173,17 @@ export const CLI_USAGE = [
   "                             (default: GROQ_API_KEY_2). No output shows the key.",
   "  --caller                   Plan and record the calls of the simulated caller, not the",
   "                             scenarios. The options of the simulated caller also apply.",
+  "  --caller-provider=<name>   With --caller: the provider of the caller model, groq (default)",
+  "                             or local. With local, a live run sends the caller requests to",
+  "                             the local OpenAI-compatible server of LOCAL_LLM_BASE_URL, with no",
+  "                             key, and needs --caller-model. The agent model stays on Groq.",
   "",
   "Exit codes:",
   "  0  The command passed. For run: the run agrees with the baseline.",
   "  1  One or more scenario files or persona files are not valid.",
   "  2  The command line is not correct, the judge model or the caller model is not valid, or",
-  "     the key variable of a live run is not set.",
+  "     the key variable of a live run is not set. With the local provider: LOCAL_LLM_BASE_URL",
+  "     is not set or is not an http or https URL.",
   "  3  The gate failed: a regression, a session problem, or no valid baseline.",
   "  4  A recording is absent, not valid or out of date. Record the scenario again.",
   "  5  For judge: the plan needs more requests than remain. No request was sent.",

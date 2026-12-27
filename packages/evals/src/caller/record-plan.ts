@@ -124,7 +124,8 @@ export function planCallerRecord(input: CallerRecordPlanInput): CallerRecordPlan
 export interface CallerRecordSelection {
   readonly callerModel: string;
   readonly agentModel: string;
-  readonly remainingCallerRequests: number;
+  /** `null`: the caller model has no daily limit (the local provider). */
+  readonly remainingCallerRequests: number | null;
   readonly remainingAgentRequests: number;
   readonly selected: readonly CallerRecordPlanCall[];
   readonly deferred: readonly CallerRecordPlanCall[];
@@ -139,17 +140,20 @@ export interface CallerRecordSelection {
  * sequence. A call is selected only if `checkRequestBudget` passes for the caller model and for the
  * agent model with the call added. A call that does not fit stays for the next day, and a later
  * smaller call can still fit. A count that is not a whole number of 0 or more gives a RangeError.
+ * A `caller` of `null` is no limit for the caller model (the local provider): only the agent model
+ * limits the selection.
  */
 export function selectCallerCalls(
   plan: CallerRecordPlan,
-  remaining: { readonly caller: number; readonly agent: number },
+  remaining: { readonly caller: number | null; readonly agent: number },
 ): CallerRecordSelection {
   const selected: CallerRecordPlanCall[] = [];
   const deferred: CallerRecordPlanCall[] = [];
   let caller = 0;
   let agent = 0;
   for (const call of plan.calls) {
-    const callerFits = checkRequestBudget(caller + call.callerRequests, remaining.caller).ok;
+    const callerFits =
+      remaining.caller === null || checkRequestBudget(caller + call.callerRequests, remaining.caller).ok;
     const agentFits = checkRequestBudget(agent + call.agentRequests, remaining.agent).ok;
     if (callerFits && agentFits) {
       selected.push(call);
@@ -202,7 +206,7 @@ export function formatCallerRecordPlan(plan: CallerRecordPlan): string {
 export function formatCallerRecordSelection(selection: CallerRecordSelection): string {
   const total = selection.selected.length + selection.deferred.length;
   return [
-    `Remaining requests of the caller model ${selection.callerModel}: ${selection.remainingCallerRequests}`,
+    `Remaining requests of the caller model ${selection.callerModel}: ${selection.remainingCallerRequests ?? "no limit (local server)"}`,
     `Remaining requests of the agent model ${selection.agentModel}: ${selection.remainingAgentRequests}`,
     `Calls of this run: ${selection.selected.length} of ${total}`,
     `Planned requests of this run: caller ${selection.callerRequests}, agent ${selection.agentRequests}`,

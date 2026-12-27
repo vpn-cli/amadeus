@@ -1,4 +1,5 @@
 import { GroqLlmAdapter } from "@amadeus/server/src/adapters/llm/groq.js";
+import { createLocalLlmAdapter } from "@amadeus/server/src/adapters/llm/local.js";
 import type { LlmAdapter } from "@amadeus/server/src/adapters/types.js";
 import type { JudgeConfig } from "./config.js";
 
@@ -19,5 +20,22 @@ export function createLiveJudgeAdapter(options: { readonly apiKey: string; reado
     maxTokens: config.maxTokens,
     ...(config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort }),
     ...(config.reasoningFormat === undefined ? {} : { reasoningFormat: config.reasoningFormat }),
+  });
+}
+
+/**
+ * Makes the adapter of the judge model on the local OpenAI-compatible server of `baseUrl` (for
+ * example llama-server): the local adapter of the server, with the model, the temperature and the
+ * maximum tokens of the judge config. It sends no authorization header and no reasoning options.
+ * Throws an Error that names LOCAL_LLM_BASE_URL if `baseUrl` is not an http or https URL. To make
+ * the adapter sends no request. Only `pnpm eval judge --live --judge-provider=local` loads it.
+ */
+export function createLocalJudgeAdapter(options: { readonly baseUrl: string; readonly config: JudgeConfig }): LlmAdapter {
+  const { baseUrl, config } = options;
+  return createLocalLlmAdapter({
+    baseUrl,
+    model: config.model,
+    temperature: config.temperature,
+    maxTokens: config.maxTokens,
   });
 }
