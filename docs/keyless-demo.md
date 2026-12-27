@@ -50,7 +50,7 @@ Line 2 names the seeded order 1042. It causes one `get_order_status` tool call w
 
 Lines 3 and 4 do not name an order. Their replies use the tool result of turn 2, which is in the history of the call.
 
-Line 5 ends with a goodbye phrase (rule G28 in [DESIGN.md](DESIGN.md)), and its reply has no question mark. Thus the server ends the call 1 s after the reply of line 5, with the end reason `user_end_call` (rule G32). If you interrupt that reply or speak in that second, the call stays open. Then the script starts again at line 1, and the next turn gets the text of line 1.
+Line 5 ends with a goodbye phrase (rule G28 in [DESIGN.md](DESIGN.md)), and its reply has no question mark. Thus the server ends the call 1.5 s after the reply of line 5, with the end reason `user_end_call` (rule G32). If you interrupt that reply or start a new turn in that time, the call stays open. Then the script starts again at line 1, and the next turn gets the text of line 1.
 
 Each call starts at line 1, because each call gets new demo adapters.
 
