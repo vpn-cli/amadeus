@@ -203,6 +203,59 @@ describe("PacedAudioSink", () => {
     expect(h.sentBinary).toHaveLength(0);
   });
 
+  it("keeps seq unique and the order correct when onFirstFrameSent calls endTurn", () => {
+    // A tool turn: the reply comes after the ack clip, and the runtime ends
+    // the turn from inside the first-frame callback of the reply segment.
+    let sinkRef: PacedAudioSink | null = null;
+    const h = createSinkHarness((turnId, kind) => {
+      if (turnId === 3 && kind === "reply") {
+        sinkRef?.endTurn(3);
+      }
+    });
+    sinkRef = h.sink;
+
+    h.sink.enqueuePcm(3, "ack", new Uint8Array(960));
+    h.sink.enqueuePcm(3, "reply", new Uint8Array(1920));
+
+    const decoded = h.sentBinary.map((b) => decodeAgentAudioFrame(b));
+    expect(decoded.map((d) => d.header.seq)).toEqual([0, 1, 2]);
+    expect(h.sentJson).toEqual([
+      { type: "audio_start", turn_id: 3, kind: "ack", seq: 0 },
+      { type: "audio_start", turn_id: 3, kind: "reply", seq: 1 },
+      { type: "agent_audio_end", turn_id: 3, total_bytes: 2880 },
+    ]);
+    expect(h.scheduler.liveCount).toBe(0);
+  });
+
+  it("sends each frame and agent_audio_end before the close when onFirstFrameSent drains the sink", () => {
+    // close_ws calls drainUnpaced, then closes the socket. All audio of the
+    // turn must go out in the drain, before the close.
+    let sinkRef: PacedAudioSink | null = null;
+    let atClose: { binary: number; json: number } | null = null;
+    const h = createSinkHarness((turnId, kind) => {
+      if (turnId === 4 && kind === "reply") {
+        sinkRef?.endTurn(4);
+        sinkRef?.drainUnpaced();
+        atClose = { binary: h.sentBinary.length, json: h.sentJson.length };
+      }
+    });
+    sinkRef = h.sink;
+
+    h.sink.enqueuePcm(4, "ack", new Uint8Array(960));
+    h.sink.enqueuePcm(4, "reply", new Uint8Array(2880));
+
+    expect(atClose).toEqual({ binary: 4, json: 3 });
+    expect(h.sentBinary).toHaveLength(4);
+    const decoded = h.sentBinary.map((b) => decodeAgentAudioFrame(b));
+    expect(decoded.map((d) => d.header.seq)).toEqual([0, 1, 2, 3]);
+    expect(h.sentJson).toEqual([
+      { type: "audio_start", turn_id: 4, kind: "ack", seq: 0 },
+      { type: "audio_start", turn_id: 4, kind: "reply", seq: 1 },
+      { type: "agent_audio_end", turn_id: 4, total_bytes: 3840 },
+    ]);
+    expect(h.scheduler.liveCount).toBe(0);
+  });
+
   it("resets playEndAt on abortTurn so a subsequent turn starts pacing immediately", () => {
     const h = createSinkHarness();
     // Enqueue 2000 ms (100 frames) -> bursts 25 (500 ms), queues 75 frames ahead
