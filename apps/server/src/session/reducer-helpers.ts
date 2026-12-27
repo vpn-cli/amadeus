@@ -430,8 +430,6 @@ export function fallbackCauseForStage(stage: PipelineStage): FallbackCause {
 /**
  * Enters a fallback clip turn in SPEAKING ([DECIDED R6, R8, N1, N2]).
  * The stage of the error gives the cause of the clip (fallbackCauseForStage).
- * [PROPOSED G32]: a fallback clip from LISTENING keeps an open close request
- * (closeRequested) in closeAfterPlayback, so its PLAYBACK_DONE asks for the end again.
  */
 export function enterFallbackClip(
   state: SessionContext,
@@ -454,8 +452,9 @@ export function enterFallbackClip(
     activeTurnId: clipTurnId,
     activeTurnKind: "clip",
     nextTurnId: clipTurnId + 1,
-    // [PROPOSED G32] Only an open close request carries over to the clip.
-    closeAfterPlayback: state.state === "LISTENING" && state.closeRequested,
+    // [PROPOSED G32] The fallback clip asks the user to repeat, so it never ends the call,
+    // and its active turn clears a close request.
+    closeAfterPlayback: false,
   };
 
   const effects: Effect[] = [...preEffects];

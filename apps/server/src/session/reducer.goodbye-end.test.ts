@@ -718,9 +718,9 @@ describe("G32 R1: no-text captures and STT errors in close_grace", () => {
     { kind: "stt_drop_after_speech" },
   ];
 
-  /** Runs an STT error on the capture in the grace, up to the fallback clip. */
-  function fallbackClipInGrace(kind: ErrorKind): { readonly clip: Step; readonly ev: Events } {
+  it.each(ERROR_ROWS)("$kind in the grace gives a fallback clip that clears the close request; the call does not end after it", ({ kind }) => {
     const { last, ev } = runReplyTurn(REPLY_ROWS[0]!);
+    const firstGen = last.state.timerGen.close_grace;
     let step = apply(last.state, ev.vadSpeechConfirm());
     if (kind === "stage_error_in_speech") {
       step = apply(step.state, ev.stageError({ stage: "stt", turnId: 3, code: "stt_error", recoverable: true }));
@@ -736,63 +736,26 @@ describe("G32 R1: no-text captures and STT errors in close_grace", () => {
     expect(step.state).toMatchObject({
       state: "SPEAKING",
       activeTurnKind: "clip",
-      closeAfterPlayback: true,
-      closeRequested: false,
-      closeGracePending: false,
-    });
-    expect(step.result.effects).toContainEqual(expect.objectContaining({ type: "send_clip", clip: "fallback" }));
-    return { clip: step, ev };
-  }
-
-  it.each(ERROR_ROWS)("R1b: $kind keeps the close request across the fallback clip; close_grace starts after it", ({ kind }) => {
-    const { clip, ev } = fallbackClipInGrace(kind);
-    const clipTurnId = clip.state.activeTurnId!;
-    const done = apply(clip.state, ev.playbackDone({ turnId: clipTurnId, playedMs: 600, wsRttMs: 20 }));
-    expectGraceStarted(done);
-    expect(done.result.effects).toContainEqual({ type: "log", level: "info", event: "close_requested", turnId: clipTurnId });
-    fireGrace(done.state, ev);
-  });
-
-  it("R1b: an INTERRUPT of the fallback clip clears the close request", () => {
-    const { clip, ev } = fallbackClipInGrace("stage_error_after_speech");
-    const interrupt = apply(clip.state, ev.interrupt({ turnId: clip.state.activeTurnId!, playedMs: 200 }));
-    expect(interrupt.state).toMatchObject({
-      state: "LISTENING",
       closeAfterPlayback: false,
       closeRequested: false,
       closeGracePending: false,
     });
-    expect(graceSchedules(interrupt.result)).toEqual([]);
-    expectNoClose(interrupt.result);
-  });
+    expect(step.result.effects).toContainEqual(expect.objectContaining({ type: "send_clip", clip: "fallback" }));
 
-  it("R1b: a real user turn after the fallback clip clears the close request", () => {
-    const { clip, ev } = fallbackClipInGrace("stage_error_after_speech");
-    const clipTurnId = clip.state.activeTurnId!;
-    let s = apply(clip.state, ev.playbackDone({ turnId: clipTurnId, playedMs: 600, wsRttMs: 20 }));
-    const captureTurnId = s.state.nextTurnId;
-    s = apply(s.state, ev.vadSpeechConfirm());
-    s = apply(s.state, ev.vadEnd({ turnId: captureTurnId }));
-    s = apply(s.state, ev.sttFinal({ turnId: captureTurnId, text: "Where is order 1042?", fromFinalize: true }));
-    expect(s.state).toMatchObject({ state: "THINKING", closeRequested: false, closeGracePending: false });
-  });
-
-  it("R1b control: with no close request, an STT error gives a fallback clip that does not ask for the end", () => {
-    const ev = createEventFactory(3900, 10);
-    const ctx = makeContext({
-      state: "LISTENING",
-      captureTurnId: 2,
-      captureOrigin: "listening",
-      nextTurnId: 3,
-      finalizeAt: 3400,
-      speechInProgress: false,
-      sttTurnOpen: true,
-      timerGen: { stt_final: 1, max_call: 1 },
-    });
-    const err = apply(ctx, ev.stageError({ stage: "stt", turnId: 2, code: "stt_error", recoverable: true }));
-    expect(err.state).toMatchObject({ state: "SPEAKING", activeTurnKind: "clip", closeAfterPlayback: false });
-    const done = apply(err.state, ev.playbackDone({ turnId: err.state.activeTurnId!, playedMs: 600, wsRttMs: 20 }));
+    const done = apply(step.state, ev.playbackDone({ turnId: step.state.activeTurnId!, playedMs: 600, wsRttMs: 20 }));
     expect(done.state).toMatchObject({ state: "LISTENING", closeRequested: false, closeGracePending: false });
     expect(graceSchedules(done.result)).toEqual([]);
+    expect(done.result.effects).not.toContainEqual(expect.objectContaining({ event: "close_requested" }));
+    expect(done.result.effects).toContainEqual({
+      type: "schedule_timeout",
+      key: "silence",
+      delayMs: CONFIG.silenceMs,
+      gen: done.state.timerGen.silence,
+    });
+    expectNoClose(done.result);
+
+    const late = apply(done.state, ev.timeout({ key: "close_grace", gen: firstGen, at: ev.at(CONFIG.closeGraceMs) }));
+    expect(late.state).toBe(done.state);
+    expectNoClose(late.result);
   });
 });

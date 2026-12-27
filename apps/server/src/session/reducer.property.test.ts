@@ -1060,7 +1060,7 @@ describe("session reducer — property invariants (G9)", () => {
     closeGraceCancelled: 0,
     closeGraceRestarted: 0,
     closeNoiseDiscarded: 0,
-    closeFallbackClip: 0,
+    closeFallbackClipCleared: 0,
     closeHeldFinalKept: 0,
   };
 
@@ -1361,7 +1361,7 @@ describe("session reducer — property invariants (G9)", () => {
               branchCounts.closeGraceCancelled += 1;
             }
             // Invariant 21 (G32 R1, R2): no-text noise keeps the close request and plays no clip;
-            // a fallback clip in a close request carries it; a kept held final ends it.
+            // a fallback clip clears it; a kept held final ends it.
             if (res1.effects.some((e) => e.type === "log" && e.event === "close_noise_discarded")) {
               branchCounts.closeNoiseDiscarded += 1;
               expect(prevState.closeRequested).toBe(true);
@@ -1372,8 +1372,9 @@ describe("session reducer — property invariants (G9)", () => {
               prevState.closeRequested &&
               res1.effects.some((e) => e.type === "send_clip" && e.clip === "fallback")
             ) {
-              branchCounts.closeFallbackClip += 1;
-              expect(res1.state.closeAfterPlayback).toBe(true);
+              branchCounts.closeFallbackClipCleared += 1;
+              expect(res1.state.closeAfterPlayback).toBe(false);
+              expect(res1.state.closeRequested).toBe(false);
             }
             if (res1.effects.some((e) => e.type === "log" && e.event === "close_held_final_kept")) {
               branchCounts.closeHeldFinalKept += 1;
@@ -1538,9 +1539,9 @@ describe("session reducer — property invariants (G9)", () => {
     expect(branchCounts.closeGraceRestarted).toBeGreaterThan(0);
   });
 
-  it("reaches the G32 R1 and R2 branches: no-text noise, a fallback clip in a close request and a kept held final", () => {
+  it("reaches the G32 R1 and R2 branches: no-text noise, a fallback clip that clears a close request and a kept held final", () => {
     expect(branchCounts.closeNoiseDiscarded).toBeGreaterThan(0);
-    expect(branchCounts.closeFallbackClip).toBeGreaterThan(0);
+    expect(branchCounts.closeFallbackClipCleared).toBeGreaterThan(0);
     expect(branchCounts.closeHeldFinalKept).toBeGreaterThan(0);
   });
 });
