@@ -5,4 +5,3 @@
 *.onnx binary
 *.pcm binary
 *.wav binary
-*.png binary
