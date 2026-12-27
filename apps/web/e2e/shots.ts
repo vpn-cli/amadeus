@@ -415,11 +415,14 @@ async function shoot(
   state: ShotState,
   viewport: ShotViewport,
   scroll: boolean,
+  afterCapture?: () => Promise<void>,
 ): Promise<void> {
   const file = shotFileName(state, viewport);
   await placeSubject(page, file, SUBJECT[state], scroll);
   await guardGrain(page, file);
   const raw = await step(`${file}: screenshot`, async () => await page.screenshot({ animations: "disabled" }));
+  // A check of the page state runs before the palette encode, which can take seconds.
+  if (afterCapture) await afterCapture();
   const { png, method } = shrinkPng(new Uint8Array(raw));
   await writeFile(path.join(run.outDir, file), png);
   run.waited[file] = WAITED[state];
@@ -603,15 +606,16 @@ async function runViewport(run: RunState, viewport: ShotViewport): Promise<void>
         { timeout: SPEAKING_TIMEOUT_MS, polling: 50 },
       );
     });
-    await shoot(page, run, "call-speaking", viewport, true);
-    const stateAfter = await page.evaluate(
-      () => document.querySelector('[data-testid="server-state"]')?.getAttribute("data-state") ?? "none",
-    );
-    if (stateAfter !== "SPEAKING") {
-      throw new ShotsFail(
-        `call-speaking: the agent stopped speaking before the screenshot ended (${name("call-speaking")}, state ${stateAfter})`,
+    await shoot(page, run, "call-speaking", viewport, true, async () => {
+      const stateAfter = await page.evaluate(
+        () => document.querySelector('[data-testid="server-state"]')?.getAttribute("data-state") ?? "none",
       );
-    }
+      if (stateAfter !== "SPEAKING") {
+        throw new ShotsFail(
+          `call-speaking: the agent stopped speaking before the screenshot ended (${name("call-speaking")}, state ${stateAfter})`,
+        );
+      }
+    });
 
     // 3. The call screen after the tool turn (turn 2: get_order_status of order 1042).
     await step(`${name("call-tool-turn")}: wait for ${WAITED["call-tool-turn"]}`, async () => {
