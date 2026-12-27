@@ -13,26 +13,32 @@ The code is in `apps/server/src/summary/`. The table is in `apps/server/src/db/s
 
 ## Config
 
-The server reads 3 environment variables. `.env.example` lists them with no value.
+The server reads 4 environment variables. `.env.example` lists them with no value.
 
 | Variable | Permitted values | Default |
 | --- | --- | --- |
 | `CALL_SUMMARY` | `on` or `off` | `off` |
 | `CALL_SUMMARY_MODEL` | The name of a model of the LLM provider | `openai/gpt-oss-20b` (`DEFAULT_SUMMARY_MODEL`) |
 | `CALL_SUMMARY_TIMEOUT_MS` | A whole number from 1000 to 120000, in ms | `15000` (`DEFAULT_SUMMARY_TIMEOUT_MS`) |
+| `CALL_SUMMARY_PROVIDER` | `groq` or `local` | `groq` (`DEFAULT_SUMMARY_PROVIDER`) |
 
 A variable with no value, or with only spaces, gets its default.
 The default is off, because each summary uses 1 request of the daily limit of its model. Each Groq model has a limit of 100 requests for each day (docs/ROADMAP.md section 5.4).
 A wrong value stops the server start with an error that names the variable. This is also true when `CALL_SUMMARY` is off.
-Examples of wrong values are `CALL_SUMMARY=yes`, `CALL_SUMMARY_TIMEOUT_MS=500` and `CALL_SUMMARY_TIMEOUT_MS=1.5`.
+Examples of wrong values are `CALL_SUMMARY=yes`, `CALL_SUMMARY_TIMEOUT_MS=500`, `CALL_SUMMARY_TIMEOUT_MS=1.5` and `CALL_SUMMARY_PROVIDER=openai`.
 
-The summary uses the LLM provider of the adapter selection (`LLM_PROVIDER` or `VOICE_ADAPTERS`). With the fake provider, the server reads no key.
-With the groq provider, the server reads `GROQ_API_KEY`. If the key is absent and `CALL_SUMMARY` is on, the server does not start.
-The Groq adapter of the summary has `maxTokens` 1024 and `temperature` 0.
+The summary uses the LLM provider of the adapter selection (`LLM_PROVIDER` or `VOICE_ADAPTERS`). With the fake or demo provider, the server reads no key, also with `CALL_SUMMARY_PROVIDER=local`.
+With a real LLM, `CALL_SUMMARY_PROVIDER` selects the provider of the summary request:
+
+- `groq`: The server reads `GROQ_API_KEY`. If the key is absent and `CALL_SUMMARY` is on, the server does not start.
+- `local`: The request goes to the local OpenAI-compatible server of `LOCAL_LLM_BASE_URL`, for example llama-server. The request has no key and no authorization header. If `LOCAL_LLM_BASE_URL` is absent or is not an `http` or `https` URL, and `CALL_SUMMARY` is on, the server does not start. The error names the variable.
+
+The summary adapter of each provider has `maxTokens` 1024 and `temperature` 0. Set `CALL_SUMMARY_MODEL` to the model name of the local server, for example `qwen3-4b-instruct-2507`. The measured numbers of the local provider are in [llm-failover.md](llm-failover.md#8-local-llm-for-summary-and-evals).
 
 Decision summary-4 of Vipin (2026-12-24): with `CALL_SUMMARY=on`, the call text can go to Groq, also for calls of other persons.
+With `CALL_SUMMARY_PROVIDER=local`, the call text stays on the computer of the local server.
 
-When the summary is on, the server writes the log line `call_summary_on` at the start. It gives the model, the prompt version and the timeout.
+When the summary is on, the server writes the log line `call_summary_on` at the start. It gives the model, the provider, the prompt version and the timeout.
 
 ## When the request starts
 
