@@ -1,6 +1,7 @@
-// Locked test of the verifier (run 20261227-0135-promptfix, subtask S2). Do not change it.
+// Locked test of the verifier (run 20261227-0135-promptfix, subtask S2).
+// Changed for rule G32 (Vipin approved "fix both" on 2026-12-27): the call ends after a grace that follows the clip.
 // A goodbye-only turn through the real SessionRuntime: the goodbye clip plays, no LLM request
-// is sent, the call does not end, and the next turn gets an LLM request.
+// is sent, the call ends with user_end_call one grace after the clip, and later speech gets no LLM request.
 import type { ServerJsonEvent } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { describe, expect, it } from "vitest";
@@ -40,13 +41,17 @@ async function flushMicrotasks(rounds = 30): Promise<void> {
   }
 }
 
-describe("goodbye reply through the session runtime (G30)", () => {
-  it("plays the goodbye clip with no LLM request, stays open, and answers the next turn with the LLM", async () => {
+describe("goodbye reply through the session runtime (G30, G32)", () => {
+  it("plays the goodbye clip with no LLM request, ends the call one grace after the clip, and does not answer later speech", async () => {
     const clock = new VirtualClock();
     const scheduler = new VirtualTimerScheduler(clock);
     const sentJson: ServerJsonEvent[] = [];
+    let callEndedAt: number | null = null;
     const transport: SessionTransport = {
-      sendJson: (e) => sentJson.push(e),
+      sendJson: (e) => {
+        if (e.type === "call_ended") callEndedAt = clock.now();
+        sentJson.push(e);
+      },
       sendBinary: () => {},
       close: () => {},
       ping: () => {},
@@ -93,6 +98,7 @@ describe("goodbye reply through the session runtime (G30)", () => {
     let clipTurnId: number | null = null;
     let llmCallsAtGoodbye = -1;
     let stateAfterPlayback: string | null = null;
+    let playbackDoneAt: number | null = null;
     // 20 ms frames for 7 s: utterance 1 ("Bye.") at 100-300 ms, utterance 2 at 4000-4200 ms.
     for (let seq = 0; seq < 350; seq += 1) {
       scheduler.advanceBy(20);
@@ -110,6 +116,7 @@ describe("goodbye reply through the session runtime (G30)", () => {
         sentJson.some((e) => e.type === "agent_audio_end" && e.turn_id === clipTurnId)
       ) {
         llmCallsAtGoodbye = llm.recordedCalls.length;
+        playbackDoneAt = clock.now();
         rt.handlePlaybackDone(clipTurnId, 777);
         await flushMicrotasks();
         stateAfterPlayback = rt.state.state;
@@ -127,11 +134,21 @@ describe("goodbye reply through the session runtime (G30)", () => {
       sentJson.filter((e) => e.type === "agent_audio_end" && e.turn_id === clipTurnId),
     ).toEqual([{ type: "agent_audio_end", turn_id: clipTurnId, total_bytes: config.clips.goodbye.bytes }]);
     expect(stateAfterPlayback).toBe("LISTENING");
-    expect(sentJson.some((e) => e.type === "call_ended")).toBe(false);
+    expect(sentJson.filter((e) => e.type === "call_ended")).toEqual([{ type: "call_ended", reason: "user_end_call" }]);
+    expect(playbackDoneAt).not.toBeNull();
+    expect(playbackDoneAt!).toBeLessThan(4000 - config.closeGraceMs);
+    expect(callEndedAt).toBe(playbackDoneAt! + config.closeGraceMs);
+    expect(sentJson.filter((e) => e.type === "state").map((e) => (e.type === "state" ? e.state : null))).toEqual([
+      "LISTENING",
+      "SPEAKING",
+      "LISTENING",
+      "ENDED",
+    ]);
+    expect(rt.isClosed).toBe(true);
     const clipTurns = turnStore.turns.filter((t) => t.kind === "clip");
     expect(clipTurns.map((t) => t.text)).toEqual(["Goodbye."]);
-    expect(llm.recordedCalls).toHaveLength(1);
-    expect(llm.recordedCalls[0]!.messages.at(-1)).toEqual({ role: "user", content: "Where is order 1042?" });
+    expect(turnStore.turns.filter((t) => t.role === "user").map((t) => t.text)).toEqual(["Bye."]);
+    expect(llm.recordedCalls).toHaveLength(0);
     rt.close();
   });
 });

@@ -33,7 +33,7 @@ interface StepSpec {
   readonly stalePerturb: boolean;
   readonly staleOffset: -1 | 1;
   readonly deltaAt: number;
-  readonly textKind: "empty" | "space" | "short" | "long";
+  readonly textKind: "empty" | "space" | "short" | "long" | "closing" | "goodbye";
   readonly fromFinalize: boolean;
   readonly badFrameLen: boolean;
   readonly badProtocolVer: boolean;
@@ -77,7 +77,7 @@ const stepSpecArb: fc.Arbitrary<StepSpec> = fc.record({
   stalePerturb: fc.integer({ min: 0, max: 99 }).map((n) => n < 12),
   staleOffset: fc.constantFrom<-1 | 1>(-1, 1),
   deltaAt: fc.integer({ min: 0, max: 700 }),
-  textKind: fc.constantFrom<"empty" | "space" | "short" | "long">(
+  textKind: fc.constantFrom<"empty" | "space" | "short" | "long" | "closing" | "goodbye">(
     "empty",
     "space",
     "short",
@@ -86,6 +86,9 @@ const stepSpecArb: fc.Arbitrary<StepSpec> = fc.record({
     "long",
     "long",
     "long",
+    // G32: a text that ends with a goodbye (reply path) and a goodbye-only text (clip path).
+    "closing",
+    "goodbye",
   ),
   fromFinalize: fc.integer({ min: 0, max: 99 }).map((n) => n < 70),
   badFrameLen: fc.integer({ min: 0, max: 99 }).map((n) => n < 2),
@@ -133,6 +136,10 @@ function pickText(kind: StepSpec["textKind"]): string {
       return "check order 1042";
     case "long":
       return "Your order 1042 has shipped. It arrives tomorrow.";
+    case "closing":
+      return "Thanks, that's all.";
+    case "goodbye":
+      return "Okay, bye.";
   }
 }
 
@@ -226,7 +233,10 @@ function materializeEvent(
     }
   } else if (state.state === "LISTENING") {
     if (state.captureTurnId === null) {
-      if (c < 80) {
+      // G32: while close_grace runs, about 30% of the steps fire it and most others are speech that cancels it.
+      if (c < 300 && liveTimers.has("close_grace")) {
+        event = pickTimeout("close_grace");
+      } else if (c < 80) {
         event = {
           type: "MIC_FRAME",
           at,
@@ -268,7 +278,10 @@ function materializeEvent(
       }
     } else {
       const capId = state.captureTurnId;
-      if (state.echoSuspect && c < 280) {
+      // G32 P2: an echo-suspect capture that holds a final of the playback gets more VOICED_AFTER_REF
+      // (row 9 must not move the held final into the capture text).
+      const heldFromPlayback = state.captureOrigin === "playback" && state.heldFinalText !== "";
+      if (state.echoSuspect && (c < 280 || (heldFromPlayback && c < 500))) {
         event = {
           type: "VOICED_AFTER_REF",
           at,
@@ -582,7 +595,21 @@ function materializeEvent(
   } else if (state.state === "SPEAKING") {
     const turnId = state.activeTurnId!;
     const reqGen = state.reqGen;
-    if (state.activeTurnKind === "reply") {
+    // G32 R2: in the playback of a closing turn, about 40% of the steps start a capture, move it to a held final,
+    // and then to more speech after it.
+    if (
+      c < 400 &&
+      state.closeAfterPlayback &&
+      (state.captureTurnId === null ||
+        (state.heldFinalText === "" ? state.speechInProgress || state.sttTurnOpen : !state.speechInProgress))
+    ) {
+      event =
+        state.captureTurnId === null || state.heldFinalText !== ""
+          ? { type: "VAD_SPEECH_CONFIRM", at }
+          : state.speechInProgress
+            ? { type: "VAD_END", at, turnId: state.captureTurnId, t0Seq: state.micSeq, vadEndMs: 576 }
+            : { type: "STT_FINAL", at, turnId: state.captureTurnId, text: pickText(spec.textKind), fromFinalize: true };
+    } else if (state.activeTurnKind === "reply") {
       if (c < 230) {
         event = {
           type: "TTS_AUDIO_CHUNK",
@@ -939,6 +966,8 @@ function classifyRow(prev: SessionContext, event: ReducerEvent): number {
           return 36;
         case "ack_end":
           return 44;
+        case "close_grace":
+          return 46;
       }
       break;
     case "STAGE_ERROR":
@@ -1007,6 +1036,7 @@ const TIMER_SCOPE_CHECK: Readonly<
   ack_end: isThinkingScopeOpen,
   tts_stall: isReplyPlaybackOpen,
   goodbye_close: isGoodbyeScopeOpen,
+  close_grace: (state) => state.closeGracePending,
   max_call: isSessionScopeOpen,
   silence: (state) => state.state !== "ENDED" && isListeningIdle(state),
 };
@@ -1032,6 +1062,16 @@ describe("session reducer — property invariants (G9)", () => {
     deferredClipAtVadEnd: 0,
     fallbackPendingClearedWithoutClip: 0,
     secondErrorDuringPending: 0,
+    closeGraceStarted: 0,
+    closeGraceFired: 0,
+    closeGraceCancelled: 0,
+    closeGraceRestarted: 0,
+    sttFinalTimeoutInClose: 0,
+    closeFallbackClipCleared: 0,
+    closeKeptOpen: 0,
+    captureAtPlaybackDone: 0,
+    voicedWithHeldFinal: 0,
+    closeEligibleTurn: 0,
   };
 
   afterAll(() => {
@@ -1067,7 +1107,7 @@ describe("session reducer — property invariants (G9)", () => {
     console.log(`[property-resume] ${JSON.stringify(resumeCounts)}`);
   });
 
-  it("holds all 18 reducer invariants across state-aware random runs", () => {
+  it("holds all 21 reducer invariants across state-aware random runs", () => {
     fc.assert(
       fc.property(
         fc.array(stepSpecArb, { minLength: 20, maxLength: 60 }),
@@ -1307,6 +1347,101 @@ describe("session reducer — property invariants (G9)", () => {
               expect(res1.state.ackPausedMs).toBe(0);
             }
 
+            // Invariant 19 (G32): close_grace runs only for a close request, in LISTENING with no capture or an echo-suspect capture
+            if (res1.state.closeGracePending) {
+              expect(res1.state.closeRequested).toBe(true);
+              expect(res1.state.state).toBe("LISTENING");
+              expect(res1.state.captureTurnId === null || res1.state.echoSuspect).toBe(true);
+            }
+            // Invariant 20 (G32): a close request exists only in LISTENING with no active turn
+            if (res1.state.closeRequested) {
+              expect(res1.state.state).toBe("LISTENING");
+              expect(res1.state.activeTurnId).toBeNull();
+            }
+            if (!prevState.closeGracePending && res1.state.closeGracePending) {
+              branchCounts.closeGraceStarted += 1;
+              if (prevState.closeRequested) {
+                branchCounts.closeGraceRestarted += 1;
+              }
+            }
+            if (event.type === "TIMEOUT" && event.key === "close_grace" && res1.state.state === "ENDED") {
+              branchCounts.closeGraceFired += 1;
+            }
+            if (res1.effects.some((e) => e.type === "log" && e.event === "close_grace_cancelled")) {
+              branchCounts.closeGraceCancelled += 1;
+            }
+            // Invariant 21 (G32): a live TIMEOUT(stt_final) in LISTENING finds a confirmed capture that is
+            // not an echo suspect, and it clears a close request; a fallback clip clears it;
+            // PLAYBACK_DONE never starts a turn from a held final; any capture at PLAYBACK_DONE gives no
+            // close request (round 8 B); VOICED_AFTER_REF never moves a held final into the capture
+            // text (P2); only the row 13 STT_FINAL path of a listening capture with no carried text
+            // sets closeAfterPlayback (round 8 A); close_grace runs only with no capture.
+            if (
+              event.type === "TIMEOUT" &&
+              event.key === "stt_final" &&
+              prevState.state === "LISTENING" &&
+              prevState.captureTurnId !== null &&
+              event.turnId === prevState.captureTurnId &&
+              event.gen === prevState.timerGen.stt_final
+            ) {
+              expect(prevState.echoSuspect).toBe(false);
+              if (prevState.closeRequested) {
+                branchCounts.sttFinalTimeoutInClose += 1;
+                expect(res1.state.closeRequested).toBe(false);
+              }
+            }
+            if (
+              prevState.closeRequested &&
+              res1.effects.some((e) => e.type === "send_clip" && e.clip === "fallback")
+            ) {
+              branchCounts.closeFallbackClipCleared += 1;
+              expect(res1.state.closeAfterPlayback).toBe(false);
+              expect(res1.state.closeRequested).toBe(false);
+            }
+            if (event.type === "PLAYBACK_DONE") {
+              expect(res1.effects.some((e) => e.type === "start_llm")).toBe(false);
+              const anyCapture =
+                prevState.captureTurnId !== null ||
+                prevState.heldFinalText !== "" ||
+                prevState.finalizeAt !== null ||
+                prevState.captureFinalText !== "" ||
+                prevState.sttTurnOpen;
+              if (prevState.state === "SPEAKING" && res1.state.state === "LISTENING" && anyCapture) {
+                branchCounts.captureAtPlaybackDone += 1;
+                expect(res1.state.closeRequested).toBe(false);
+                expect(res1.state.closeGracePending).toBe(false);
+              }
+            }
+            if (res1.effects.some((e) => e.type === "log" && e.event === "close_kept_open")) {
+              branchCounts.closeKeptOpen += 1;
+              expect(event.type).toBe("PLAYBACK_DONE");
+              expect(prevState.closeAfterPlayback).toBe(true);
+              expect(res1.state.closeRequested).toBe(false);
+            }
+            if (res1.state.closeAfterPlayback) {
+              const kept =
+                prevState.closeAfterPlayback && prevState.activeTurnId === res1.state.activeTurnId;
+              if (!kept) {
+                branchCounts.closeEligibleTurn += 1;
+                expect(event.type).toBe("STT_FINAL");
+                expect(prevState.state).toBe("LISTENING");
+                expect(prevState.captureOrigin).toBe("listening");
+                expect(prevState.turnUserText).toBe("");
+              }
+            }
+            if (res1.state.closeGracePending) {
+              expect(res1.state.captureTurnId).toBeNull();
+            }
+            if (event.type === "VOICED_AFTER_REF" && prevState.state === "LISTENING") {
+              expect(res1.state.state).toBe("LISTENING");
+              expect(res1.state.captureFinalText).toBe(prevState.captureFinalText);
+              expect(res1.state.heldFinalText).toBe(prevState.heldFinalText);
+              expect(res1.effects.some((e) => e.type === "start_llm")).toBe(false);
+              if (prevState.echoSuspect && prevState.heldFinalText !== "") {
+                branchCounts.voicedWithHeldFinal += 1;
+              }
+            }
+
             // Invariant 18: RESUME keeps state, activeTurnId, reqGen and nextTurnId, and gives only log effects
             if (event.type === "RESUME") {
               expect(res1.state.state).toBe(prevState.state);
@@ -1454,5 +1589,21 @@ describe("session reducer — property invariants (G9)", () => {
     expect(branchCounts.modelAckStarted).toBeGreaterThan(0);
     expect(branchCounts.clipAckStarted).toBeGreaterThan(0);
     expect(branchCounts.preToolAckDropped).toBeGreaterThan(0);
+  });
+
+  it("reaches the G32 close_grace start, fire, cancel and restart branches", () => {
+    expect(branchCounts.closeGraceStarted).toBeGreaterThan(0);
+    expect(branchCounts.closeGraceFired).toBeGreaterThan(0);
+    expect(branchCounts.closeGraceCancelled).toBeGreaterThan(0);
+    expect(branchCounts.closeGraceRestarted).toBeGreaterThan(0);
+  });
+
+  it("reaches the G32 branches: TIMEOUT(stt_final) in a close request, a fallback clip that clears it, a capture at PLAYBACK_DONE that keeps the call open, VOICED_AFTER_REF with a held final and a close-eligible turn", () => {
+    expect(branchCounts.sttFinalTimeoutInClose).toBeGreaterThan(0);
+    expect(branchCounts.closeFallbackClipCleared).toBeGreaterThan(0);
+    expect(branchCounts.closeKeptOpen).toBeGreaterThan(0);
+    expect(branchCounts.captureAtPlaybackDone).toBeGreaterThan(0);
+    expect(branchCounts.voicedWithHeldFinal).toBeGreaterThan(0);
+    expect(branchCounts.closeEligibleTurn).toBeGreaterThan(0);
   });
 });

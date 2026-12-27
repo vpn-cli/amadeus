@@ -17,6 +17,7 @@ import {
   parseWav,
 } from "@amadeus/audio";
 import { chromium, type Page } from "playwright";
+import { endCallSafely } from "./call-end.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, "..");
@@ -185,7 +186,7 @@ async function main(): Promise<void> {
       });
       await settle(callPage, 1500);
       await shot(callPage, "call-listening.png");
-      await callPage.getByTestId("end-call-btn").click();
+      await endCallSafely(callPage, 10_000);
 
       // Reduced motion: landing page top.
       const reduced = await (

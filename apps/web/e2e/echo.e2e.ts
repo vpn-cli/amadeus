@@ -12,6 +12,7 @@ import {
   parseWav,
 } from "@amadeus/audio";
 import { chromium } from "playwright";
+import { endCallSafely } from "./call-end.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, "..");
@@ -242,11 +243,7 @@ async function main(): Promise<void> {
         await page.getByTestId("ws-buffered-amount").textContent()
       )?.trim();
 
-      await page.getByTestId("end-call-btn").click();
-      await page.waitForSelector(
-        '[data-testid="connection-status"][data-status="disconnected"]',
-        { timeout: 10000 },
-      );
+      await endCallSafely(page, 10000);
       const endReasonText = (
         await page.getByTestId("end-reason").textContent()
       )?.trim();

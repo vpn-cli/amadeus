@@ -62,6 +62,7 @@ export const DEFAULT_SESSION_CONFIG: SessionConfig = {
   ttsStallMs: 2000,
   ackEndGraceMs: 200,
   goodbyeCloseGraceMs: 1000,
+  closeGraceMs: 1500, // G32: onsetConfirmMs (256 ms) plus the network delay must fit in the grace
   silenceMs: 120_000,
   maxCallMs: 600_000,
   micStallMs: 500,
@@ -113,6 +114,7 @@ export function createInitialContext(
       tts_stall: 0,
       ack_end: 0,
       goodbye_close: 0,
+      close_grace: 0,
       silence: 0,
       max_call: 0,
     },
@@ -138,5 +140,8 @@ export function createInitialContext(
     replyAudioMsTotal: null,
     goodbyeTurnId: null,
     goodbyeEndReason: null,
+    closeAfterPlayback: false,
+    closeRequested: false,
+    closeGracePending: false,
   };
 }

@@ -183,7 +183,7 @@ function checkScopeGuard(
         }
         return null;
       }
-      // Session-scoped timer: silence, max_call, goodbye_close
+      // Session-scoped timer: silence, max_call, goodbye_close, close_grace
       if (event.gen !== state.timerGen[event.key]) {
         return stale(state, event.type);
       }
@@ -961,7 +961,13 @@ function handleSttFinal(
       };
     }
 
-    return startTurn(state, combined, event.at, config, preEffects);
+    // [PROPOSED G32] Only this path can end the call after the turn: the text comes from real STT
+    // finals of a listening capture, and no aborted turn carried text into it (abortThinkingAndMerge).
+    const closeEligible =
+      state.captureOrigin === "listening" && state.turnUserText === "";
+    return startTurn(state, combined, event.at, config, preEffects, {
+      closeEligible,
+    });
   }
 
   // THINKING (playback-origin) and SPEAKING: [DECIDED G2, G7] judged on (captureFinalText + text)
@@ -1039,7 +1045,10 @@ function toolCallAfterReplyText(
   const turnId = state.activeTurnId!;
   const toolNames = event.calls.map((c) => c.name);
   return {
-    state,
+    // [PROPOSED G32] A tool call in the turn keeps the call open, also when the tool does not run.
+    state: state.closeAfterPlayback
+      ? { ...state, closeAfterPlayback: false }
+      : state,
     effects: [
       {
         type: "log",
@@ -1091,6 +1100,7 @@ function handleLlmToolCall(
     ...state,
     llmFirstTokenLive: false,
     pendingToolCallIds: event.calls.map((c) => c.callId),
+    closeAfterPlayback: false, // [PROPOSED G32] a tool call keeps the call open
   };
 
   const toolTimer = scheduleTimeout(nextState, "tool", config.toolMs, turnId);
@@ -1542,6 +1552,9 @@ function handlePlaybackDone(
   }
 
   const effects: Effect[] = [];
+  // [PROPOSED G32] The goodbye clip of a goodbye-only turn asks for the end of the call.
+  let closeRequested =
+    state.activeTurnKind === "clip" && state.closeAfterPlayback;
   if (state.activeTurnKind === "reply") {
     effects.push(...cancelReplyPlaybackTimers(state, turnId));
     const ackText =
@@ -1572,10 +1585,61 @@ function handlePlaybackDone(
         interrupted: false,
       },
     );
+    // [PROPOSED G32] A reply with a question keeps the call open.
+    closeRequested = state.closeAfterPlayback && !fullText.includes("?");
   }
 
+  // [PROPOSED G32] The row 26 echo rules apply to a playback capture as before, and no turn
+  // starts from it. G32 ends a call only with clear proof: any capture at PLAYBACK_DONE is no
+  // clear proof of the end. Then the call stays open: no close request, and the silence timer
+  // applies.
   const baseNext = clearActiveTurnFields(state);
+  if (closeRequested && hasPlaybackCapture(baseNext)) {
+    closeRequested = false;
+    effects.push({
+      type: "log",
+      level: "info",
+      event: "close_kept_open",
+      turnId,
+      details: { captureTurnId: baseNext.captureTurnId },
+    });
+  }
+  const listening = playbackDoneToListening(baseNext, event, config, effects);
+  if (!closeRequested) {
+    return listening;
+  }
+  // [PROPOSED G32] Here the state is LISTENING with no capture, so the derived close-grace rule
+  // (applyCloseGrace) starts close_grace.
+  return {
+    state: { ...listening.state, closeRequested: true },
+    effects: [
+      ...listening.effects,
+      { type: "log", level: "info", event: "close_requested", turnId },
+    ],
+  };
+}
 
+/**
+ * [PROPOSED G32] A capture from the playback, or a result of one: an open capture, a held final,
+ * a pending final, a partial result or an open STT turn. Also a held goodbye is such a capture.
+ */
+function hasPlaybackCapture(state: SessionContext): boolean {
+  return (
+    state.captureTurnId !== null ||
+    state.heldFinalText !== "" ||
+    state.finalizeAt !== null ||
+    state.captureFinalText !== "" ||
+    state.sttTurnOpen
+  );
+}
+
+/** Row 26 after the turn commit: the state goes back to LISTENING ([DECIDED R4, R9, R11]). */
+function playbackDoneToListening(
+  baseNext: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "PLAYBACK_DONE" }>,
+  config: SessionConfig,
+  effects: Effect[],
+): ReduceResult {
   if (baseNext.captureOrigin === "playback" && baseNext.captureTurnId !== null) {
     if (baseNext.speechInProgress) {
       const refAt = Math.max(
@@ -1816,6 +1880,9 @@ function handleTimeout(
       if (state.turnUserText.trim() !== "") {
         return startTurn(state, state.turnUserText.trim(), event.at, config);
       }
+      // [PROPOSED G32] The capture here was confirmed and is not an echo suspect (VAD_END
+      // schedules stt_final only for such a capture), so it is not noise. The fallback clip
+      // plays, and its active turn clears a close request.
       return gateListeningFallback(state, "stt_timeout", [
         {
           type: "persist_error",
@@ -2080,6 +2147,18 @@ function handleTimeout(
         },
         effects,
       };
+    }
+
+    case "close_grace": {
+      // [PROPOSED G32] No user turn in the grace after the goodbye of the agent.
+      if (!state.closeGracePending || state.state !== "LISTENING") {
+        return stale(state, event.type);
+      }
+      return endCallByUser(
+        { ...state, closeRequested: false, closeGracePending: false },
+        event.at,
+        [{ type: "log", level: "info", event: "closing_turn_end" }],
+      );
     }
 
     case "silence": {
@@ -2850,12 +2929,25 @@ function handleEndCall(
   state: SessionContext,
   event: Extract<ReducerEvent, { readonly type: "END_CALL" }>,
 ): ReduceResult {
+  return endCallByUser(state, event.at);
+}
+
+/**
+ * Row 42 (END_CALL) and [PROPOSED G32] TIMEOUT(close_grace): the generic ENDED cleanup
+ * (abort, capture timers, aborted flush, timers), then persist and send user_end_call.
+ */
+function endCallByUser(
+  state: SessionContext,
+  at: number,
+  preEffects: readonly Effect[] = [],
+): ReduceResult {
   const cleanup = buildEndedCleanup(state);
   return {
     state: cleanup.state,
     effects: [
+      ...preEffects,
       ...cleanup.effects,
-      { type: "persist_session_end", reason: "user_end_call", at: event.at },
+      { type: "persist_session_end", reason: "user_end_call", at },
       { type: "close_providers" },
       { type: "send_call_ended", reason: "user_end_call" },
       { type: "close_ws", code: 1000 },
@@ -2910,6 +3002,65 @@ function applyDerivedSilence(
   }
 
   return result;
+}
+
+/**
+ * [PROPOSED G32] The derived close-grace rule. It runs after each transition:
+ * - A new active turn (a reply, a clip or a goodbye clip) or the end of the call clears closeRequested.
+ * - close_grace runs only while closeRequested is true and the state is LISTENING with no capture.
+ *   It starts with a new gen each time that this becomes true, for example after a capture that
+ *   gave no turn.
+ * - A capture cancels close_grace. closeRequested stays true.
+ */
+function applyCloseGrace(result: ReduceResult, config: SessionConfig): ReduceResult {
+  const next = result.state;
+  if (!next.closeRequested && !next.closeGracePending) {
+    return result;
+  }
+  const requested =
+    next.closeRequested && next.state !== "ENDED" && next.activeTurnId === null;
+  const graceAllowed =
+    requested && next.state === "LISTENING" && next.captureTurnId === null;
+
+  if (graceAllowed) {
+    if (next.closeGracePending) {
+      return result;
+    }
+    const timer = scheduleTimeout(
+      { ...next, closeGracePending: true },
+      "close_grace",
+      config.closeGraceMs,
+    );
+    return {
+      state: timer.state,
+      effects: [
+        ...result.effects,
+        { type: "log", level: "info", event: "close_grace_started" },
+        timer.effect,
+      ],
+    };
+  }
+
+  if (!next.closeGracePending && next.closeRequested === requested) {
+    return result;
+  }
+  const effects: Effect[] = [...result.effects];
+  if (next.closeGracePending) {
+    effects.push(cancelTimeoutEffect(next, "close_grace"));
+    if (next.state !== "ENDED") {
+      effects.push({
+        type: "log",
+        level: "info",
+        event: "close_grace_cancelled",
+        ...(next.captureTurnId !== null ? { turnId: next.captureTurnId } : {}),
+      });
+    }
+  }
+  return {
+    ...result,
+    state: { ...next, closeRequested: requested, closeGracePending: false },
+    effects,
+  };
 }
 
 function reduceCore(
@@ -2998,5 +3149,8 @@ export function reduce(
   }
 
   const result = reduceCore(state, event, config);
-  return applyDerivedSilence(state, event, result, config);
+  return applyCloseGrace(
+    applyDerivedSilence(state, event, result, config),
+    config,
+  );
 }
