@@ -1840,17 +1840,32 @@ function handleTimeout(
       if (state.turnUserText.trim() !== "") {
         return startTurn(state, state.turnUserText.trim(), event.at, config);
       }
-      return gateListeningFallback(state, "stt_timeout", [
-        {
-          type: "persist_error",
-          turnId: state.captureTurnId,
-          stage: "stt",
-          code: "stt_timeout",
-          message: "stt_final",
-          recoverable: true,
-          at: event.at,
-        },
-      ]);
+      const sttTimeoutError: Effect = {
+        type: "persist_error",
+        turnId: state.captureTurnId,
+        stage: "stt",
+        code: "stt_timeout",
+        message: "stt_final",
+        recoverable: true,
+        at: event.at,
+      };
+      if (state.closeRequested) {
+        // [PROPOSED G32] A capture with no text in the close grace is noise: no fallback clip.
+        // closeRequested stays true, so the derived close-grace rule starts close_grace again.
+        return {
+          state: { ...clearCaptureFields(state), turnUserText: "" },
+          effects: [
+            sttTimeoutError,
+            {
+              type: "log",
+              level: "info",
+              event: "close_noise_discarded",
+              ...(state.captureTurnId !== null ? { turnId: state.captureTurnId } : {}),
+            },
+          ],
+        };
+      }
+      return gateListeningFallback(state, "stt_timeout", [sttTimeoutError]);
     }
 
     case "llm_first_token": {
