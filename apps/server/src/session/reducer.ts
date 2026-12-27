@@ -1579,9 +1579,18 @@ function handlePlaybackDone(
     config,
     effects,
   );
-  return closeRequested
-    ? startCloseGrace(state, turnId, listening, config)
-    : listening;
+  if (!closeRequested) {
+    return listening;
+  }
+  // [PROPOSED G32] The derived close-grace rule (applyCloseGrace) starts close_grace after the
+  // row 26 echo rules: an echo-suspect capture does not stop it.
+  return {
+    state: { ...listening.state, closeRequested: true },
+    effects: [
+      ...listening.effects,
+      { type: "log", level: "info", event: "close_requested", turnId },
+    ],
+  };
 }
 
 /** Row 26 after the turn commit: the state goes back to LISTENING ([DECIDED R4, R9, R11]). */
@@ -1636,52 +1645,6 @@ function playbackDoneToListening(
       state: "LISTENING",
     },
     effects,
-  };
-}
-
-/**
- * [PROPOSED G32] The goodbye of the agent played to its end. If the user speaks in the
- * playback (an open capture with speech or a held final that is not an echo suspect),
- * the call goes on. Else close_grace starts; TIMEOUT(close_grace) ends the call.
- */
-function startCloseGrace(
-  prev: SessionContext,
-  turnId: number,
-  listening: ReduceResult,
-  config: SessionConfig,
-): ReduceResult {
-  const userSpeech =
-    prev.captureOrigin === "playback" &&
-    prev.captureTurnId !== null &&
-    (prev.speechInProgress || prev.heldFinalText !== "") &&
-    !prev.echoSuspect;
-  if (userSpeech) {
-    return {
-      ...listening,
-      effects: [
-        ...listening.effects,
-        {
-          type: "log",
-          level: "info",
-          event: "close_grace_skipped",
-          turnId,
-          details: { captureTurnId: prev.captureTurnId },
-        },
-      ],
-    };
-  }
-  const timer = scheduleTimeout(
-    { ...listening.state, closeGracePending: true },
-    "close_grace",
-    config.goodbyeCloseGraceMs,
-  );
-  return {
-    state: timer.state,
-    effects: [
-      ...listening.effects,
-      { type: "log", level: "info", event: "close_grace_started", turnId },
-      timer.effect,
-    ],
   };
 }
 
@@ -2144,13 +2107,15 @@ function handleTimeout(
     }
 
     case "close_grace": {
-      // [PROPOSED G32] No user speech in the grace after the goodbye of the agent.
+      // [PROPOSED G32] No user turn in the grace after the goodbye of the agent.
       if (!state.closeGracePending || state.state !== "LISTENING") {
         return stale(state, event.type);
       }
-      return endCallByUser({ ...state, closeGracePending: false }, event.at, [
-        { type: "log", level: "info", event: "closing_turn_end" },
-      ]);
+      return endCallByUser(
+        { ...state, closeRequested: false, closeGracePending: false },
+        event.at,
+        [{ type: "log", level: "info", event: "closing_turn_end" }],
+      );
     }
 
     case "silence": {
@@ -2997,36 +2962,62 @@ function applyDerivedSilence(
 }
 
 /**
- * [PROPOSED G32] close_grace stays only while the state is LISTENING with no capture or
- * with an echo-suspect capture. User speech (VAD_SPEECH_CONFIRM, a capture that is not an
- * echo suspect) or any other state cancels it, and the call goes on.
+ * [PROPOSED G32] The derived close-grace rule. It runs after each transition:
+ * - A new active turn (a reply, a clip or a goodbye clip) or the end of the call clears closeRequested.
+ * - close_grace runs only while closeRequested is true and the state is LISTENING with no capture
+ *   or an echo-suspect capture. It starts with a new gen each time that this becomes true,
+ *   for example after a capture that gave no turn.
+ * - A capture that is not an echo suspect cancels close_grace. closeRequested stays true.
  */
-function applyCloseGraceCancel(result: ReduceResult): ReduceResult {
+function applyCloseGrace(result: ReduceResult, config: SessionConfig): ReduceResult {
   const next = result.state;
-  if (!next.closeGracePending) {
+  if (!next.closeRequested && !next.closeGracePending) {
     return result;
   }
-  if (
+  const requested =
+    next.closeRequested && next.state !== "ENDED" && next.activeTurnId === null;
+  const graceAllowed =
+    requested &&
     next.state === "LISTENING" &&
-    (next.captureTurnId === null || next.echoSuspect)
-  ) {
+    (next.captureTurnId === null || next.echoSuspect);
+
+  if (graceAllowed) {
+    if (next.closeGracePending) {
+      return result;
+    }
+    const timer = scheduleTimeout(
+      { ...next, closeGracePending: true },
+      "close_grace",
+      config.closeGraceMs,
+    );
+    return {
+      state: timer.state,
+      effects: [
+        ...result.effects,
+        { type: "log", level: "info", event: "close_grace_started" },
+        timer.effect,
+      ],
+    };
+  }
+
+  if (!next.closeGracePending && next.closeRequested === requested) {
     return result;
   }
-  const effects: Effect[] = [
-    ...result.effects,
-    cancelTimeoutEffect(next, "close_grace"),
-  ];
-  if (next.state !== "ENDED") {
-    effects.push({
-      type: "log",
-      level: "info",
-      event: "close_grace_cancelled",
-      ...(next.captureTurnId !== null ? { turnId: next.captureTurnId } : {}),
-    });
+  const effects: Effect[] = [...result.effects];
+  if (next.closeGracePending) {
+    effects.push(cancelTimeoutEffect(next, "close_grace"));
+    if (next.state !== "ENDED") {
+      effects.push({
+        type: "log",
+        level: "info",
+        event: "close_grace_cancelled",
+        ...(next.captureTurnId !== null ? { turnId: next.captureTurnId } : {}),
+      });
+    }
   }
   return {
     ...result,
-    state: { ...next, closeGracePending: false },
+    state: { ...next, closeRequested: requested, closeGracePending: false },
     effects,
   };
 }
@@ -3117,7 +3108,8 @@ export function reduce(
   }
 
   const result = reduceCore(state, event, config);
-  return applyCloseGraceCancel(
+  return applyCloseGrace(
     applyDerivedSilence(state, event, result, config),
+    config,
   );
 }

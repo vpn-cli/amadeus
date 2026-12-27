@@ -276,7 +276,7 @@ export function clearActiveTurnFields(state: SessionContext): SessionContext {
  * Answers a goodbye-only user turn with the pre-rendered goodbye clip ([PROPOSED G30]).
  * No LLM request is sent. The clip is a normal clip turn: there is no goodbyeTurnId
  * and no goodbye_close timer, so the user can interrupt it. [PROPOSED G32]:
- * closeAfterPlayback is true, so PLAYBACK_DONE of the clip starts close_grace.
+ * closeAfterPlayback is true, so PLAYBACK_DONE of the clip sets closeRequested.
  */
 export function startGoodbyeReply(
   state: SessionContext,
@@ -567,6 +567,7 @@ export function buildEndedCleanup(state: SessionContext): {
       reqGen: nextReqGen,
       goodbyeTurnId: null,
       goodbyeEndReason: null,
+      closeRequested: false,
       closeGracePending: false,
     },
     effects,

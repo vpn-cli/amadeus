@@ -1047,6 +1047,7 @@ describe("session reducer — property invariants (G9)", () => {
     closeGraceStarted: 0,
     closeGraceFired: 0,
     closeGraceCancelled: 0,
+    closeGraceRestarted: 0,
   };
 
   afterAll(() => {
@@ -1082,7 +1083,7 @@ describe("session reducer — property invariants (G9)", () => {
     console.log(`[property-resume] ${JSON.stringify(resumeCounts)}`);
   });
 
-  it("holds all 19 reducer invariants across state-aware random runs", () => {
+  it("holds all 20 reducer invariants across state-aware random runs", () => {
     fc.assert(
       fc.property(
         fc.array(stepSpecArb, { minLength: 20, maxLength: 60 }),
@@ -1322,13 +1323,22 @@ describe("session reducer — property invariants (G9)", () => {
               expect(res1.state.ackPausedMs).toBe(0);
             }
 
-            // Invariant 19 (G32): close_grace runs only in LISTENING with no capture or an echo-suspect capture
+            // Invariant 19 (G32): close_grace runs only for a close request, in LISTENING with no capture or an echo-suspect capture
             if (res1.state.closeGracePending) {
+              expect(res1.state.closeRequested).toBe(true);
               expect(res1.state.state).toBe("LISTENING");
               expect(res1.state.captureTurnId === null || res1.state.echoSuspect).toBe(true);
             }
+            // Invariant 20 (G32): a close request exists only in LISTENING with no active turn
+            if (res1.state.closeRequested) {
+              expect(res1.state.state).toBe("LISTENING");
+              expect(res1.state.activeTurnId).toBeNull();
+            }
             if (!prevState.closeGracePending && res1.state.closeGracePending) {
               branchCounts.closeGraceStarted += 1;
+              if (prevState.closeRequested) {
+                branchCounts.closeGraceRestarted += 1;
+              }
             }
             if (event.type === "TIMEOUT" && event.key === "close_grace" && res1.state.state === "ENDED") {
               branchCounts.closeGraceFired += 1;
@@ -1486,9 +1496,10 @@ describe("session reducer — property invariants (G9)", () => {
     expect(branchCounts.preToolAckDropped).toBeGreaterThan(0);
   });
 
-  it("reaches the G32 close_grace start, fire and cancel branches", () => {
+  it("reaches the G32 close_grace start, fire, cancel and restart branches", () => {
     expect(branchCounts.closeGraceStarted).toBeGreaterThan(0);
     expect(branchCounts.closeGraceFired).toBeGreaterThan(0);
     expect(branchCounts.closeGraceCancelled).toBeGreaterThan(0);
+    expect(branchCounts.closeGraceRestarted).toBeGreaterThan(0);
   });
 });

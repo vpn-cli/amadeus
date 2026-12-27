@@ -81,6 +81,7 @@ export function buildSessionConfigSnapshot(
       ttsStallMs: config.ttsStallMs,
       ackEndGraceMs: config.ackEndGraceMs,
       goodbyeCloseGraceMs: config.goodbyeCloseGraceMs,
+      closeGraceMs: config.closeGraceMs,
       silenceMs: config.silenceMs,
       maxCallMs: config.maxCallMs,
       micStallMs: config.micStallMs,

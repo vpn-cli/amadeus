@@ -57,6 +57,7 @@ function expectGoodbyeState(state: SessionContext, clipTurnId: number): void {
     goodbyeTurnId: null,
     goodbyeEndReason: null,
     closeAfterPlayback: true,
+    closeRequested: false,
     closeGracePending: false,
   });
   expect(state.timerGen.goodbye_close).toBe(0);
@@ -145,14 +146,16 @@ describe("goodbye reply in the reducer (G30)", () => {
       state: "LISTENING",
       activeTurnId: null,
       closeAfterPlayback: false,
+      closeRequested: true,
       closeGracePending: true,
       goodbyeTurnId: null,
       goodbyeEndReason: null,
     });
     expect(done.effects).toEqual([
-      { type: "log", level: "info", event: "close_grace_started", turnId: 3 },
-      { type: "schedule_timeout", key: "close_grace", delayMs: DEFAULT_SESSION_CONFIG.goodbyeCloseGraceMs, gen: 1 },
+      { type: "log", level: "info", event: "close_requested", turnId: 3 },
       { type: "schedule_timeout", key: "silence", delayMs: DEFAULT_SESSION_CONFIG.silenceMs, gen: 1 },
+      { type: "log", level: "info", event: "close_grace_started" },
+      { type: "schedule_timeout", key: "close_grace", delayMs: DEFAULT_SESSION_CONFIG.closeGraceMs, gen: 1 },
     ]);
   });
 
@@ -170,14 +173,15 @@ describe("goodbye reply in the reducer (G30)", () => {
     });
     const reply = reduce(ctx, ev.sttFinal({ turnId: 2, text: "Bye.", fromFinalize: true, at: 3900 }), DEFAULT_SESSION_CONFIG);
     const done = reduce(reply.state, ev.playbackDone({ turnId: 3, playedMs: 777, at: 5000 }), DEFAULT_SESSION_CONFIG);
-    const closed = reduce(done.state, ev.timeout({ key: "close_grace", gen: 1, at: 6000 }), DEFAULT_SESSION_CONFIG);
+    const closed = reduce(done.state, ev.timeout({ key: "close_grace", gen: 1, at: 6500 }), DEFAULT_SESSION_CONFIG);
     expect(closed.state.state).toBe("ENDED");
+    expect(closed.state.closeRequested).toBe(false);
     expect(closed.state.closeGracePending).toBe(false);
     expect(closed.effects).toEqual([
       { type: "log", level: "info", event: "closing_turn_end" },
       { type: "cancel_timeout", key: "silence", gen: 1 },
       { type: "cancel_timeout", key: "max_call", gen: 1 },
-      { type: "persist_session_end", reason: "user_end_call", at: 6000 },
+      { type: "persist_session_end", reason: "user_end_call", at: 6500 },
       { type: "close_providers" },
       { type: "send_call_ended", reason: "user_end_call" },
       { type: "close_ws", code: 1000 },
@@ -198,7 +202,12 @@ describe("goodbye reply in the reducer (G30)", () => {
     });
     const reply = reduce(ctx, ev.sttFinal({ turnId: 2, text: "Bye.", fromFinalize: true, at: 3900 }), DEFAULT_SESSION_CONFIG);
     const cut = reduce(reply.state, ev.interrupt({ turnId: 3, playedMs: 200, at: 4200 }), DEFAULT_SESSION_CONFIG);
-    expect(cut.state).toMatchObject({ state: "LISTENING", closeAfterPlayback: false, closeGracePending: false });
+    expect(cut.state).toMatchObject({
+      state: "LISTENING",
+      closeAfterPlayback: false,
+      closeRequested: false,
+      closeGracePending: false,
+    });
     for (const effect of cut.effects) {
       expect(FORBIDDEN_TYPES).not.toContain(effect.type);
       if (effect.type === "schedule_timeout") {

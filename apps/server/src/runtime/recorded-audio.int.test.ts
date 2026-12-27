@@ -457,10 +457,10 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
         "state",
         "call_ended",
       ]);
-      // The close comes one grace (goodbyeCloseGraceMs) after playback_done of T4. 5 ms allows for timer rounding.
+      // The close comes one grace (closeGraceMs) after playback_done of T4. 5 ms allows for timer rounding.
       expect(callEndedAtRel).toHaveLength(1);
       expect(callEndedAtRel[0]! - playbackDoneAtByTurn.get(4)!).toBeGreaterThanOrEqual(
-        DEFAULT_SESSION_CONFIG.goodbyeCloseGraceMs - 5,
+        DEFAULT_SESSION_CONFIG.closeGraceMs - 5,
       );
 
       expect(sessionHandle).not.toBeNull();

@@ -136,8 +136,8 @@ describe("goodbye reply through the session runtime (G30, G32)", () => {
     expect(stateAfterPlayback).toBe("LISTENING");
     expect(sentJson.filter((e) => e.type === "call_ended")).toEqual([{ type: "call_ended", reason: "user_end_call" }]);
     expect(playbackDoneAt).not.toBeNull();
-    expect(playbackDoneAt!).toBeLessThan(4000 - config.goodbyeCloseGraceMs);
-    expect(callEndedAt).toBe(playbackDoneAt! + config.goodbyeCloseGraceMs);
+    expect(playbackDoneAt!).toBeLessThan(4000 - config.closeGraceMs);
+    expect(callEndedAt).toBe(playbackDoneAt! + config.closeGraceMs);
     expect(sentJson.filter((e) => e.type === "state").map((e) => (e.type === "state" ? e.state : null))).toEqual([
       "LISTENING",
       "SPEAKING",

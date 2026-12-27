@@ -138,7 +138,7 @@ describe("close grace after a closing reply (G32, F5)", () => {
     // No end_call from the client: the server closes the socket after the grace.
     const closed = await rec.closePromise;
     expect(closed.code).toBe(1000);
-    expect(closed.at - playbackDoneAt).toBeGreaterThanOrEqual(DEFAULT_SESSION_CONFIG.goodbyeCloseGraceMs - 5);
+    expect(closed.at - playbackDoneAt).toBeGreaterThanOrEqual(DEFAULT_SESSION_CONFIG.closeGraceMs - 5);
     expect(rec.jsonEvents.filter((e) => e.type === "call_ended")).toEqual([
       { type: "call_ended", reason: "user_end_call" },
     ]);

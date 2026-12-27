@@ -69,6 +69,13 @@ export interface SessionConfig {
   readonly ttsStallMs: number;
   readonly ackEndGraceMs: number;
   readonly goodbyeCloseGraceMs: number;
+  /**
+   * G32: the wait in LISTENING after the goodbye of the agent before the call ends.
+   * User speech opens a capture only at VAD_SPEECH_CONFIRM, onsetConfirmMs (256 ms)
+   * after the onset, plus the network delay. Thus the default is 1500 ms, so that
+   * speech that starts about 1 s after the goodbye still keeps the call open.
+   */
+  readonly closeGraceMs: number;
   readonly silenceMs: number;
   readonly maxCallMs: number;
   readonly micStallMs: number;
@@ -142,7 +149,15 @@ export interface SessionContext {
    * ends with a goodbye (endsWithGoodbye) when the LLM gave no tool call in the turn.
    */
   readonly closeAfterPlayback: boolean;
-  /** G32: true while the close_grace timer runs in LISTENING after the goodbye of the agent. */
+  /**
+   * G32: the goodbye of the agent played to its end, so the call ends after close_grace.
+   * It stays true until a new turn starts (any active turn clears it) or the call ends.
+   */
+  readonly closeRequested: boolean;
+  /**
+   * G32: true while the close_grace timer runs: closeRequested, LISTENING, and no capture
+   * or an echo-suspect capture.
+   */
   readonly closeGracePending: boolean;
 }
 
