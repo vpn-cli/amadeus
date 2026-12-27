@@ -487,6 +487,16 @@ export type Effect =
       readonly t0Seq: number;
       readonly vadEndMs: number;
     }
+  /**
+   * The VAD end of a capture that does not get record_vad_end: an echo, or
+   * speech while the agent thinks or speaks. Only the call record gets it
+   * (the end of the mic range of the turn). The turn timer does not get it.
+   */
+  | {
+      readonly type: "record_mic_end";
+      readonly turnId: number;
+      readonly t0Seq: number;
+    }
   | {
       readonly type: "upsert_user_turn";
       readonly turnId: number;

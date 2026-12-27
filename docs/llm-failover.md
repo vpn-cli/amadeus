@@ -33,7 +33,7 @@ The cause of the failure selects the fallback clip ([prompt-v4.md](prompt-v4.md)
 
 - A failure of the LLM chain (a rate limit, a timeout or a provider error) gives the agent error clip. Its text is "Sorry, I am having trouble on my side. Please try again in a moment.".
 - Audio that the agent did not hear or did not understand gives the clip "Sorry, I didn't catch that, could you repeat?".
-- Each clip plays with no LLM request. Until the file `fallback-error.pcm` is in the repo, the second clip plays for each cause.
+- Each clip plays with no LLM request. The agent error clip is the file `apps/server/src/assets/clips/fallback-error.pcm` (3680 ms). It was made with `gen:clips --only fallback_error` on 2026-12-27. If the file is missing, the server logs `agent_error_clip_missing`, and the second clip plays for each cause.
 
 ## 2. How to turn on each provider
 
