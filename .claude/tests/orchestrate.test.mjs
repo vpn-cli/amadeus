@@ -441,14 +441,19 @@ test("each agent gets the work tree, the run folder and the lessons file", async
   }
 });
 
-test("each role runs on opus at high, and args.roles can change a role", async () => {
+test("complex roles run on opus at xhigh, simple roles at high, and args.roles can change a role", async () => {
   const h = await finish(BASE, twoSubtasks());
-  assert.ok(h.calls.some((c) => c.label.startsWith("orchestrator:")), "an orchestrator call");
-  for (const c of h.calls) {
-    assert.deepEqual([c.model, c.effort], ["opus", "high"], c.label);
+  const EFFORT = { orchestrator: "xhigh", verifier: "xhigh", judge: "xhigh", worker: "high", lessons: "high" };
+  for (const role of Object.keys(EFFORT)) {
+    assert.ok(h.calls.some((c) => c.label.split(/[:#]/)[0] === role), "a call of " + role);
   }
-  const x = await finish({ ...BASE, roles: { orchestrator: { effort: "xhigh" } } }, twoSubtasks());
-  assert.equal(x.call("orchestrator:plan").effort, "xhigh");
+  for (const c of h.calls) {
+    const role = c.label.split(/[:#]/)[0];
+    assert.ok(role in EFFORT, "known role: " + c.label);
+    assert.deepEqual([c.model, c.effort], ["opus", EFFORT[role]], c.label);
+  }
+  const x = await finish({ ...BASE, roles: { orchestrator: { effort: "high" } } }, twoSubtasks());
+  assert.equal(x.call("orchestrator:plan").effort, "high");
   const o = await finish({ ...BASE, roles: { worker: { model: "sonnet" } } }, twoSubtasks());
   assert.deepEqual([o.call("worker:S1#1").model, o.call("worker:S1#1").effort], ["sonnet", "high"]);
   assert.equal(o.call("verifier:S1#1").model, "opus");
