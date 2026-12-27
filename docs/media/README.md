@@ -15,7 +15,7 @@ The server runs with `VOICE_ADAPTERS=demo`. Thus the agent voice is a tone, and 
 
 ## Files
 
-The shots show main at commit 9a9cb0f. The work of this task started at d8f0dc3. Then main got PR #100, which fixed a stuck tool turn of the demo call. This branch changes no file of apps/web/src.
+The shots show main at commit 9a9cb0f. The work of this task started at d8f0dc3. Then main got PR #100, which fixed a stuck tool turn of the demo call. The shots branch changed no file of apps/web/src. Later, the fix of the phone waterfall made waterfall-390x844.png again.
 
 | File | Viewport | State that the file shows | Named state that the runner waits for |
 |---|---|---|---|
@@ -40,6 +40,7 @@ The shots show main at commit 9a9cb0f. The work of this task started at d8f0dc3.
 - Each screenshot uses `animations: "disabled"` and shows only the viewport.
 - The page URL has `?orb=webgl`. Headless Chromium draws the orb with software WebGL.
 - Each shot waits for the named state in the table, not only for a fixed time. Each wait has a time limit, and a time-out stops the run.
+- Before each shot, the runner finds each scroll box in the subject. If a box hides more than 1 px of content to the side, the run fails.
 - The runner scrolls the subject of each shot into view. Then it waits for a stable scroll position: 2 reads of `window.scrollY`, 100 ms apart, must agree.
 - The fake microphone plays 2 clips of `fixtures/audio/speech-normal.wav`, with 10000 ms of silence between them. The demo reply of turn 1 ends in this gap, so no barge-in occurs.
 
@@ -66,7 +67,7 @@ The reason: the film grain adds noise to each pixel. Thus a lossless PNG of a la
 | call-tool-turn-1440x900.png | 206030 | palette |
 | call-tool-turn-390x844.png | 122797 | palette |
 | waterfall-1440x900.png | 379426 | palette |
-| waterfall-390x844.png | 188179 | palette |
+| waterfall-390x844.png | 187790 | palette |
 | transcript-1440x900.png | 355505 | palette |
 | transcript-390x844.png | 198018 | palette |
 | summary-1440x900.png | 289329 | palette |
@@ -74,7 +75,7 @@ The reason: the film grain adds noise to each pixel. Thus a lossless PNG of a la
 | inspector-1440x900.png | 233247 | palette |
 | inspector-390x844.png | 361493 | original |
 
-The total of the 14 files is 3432525 bytes.
+The total of the 14 files is 3432136 bytes.
 
 ## CI
 
@@ -92,8 +93,8 @@ The runner uses Playwright (Apache-2.0) and its Chromium build. Both were alread
 
 Each of the 14 files was examined. These items need attention:
 
-- waterfall-390x844.png: the bar lengths do not agree with the stage times. The bar of the Ack clip (668.4 ms of 926.5 ms) fills the full track.
-- waterfall-390x844.png: the bars of the last 3 stages are not visible, and the end label of the time axis shows "926" with no unit.
+- waterfall-390x844.png had a defect, which is now fixed. The table was 35 px wider than its scroll box, so the last bars were out of view.
+- The fix: on a phone, the stage label can wrap, the track is narrower, and the axis shows only its end value.
 - summary-1440x900.png: the fixed page header cuts the orb with a hard horizontal edge.
 - The call summary in the summary and transcript shots is the fixed fake summary of the demo adapters. No model wrote it.
 - The agent voice of the demo is a tone, not speech. A screenshot does not show this, but a video with sound does.
@@ -102,5 +103,4 @@ Each of the 14 files was examined. These items need attention:
 
 - Vipin looks at the 14 shots before task readme2 puts them in README.md.
 - Vipin decides if CI runs `pnpm -C apps/web shots:check`.
-- A fix of the waterfall at 390 x 844 is a separate task. After the fix, run `pnpm -C apps/web shots` again.
 - The WebM video is not made. It was an optional item of this task.
