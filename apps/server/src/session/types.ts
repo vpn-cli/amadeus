@@ -135,6 +135,11 @@ export interface SessionContext {
   readonly replyAudioMsTotal: number | null;
   readonly goodbyeTurnId: number | null;
   readonly goodbyeEndReason: EndReason | null;
+  /**
+   * G32: true while the active reply turn is a closing turn (G28) and the LLM
+   * gave no tool call in the turn. PLAYBACK_DONE of such a reply ends the call.
+   */
+  readonly closeAfterReply: boolean;
 }
 
 export type ReducerEvent =

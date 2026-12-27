@@ -432,19 +432,26 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
         ws.send(slice, { binary: true });
       }
 
-      // Wait for all 4 turns to complete playback and return to LISTENING
+      // Wait for all 4 turns to complete playback. T4 is a closing turn (G28) and its
+      // reply has no question mark, so the server ends the call after its playback (G32).
       await waitFor(
         () =>
           jsonEvents.filter((e) => e.type === "turn_metrics").length === 4 &&
-          jsonEvents.at(-1)?.type === "state" &&
-          (jsonEvents.at(-1) as { state: string }).state === "LISTENING",
+          jsonEvents.some((e) => e.type === "call_ended"),
       );
       await Promise.all(playbackTasks);
 
-      // End call cleanly
-      ws.send(JSON.stringify({ type: "end_call" }));
+      // The server closed the call cleanly with no end_call from the client
       const closed = await closePromise;
       expect(closed.code).toBe(1000);
+      expect(jsonEvents.filter((e) => e.type === "call_ended")).toEqual([
+        { type: "call_ended", reason: "user_end_call" },
+      ]);
+      expect(jsonEvents.slice(-3).map((e) => e.type)).toEqual([
+        "turn_metrics",
+        "state",
+        "call_ended",
+      ]);
 
       expect(sessionHandle).not.toBeNull();
       const handle = sessionHandle!;
@@ -459,7 +466,8 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
         "Thanks, that's all.",
       ]);
 
-      // 2. State sequence per turn: LISTENING -> THINKING -> SPEAKING -> LISTENING
+      // 2. State sequence per turn: LISTENING -> THINKING -> SPEAKING -> LISTENING.
+      // After the closing turn T4, SPEAKING goes to ENDED (G32).
       const stateSequence = jsonEvents
         .filter((e) => e.type === "state")
         .map((e) => (e as { state: string }).state);
@@ -476,7 +484,6 @@ describe("recorded-audio integration test (spec criterion 9)", () => {
         "LISTENING",
         "THINKING",
         "SPEAKING",
-        "LISTENING",
         "ENDED",
       ]);
 

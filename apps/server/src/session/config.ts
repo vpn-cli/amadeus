@@ -138,5 +138,6 @@ export function createInitialContext(
     replyAudioMsTotal: null,
     goodbyeTurnId: null,
     goodbyeEndReason: null,
+    closeAfterReply: false,
   };
 }

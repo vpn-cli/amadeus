@@ -7,12 +7,12 @@ import {
   cancelGoodbyeTimers,
   cancelReplyPlaybackTimers,
   cancelRequestTimers,
-  cancelSessionTimers,
   cancelThinkingTimers,
   cancelTimeoutEffect,
   cancelToolTimers,
   clearActiveTurnFields,
   clearCaptureFields,
+  endCallAfterGoodbye,
   enterFallbackClip,
   gateListeningFallback,
   ignored,
@@ -1029,7 +1029,8 @@ function toolCallAfterReplyText(
   const turnId = state.activeTurnId!;
   const toolNames = event.calls.map((c) => c.name);
   return {
-    state,
+    // [PROPOSED G32] A tool call in the turn keeps the call open, also when the tool does not run.
+    state: state.closeAfterReply ? { ...state, closeAfterReply: false } : state,
     effects: [
       {
         type: "log",
@@ -1081,6 +1082,7 @@ function handleLlmToolCall(
     ...state,
     llmFirstTokenLive: false,
     pendingToolCallIds: event.calls.map((c) => c.callId),
+    closeAfterReply: false, // [PROPOSED G32] a tool call keeps the call open
   };
 
   const toolTimer = scheduleTimeout(nextState, "tool", config.toolMs, turnId);
@@ -1509,26 +1511,12 @@ function handlePlaybackDone(
   const turnId = state.activeTurnId!;
 
   if (state.goodbyeTurnId === turnId) {
-    const reason = state.goodbyeEndReason ?? "user_end_call";
-    const effects: Effect[] = [
-      ...cancelGoodbyeTimers(state),
-      ...cancelSessionTimers(state),
-    ];
-    effects.push(
-      { type: "persist_session_end", reason, at: event.at },
-      { type: "close_providers" },
-      { type: "send_call_ended", reason },
-      { type: "close_ws", code: 1000 },
+    return endCallAfterGoodbye(
+      state,
+      state.goodbyeEndReason ?? "user_end_call",
+      event.at,
+      cancelGoodbyeTimers(state),
     );
-    return {
-      state: {
-        ...clearActiveTurnFields(state),
-        state: "ENDED",
-        goodbyeTurnId: null,
-        goodbyeEndReason: null,
-      },
-      effects,
-    };
   }
 
   const effects: Effect[] = [];
@@ -1562,6 +1550,25 @@ function handlePlaybackDone(
         interrupted: false,
       },
     );
+    // [PROPOSED G32] The full reply of a closing turn played, so the call ends.
+    // An open capture from the playback has no INTERRUPT of the client, so it is discarded.
+    if (state.closeAfterReply && !fullText.includes("?")) {
+      effects.push({
+        type: "log",
+        level: "info",
+        event: "closing_turn_end",
+        turnId,
+        ...(state.captureTurnId !== null
+          ? { details: { discardedCaptureTurnId: state.captureTurnId } }
+          : {}),
+      });
+      return endCallAfterGoodbye(
+        clearCaptureFields(state),
+        "user_end_call",
+        event.at,
+        effects,
+      );
+    }
   }
 
   const baseNext = clearActiveTurnFields(state);
@@ -2053,23 +2060,11 @@ function handleTimeout(
       if (state.state !== "SPEAKING" || state.goodbyeTurnId === null) {
         return ignored(state);
       }
-      const reason = state.goodbyeEndReason ?? "user_end_call";
-      const effects: Effect[] = [...cancelSessionTimers(state)];
-      effects.push(
-        { type: "persist_session_end", reason, at: event.at },
-        { type: "close_providers" },
-        { type: "send_call_ended", reason },
-        { type: "close_ws", code: 1000 },
+      return endCallAfterGoodbye(
+        state,
+        state.goodbyeEndReason ?? "user_end_call",
+        event.at,
       );
-      return {
-        state: {
-          ...clearActiveTurnFields(state),
-          state: "ENDED",
-          goodbyeTurnId: null,
-          goodbyeEndReason: null,
-        },
-        effects,
-      };
     }
 
     case "silence": {

@@ -1,6 +1,7 @@
-// Locked test of the verifier (run 20261227-0135-promptfix, subtask S2). Do not change it.
+// Locked test of the verifier (run 20261227-0135-promptfix, subtask S2).
+// Changed for rule G32 (Vipin approved "fix both" on 2026-12-27): the goodbye clip now ends the call.
 // A goodbye-only turn through the real SessionRuntime: the goodbye clip plays, no LLM request
-// is sent, the call does not end, and the next turn gets an LLM request.
+// is sent, the call ends with user_end_call after the clip, and later speech gets no LLM request.
 import type { ServerJsonEvent } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { describe, expect, it } from "vitest";
@@ -40,8 +41,8 @@ async function flushMicrotasks(rounds = 30): Promise<void> {
   }
 }
 
-describe("goodbye reply through the session runtime (G30)", () => {
-  it("plays the goodbye clip with no LLM request, stays open, and answers the next turn with the LLM", async () => {
+describe("goodbye reply through the session runtime (G30, G32)", () => {
+  it("plays the goodbye clip with no LLM request, ends the call after the clip, and does not answer later speech", async () => {
     const clock = new VirtualClock();
     const scheduler = new VirtualTimerScheduler(clock);
     const sentJson: ServerJsonEvent[] = [];
@@ -126,12 +127,18 @@ describe("goodbye reply through the session runtime (G30)", () => {
     expect(
       sentJson.filter((e) => e.type === "agent_audio_end" && e.turn_id === clipTurnId),
     ).toEqual([{ type: "agent_audio_end", turn_id: clipTurnId, total_bytes: config.clips.goodbye.bytes }]);
-    expect(stateAfterPlayback).toBe("LISTENING");
-    expect(sentJson.some((e) => e.type === "call_ended")).toBe(false);
+    expect(stateAfterPlayback).toBe("ENDED");
+    expect(sentJson.filter((e) => e.type === "call_ended")).toEqual([{ type: "call_ended", reason: "user_end_call" }]);
+    expect(sentJson.filter((e) => e.type === "state").map((e) => (e.type === "state" ? e.state : null))).toEqual([
+      "LISTENING",
+      "SPEAKING",
+      "ENDED",
+    ]);
+    expect(rt.isClosed).toBe(true);
     const clipTurns = turnStore.turns.filter((t) => t.kind === "clip");
     expect(clipTurns.map((t) => t.text)).toEqual(["Goodbye."]);
-    expect(llm.recordedCalls).toHaveLength(1);
-    expect(llm.recordedCalls[0]!.messages.at(-1)).toEqual({ role: "user", content: "Where is order 1042?" });
+    expect(turnStore.turns.filter((t) => t.role === "user").map((t) => t.text)).toEqual(["Bye."]);
+    expect(llm.recordedCalls).toHaveLength(0);
     rt.close();
   });
 });
