@@ -165,7 +165,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # The job uses no secret and no key. The compose file sets the fake adapters.
+      # The job uses no secret and no key. The compose file sets the demo adapters.
       - name: Check the compose file
         run: docker compose -f compose.yaml config --quiet
 
@@ -188,7 +188,7 @@ jobs:
       - name: Silero worker pool starts in the image
         run: docker run --rm --entrypoint node amadeus:local --import tsx scripts/vad-pool-smoke.ts --workers=2
 
-      - name: Start the container (fake adapters)
+      - name: Start the container (demo adapters)
         run: docker compose up --detach --no-build --wait --wait-timeout 120
 
       - name: Smoke check (readyz, healthz, web client)
