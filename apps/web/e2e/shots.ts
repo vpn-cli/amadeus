@@ -94,7 +94,7 @@ const WAITED: Readonly<Record<ShotState, string>> = {
     '2 [data-testid="waterfall-turn"] + each details of [data-testid="latency-waterfall"] open',
   transcript: '4 [data-testid="session-transcript-item"]',
   summary: '[data-testid="call-summary"][data-status="ok"]',
-  inspector: '[data-testid="inspector-page"][data-state="loaded"] + 2 [data-testid="inspector-turn"]',
+  inspector: '[data-testid="inspector-page"][data-state="loaded"] + 2 [data-testid="inspector-turn"] + audio metadata of each player',
 };
 
 // The element that each shot shows. The run scrolls it into view below the header.
@@ -504,6 +504,10 @@ async function runViewport(run: RunState, viewport: ShotViewport): Promise<void>
       viewport: { width: viewport.width, height: viewport.height },
       deviceScaleFactor: 1,
       reducedMotion: "reduce",
+      // The call record and the inspector show the time zone of the browser.
+      // UTC keeps the shots the same on each machine and shows no local zone.
+      timezoneId: "UTC",
+      locale: "en-US",
     });
     const page = await context.newPage();
     page.on("pageerror", (err) => {
@@ -690,6 +694,15 @@ async function runViewport(run: RunState, viewport: ShotViewport): Promise<void>
       await page.waitForSelector('[data-testid="inspector-page"][data-state="loaded"]', { timeout: PAGE_TIMEOUT_MS });
       await page.waitForFunction(
         () => document.querySelectorAll('[data-testid="inspector-turn"]').length === 2,
+        undefined,
+        { timeout: PAGE_TIMEOUT_MS, polling: 100 },
+      );
+      // The players show 0:00 / 0:00 until the audio metadata is loaded.
+      await page.waitForFunction(
+        () => {
+          const players = Array.from(document.querySelectorAll<HTMLAudioElement>('[data-testid^="replay-audio-"]'));
+          return players.length > 0 && players.every((a) => a.readyState >= 1 && Number.isFinite(a.duration) && a.duration > 0);
+        },
         undefined,
         { timeout: PAGE_TIMEOUT_MS, polling: 100 },
       );
