@@ -59,6 +59,8 @@ export class PacedAudioSink implements AudioSinkPort {
   readonly #nextSeqByTurn = new Map<number, number>();
   readonly #sentBytesByTurn = new Map<number, number>();
   readonly #startedSegments = new Set<string>();
+  // Segments whose onFirstFrameSent ran, but whose audio_start is not sent yet.
+  readonly #audioStartDue = new Set<string>();
   readonly #abortedTurns = new Set<number>();
 
   #playEndAt = 0;
@@ -165,6 +167,11 @@ export class PacedAudioSink implements AudioSinkPort {
         this.#startedSegments.delete(segKey);
       }
     }
+    for (const segKey of [...this.#audioStartDue]) {
+      if (segKey.startsWith(prefix)) {
+        this.#audioStartDue.delete(segKey);
+      }
+    }
   }
 
   drainUnpaced(): void {
@@ -262,8 +269,20 @@ export class PacedAudioSink implements AudioSinkPort {
         }
       }
 
+      // Call onFirstFrameSent before the frame leaves the queue. The callback
+      // can call abortTurn, endTurn, enqueuePcm or drainUnpaced. A nested pump
+      // then sends this frame itself, with the next seq and in queue order.
+      // The loop reads the head of the queue again after the callback.
+      const segKey = `${head.turnId}:${head.kind}`;
+      if (!this.#startedSegments.has(segKey)) {
+        this.#startedSegments.add(segKey);
+        this.#audioStartDue.add(segKey);
+        this.#callbacks.onFirstFrameSent(head.turnId, head.kind, now);
+        continue;
+      }
+
       this.#queue.shift();
-      this.sendFrame(head.turnId, head.kind, head.payload, now);
+      this.sendFrame(head.turnId, head.kind, head.payload);
 
       if (paced) {
         const frameMs = head.payload.byteLength / PCM_24K_BYTES_PER_MS;
@@ -278,18 +297,11 @@ export class PacedAudioSink implements AudioSinkPort {
     turnId: number,
     kind: AudioStartKind,
     payload: Uint8Array,
-    now: number,
   ): void {
     const seq = this.#nextSeqByTurn.get(turnId) ?? 0;
     const segKey = `${turnId}:${kind}`;
-    const isFirstOfSegment = !this.#startedSegments.has(segKey);
 
-    if (isFirstOfSegment) {
-      this.#startedSegments.add(segKey);
-      this.#callbacks.onFirstFrameSent(turnId, kind, now);
-      if (this.#abortedTurns.has(turnId)) {
-        return;
-      }
+    if (this.#audioStartDue.delete(segKey)) {
       this.#transport.sendJson({
         type: "audio_start",
         turn_id: turnId,
