@@ -317,6 +317,38 @@ A one-time run on 2026-12-27 used the summary code with `CALL_SUMMARY_PROVIDER=l
 
 The run did not compare the summary text with a Groq summary of the same call.
 
+### Local summary and Groq summary of the same calls
+
+A second one-time run on 2026-12-27 sent the same requests to the local server and to Groq `openai/gpt-oss-20b`. It read the 10 newest recorded calls with a user turn. Both providers used the summary adapter, the summary prompt and the summary parser of the app. The output is `summary-compare-1.txt` in the local handoff folder.
+
+| Value (n = 10 calls) | Local Qwen3-4B | Groq gpt-oss-20b |
+| --- | --- | --- |
+| Valid replies | 10 of 10 | 10 of 10 |
+| Median latency | 1841.8 ms | 499.1 ms |
+| Maximum latency | 3138.3 ms | 719.5 ms |
+| Order IDs of tool calls that the summary did not give | 0 of 13 | 1 of 13 |
+| Order IDs that are not in the transcript | 0 | 0 |
+
+- Groq did not give the order `1098`, whose tool result was `not_found`. The local summary gave it with the status `null`, and its result text said that the order was not found.
+- Groq `openai/gpt-oss-120b` compared each pair of summaries with the transcript. The position of the 2 summaries changed from call to call.
+- This judge found the local summary better in 2 calls and the Groq summary better in 2 calls. It found no difference in 6 calls (n = 10 calls).
+
+The summary runs after the call, so its latency does not delay the caller. The local server uses no daily request limit. Thus use `CALL_SUMMARY_PROVIDER=local` when a local server runs.
+
+### Server context for the summary
+
+The summary prompt keeps a maximum of 12,000 characters of the transcript. A test request at this limit had 4061 prompt tokens. The output is `summary-worstcase-c12288.txt` in the local handoff folder.
+
+With `-c 8192 -np 2`, llama-server gives each of its 2 slots 4096 tokens. Then only 35 tokens stay for the reply, but the reply to the test request had 136 tokens. Thus start llama-server with `-c 12288 -np 2`, which gives each slot 6144 tokens:
+
+```
+llama-server -m Qwen3-4B-Instruct-2507-Q4_K_M.gguf -ngl 99 -c 12288 -np 2 -fa on -ctk q8_0 -ctv q8_0 -ub 512 --jinja --host 127.0.0.1 --port 8081
+```
+
+- With 6144 tokens in each slot, the test request gave a valid summary in 3 of 3 runs. The latencies were 5577.3 ms, 3010.3 ms and 3018.9 ms (n = 3 runs).
+- On the laptop GPU, the VRAM use went from 3165 MiB to 3477 MiB (n = 1 server start).
+- With the new value, the 10 calls of the comparison had a median latency of 1826.7 ms (n = 10 calls). The output is `summary-compare-local-c12288.txt`.
+
 ### Judge with the local LLM
 
 Start the live judge run from the repo root:
