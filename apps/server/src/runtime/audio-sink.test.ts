@@ -203,6 +203,30 @@ describe("PacedAudioSink", () => {
     expect(h.sentBinary).toHaveLength(0);
   });
 
+  it("keeps seq unique and the order correct when onFirstFrameSent calls endTurn", () => {
+    // A tool turn: the reply comes after the ack clip, and the runtime ends
+    // the turn from inside the first-frame callback of the reply segment.
+    let sinkRef: PacedAudioSink | null = null;
+    const h = createSinkHarness((turnId, kind) => {
+      if (turnId === 3 && kind === "reply") {
+        sinkRef?.endTurn(3);
+      }
+    });
+    sinkRef = h.sink;
+
+    h.sink.enqueuePcm(3, "ack", new Uint8Array(960));
+    h.sink.enqueuePcm(3, "reply", new Uint8Array(1920));
+
+    const decoded = h.sentBinary.map((b) => decodeAgentAudioFrame(b));
+    expect(decoded.map((d) => d.header.seq)).toEqual([0, 1, 2]);
+    expect(h.sentJson).toEqual([
+      { type: "audio_start", turn_id: 3, kind: "ack", seq: 0 },
+      { type: "audio_start", turn_id: 3, kind: "reply", seq: 1 },
+      { type: "agent_audio_end", turn_id: 3, total_bytes: 2880 },
+    ]);
+    expect(h.scheduler.liveCount).toBe(0);
+  });
+
   it("resets playEndAt on abortTurn so a subsequent turn starts pacing immediately", () => {
     const h = createSinkHarness();
     // Enqueue 2000 ms (100 frames) -> bursts 25 (500 ms), queues 75 frames ahead

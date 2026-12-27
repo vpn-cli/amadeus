@@ -63,6 +63,12 @@ export class PacedAudioSink implements AudioSinkPort {
 
   #playEndAt = 0;
   #cancelPumpTimer: (() => void) | null = null;
+  // A callback in sendFrame can call enqueuePcm, endTurn or drainUnpaced,
+  // and each of them calls pump. A nested pump would send the next frame
+  // before the outer frame gets its seq, so 2 frames would get the same seq.
+  // The outer loop sends the new queue items itself.
+  #pumping = false;
+  #unpacedRequested = false;
   #bufferedAmount = 0;
   #maxBufferedAmount = 0;
 
@@ -235,6 +241,22 @@ export class PacedAudioSink implements AudioSinkPort {
   }
 
   private pump(paced: boolean): void {
+    if (this.#pumping) {
+      if (!paced) {
+        this.#unpacedRequested = true;
+      }
+      return;
+    }
+    this.#pumping = true;
+    try {
+      this.pumpQueue(paced);
+    } finally {
+      this.#pumping = false;
+      this.#unpacedRequested = false;
+    }
+  }
+
+  private pumpQueue(paced: boolean): void {
     while (this.#queue.length > 0) {
       const head = this.#queue[0]!;
       if (this.#abortedTurns.has(head.turnId)) {
@@ -254,7 +276,7 @@ export class PacedAudioSink implements AudioSinkPort {
       }
 
       const now = this.#clock.now();
-      if (paced) {
+      if (paced && !this.#unpacedRequested) {
         const leadMs = Math.max(this.#playEndAt, now) - now;
         if (leadMs >= PACING_LEAD_BUDGET_MS) {
           this.ensureTimer();
@@ -265,7 +287,7 @@ export class PacedAudioSink implements AudioSinkPort {
       this.#queue.shift();
       this.sendFrame(head.turnId, head.kind, head.payload, now);
 
-      if (paced) {
+      if (paced && !this.#unpacedRequested) {
         const frameMs = head.payload.byteLength / PCM_24K_BYTES_PER_MS;
         this.#playEndAt = Math.max(this.#playEndAt, now) + frameMs;
       }
