@@ -1,7 +1,10 @@
 // G28 (amends G21): a closing turn (the caller says goodbye) does not force a tool call.
 const CURLY_APOSTROPHE_RE = /[\u2018\u2019]/g;
-const CLOSING_PHRASE_RE =
-  /\b(?:bye|goodbye|good\s+bye|see\s+you|take\s+care|that's\s+all|that\s+is\s+all|that\s+will\s+be\s+all|have\s+a\s+(?:good|nice|great)\s+(?:day|one|evening|night|weekend))\b/i;
+/** The closing phrases of G28. G32 uses the same phrases at the end of the text. */
+const CLOSING_PHRASE_SOURCE = String.raw`(?:bye|goodbye|good\s+bye|see\s+you|take\s+care|that's\s+all|that\s+is\s+all|that\s+will\s+be\s+all|have\s+a\s+(?:good|nice|great)\s+(?:day|one|evening|night|weekend))`;
+const CLOSING_PHRASE_RE = new RegExp(String.raw`\b${CLOSING_PHRASE_SOURCE}\b`, "i");
+const ENDS_WITH_CLOSING_PHRASE_RE = new RegExp(String.raw`(?:^|\s)${CLOSING_PHRASE_SOURCE}$`);
+const NON_WORD_OR_APOSTROPHE_RE = /[^\p{L}\p{N}\s']/gu;
 
 /**
  * Pure G28 closing-turn detector.
@@ -15,6 +18,27 @@ export function detectClosingTurn(userText: string): boolean {
     return false;
   }
   return CLOSING_PHRASE_RE.test(text);
+}
+
+/**
+ * Pure G32 detector: the text ends with a closing phrase of G28.
+ * Returns false when the text has a question mark. Else it changes U+2018 and
+ * U+2019 to `'`, makes the text lower case, changes each character that is not
+ * a letter, a digit, white space or `'` to a space, collapses the white space,
+ * trims, and returns true only when the result ends with a closing phrase.
+ * Example: "Okay. Bye bye. Bye." gives true, "please take care of my refund" gives false.
+ */
+export function endsWithGoodbye(userText: string): boolean {
+  if (userText.includes("?")) {
+    return false;
+  }
+  const normalized = userText
+    .replace(CURLY_APOSTROPHE_RE, "'")
+    .toLowerCase()
+    .replace(NON_WORD_OR_APOSTROPHE_RE, " ")
+    .replace(WHITE_SPACE_RUN_RE, " ")
+    .trim();
+  return ENDS_WITH_CLOSING_PHRASE_RE.test(normalized);
 }
 
 // G30 (amends G28): a goodbye-only turn gets the goodbye clip and no LLM request.
