@@ -2,8 +2,9 @@
 // - G4: speech that starts 950 ms after the goodbye is confirmed about 1226 ms after it, so a
 //   1000 ms grace ends the call first, and the 1500 ms default grace keeps the call open.
 // - G2: a noise capture with an empty final in the grace starts close_grace again, and the call ends.
-// - R2: a question in the goodbye clip with no INTERRUPT is a held final with no proof of user speech, so the
-//   call ends after the grace. With an INTERRUPT of the clip, the question gets an answer, and the call stays open.
+// - R2 and F3: a question in the goodbye clip with no INTERRUPT is a held final with no proof of user speech.
+//   It gets no answer, and it is no clear proof of the end, so the call stays open (the silence timer applies).
+//   With an INTERRUPT of the clip, the question gets an answer, and the call stays open.
 // - C2: a test that says "gets an answer" also finds the scripted LLM reply in the sent agent_text events,
 //   so a fallback clip with no LLM text cannot pass it.
 import type { ServerJsonEvent } from "@amadeus/protocol";
@@ -231,11 +232,12 @@ describe("close grace through the session runtime (G32)", () => {
   // VAD_END comes about 576 ms after the end of speech, so the final arrives before playback_done at 2000 ms.
   const questionInClip = { index: 2, startMs: 1000, endMs: 1300, text: "order" } as const;
 
-  it("R2: a question in the goodbye clip with no INTERRUPT has no proof of user speech, so it is discarded and the call ends", async () => {
+  it("F3: a question in the goodbye clip with no INTERRUPT has no proof of user speech; it gets no answer, and the call stays open", async () => {
     const result = await runGoodbyeCall(DEFAULT_SESSION_CONFIG.closeGraceMs, { label: questionInClip, text: question });
-    expect(result.callEnded).toEqual([{ type: "call_ended", reason: "user_end_call" }]);
-    expect(result.callEndedAt).toBe(PLAYBACK_DONE_AT + DEFAULT_SESSION_CONFIG.closeGraceMs);
-    expect(result.closed).toBe(true);
+    // The run goes on for 6 s after playback_done, which is more than the 1500 ms grace.
+    expect(result.callEnded).toEqual([]);
+    expect(result.callEndedAt).toBeNull();
+    expect(result.closed).toBe(false);
     expect(result.userTurns).toEqual(["Bye."]);
     expect(result.llmUserTexts).toEqual([]);
     expect(result.agentTexts).toEqual([]);

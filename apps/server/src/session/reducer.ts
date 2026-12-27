@@ -649,15 +649,14 @@ function handleVoicedAfterRef(
     }
     const turnId = state.captureTurnId!;
     if (
-      state.closeRequested &&
       state.captureOrigin === "playback" &&
       state.heldFinalText !== "" &&
       !endsWithGoodbye(state.heldFinalText)
     ) {
       // [PROPOSED G32] Voice after the echo reference proves user speech. Keep the held final
-      // of the closing playback ("wait, where is my order") through the row 27 path.
+      // of the playback ("wait, where is my order") through the row 27 path.
       return promoteOrContinueCapture(state, event.at, config, [
-        { type: "log", level: "info", event: "close_held_final_kept", turnId },
+        { type: "log", level: "info", event: "held_final_kept", turnId },
       ]);
     }
     const effects: Effect[] = state.bufferedPartials.map((text) => ({
@@ -1601,13 +1600,27 @@ function handlePlaybackDone(
   }
 
   // [PROPOSED G32] A held final at PLAYBACK_DONE has no proof of user speech (no INTERRUPT, and
-  // VOICED_AFTER_REF cannot come in SPEAKING), so the row 26 echo rules apply to it.
-  const listening = playbackDoneToListening(
-    clearActiveTurnFields(state),
-    event,
-    config,
-    effects,
-  );
+  // VOICED_AFTER_REF cannot come in SPEAKING), so the row 26 echo rules apply to it, and no turn
+  // starts. A held final that does not end with a goodbye is no clear proof of the end (F3), so the
+  // call stays open: no close request, and the silence timer applies.
+  const baseNext = clearActiveTurnFields(state);
+  if (
+    closeRequested &&
+    baseNext.captureOrigin === "playback" &&
+    baseNext.captureTurnId !== null &&
+    baseNext.heldFinalText !== "" &&
+    !endsWithGoodbye(baseNext.heldFinalText)
+  ) {
+    closeRequested = false;
+    effects.push({
+      type: "log",
+      level: "info",
+      event: "close_kept_open",
+      turnId,
+      details: { captureTurnId: baseNext.captureTurnId },
+    });
+  }
+  const listening = playbackDoneToListening(baseNext, event, config, effects);
   if (!closeRequested) {
     return listening;
   }

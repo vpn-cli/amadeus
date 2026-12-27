@@ -1,5 +1,6 @@
 import fc from "fast-check";
 import { afterAll, describe, expect, it } from "vitest";
+import { endsWithGoodbye } from "../pipeline/closing-turn.js";
 import { isBadPreToolAck } from "../pipeline/pretool-ack.js";
 import { createInitialContext, DEFAULT_SESSION_CONFIG } from "./config.js";
 import { reduceWithState } from "./emit-state.js";
@@ -278,9 +279,9 @@ function materializeEvent(
       }
     } else {
       const capId = state.captureTurnId;
-      // G32 R2: an echo-suspect capture that holds the final of a closing playback gets more VOICED_AFTER_REF.
-      const heldInClose = state.closeRequested && state.heldFinalText !== "";
-      if (state.echoSuspect && (c < 280 || (heldInClose && c < 500))) {
+      // G32 R2: an echo-suspect capture that holds a final of the playback gets more VOICED_AFTER_REF.
+      const heldFromPlayback = state.captureOrigin === "playback" && state.heldFinalText !== "";
+      if (state.echoSuspect && (c < 280 || (heldFromPlayback && c < 500))) {
         event = {
           type: "VOICED_AFTER_REF",
           at,
@@ -1068,6 +1069,7 @@ describe("session reducer — property invariants (G9)", () => {
     sttFinalTimeoutInClose: 0,
     closeFallbackClipCleared: 0,
     closeHeldFinalKept: 0,
+    closeKeptOpen: 0,
   };
 
   afterAll(() => {
@@ -1368,8 +1370,8 @@ describe("session reducer — property invariants (G9)", () => {
             }
             // Invariant 21 (G32): a live TIMEOUT(stt_final) in LISTENING finds a confirmed capture that is
             // not an echo suspect, and it clears a close request; a fallback clip clears it;
-            // PLAYBACK_DONE never starts a turn from a held final;
-            // only VOICED_AFTER_REF keeps the held final of a closing playback.
+            // PLAYBACK_DONE never starts a turn from a held final; a held final that does not end
+            // with a goodbye gives no close request (F3); only VOICED_AFTER_REF keeps a held final.
             if (
               event.type === "TIMEOUT" &&
               event.key === "stt_final" &&
@@ -1394,11 +1396,22 @@ describe("session reducer — property invariants (G9)", () => {
             }
             if (event.type === "PLAYBACK_DONE") {
               expect(res1.effects.some((e) => e.type === "start_llm")).toBe(false);
+              const heldNotGoodbye = prevState.heldFinalText !== "" && !endsWithGoodbye(prevState.heldFinalText);
+              if (heldNotGoodbye && prevState.captureOrigin === "playback" && prevState.captureTurnId !== null) {
+                expect(res1.state.closeRequested).toBe(false);
+                expect(res1.state.closeGracePending).toBe(false);
+              }
             }
-            if (res1.effects.some((e) => e.type === "log" && e.event === "close_held_final_kept")) {
+            if (res1.effects.some((e) => e.type === "log" && e.event === "close_kept_open")) {
+              branchCounts.closeKeptOpen += 1;
+              expect(event.type).toBe("PLAYBACK_DONE");
+              expect(prevState.closeAfterPlayback).toBe(true);
+              expect(res1.state.closeRequested).toBe(false);
+            }
+            if (res1.effects.some((e) => e.type === "log" && e.event === "held_final_kept")) {
               branchCounts.closeHeldFinalKept += 1;
               expect(event.type).toBe("VOICED_AFTER_REF");
-              expect(prevState.closeRequested).toBe(true);
+              expect(endsWithGoodbye(prevState.heldFinalText)).toBe(false);
               expect(res1.state.heldFinalText).toBe("");
               expect(res1.state.echoSuspect).toBe(false);
               expect(res1.state.closeGracePending).toBe(false);
@@ -1560,9 +1573,10 @@ describe("session reducer — property invariants (G9)", () => {
     expect(branchCounts.closeGraceRestarted).toBeGreaterThan(0);
   });
 
-  it("reaches the G32 branches: TIMEOUT(stt_final) in a close request, a fallback clip that clears it and a kept held final", () => {
+  it("reaches the G32 branches: TIMEOUT(stt_final) in a close request, a fallback clip that clears it, a close kept open and a kept held final", () => {
     expect(branchCounts.sttFinalTimeoutInClose).toBeGreaterThan(0);
     expect(branchCounts.closeFallbackClipCleared).toBeGreaterThan(0);
+    expect(branchCounts.closeKeptOpen).toBeGreaterThan(0);
     expect(branchCounts.closeHeldFinalKept).toBeGreaterThan(0);
   });
 });
