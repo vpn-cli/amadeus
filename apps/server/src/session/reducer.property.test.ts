@@ -1065,7 +1065,7 @@ describe("session reducer — property invariants (G9)", () => {
     closeGraceFired: 0,
     closeGraceCancelled: 0,
     closeGraceRestarted: 0,
-    closeNoiseDiscarded: 0,
+    sttFinalTimeoutInClose: 0,
     closeFallbackClipCleared: 0,
     closeHeldFinalKept: 0,
   };
@@ -1366,14 +1366,23 @@ describe("session reducer — property invariants (G9)", () => {
             if (res1.effects.some((e) => e.type === "log" && e.event === "close_grace_cancelled")) {
               branchCounts.closeGraceCancelled += 1;
             }
-            // Invariant 21 (G32 R1, R2): no-text noise keeps the close request and plays no clip;
-            // a fallback clip clears it; PLAYBACK_DONE never starts a turn from a held final;
+            // Invariant 21 (G32): a live TIMEOUT(stt_final) in LISTENING finds a confirmed capture that is
+            // not an echo suspect, and it clears a close request; a fallback clip clears it;
+            // PLAYBACK_DONE never starts a turn from a held final;
             // only VOICED_AFTER_REF keeps the held final of a closing playback.
-            if (res1.effects.some((e) => e.type === "log" && e.event === "close_noise_discarded")) {
-              branchCounts.closeNoiseDiscarded += 1;
-              expect(prevState.closeRequested).toBe(true);
-              expect(res1.state.closeRequested).toBe(true);
-              expect(res1.effects.some((e) => e.type === "send_clip")).toBe(false);
+            if (
+              event.type === "TIMEOUT" &&
+              event.key === "stt_final" &&
+              prevState.state === "LISTENING" &&
+              prevState.captureTurnId !== null &&
+              event.turnId === prevState.captureTurnId &&
+              event.gen === prevState.timerGen.stt_final
+            ) {
+              expect(prevState.echoSuspect).toBe(false);
+              if (prevState.closeRequested) {
+                branchCounts.sttFinalTimeoutInClose += 1;
+                expect(res1.state.closeRequested).toBe(false);
+              }
             }
             if (
               prevState.closeRequested &&
@@ -1551,8 +1560,8 @@ describe("session reducer — property invariants (G9)", () => {
     expect(branchCounts.closeGraceRestarted).toBeGreaterThan(0);
   });
 
-  it("reaches the G32 R1 and R2 branches: no-text noise, a fallback clip that clears a close request and a kept held final", () => {
-    expect(branchCounts.closeNoiseDiscarded).toBeGreaterThan(0);
+  it("reaches the G32 branches: TIMEOUT(stt_final) in a close request, a fallback clip that clears it and a kept held final", () => {
+    expect(branchCounts.sttFinalTimeoutInClose).toBeGreaterThan(0);
     expect(branchCounts.closeFallbackClipCleared).toBeGreaterThan(0);
     expect(branchCounts.closeHeldFinalKept).toBeGreaterThan(0);
   });

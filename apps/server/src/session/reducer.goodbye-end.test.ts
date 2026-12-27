@@ -691,7 +691,7 @@ describe("G32 R2: a held final in the playback of a closing turn", () => {
   });
 });
 
-describe("G32 R1: no-text captures and STT errors in close_grace", () => {
+describe("G32 F1: slow STT, echo and STT errors in close_grace", () => {
   /** The grace state, then a capture that ends with VAD_END and has no final yet. */
   function graceCaptureEnded(): { readonly end: Step; readonly ev: Events; readonly firstGen: number } {
     const { last, ev } = runReplyTurn(REPLY_ROWS[0]!);
@@ -707,21 +707,52 @@ describe("G32 R1: no-text captures and STT errors in close_grace", () => {
     return apply(from, ev.timeout({ key: "stt_final", gen: from.timerGen.stt_final, turnId: 3 }));
   }
 
-  it("R1a: TIMEOUT(stt_final) with no text is noise: no fallback clip, close_grace starts again, and the call ends", () => {
+  it("F1: a confirmed capture with slow STT gets the fallback clip; the clip clears the close request, and the call stays open", () => {
     const { end, ev, firstGen } = graceCaptureEnded();
+    expect(end.state).toMatchObject({ echoSuspect: false, speechInProgress: false });
     const timeout = sttFinalTimeout(end.state, ev);
-    expect(timeout.state).toMatchObject({ captureTurnId: null, activeTurnId: null, turnUserText: "" });
-    expect(timeout.result.effects.some((e) => e.type === "send_clip" || e.type === "store_clip_turn")).toBe(false);
-    expect(timeout.result.effects).toContainEqual({ type: "log", level: "info", event: "close_noise_discarded", turnId: 3 });
+    expect(timeout.state).toMatchObject({
+      state: "SPEAKING",
+      activeTurnKind: "clip",
+      captureTurnId: null,
+      closeAfterPlayback: false,
+      closeRequested: false,
+      closeGracePending: false,
+    });
+    expect(timeout.result.effects).toContainEqual(expect.objectContaining({ type: "send_clip", clip: "fallback" }));
     expect(timeout.result.effects).toContainEqual(
       expect.objectContaining({ type: "persist_error", turnId: 3, stage: "stt", code: "stt_timeout", recoverable: true }),
     );
-    expectGraceStarted(timeout);
-    expect(timeout.state.timerGen.close_grace).toBe(firstGen + 1);
-    fireGrace(timeout.state, ev);
+    expect(timeout.result.effects).not.toContainEqual(expect.objectContaining({ event: "close_noise_discarded" }));
+
+    const done = apply(timeout.state, ev.playbackDone({ turnId: timeout.state.activeTurnId!, playedMs: 600, wsRttMs: 20 }));
+    expect(done.state).toMatchObject({ state: "LISTENING", closeRequested: false, closeGracePending: false });
+    expect(graceSchedules(done.result)).toEqual([]);
+    expect(done.result.effects).toContainEqual({
+      type: "schedule_timeout",
+      key: "silence",
+      delayMs: CONFIG.silenceMs,
+      gen: done.state.timerGen.silence,
+    });
+    expectNoClose(done.result);
+    const late = apply(done.state, ev.timeout({ key: "close_grace", gen: firstGen, at: ev.at(CONFIG.closeGraceMs) }));
+    expect(late.state).toBe(done.state);
+    expectNoClose(late.result);
   });
 
-  it("R1a: TIMEOUT(stt_final) with interim text starts a turn and clears the close request", () => {
+  it("F1: an echo-suspect capture in the grace gets no stt_final timer; VAD_END discards it as echo, and close_grace continues", () => {
+    const { last, ev } = runReplyTurn(REPLY_ROWS.find((r) => r.playbackSpeech === "echo_tail")!);
+    expect(last.state).toMatchObject({ echoSuspect: true, closeRequested: true, closeGracePending: true });
+    const gen = last.state.timerGen.close_grace;
+    const end = apply(last.state, ev.vadEnd({ turnId: 3 }));
+    expect(end.result.effects.some((e) => e.type === "schedule_timeout" && e.key === "stt_final")).toBe(false);
+    expect(end.result.effects).toContainEqual(expect.objectContaining({ type: "log", event: "echo_discarded", turnId: 3 }));
+    expect(end.state).toMatchObject({ captureTurnId: null, closeRequested: true, closeGracePending: true });
+    expect(end.state.timerGen.close_grace).toBe(gen);
+    fireGrace(end.state, ev);
+  });
+
+  it("F1: TIMEOUT(stt_final) with interim text starts a turn and clears the close request", () => {
     const { end, ev } = graceCaptureEnded();
     const partial = apply(end.state, ev.sttPartial({ turnId: 3, text: "where is my" }));
     const timeout = sttFinalTimeout(partial.state, ev);
@@ -733,11 +764,10 @@ describe("G32 R1: no-text captures and STT errors in close_grace", () => {
       closeGracePending: false,
     });
     expect(timeout.result.effects.some((e) => e.type === "start_llm")).toBe(true);
-    expect(timeout.result.effects).not.toContainEqual(expect.objectContaining({ event: "close_noise_discarded" }));
     expect(graceSchedules(timeout.result)).toEqual([]);
   });
 
-  it("R1a control: with no close request, TIMEOUT(stt_final) with no text still plays the fallback clip", () => {
+  it("control: with no close request, TIMEOUT(stt_final) with no text plays the fallback clip", () => {
     const ev = createEventFactory(3900, 10);
     const ctx = makeContext({
       state: "LISTENING",
