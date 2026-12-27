@@ -87,7 +87,7 @@ const WAITED: Readonly<Record<ShotState, string>> = {
   "first-screen":
     '[data-testid="orb"][data-renderer="webgl"] + [data-testid="start-call-btn"]:not([disabled]) + document.fonts.ready + scrollY 0',
   "call-speaking":
-    '[data-testid="server-state"][data-state="SPEAKING"] + 1 [data-testid="caption-user-final"] + 1 non-empty [data-testid="caption-agent-text"]',
+    '[data-testid="server-state"][data-state="SPEAKING"] + exactly 1 [data-testid="caption-user-final"] + exactly 1 non-empty [data-testid="caption-agent-text"]',
   "call-tool-turn":
     '2 [data-testid="caption-user-final"] + 2 [data-testid="caption-agent-text"], the 2nd with 1042 and BlueDart + [data-testid="server-state"][data-state="LISTENING"]',
   waterfall:
@@ -142,7 +142,8 @@ function parseMode(args: readonly string[]): "write" | "check" | { unknown: stri
 function keylessEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(process.env)) {
-    if (!/_API_KEYS?$/.test(name)) {
+    // No key, and no trace export that the shell may set (OTEL_*).
+    if (!/_API_KEYS?$/.test(name) && !name.startsWith("OTEL_")) {
       env[name] = value;
     }
   }
@@ -182,7 +183,7 @@ async function waitForHttpOk(url: string, timeoutMs: number, child: ChildStatus)
       throw new ShotsFail(`the ${child.name} process stopped (${child.exit}) before ${url} answered`);
     }
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
       if (res.ok) {
         return;
       }
@@ -408,6 +409,28 @@ async function guardGrain(page: Page, file: string): Promise<void> {
   }
 }
 
+/**
+ * Fails the run if a scroll box in the subject hides content to the side.
+ * A table in an overflow-x-auto box can be wider than the box on a phone,
+ * and a screenshot does not show the hidden part.
+ */
+async function guardScroll(page: Page, file: string, testId: string): Promise<void> {
+  const hidden = await page.evaluate((id) => {
+    const root = document.querySelector(`[data-testid="${id}"]`);
+    if (!root) return [];
+    return Array.from(root.querySelectorAll("*"))
+      .filter((el) => ["auto", "scroll"].includes(getComputedStyle(el).overflowX))
+      .map((el) => ({ testId: el.closest("[data-testid]")?.getAttribute("data-testid") ?? "", px: el.scrollWidth - el.clientWidth }))
+      .filter((box) => box.px > 1);
+  }, testId);
+  if (hidden.length > 0) {
+    const worst = hidden.reduce((a, b) => (b.px > a.px ? b : a));
+    throw new ShotsFail(
+      `${file}: a scroll box hides ${worst.px} px of content to the side (in ${worst.testId || testId}, ${hidden.length} box(es))`,
+    );
+  }
+}
+
 /** Places the subject, checks the grain, takes the viewport screenshot and writes the PNG file. */
 async function shoot(
   page: Page,
@@ -420,6 +443,7 @@ async function shoot(
   const file = shotFileName(state, viewport);
   await placeSubject(page, file, SUBJECT[state], scroll);
   await guardGrain(page, file);
+  await guardScroll(page, file, SUBJECT[state]);
   const raw = await step(`${file}: screenshot`, async () => await page.screenshot({ animations: "disabled" }));
   // A check of the page state runs before the palette encode, which can take seconds.
   if (afterCapture) await afterCapture();
@@ -436,7 +460,7 @@ async function pollCallRecord(url: string): Promise<void> {
   let last = "no answer";
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
       if (res.status === 200) {
         await res.arrayBuffer();
         return;
@@ -598,7 +622,8 @@ async function runViewport(run: RunState, viewport: ShotViewport): Promise<void>
       await page.waitForFunction(
         () =>
           document.querySelector('[data-testid="server-state"]')?.getAttribute("data-state") === "SPEAKING" &&
-          document.querySelectorAll('[data-testid="caption-user-final"]').length >= 1 &&
+          document.querySelectorAll('[data-testid="caption-user-final"]').length === 1 &&
+          document.querySelectorAll('[data-testid="caption-agent-text"]').length === 1 &&
           Array.from(document.querySelectorAll('[data-testid="caption-agent-text"]')).some(
             (el) => (el.textContent ?? "").trim().length > 0,
           ),
