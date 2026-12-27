@@ -592,7 +592,18 @@ function materializeEvent(
   } else if (state.state === "SPEAKING") {
     const turnId = state.activeTurnId!;
     const reqGen = state.reqGen;
-    if (state.activeTurnKind === "reply") {
+    // G32 R2: in the playback of a closing turn, about 40% of the steps move an open capture to a held final.
+    if (
+      c < 400 &&
+      state.closeAfterPlayback &&
+      state.captureTurnId !== null &&
+      state.heldFinalText === "" &&
+      (state.speechInProgress || state.sttTurnOpen)
+    ) {
+      event = state.speechInProgress
+        ? { type: "VAD_END", at, turnId: state.captureTurnId, t0Seq: state.micSeq, vadEndMs: 576 }
+        : { type: "STT_FINAL", at, turnId: state.captureTurnId, text: pickText(spec.textKind), fromFinalize: true };
+    } else if (state.activeTurnKind === "reply") {
       if (c < 230) {
         event = {
           type: "TTS_AUDIO_CHUNK",
@@ -1048,6 +1059,9 @@ describe("session reducer — property invariants (G9)", () => {
     closeGraceFired: 0,
     closeGraceCancelled: 0,
     closeGraceRestarted: 0,
+    closeNoiseDiscarded: 0,
+    closeFallbackClip: 0,
+    closeHeldFinalKept: 0,
   };
 
   afterAll(() => {
@@ -1083,7 +1097,7 @@ describe("session reducer — property invariants (G9)", () => {
     console.log(`[property-resume] ${JSON.stringify(resumeCounts)}`);
   });
 
-  it("holds all 20 reducer invariants across state-aware random runs", () => {
+  it("holds all 21 reducer invariants across state-aware random runs", () => {
     fc.assert(
       fc.property(
         fc.array(stepSpecArb, { minLength: 20, maxLength: 60 }),
@@ -1346,6 +1360,27 @@ describe("session reducer — property invariants (G9)", () => {
             if (res1.effects.some((e) => e.type === "log" && e.event === "close_grace_cancelled")) {
               branchCounts.closeGraceCancelled += 1;
             }
+            // Invariant 21 (G32 R1, R2): no-text noise keeps the close request and plays no clip;
+            // a fallback clip in a close request carries it; a kept held final ends it.
+            if (res1.effects.some((e) => e.type === "log" && e.event === "close_noise_discarded")) {
+              branchCounts.closeNoiseDiscarded += 1;
+              expect(prevState.closeRequested).toBe(true);
+              expect(res1.state.closeRequested).toBe(true);
+              expect(res1.effects.some((e) => e.type === "send_clip")).toBe(false);
+            }
+            if (
+              prevState.closeRequested &&
+              res1.effects.some((e) => e.type === "send_clip" && e.clip === "fallback")
+            ) {
+              branchCounts.closeFallbackClip += 1;
+              expect(res1.state.closeAfterPlayback).toBe(true);
+            }
+            if (res1.effects.some((e) => e.type === "log" && e.event === "close_held_final_kept")) {
+              branchCounts.closeHeldFinalKept += 1;
+              expect(res1.state.closeRequested).toBe(false);
+              expect(res1.state.closeGracePending).toBe(false);
+              expect(res1.state.heldFinalText).toBe("");
+            }
 
             // Invariant 18: RESUME keeps state, activeTurnId, reqGen and nextTurnId, and gives only log effects
             if (event.type === "RESUME") {
@@ -1501,5 +1536,11 @@ describe("session reducer — property invariants (G9)", () => {
     expect(branchCounts.closeGraceFired).toBeGreaterThan(0);
     expect(branchCounts.closeGraceCancelled).toBeGreaterThan(0);
     expect(branchCounts.closeGraceRestarted).toBeGreaterThan(0);
+  });
+
+  it("reaches the G32 R1 and R2 branches: no-text noise, a fallback clip in a close request and a kept held final", () => {
+    expect(branchCounts.closeNoiseDiscarded).toBeGreaterThan(0);
+    expect(branchCounts.closeFallbackClip).toBeGreaterThan(0);
+    expect(branchCounts.closeHeldFinalKept).toBeGreaterThan(0);
   });
 });
