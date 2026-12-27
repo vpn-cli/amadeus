@@ -221,7 +221,7 @@ const REPLY_ROWS: readonly ReplyRow[] = [
   }),
   row("reply with a question mark", "Okay, take care.", "You too. Is there anything else?", true, false),
   row("reply interrupted by the user", "Okay. Bye bye. Bye.", "Bye! Thanks for calling.", true, false, { end: "interrupt" }),
-  row("tool call in the turn", "Perfect, thanks for checking order 1089. Bye!", "Order 1089 is on its way. Goodbye!", true, false, {
+  row("tool call in the turn", "Perfect, thanks. Bye!", "Order 1089 is on its way. Goodbye!", true, false, {
     tool: "tool_ran",
   }),
   row("tool call after the reply text", "Great, thanks. That's all, bye!", "Goodbye!", true, false, { tool: "tool_after_reply_text" }),

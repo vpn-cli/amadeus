@@ -1,7 +1,7 @@
 // G28 (amends G21): a closing turn (the caller says goodbye) does not force a tool call.
 const CURLY_APOSTROPHE_RE = /[\u2018\u2019]/g;
 
-/** The closing phrases of G28, as word lists. G28 finds them at any position; G32 uses the clause rule. */
+/** The goodbye phrases of G28, as word lists. G28 finds them at any position; G32 uses the clause rule. */
 const CLOSING_PHRASES: readonly (readonly string[])[] = [
   ["bye"],
   ["bye", "now"],
@@ -33,7 +33,7 @@ export function detectClosingTurn(userText: string): boolean {
   return CLOSING_PHRASE_RE.test(text);
 }
 
-/** G32: words that can come before a closing phrase in its clause. */
+/** G32: lead words, closing text that can come before or after a goodbye phrase. */
 const LEAD_PHRASES: readonly (readonly string[])[] = [
   ["okay"],
   ["ok"],
@@ -49,16 +49,27 @@ const LEAD_PHRASES: readonly (readonly string[])[] = [
   ["thanks"],
   ["thank", "you"],
 ];
-/** G32: a short courtesy tail that can come after the closing phrase. */
+/** G32: courtesy tails, closing text that can come before or after a goodbye phrase. */
 const COURTESY_TAILS: readonly (readonly string[])[] = [
   ["thank", "you", "so", "much"],
+  ["thanks", "so", "much"],
   ["thank", "you"],
   ["thanks"],
   ["then"],
   ["for", "now"],
   ["later"],
 ];
-const MAX_COURTESY_TAILS = 2;
+
+interface ClosingTextItem {
+  readonly words: readonly string[];
+  readonly goodbye: boolean;
+}
+/** Each item of closing text. Only a goodbye phrase has goodbye = true. */
+const CLOSING_TEXT_ITEMS: readonly ClosingTextItem[] = [
+  ...CLOSING_PHRASES.map((words) => ({ words, goodbye: true })),
+  ...LEAD_PHRASES.map((words) => ({ words, goodbye: false })),
+  ...COURTESY_TAILS.map((words) => ({ words, goodbye: false })),
+];
 const CLAUSE_BREAK = "|";
 /** A word (letters, digits, apostrophes) or a clause break: . , ! ; : a dash, or a hyphen that is not in a word. */
 const CLAUSE_TOKEN_RE = /[\p{L}\p{N}']+|[.,!;:\u2012-\u2015]|(?<![\p{L}\p{N}])-|-(?![\p{L}\p{N}])/gu;
@@ -81,73 +92,69 @@ function clauseTokens(userText: string): string[] {
   return tokens;
 }
 
-/** The word count of the longest phrase that ends at tokens[end - 1], or 0. */
-function phraseLengthAtEnd(
-  tokens: readonly string[],
-  end: number,
-  phrases: readonly (readonly string[])[],
-): number {
-  let best = 0;
-  for (const words of phrases) {
-    if (words.length <= best || words.length > end) {
+const NOT_CLOSING = 0;
+const CLOSING = 1;
+const CLOSING_WITH_GOODBYE = 2;
+
+/**
+ * Covers the words of one clause with items of closing text, from the start to the end.
+ * Gives NOT_CLOSING if no cover exists, CLOSING_WITH_GOODBYE if a cover has a goodbye phrase,
+ * else CLOSING.
+ */
+function coverClause(words: readonly string[]): number {
+  const reach: number[] = new Array<number>(words.length + 1).fill(NOT_CLOSING);
+  reach[0] = CLOSING;
+  for (let at = 0; at < words.length; at += 1) {
+    const from = reach[at]!;
+    if (from === NOT_CLOSING) {
       continue;
     }
-    const from = end - words.length;
-    if (words.every((word, i) => tokens[from + i] === word)) {
-      best = words.length;
+    for (const item of CLOSING_TEXT_ITEMS) {
+      const to = at + item.words.length;
+      if (to > words.length || !item.words.every((word, i) => words[at + i] === word)) {
+        continue;
+      }
+      reach[to] = Math.max(reach[to]!, item.goodbye ? CLOSING_WITH_GOODBYE : from);
     }
   }
-  return best;
+  return reach[words.length]!;
 }
 
 /**
- * Pure G32 detector: the text ends with a goodbye of the user.
- * Returns false when the text has a question mark. Else the last closing phrase
- * of G28 must start its own clause and end the text:
+ * Pure G32 detector: the text is only a goodbye of the user.
+ * Returns false when the text has a question mark. Else each clause must be only
+ * closing text, and the text must have a minimum of one goodbye phrase of G28:
  * - A clause starts at the start of the text or after . , ! ; : or a dash.
- * - In its clause, only lead words (okay, thanks, ...) or other closing phrases
- *   can come before the phrase. Thus "not", "say", "to", "before" or "want" there gives false.
- * - After the phrase, a maximum of 2 courtesy tails can come
- *   (thanks, thank you, thank you so much, then, for now, later).
+ * - Closing text is a goodbye phrase, a lead word (okay, thanks, ...) or a courtesy
+ *   tail (thank you so much, then, for now, later, ...).
+ * - A clause with other words (a request, a question, "not", "say", "want") gives false.
  * Examples: "Thanks, that's all." and "See you later" give true.
- * "I don't want to say bye" and "please take care of my refund" give false.
+ * "Tell me about your return policy. That's all." and "I don't want to say bye" give false.
  */
 export function endsWithGoodbye(userText: string): boolean {
   if (userText.includes("?")) {
     return false;
   }
-  const tokens = clauseTokens(userText);
-  let end = tokens.length;
-  const skipBreaks = (): void => {
-    while (end > 0 && tokens[end - 1] === CLAUSE_BREAK) {
-      end -= 1;
+  const clauses: string[][] = [[]];
+  for (const token of clauseTokens(userText)) {
+    if (token === CLAUSE_BREAK) {
+      clauses.push([]);
+    } else {
+      clauses[clauses.length - 1]!.push(token);
     }
-  };
-  skipBreaks();
-  for (let tails = 0; tails < MAX_COURTESY_TAILS; tails += 1) {
-    const tailLength = phraseLengthAtEnd(tokens, end, COURTESY_TAILS);
-    if (tailLength === 0) {
-      break;
+  }
+  let goodbye = false;
+  for (const words of clauses) {
+    if (words.length === 0) {
+      continue;
     }
-    end -= tailLength;
-    skipBreaks();
-  }
-  const phraseLength = phraseLengthAtEnd(tokens, end, CLOSING_PHRASES);
-  if (phraseLength === 0) {
-    return false;
-  }
-  let start = end - phraseLength;
-  while (start > 0 && tokens[start - 1] !== CLAUSE_BREAK) {
-    const leadLength = Math.max(
-      phraseLengthAtEnd(tokens, start, LEAD_PHRASES),
-      phraseLengthAtEnd(tokens, start, CLOSING_PHRASES),
-    );
-    if (leadLength === 0) {
+    const cover = coverClause(words);
+    if (cover === NOT_CLOSING) {
       return false;
     }
-    start -= leadLength;
+    goodbye ||= cover === CLOSING_WITH_GOODBYE;
   }
-  return true;
+  return goodbye;
 }
 
 // G30 (amends G28): a goodbye-only turn gets the goodbye clip and no LLM request.
