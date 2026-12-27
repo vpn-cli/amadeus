@@ -978,6 +978,7 @@ function getEffectTurnIds(eff: Effect): readonly number[] {
     case "run_tools":
     case "fail_pending_tools":
     case "record_vad_end":
+    case "record_mic_end":
     case "upsert_user_turn":
     case "commit_agent_turn":
     case "store_clip_turn":

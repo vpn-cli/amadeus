@@ -673,6 +673,13 @@ function handleVadEnd(
     return ignored(state);
   }
   const captureTurnId = state.captureTurnId!;
+  // The end of the mic range of the capture in the call record, for a VAD end
+  // with no record_vad_end: an echo, or speech in THINKING or SPEAKING.
+  const recordMicEnd: Effect = {
+    type: "record_mic_end",
+    turnId: captureTurnId,
+    t0Seq: event.t0Seq,
+  };
 
   if (state.state === "LISTENING") {
     if (state.fallbackPending) {
@@ -705,6 +712,7 @@ function handleVadEnd(
         state: clearCaptureFields(state),
         effects: [
           { type: "stt_finalize", turnId: captureTurnId },
+          recordMicEnd,
           {
             type: "log",
             level: "debug",
@@ -761,6 +769,7 @@ function handleVadEnd(
         state: clearCaptureFields(state),
         effects: [
           { type: "stt_finalize", turnId: captureTurnId },
+          recordMicEnd,
           {
             type: "log",
             level: "debug",
@@ -779,7 +788,7 @@ function handleVadEnd(
         speechInProgress: false,
         finalizeAt: event.at,
       },
-      effects: [{ type: "stt_finalize", turnId: captureTurnId }],
+      effects: [{ type: "stt_finalize", turnId: captureTurnId }, recordMicEnd],
     };
   }
 
@@ -788,6 +797,7 @@ function handleVadEnd(
   if (state.sttTurnOpen) {
     effects.push({ type: "stt_finalize", turnId: captureTurnId });
   }
+  effects.push(recordMicEnd);
   return {
     state: {
       ...state,

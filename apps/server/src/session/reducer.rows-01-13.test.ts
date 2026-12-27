@@ -816,7 +816,7 @@ describe("session reducer — rows 1–13", () => {
   });
 
   // Row 10: VAD_END
-  it("#10 VAD_END LISTENING (echoSuspect=true) discards capture, logs echo_discarded, arms silence", () => {
+  it("#10 VAD_END LISTENING (echoSuspect=true) discards capture, records mic end, logs echo_discarded, arms silence", () => {
     const ctx = makeContext({
       state: "LISTENING",
       captureTurnId: 2,
@@ -843,6 +843,7 @@ describe("session reducer — rows 1–13", () => {
     });
     expect(res.effects).toEqual([
       { type: "stt_finalize", turnId: 2 },
+      { type: "record_mic_end", turnId: 2, t0Seq: 12 },
       {
         type: "log",
         level: "debug",
@@ -962,7 +963,7 @@ describe("session reducer — rows 1–13", () => {
     ]);
   });
 
-  it("#10 VAD_END THINKING (captureOrigin=playback, echoSuspect=false) records finalizeAt without stt_final timer", () => {
+  it("#10 VAD_END THINKING (captureOrigin=playback, echoSuspect=false) records finalizeAt and mic end without stt_final timer", () => {
     const ctx = makeContext({
       state: "THINKING",
       activeTurnId: 1,
@@ -977,10 +978,13 @@ describe("session reducer — rows 1–13", () => {
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state).toEqual({ ...ctx, speechInProgress: false, finalizeAt: 3500 });
-    expect(res.effects).toEqual([{ type: "stt_finalize", turnId: 2 }]);
+    expect(res.effects).toEqual([
+      { type: "stt_finalize", turnId: 2 },
+      { type: "record_mic_end", turnId: 2, t0Seq: 20 },
+    ]);
   });
 
-  it("#10 VAD_END THINKING (captureOrigin=playback, echoSuspect=true) discards capture and logs echo_discarded", () => {
+  it("#10 VAD_END THINKING (captureOrigin=playback, echoSuspect=true) discards capture, records mic end and logs echo_discarded", () => {
     const ctx = makeContext({
       state: "THINKING",
       activeTurnId: 1,
@@ -999,6 +1003,7 @@ describe("session reducer — rows 1–13", () => {
     expect(res.state.echoSuspect).toBe(false);
     expect(res.effects).toEqual([
       { type: "stt_finalize", turnId: 2 },
+      { type: "record_mic_end", turnId: 2, t0Seq: 20 },
       {
         type: "log",
         level: "debug",
@@ -1009,7 +1014,7 @@ describe("session reducer — rows 1–13", () => {
     ]);
   });
 
-  it("#10 VAD_END SPEAKING (sttTurnOpen=true) finalizes without stt_final timer", () => {
+  it("#10 VAD_END SPEAKING (sttTurnOpen=true) finalizes and records mic end without stt_final timer", () => {
     const ctx = makeContext({
       state: "SPEAKING",
       activeTurnId: 1,
@@ -1024,7 +1029,29 @@ describe("session reducer — rows 1–13", () => {
       DEFAULT_SESSION_CONFIG,
     );
     expect(res.state).toEqual({ ...ctx, speechInProgress: false, finalizeAt: 3600 });
-    expect(res.effects).toEqual([{ type: "stt_finalize", turnId: 2 }]);
+    expect(res.effects).toEqual([
+      { type: "stt_finalize", turnId: 2 },
+      { type: "record_mic_end", turnId: 2, t0Seq: 22 },
+    ]);
+  });
+
+  it("#10 VAD_END SPEAKING (sttTurnOpen=false) records mic end only and keeps finalizeAt", () => {
+    const ctx = makeContext({
+      state: "SPEAKING",
+      activeTurnId: 1,
+      captureTurnId: 2,
+      captureOrigin: "playback",
+      speechInProgress: true,
+      sttTurnOpen: false,
+      finalizeAt: 3100,
+    });
+    const res = reduceWithState(
+      ctx,
+      ev.vadEnd({ turnId: 2, t0Seq: 24, vadEndMs: 576, at: 3650 }),
+      DEFAULT_SESSION_CONFIG,
+    );
+    expect(res.state).toEqual({ ...ctx, speechInProgress: false, finalizeAt: 3100 });
+    expect(res.effects).toEqual([{ type: "record_mic_end", turnId: 2, t0Seq: 24 }]);
   });
 
   it.each<SessionState>(["IDLE", "ENDED"])("#10 VAD_END ignored in %s", (st) => {
