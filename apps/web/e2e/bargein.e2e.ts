@@ -11,7 +11,7 @@ import {
   int16ToFloat32,
   parseWav,
 } from "@amadeus/audio";
-import { GetSessionResponseSchema } from "@amadeus/protocol";
+import { GetSessionResponseSchema, ResumeEventSchema } from "@amadeus/protocol";
 import { chromium } from "playwright";
 import { findAlignmentLag } from "../../../spikes/browser-capture/src/alignment.js";
 
@@ -47,6 +47,26 @@ const LEADING_SILENCE_MS = 2_000;
 const TURN2_PRE_ONSET_TARGET_MS = 7_000;
 const TRAILING_SILENCE_MS = 6_000;
 
+// Option on (`--two-stage`): the two-stage barge-in of apps/web/src/call/barge-in.ts.
+// pnpm can put a lone "--" before the script arguments, so the script ignores it.
+const SCRIPT_ARGS = process.argv.slice(2).filter((arg) => arg !== "--");
+const TWO_STAGE = SCRIPT_ARGS.includes("--two-stage");
+// A commit limit for this e2e only. It is not a production value (that value is a human decision).
+const TWO_STAGE_E2E_COMMIT_MS = 800;
+// Case short (continue): this many ms of speech-normal.wav from the Turn 2 label start replace
+// the Turn 2 clip at the same position in a second fake mic WAV.
+const SHORT_SOUND_MS = 200;
+// Case short: the trials of the continue case. Case long (commit) has RUNS trials.
+const TWO_STAGE_SHORT_RUNS = 5;
+// The silence around the short sound in the alignment reference (ms).
+const SHORT_REF_LEAD_MS = 100;
+const SHORT_REF_TAIL_MS = 200;
+const FALSE_INTERRUPT_LOG_TEXT = '"event":"false_interrupt"';
+const FALSE_INTERRUPT_LOG_WAIT_MS = 5_000;
+
+/** one-stage: option off (as today). long: option on, a commit. short: option on, a continue. */
+type TrialCase = "one-stage" | "long" | "short";
+
 interface BargeInProbeResult {
   readonly frameEndAtMs: number[];
   readonly capturedPcmBase64: string;
@@ -62,14 +82,25 @@ interface BargeInProbeResult {
   readonly playbackDoneEvents: Array<{
     readonly turn_id: number;
     readonly played_ms: number;
+    readonly sentAtPerfMs: number;
   }>;
+  readonly resumeEvents: Array<{
+    readonly raw: unknown;
+    readonly sentAtPerfMs: number;
+  }>;
+  /** performance.now() of each worklet "pause" post for Turn 1. */
+  readonly turn1PausePostsAtMs: number[];
+  /** performance.now() of each worklet "interrupt" post for Turn 1. */
+  readonly turn1InterruptPostsAtMs: number[];
   readonly visitedStates: string[];
 }
 
 interface RunMeasurement {
   readonly run: number;
+  readonly trialCase: TrialCase;
   readonly onsetToStopMs: number;
-  readonly detectToStopMs: number;
+  /** null in case short: the client sends no interrupt. */
+  readonly detectToStopMs: number | null;
   readonly audioCtxLatencyMs: number;
   readonly onsetToStopAcousticMs: number;
   readonly afterTurn1StartMs: number;
@@ -77,6 +108,24 @@ interface RunMeasurement {
   readonly vadTriggersDuringPlayback: number;
   readonly vadMisfiresDuringPlayback: number;
   readonly alignmentPeakNcc: number;
+  /** Count of resume events that the client sent in the trial. */
+  readonly resumeSent: number;
+  /** Count of resume events for Turn 1 that the client sent in the trial. */
+  readonly turn1ResumeSent: number;
+  /** Count of interrupt events for Turn 1 that the client sent in the trial. */
+  readonly turn1InterruptSent: number;
+  /** Count of worklet "pause" posts for Turn 1. */
+  readonly turn1PausePosts: number;
+  /** Case long: the first worklet "interrupt" post for Turn 1 minus the onset. */
+  readonly onsetToCommitMs: number | null;
+  /** Case short: paused_ms of the resume event. */
+  readonly pausedMs: number | null;
+  /** Case short: a playback_done for Turn 1 after the resume, with a larger played_ms. */
+  readonly playbackDoneAfterResume: boolean;
+  /** GET /sessions/<id>: Turn 1 has the outcome "ok" and the agent item is not interrupted. */
+  readonly turn1OutcomeOk: boolean;
+  /** GET /sessions/<id>: Turn 1 has the outcome "interrupted". */
+  readonly turn1OutcomeInterrupted: boolean;
 }
 
 function assert(condition: boolean, message: string): asserts condition {
@@ -167,6 +216,12 @@ async function stopProcess(proc: ChildProcess | null): Promise<void> {
 async function prepareBargeInFixtures(tempDir: string): Promise<{
   readonly fakeMicWavPath: string;
   readonly turn2Ref16k: Float32Array;
+  /** Option on, case short: the fake mic WAV with the short sound in place of the Turn 2 clip. */
+  readonly shortMicWavPath: string;
+  /** Silence (SHORT_REF_LEAD_MS) + the short sound + silence (SHORT_REF_TAIL_MS), at 16 kHz. */
+  readonly shortRef16k: Float32Array;
+  /** The sample of the short sound onset in shortRef16k. */
+  readonly shortRefOnsetSample: number;
 }> {
   const raw = new Uint8Array(await readFile(FIXTURE_WAV));
   const parsed = parseWav(raw);
@@ -228,7 +283,58 @@ async function prepareBargeInFixtures(tempDir: string): Promise<{
   const fakeMicWavPath = path.join(tempDir, "bargein-2turn-48k.wav");
   await writeFile(fakeMicWavPath, outWav);
 
-  return { fakeMicWavPath, turn2Ref16k };
+  // Option on, case short: the same composite, but the Turn 2 clip is silence, and a short
+  // sound (SHORT_SOUND_MS of speech-normal.wav from the Turn 2 label start) starts at the
+  // position of the Turn 2 label start.
+  const shortStart = Math.round(TURN2_LABEL_START_SEC * CAPTURE_SAMPLE_RATE);
+  const shortLength = Math.round((SHORT_SOUND_MS * CAPTURE_SAMPLE_RATE) / 1000);
+  const shortSlice16k = parsed.samples.subarray(
+    shortStart,
+    shortStart + shortLength,
+  );
+  assert(
+    shortSlice16k.length === shortLength,
+    `Expected ${shortLength} samples of the short sound, got ${shortSlice16k.length}`,
+  );
+  const shortComposite16k = new Int16Array(total16kSamples);
+  shortComposite16k.set(turn1Slice16k, leadSamples16k);
+  shortComposite16k.set(
+    shortSlice16k,
+    leadSamples16k +
+      turn1Slice16k.length +
+      midGapSamples16k +
+      TURN2_REF_ONSET_SAMPLE,
+  );
+  const shortResampler = createResampler({
+    inputRate: CAPTURE_SAMPLE_RATE,
+    outputRate: FAKE_MIC_TARGET_RATE,
+  });
+  const shortPcm48k = float32ToInt16(
+    shortResampler.process(int16ToFloat32(shortComposite16k)),
+  );
+  const shortMicWavPath = path.join(tempDir, "bargein-short-48k.wav");
+  await writeFile(
+    shortMicWavPath,
+    encodePcm16Wav(shortPcm48k, FAKE_MIC_TARGET_RATE, 1),
+  );
+
+  const shortRefOnsetSample = Math.round(
+    (SHORT_REF_LEAD_MS * CAPTURE_SAMPLE_RATE) / 1000,
+  );
+  const shortRef = new Int16Array(
+    shortRefOnsetSample +
+      shortLength +
+      Math.round((SHORT_REF_TAIL_MS * CAPTURE_SAMPLE_RATE) / 1000),
+  );
+  shortRef.set(shortSlice16k, shortRefOnsetSample);
+
+  return {
+    fakeMicWavPath,
+    turn2Ref16k,
+    shortMicWavPath,
+    shortRef16k: int16ToFloat32(shortRef),
+    shortRefOnsetSample,
+  };
 }
 
 function decodeCapturedBase64ToFloat32(base64: string): Float32Array {
@@ -243,12 +349,24 @@ function decodeCapturedBase64ToFloat32(base64: string): Float32Array {
 
 async function runSingleBargeInTrial(params: {
   readonly run: number;
+  readonly trialCase: TrialCase;
   readonly serverUrl: string;
-  readonly previewUrl: string;
+  readonly pageUrl: string;
   readonly fakeMicWavPath: string;
+  /** The alignment reference of the barge-in sound (Turn 2 clip, or the short sound). */
   readonly turn2Ref16k: Float32Array;
+  /** The sample of the speech onset in turn2Ref16k. */
+  readonly refOnsetSample: number;
 }): Promise<RunMeasurement> {
-  const { run, serverUrl, previewUrl, fakeMicWavPath, turn2Ref16k } = params;
+  const {
+    run,
+    trialCase,
+    serverUrl,
+    pageUrl,
+    fakeMicWavPath,
+    turn2Ref16k,
+    refOnsetSample,
+  } = params;
   const fakeMicArg = `--use-file-for-fake-audio-capture=${fakeMicWavPath}%noloop`;
   const browser = await chromium.launch({
     headless: true,
@@ -283,6 +401,9 @@ async function runSingleBargeInTrial(params: {
         audioCtxLatencyMs: 0,
         interruptEvents: [],
         playbackDoneEvents: [],
+        resumeEvents: [],
+        turn1PausePostsAtMs: [],
+        turn1InterruptPostsAtMs: [],
         visitedStates: [],
         playbackCtx: null,
       };
@@ -300,14 +421,25 @@ async function runSingleBargeInTrial(params: {
 
       const origPostMessage = MessagePort.prototype.postMessage;
       MessagePort.prototype.postMessage = function wrappedPostMessage(data, transfer) {
-        if (
+        // The stop of the playback is the first "interrupt" (option off) or the first "pause"
+        // (option on) for Turn 1. Option off never posts "pause".
+        const isTurn1Stop =
           data &&
           typeof data === "object" &&
-          data.type === "interrupt" &&
-          data.turnId === 1 &&
-          probe.tStopPerfMs === null
-        ) {
-          probe.tStopPerfMs = performance.now();
+          (data.type === "interrupt" || data.type === "pause") &&
+          data.turnId === 1;
+        // One time value for the stop and for the post list, so that onset_to_stop_ms and
+        // onset_to_pause_ms (option on) use the same time.
+        const postAtMs = isTurn1Stop ? performance.now() : 0;
+        if (isTurn1Stop) {
+          if (data.type === "pause") {
+            probe.turn1PausePostsAtMs.push(postAtMs);
+          } else {
+            probe.turn1InterruptPostsAtMs.push(postAtMs);
+          }
+        }
+        if (isTurn1Stop && probe.tStopPerfMs === null) {
+          probe.tStopPerfMs = postAtMs;
           const ctx = probe.playbackCtx;
           if (ctx) {
             const outLat = typeof ctx.outputLatency === "number" && ctx.outputLatency > 0 ? ctx.outputLatency : 0;
@@ -379,6 +511,12 @@ async function runSingleBargeInTrial(params: {
                 probe.playbackDoneEvents.push({
                   turn_id: parsed.turn_id,
                   played_ms: parsed.played_ms,
+                  sentAtPerfMs: performance.now(),
+                });
+              } else if (parsed && parsed.type === "resume") {
+                probe.resumeEvents.push({
+                  raw: parsed,
+                  sentAtPerfMs: performance.now(),
                 });
               }
             } catch {}
@@ -400,33 +538,47 @@ async function runSingleBargeInTrial(params: {
       window.WebSocket = WrappedWebSocket;
     })();`);
 
-    await page.goto(previewUrl, { waitUntil: "networkidle" });
+    await page.goto(pageUrl, { waitUntil: "networkidle" });
     await page.getByTestId("start-call-btn").click();
     await page.waitForSelector(
       '[data-testid="connection-status"][data-status="connected"]',
       { timeout: 15_000 },
     );
 
+    // Option off and case long: Turn 1 is interrupted and Turn 2 plays to its end.
+    // Case short: the client sends resume for Turn 1, and Turn 1 plays to its end.
     await page.waitForFunction(
-      () => {
+      (waitCase: TrialCase) => {
         const probe = (
           window as unknown as {
             __amadeusBargeIn?: {
               playbackDoneEvents: Array<{ turn_id: number }>;
               interruptEvents: Array<{ turn_id: number }>;
+              resumeEvents: Array<{ raw: unknown }>;
             };
           }
         ).__amadeusBargeIn;
         const serverState = document
           .querySelector('[data-testid="server-state"]')
           ?.getAttribute("data-state");
+        if (waitCase === "short") {
+          return (
+            Boolean(
+              probe?.resumeEvents.some(
+                (e) => (e.raw as { turn_id?: unknown }).turn_id === 1,
+              ),
+            ) &&
+            Boolean(probe?.playbackDoneEvents.some((e) => e.turn_id === 1)) &&
+            serverState === "LISTENING"
+          );
+        }
         return (
           Boolean(probe?.interruptEvents.some((e) => e.turn_id === 1)) &&
           Boolean(probe?.playbackDoneEvents.some((e) => e.turn_id === 2)) &&
           serverState === "LISTENING"
         );
       },
-      undefined,
+      trialCase,
       { timeout: 30_000, polling: 100 },
     );
 
@@ -464,7 +616,11 @@ async function runSingleBargeInTrial(params: {
             playbackDoneEvents: Array<{
               turn_id: number;
               played_ms: number;
+              sentAtPerfMs: number;
             }>;
+            resumeEvents: Array<{ raw: unknown; sentAtPerfMs: number }>;
+            turn1PausePostsAtMs: number[];
+            turn1InterruptPostsAtMs: number[];
             visitedStates: string[];
           };
         }
@@ -492,6 +648,9 @@ async function runSingleBargeInTrial(params: {
         audioCtxLatencyMs: p.audioCtxLatencyMs,
         interruptEvents: p.interruptEvents,
         playbackDoneEvents: p.playbackDoneEvents,
+        resumeEvents: p.resumeEvents,
+        turn1PausePostsAtMs: p.turn1PausePostsAtMs,
+        turn1InterruptPostsAtMs: p.turn1InterruptPostsAtMs,
         visitedStates: p.visitedStates,
       };
     });
@@ -506,15 +665,71 @@ async function runSingleBargeInTrial(params: {
       browserErrors.length === 0,
       `Run ${run}: browser errors:\n${browserErrors.join("\n")}`,
     );
-    assert(
-      rawProbe.interruptEvents.length === 1 &&
-        rawProbe.interruptEvents[0]!.turn_id === 1,
-      `Run ${run}: expected exactly 1 interrupt for turn 1 (a run with no barge-in fails), got ${JSON.stringify(rawProbe.interruptEvents)}`,
-    );
-    assert(
-      rawProbe.playbackDoneEvents.every((e) => e.turn_id !== 1),
-      `Run ${run}: Turn 1 sent playback_done despite barge-in`,
-    );
+    const turn1InterruptSent = rawProbe.interruptEvents.filter(
+      (e) => e.turn_id === 1,
+    ).length;
+    const turn1PausePosts = rawProbe.turn1PausePostsAtMs.length;
+    let pausedMs: number | null = null;
+    let playbackDoneAfterResume = false;
+    if (trialCase === "short") {
+      // Option on, case short: pause, then continue. No interrupt.
+      assert(
+        turn1PausePosts === 1,
+        `Run ${run} (case short): expected exactly 1 worklet pause for turn 1, got ${turn1PausePosts}`,
+      );
+      assert(
+        turn1InterruptSent === 0 &&
+          rawProbe.turn1InterruptPostsAtMs.length === 0,
+        `Run ${run} (case short): expected 0 interrupt for turn 1, got ${JSON.stringify(rawProbe.interruptEvents)} and ${rawProbe.turn1InterruptPostsAtMs.length} worklet interrupt posts`,
+      );
+      assert(
+        rawProbe.resumeEvents.length === 1,
+        `Run ${run} (case short): expected exactly 1 resume, got ${JSON.stringify(rawProbe.resumeEvents)}`,
+      );
+      const resumeSent = rawProbe.resumeEvents[0]!;
+      const resumeParsed = ResumeEventSchema.safeParse(resumeSent.raw);
+      assert(
+        resumeParsed.success && resumeParsed.data.turn_id === 1,
+        `Run ${run} (case short): expected a resume for turn 1 that passes ResumeEventSchema, got ${JSON.stringify(resumeSent.raw)}`,
+      );
+      const resume = resumeParsed.data;
+      pausedMs = resume.paused_ms;
+      playbackDoneAfterResume = rawProbe.playbackDoneEvents.some(
+        (e) =>
+          e.turn_id === 1 &&
+          e.sentAtPerfMs >= resumeSent.sentAtPerfMs &&
+          e.played_ms > resume.played_ms,
+      );
+      assert(
+        playbackDoneAfterResume,
+        `Run ${run} (case short): expected playback_done for turn 1 after the resume with played_ms > ${resume.played_ms}, got ${JSON.stringify(rawProbe.playbackDoneEvents)}`,
+      );
+    } else {
+      assert(
+        rawProbe.interruptEvents.length === 1 &&
+          rawProbe.interruptEvents[0]!.turn_id === 1,
+        `Run ${run}: expected exactly 1 interrupt for turn 1 (a run with no barge-in fails), got ${JSON.stringify(rawProbe.interruptEvents)}`,
+      );
+      assert(
+        rawProbe.playbackDoneEvents.every((e) => e.turn_id !== 1),
+        `Run ${run}: Turn 1 sent playback_done despite barge-in`,
+      );
+    }
+    if (trialCase === "long") {
+      // Option on, case long: pause, then commit. No resume.
+      assert(
+        turn1PausePosts === 1,
+        `Run ${run} (case long): expected exactly 1 worklet pause for turn 1, got ${turn1PausePosts}`,
+      );
+      assert(
+        rawProbe.turn1InterruptPostsAtMs.length === 1,
+        `Run ${run} (case long): expected exactly 1 worklet interrupt for turn 1, got ${rawProbe.turn1InterruptPostsAtMs.length}`,
+      );
+      assert(
+        rawProbe.resumeEvents.length === 0,
+        `Run ${run} (case long): expected 0 resume, got ${JSON.stringify(rawProbe.resumeEvents)}`,
+      );
+    }
     assert(
       rawProbe.firstTurn1ReplyFrameAtMs !== null,
       `Run ${run}: missing firstTurn1ReplyFrameAtMs`,
@@ -536,7 +751,7 @@ async function runSingleBargeInTrial(params: {
       `Run ${run}: weak alignment peakNcc=${alignment.peakNcc.toFixed(3)}`,
     );
 
-    const onsetSample = alignment.lagSamples + TURN2_REF_ONSET_SAMPLE;
+    const onsetSample = alignment.lagSamples + refOnsetSample;
     const seqOnset = Math.floor(onsetSample / CAPTURE_FRAME_SAMPLES);
     const frameEndSample = (seqOnset + 1) * CAPTURE_FRAME_SAMPLES;
     const frameEndAt = rawProbe.frameEndAtMs[seqOnset];
@@ -569,7 +784,15 @@ async function runSingleBargeInTrial(params: {
       onsetToStopMs > 0,
       `Run ${run}: expected positive onset_to_stop_ms, got ${onsetToStopMs}`,
     );
-    const detectToStopMs = rawProbe.interruptEvents[0]!.detect_to_stop_ms;
+    const detectToStopMs =
+      trialCase === "short"
+        ? null
+        : rawProbe.interruptEvents[0]!.detect_to_stop_ms;
+    const firstInterruptPostAtMs = rawProbe.turn1InterruptPostsAtMs[0];
+    const onsetToCommitMs =
+      trialCase === "long" && firstInterruptPostAtMs !== undefined
+        ? firstInterruptPostAtMs - tOnset
+        : null;
 
     const sessionRes = await fetch(
       `${serverUrl}/sessions/${encodeURIComponent(sessionId!)}`,
@@ -581,17 +804,31 @@ async function runSingleBargeInTrial(params: {
     const sessionJson = GetSessionResponseSchema.parse(await sessionRes.json());
     const m1 = sessionJson.metrics.find((m) => m.turn_id === 1);
     const m2 = sessionJson.metrics.find((m) => m.turn_id === 2);
-    assert(
-      m1?.outcome === "interrupted" && m1.detect_to_stop_ms !== null,
-      `Run ${run}: expected persisted Turn 1 interrupted metric with detect_to_stop_ms, got ${JSON.stringify(m1)}`,
+    const agent1 = sessionJson.transcript.find(
+      (item) => item.turn_id === 1 && item.role === "agent",
     );
-    assert(
-      m2?.outcome === "ok" && m2.detect_to_stop_ms === null,
-      `Run ${run}: expected persisted Turn 2 ok metric with null detect_to_stop_ms, got ${JSON.stringify(m2)}`,
-    );
+    const turn1OutcomeOk =
+      m1?.outcome === "ok" && agent1 !== undefined && !agent1.interrupted;
+    const turn1OutcomeInterrupted = m1?.outcome === "interrupted";
+    if (trialCase === "short") {
+      assert(
+        turn1OutcomeOk,
+        `Run ${run} (case short): expected persisted Turn 1 ok metric and a Turn 1 agent item with interrupted false, got ${JSON.stringify(m1)} and ${JSON.stringify(agent1)}`,
+      );
+    } else {
+      assert(
+        m1?.outcome === "interrupted" && m1.detect_to_stop_ms !== null,
+        `Run ${run}: expected persisted Turn 1 interrupted metric with detect_to_stop_ms, got ${JSON.stringify(m1)}`,
+      );
+      assert(
+        m2?.outcome === "ok" && m2.detect_to_stop_ms === null,
+        `Run ${run}: expected persisted Turn 2 ok metric with null detect_to_stop_ms, got ${JSON.stringify(m2)}`,
+      );
+    }
 
     return {
       run,
+      trialCase,
       onsetToStopMs,
       detectToStopMs,
       audioCtxLatencyMs: rawProbe.audioCtxLatencyMs,
@@ -601,6 +838,17 @@ async function runSingleBargeInTrial(params: {
       vadTriggersDuringPlayback,
       vadMisfiresDuringPlayback,
       alignmentPeakNcc: alignment.peakNcc,
+      resumeSent: rawProbe.resumeEvents.length,
+      turn1ResumeSent: rawProbe.resumeEvents.filter(
+        (e) => (e.raw as { turn_id?: unknown } | null)?.turn_id === 1,
+      ).length,
+      turn1InterruptSent,
+      turn1PausePosts,
+      onsetToCommitMs,
+      pausedMs,
+      playbackDoneAfterResume,
+      turn1OutcomeOk,
+      turn1OutcomeInterrupted,
     };
   } finally {
     await browser.close();
@@ -613,8 +861,13 @@ async function main(): Promise<void> {
   let previewProc: ChildProcess | null = null;
 
   try {
-    const { fakeMicWavPath, turn2Ref16k } =
-      await prepareBargeInFixtures(tempDir);
+    const {
+      fakeMicWavPath,
+      turn2Ref16k,
+      shortMicWavPath,
+      shortRef16k,
+      shortRefOnsetSample,
+    } = await prepareBargeInFixtures(tempDir);
     const dbPath = path.join(tempDir, "bargein-e2e.db");
     const serverPort = await getFreePort();
     const previewPort = await getFreePort();
@@ -631,7 +884,8 @@ async function main(): Promise<void> {
           ...process.env,
           PORT: String(serverPort),
           HOST: "127.0.0.1",
-          LOG_LEVEL: "warn",
+          // Option on: the e2e reads the false_interrupt log (level info) of the server.
+          LOG_LEVEL: TWO_STAGE ? "info" : "warn",
           DATABASE_PATH: dbPath,
           BARGEIN_TURN1_DURATION_MS: String(TURN1_DURATION_MS),
         },
@@ -643,6 +897,21 @@ async function main(): Promise<void> {
     serverProc.stderr?.on("data", (chunk: Buffer) => {
       serverStderr += chunk.toString();
     });
+
+    // Option on: count the server stdout lines with the false_interrupt log.
+    let falseInterruptLogLines = 0;
+    if (TWO_STAGE) {
+      let partialLine = "";
+      serverProc.stdout?.on("data", (chunk: Buffer) => {
+        const lines = (partialLine + chunk.toString()).split("\n");
+        partialLine = lines.pop() ?? "";
+        for (const line of lines) {
+          if (line.includes(FALSE_INTERRUPT_LOG_TEXT)) {
+            falseInterruptLogLines += 1;
+          }
+        }
+      });
+    }
 
     await waitForHttpOk(`${serverUrl}/healthz`, 15_000);
 
@@ -675,20 +944,62 @@ async function main(): Promise<void> {
 
     await waitForHttpOk(`${previewUrl}/`, 15_000);
 
+    const pageUrl = TWO_STAGE
+      ? `${previewUrl}/?bargein=two-stage&bargein_commit_ms=${TWO_STAGE_E2E_COMMIT_MS}`
+      : previewUrl;
+
+    // Option off: RUNS trials as today. Option on: RUNS trials of case long (commit) with the
+    // fake mic WAV of today, then TWO_STAGE_SHORT_RUNS trials of case short (continue).
     const results: RunMeasurement[] = [];
+    let falseInterruptLogOk = 0;
     for (let run = 1; run <= RUNS; run += 1) {
       const measurement = await runSingleBargeInTrial({
         run,
+        trialCase: TWO_STAGE ? "long" : "one-stage",
         serverUrl,
-        previewUrl,
+        pageUrl,
         fakeMicWavPath,
         turn2Ref16k,
+        refOnsetSample: TURN2_REF_ONSET_SAMPLE,
       });
       results.push(measurement);
     }
+    if (TWO_STAGE) {
+      for (let i = 1; i <= TWO_STAGE_SHORT_RUNS; i += 1) {
+        const run = RUNS + i;
+        const logLinesBefore = falseInterruptLogLines;
+        const measurement = await runSingleBargeInTrial({
+          run,
+          trialCase: "short",
+          serverUrl,
+          pageUrl,
+          fakeMicWavPath: shortMicWavPath,
+          turn2Ref16k: shortRef16k,
+          refOnsetSample: shortRefOnsetSample,
+        });
+        const deadline = Date.now() + FALSE_INTERRUPT_LOG_WAIT_MS;
+        while (
+          falseInterruptLogLines < logLinesBefore + 1 &&
+          Date.now() < deadline
+        ) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        assert(
+          falseInterruptLogLines === logLinesBefore + 1,
+          `Run ${run} (case short): expected 1 more server log line with ${FALSE_INTERRUPT_LOG_TEXT}, got ${falseInterruptLogLines - logLinesBefore}`,
+        );
+        falseInterruptLogOk += 1;
+        results.push(measurement);
+      }
+    }
 
+    const longRuns = results.filter((r) => r.trialCase === "long");
+    const shortRuns = results.filter((r) => r.trialCase === "short");
     const onsetValues = results.map((r) => r.onsetToStopMs);
-    const detectValues = results.map((r) => r.detectToStopMs);
+    // detect_to_stop_ms comes from the interrupt event, so case short has no value.
+    const detectValues = results
+      .map((r) => r.detectToStopMs)
+      .filter((v): v is number => v !== null);
     const acousticValues = results.map((r) => r.onsetToStopAcousticMs);
     const onsetMed = median(onsetValues);
     const onsetP90 = quantile(onsetValues, 0.9);
@@ -704,11 +1015,27 @@ async function main(): Promise<void> {
       (acc, r) => acc + r.vadMisfiresDuringPlayback,
       0,
     );
+    const resumeSentTotal = results.reduce((acc, r) => acc + r.resumeSent, 0);
+    const formatStat = (values: readonly number[]): string =>
+      `median=${median(values).toFixed(1)}, p90=${quantile(values, 0.9).toFixed(1)}, max=${maxVal(values).toFixed(1)}`;
 
     console.log("=== Chrome Barge-In E2E Report ===");
     console.log(
       `Flag: --use-file-for-fake-audio-capture=${fakeMicWavPath}%noloop`,
     );
+    if (TWO_STAGE) {
+      console.log(
+        `Flag (case short): --use-file-for-fake-audio-capture=${shortMicWavPath}%noloop`,
+      );
+      console.log(
+        `Mode: two-stage, bargein_commit_ms=${TWO_STAGE_E2E_COMMIT_MS}`,
+      );
+      console.log(
+        `Option: bargein=two-stage, bargein_commit_ms=${TWO_STAGE_E2E_COMMIT_MS}, short_sound_ms=${SHORT_SOUND_MS}`,
+      );
+    } else {
+      console.log(`Mode: one-stage, resume_sent=${resumeSentTotal}`);
+    }
     console.log(`Runs (n): ${results.length}`);
     console.log(
       `onset_to_stop_ms (ms): median=${onsetMed.toFixed(1)}, p90=${onsetP90.toFixed(1)}, max=${onsetMax.toFixed(1)}`,
@@ -722,9 +1049,55 @@ async function main(): Promise<void> {
     console.log(
       `vad-web during playback: triggers=${totalVadTriggers}, misfires=${totalVadMisfires}`,
     );
-    for (const r of results) {
+    if (TWO_STAGE) {
+      // Option on: the stop of the playback is the pause, so onset_to_pause_ms uses the same
+      // values as onset_to_stop_ms. detect_to_stop_ms is over the runs of case long only.
+      const commitValues = longRuns
+        .map((r) => r.onsetToCommitMs)
+        .filter((v): v is number => v !== null);
+      const pausedValues = shortRuns
+        .map((r) => r.pausedMs)
+        .filter((v): v is number => v !== null);
+      const count = (
+        runs: readonly RunMeasurement[],
+        pred: (r: RunMeasurement) => boolean,
+      ): number => runs.filter(pred).length;
+      const shortPause = count(shortRuns, (r) => r.turn1PausePosts === 1);
+      const shortResume = count(shortRuns, (r) => r.turn1ResumeSent === 1);
+      const shortInterrupt = count(shortRuns, (r) => r.turn1InterruptSent > 0);
+      const shortDone = count(shortRuns, (r) => r.playbackDoneAfterResume);
+      const shortOk = count(shortRuns, (r) => r.turn1OutcomeOk);
       console.log(
-        `  run=${r.run} onset_to_stop_ms=${r.onsetToStopMs.toFixed(1)} detect_to_stop_ms=${r.detectToStopMs.toFixed(2)} audioCtxLatencyMs=${r.audioCtxLatencyMs.toFixed(1)} afterStartMs=${r.afterTurn1StartMs.toFixed(1)} beforeEndMs=${r.beforeTurn1EndMs.toFixed(1)} triggers=${r.vadTriggersDuringPlayback} misfires=${r.vadMisfiresDuringPlayback} ncc=${r.alignmentPeakNcc.toFixed(3)}`,
+        `onset_to_pause_ms (ms): ${formatStat(onsetValues)}, n=${onsetValues.length}`,
+      );
+      console.log(
+        `onset_to_commit_ms (ms): ${formatStat(commitValues)}, n=${commitValues.length}`,
+      );
+      console.log(
+        `detect_to_stop_ms runs (n): ${detectValues.length} (case long)`,
+      );
+      console.log(
+        `case=short runs=${shortRuns.length} resume_sent=${shortResume} interrupt_sent=${shortInterrupt} playback_done_sent=${shortDone} turn1_outcome_ok=${shortOk}`,
+      );
+      console.log(
+        `case=long runs=${longRuns.length} interrupt_sent=${count(longRuns, (r) => r.turn1InterruptSent === 1)} resume_sent=${count(longRuns, (r) => r.resumeSent > 0)} turn1_outcome_interrupted=${count(longRuns, (r) => r.turn1OutcomeInterrupted)}`,
+      );
+      console.log(`Case commit, runs (n): ${longRuns.length}`);
+      console.log(`Case continue, runs (n): ${shortRuns.length}`);
+      const n = shortRuns.length;
+      console.log(
+        `continue: pause=${shortPause}/${n}, resume=${shortResume}/${n}, interrupt=${shortInterrupt}/${n}, outcome_ok=${shortOk}/${n}, false_interrupt_log=${falseInterruptLogOk}/${n}`,
+      );
+      console.log(`paused_ms (ms): ${formatStat(pausedValues)}`);
+    }
+    for (const r of results) {
+      const detectText =
+        r.detectToStopMs === null ? "-" : r.detectToStopMs.toFixed(2);
+      const twoStageText = TWO_STAGE
+        ? ` case=${r.trialCase === "long" ? "long" : "short"} onset_to_commit_ms=${r.onsetToCommitMs === null ? "-" : r.onsetToCommitMs.toFixed(1)} paused_ms=${r.pausedMs === null ? "-" : r.pausedMs.toFixed(1)}`
+        : "";
+      console.log(
+        `  run=${r.run} onset_to_stop_ms=${r.onsetToStopMs.toFixed(1)} detect_to_stop_ms=${detectText} audioCtxLatencyMs=${r.audioCtxLatencyMs.toFixed(1)} afterStartMs=${r.afterTurn1StartMs.toFixed(1)} beforeEndMs=${r.beforeTurn1EndMs.toFixed(1)} triggers=${r.vadTriggersDuringPlayback} misfires=${r.vadMisfiresDuringPlayback} ncc=${r.alignmentPeakNcc.toFixed(3)}${twoStageText}`,
       );
     }
 
