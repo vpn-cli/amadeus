@@ -2,6 +2,7 @@
 // - G4: speech that starts 950 ms after the goodbye is confirmed about 1226 ms after it, so a
 //   1000 ms grace ends the call first, and the 1500 ms default grace keeps the call open.
 // - G2: a noise capture with an empty final in the grace starts close_grace again, and the call ends.
+// - R2: a question that the STT gives as a held final in the goodbye clip starts a turn, and the call stays open.
 import type { ServerJsonEvent } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
 import { describe, expect, it } from "vitest";
@@ -52,10 +53,15 @@ interface CallResult {
   readonly closed: boolean;
 }
 
-/** "Bye." at 100-300 ms gets the goodbye clip; a second label follows after playback_done. */
+/** "Bye." at 100-300 ms gets the goodbye clip; a second label follows (after playback_done by default). */
 async function runGoodbyeCall(
   closeGraceMs: number,
-  second: { readonly label: VadLabel; readonly text: string },
+  second: {
+    readonly label: VadLabel;
+    readonly text: string;
+    /** The session state just after playback_done of the goodbye clip (default LISTENING). */
+    readonly stateAfterPlaybackDone?: "LISTENING" | "THINKING";
+  },
 ): Promise<CallResult> {
   const clock = new VirtualClock();
   const scheduler = new VirtualTimerScheduler(clock);
@@ -129,7 +135,7 @@ async function runGoodbyeCall(
       rt.handlePlaybackDone(clipTurnId, 777);
       playbackDoneSent = true;
       await flushMicrotasks();
-      expect(rt.state.state).toBe("LISTENING");
+      expect(rt.state.state).toBe(second.stateAfterPlaybackDone ?? "LISTENING");
     }
   }
   for (let i = 0; i < 100; i += 1) {
@@ -189,5 +195,19 @@ describe("close grace through the session runtime (G32)", () => {
     expect(result.callEndedAt!).toBeLessThan(PLAYBACK_DONE_AT + 500 + DEFAULT_SESSION_CONFIG.sttFinalMs + DEFAULT_SESSION_CONFIG.closeGraceMs + 1000);
     expect(result.userTurns).toEqual(["Bye."]);
     expect(result.llmUserTexts).toEqual([]);
+  });
+
+  it("R2: a question in the goodbye clip (a held final at playback_done) gets an answer, and the call stays open", async () => {
+    const question = "Wait, where is my order";
+    const result = await runGoodbyeCall(DEFAULT_SESSION_CONFIG.closeGraceMs, {
+      // VAD_END comes about 576 ms after the end of speech, so the final arrives before playback_done at 2000 ms.
+      label: { index: 2, startMs: 1000, endMs: 1300, text: "order" },
+      text: question,
+      stateAfterPlaybackDone: "THINKING",
+    });
+    expect(result.callEnded).toEqual([]);
+    expect(result.closed).toBe(false);
+    expect(result.userTurns).toEqual(["Bye.", question]);
+    expect(result.llmUserTexts).toEqual([question]);
   });
 });

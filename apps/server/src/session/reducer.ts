@@ -1,3 +1,4 @@
+import { endsWithGoodbye } from "../pipeline/closing-turn.js";
 import { isBadPreToolAck } from "../pipeline/pretool-ack.js";
 import { computeHeardPrefix } from "./heard.js";
 import {
@@ -1573,12 +1574,27 @@ function handlePlaybackDone(
     closeRequested = state.closeAfterPlayback && !fullText.includes("?");
   }
 
-  const listening = playbackDoneToListening(
-    clearActiveTurnFields(state),
-    event,
-    config,
-    effects,
-  );
+  const baseNext = clearActiveTurnFields(state);
+  if (
+    closeRequested &&
+    baseNext.captureOrigin === "playback" &&
+    baseNext.captureTurnId !== null &&
+    baseNext.heldFinalText !== "" &&
+    !endsWithGoodbye(baseNext.heldFinalText)
+  ) {
+    // [PROPOSED G32] A held final that does not end with a goodbye is a new request
+    // ("wait, where is my order"). Keep it through the row 27 path, and do not ask for the end.
+    effects.push({
+      type: "log",
+      level: "info",
+      event: "close_held_final_kept",
+      turnId,
+      details: { captureTurnId: baseNext.captureTurnId },
+    });
+    return promoteOrContinueCapture(baseNext, event.at, config, effects);
+  }
+
+  const listening = playbackDoneToListening(baseNext, event, config, effects);
   if (!closeRequested) {
     return listening;
   }
