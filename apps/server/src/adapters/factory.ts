@@ -9,6 +9,7 @@ import {
   parseLlmModels,
 } from "../session/config.js";
 import type { LlmModelEntry, LlmProvider, SessionConfig } from "../session/types.js";
+import type { SummaryProvider } from "../summary/config.js";
 import { selectSystemPrompt, type ContextPlacement } from "../pipeline/prompt.js";
 import {
   helpSearchDefaultFor,
@@ -1073,9 +1074,18 @@ export function prepareAgentAdapters(options: {
 export const FAKE_SUMMARY_REPLY =
   '{"intent":"Fake summary: the caller spoke with the agent.","orders":[],"result":"Fake summary: no real model wrote this text.","follow_up":null}';
 
+/** The max_tokens and the temperature of each summary request, for each provider. */
+const SUMMARY_MAX_TOKENS = 1024;
+const SUMMARY_TEMPERATURE = 0;
+
 export interface SummaryLlmAdapterOptions {
   /** The model of the summary request (CALL_SUMMARY_MODEL). */
   readonly model: string;
+  /**
+   * The provider of a real summary LLM (CALL_SUMMARY_PROVIDER). Default: "groq".
+   * The fake and demo LLM selections ignore it.
+   */
+  readonly provider?: SummaryProvider;
   readonly scheduler: AdapterScheduler;
   /** Default: process.env. */
   readonly env?: Record<string, string | undefined>;
@@ -1084,10 +1094,13 @@ export interface SummaryLlmAdapterOptions {
 }
 
 /**
- * Gives the LlmAdapter of the call summary, with the summary model. The provider
- * is the LLM provider of the adapter selection (LLM_PROVIDER or VOICE_ADAPTERS).
- * The fake provider replies FAKE_SUMMARY_REPLY and reads no key. The groq provider
- * reads GROQ_API_KEY and throws if it is absent. The function makes no network call.
+ * Gives the LlmAdapter of the call summary, with the summary model. The fake and
+ * demo LLM selections (LLM_PROVIDER or VOICE_ADAPTERS) reply FAKE_SUMMARY_REPLY and
+ * read no key. Else options.provider selects the adapter:
+ * - "groq" (default): reads GROQ_API_KEY and throws if it is absent.
+ * - "local": reads LOCAL_LLM_BASE_URL and throws an Error that names it if it is
+ *   absent or not valid. It sends no authorization header and needs no key.
+ * Both get maxTokens 1024 and temperature 0. The function makes no network call.
  */
 export function createSummaryLlmAdapter(
   options: SummaryLlmAdapterOptions,
@@ -1103,6 +1116,27 @@ export function createSummaryLlmAdapter(
     });
   }
 
+  if ((options.provider ?? "groq") === "local") {
+    const baseUrl = emptyToUndefined(env.LOCAL_LLM_BASE_URL);
+    if (baseUrl === undefined) {
+      throw new Error(
+        "Missing required environment variable: LOCAL_LLM_BASE_URL. CALL_SUMMARY_PROVIDER=local needs the URL of the local OpenAI-compatible server.",
+      );
+    }
+    return createLocalLlmAdapter({
+      // A wrong value throws an Error that names LOCAL_LLM_BASE_URL.
+      baseUrl: parseLocalLlmBaseUrl(baseUrl),
+      model: options.model,
+      maxTokens: SUMMARY_MAX_TOKENS,
+      temperature: SUMMARY_TEMPERATURE,
+      dispatcher: createGroqHttpAgent(),
+      ...(options.promptVersion !== undefined
+        ? { promptVersion: options.promptVersion }
+        : {}),
+      ...(options.logger !== undefined ? { logger: options.logger } : {}),
+    });
+  }
+
   const apiKey = requireEnvKey(env, "GROQ_API_KEY");
   const entry = DEFAULT_LLM_MODELS.find(
     (m) => m.provider === "groq" && m.model === options.model,
@@ -1110,8 +1144,8 @@ export function createSummaryLlmAdapter(
   return new GroqLlmAdapter({
     apiKey,
     model: options.model,
-    maxTokens: 1024,
-    temperature: 0,
+    maxTokens: SUMMARY_MAX_TOKENS,
+    temperature: SUMMARY_TEMPERATURE,
     dispatcher: createGroqHttpAgent(),
     ...(entry !== undefined ? { reasoningEffort: entry.reasoningEffort } : {}),
     ...(entry?.reasoningFormat !== undefined

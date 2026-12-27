@@ -316,6 +316,105 @@ describe("createSummaryLlmAdapter: groq provider", () => {
   });
 });
 
+describe("createSummaryLlmAdapter: local provider", () => {
+  const LOCAL_ENV = { LLM_PROVIDER: "groq", LOCAL_LLM_BASE_URL: "http://127.0.0.1:8081/v1/" } as const;
+
+  it("gives the local adapter with the base URL, maxTokens 1024, temperature 0, no key and a new agent", () => {
+    const agentsBefore = recorded.agents.length;
+    const logger = createTestLogger();
+    const adapter = createSummaryLlmAdapter({
+      model: "qwen3-4b-instruct-2507",
+      provider: "local",
+      scheduler: newScheduler(),
+      // No GROQ_API_KEY: the local provider reads no key.
+      env: LOCAL_ENV,
+      promptVersion: "summary-v1",
+      logger,
+    });
+    expect(adapter.name).toBe("local");
+    expect(adapter.model).toBe("qwen3-4b-instruct-2507");
+    const options = lastGroqOptions();
+    expect(options.name).toBe("local");
+    expect(options.apiKey).toBe("");
+    expect(options.baseUrl).toBe("http://127.0.0.1:8081/v1");
+    expect(options.model).toBe("qwen3-4b-instruct-2507");
+    expect(options.maxTokens).toBe(1024);
+    expect(options.temperature).toBe(0);
+    expect("reasoningEffort" in options).toBe(false);
+    expect("reasoningFormat" in options).toBe(false);
+    expect(options.promptVersion).toBe("summary-v1");
+    expect(options.logger).toBe(logger);
+    expect(recorded.agents).toHaveLength(agentsBefore + 1);
+    expect(options.dispatcher).toBe(recorded.agents.at(-1));
+  });
+
+  it("a model with a groq entry still gets no reasoning options with the local provider", () => {
+    createSummaryLlmAdapter({
+      model: "openai/gpt-oss-20b",
+      provider: "local",
+      scheduler: newScheduler(),
+      env: LOCAL_ENV,
+    });
+    const options = lastGroqOptions();
+    expect(options.name).toBe("local");
+    expect("reasoningEffort" in options).toBe(false);
+    expect("reasoningFormat" in options).toBe(false);
+  });
+
+  it("throws an Error that names LOCAL_LLM_BASE_URL when it is absent or blank", () => {
+    for (const value of [undefined, "", "   "]) {
+      expect(() =>
+        createSummaryLlmAdapter({
+          model: "qwen3-4b-instruct-2507",
+          provider: "local",
+          scheduler: newScheduler(),
+          env: { LLM_PROVIDER: "groq", GROQ_API_KEY: "test-key", LOCAL_LLM_BASE_URL: value },
+        }),
+      ).toThrow(/LOCAL_LLM_BASE_URL/);
+    }
+    expect(recorded.groqOptions).toHaveLength(0);
+  });
+
+  it("throws an Error that names LOCAL_LLM_BASE_URL when it is not an http or https URL", () => {
+    for (const value of ["not a url", "ftp://127.0.0.1:8081/v1"]) {
+      expect(() =>
+        createSummaryLlmAdapter({
+          model: "qwen3-4b-instruct-2507",
+          provider: "local",
+          scheduler: newScheduler(),
+          env: { LLM_PROVIDER: "groq", LOCAL_LLM_BASE_URL: value },
+        }),
+      ).toThrow(/Invalid LOCAL_LLM_BASE_URL/);
+    }
+    expect(recorded.groqOptions).toHaveLength(0);
+  });
+
+  it("the fake and demo LLM selections give the fake summary adapter, also with the local provider", () => {
+    for (const env of [{ VOICE_ADAPTERS: "fake" }, { VOICE_ADAPTERS: "demo" }, { LLM_PROVIDER: "fake" }]) {
+      const adapter = createSummaryLlmAdapter({
+        model: "qwen3-4b-instruct-2507",
+        provider: "local",
+        scheduler: newScheduler(),
+        env,
+      });
+      expect(adapter.name).toBe("fake-llm");
+    }
+    expect(recorded.groqOptions).toHaveLength(0);
+  });
+
+  it("the provider groq is the same as no provider, and ignores LOCAL_LLM_BASE_URL", () => {
+    const adapter = createSummaryLlmAdapter({
+      model: "openai/gpt-oss-20b",
+      provider: "groq",
+      scheduler: newScheduler(),
+      env: { ...GROQ_ENV, LOCAL_LLM_BASE_URL: "http://127.0.0.1:8081/v1" },
+    });
+    expect(adapter.name).toBe("groq");
+    expect(lastGroqOptions().apiKey).toBe("test-key");
+    expect(lastGroqOptions().baseUrl).toBeUndefined();
+  });
+});
+
 describe("createSummaryLlmAdapter: the call adapters do not change", () => {
   it("prepareAgentAdapters still gives the call chain with its own options", () => {
     const prepared = prepareAgentAdapters({

@@ -17,7 +17,7 @@ describe("verify S1: loadSummaryConfig", () => {
   });
 
   it("an empty environment gives the default config, equal to SUMMARY_CONFIG_OFF", () => {
-    const expected = { enabled: false, model: "openai/gpt-oss-20b", timeoutMs: 15000 };
+    const expected = { enabled: false, model: "openai/gpt-oss-20b", timeoutMs: 15000, provider: "groq" };
     expect(loadSummaryConfig({})).toEqual(expected);
     expect(SUMMARY_CONFIG_OFF).toEqual(expected);
   });
@@ -82,6 +82,6 @@ describe("verify S1: loadSummaryConfig", () => {
         CALL_SUMMARY_MODEL: "fake-summary",
         CALL_SUMMARY_TIMEOUT_MS: "8000",
       }),
-    ).toEqual({ enabled: true, model: "fake-summary", timeoutMs: 8000 });
+    ).toEqual({ enabled: true, model: "fake-summary", timeoutMs: 8000, provider: "groq" });
   });
 });
