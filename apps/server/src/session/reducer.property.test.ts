@@ -1,6 +1,5 @@
 import fc from "fast-check";
 import { afterAll, describe, expect, it } from "vitest";
-import { endsWithGoodbye } from "../pipeline/closing-turn.js";
 import { isBadPreToolAck } from "../pipeline/pretool-ack.js";
 import { createInitialContext, DEFAULT_SESSION_CONFIG } from "./config.js";
 import { reduceWithState } from "./emit-state.js";
@@ -1070,7 +1069,7 @@ describe("session reducer — property invariants (G9)", () => {
     sttFinalTimeoutInClose: 0,
     closeFallbackClipCleared: 0,
     closeKeptOpen: 0,
-    openCaptureAtPlaybackDone: 0,
+    captureAtPlaybackDone: 0,
     voicedWithHeldFinal: 0,
     closeEligibleTurn: 0,
   };
@@ -1373,11 +1372,10 @@ describe("session reducer — property invariants (G9)", () => {
             }
             // Invariant 21 (G32): a live TIMEOUT(stt_final) in LISTENING finds a confirmed capture that is
             // not an echo suspect, and it clears a close request; a fallback clip clears it;
-            // PLAYBACK_DONE never starts a turn from a held final; a playback capture with a pending or
-            // partial result, or with a held final that does not end with a goodbye, gives no close
-            // request (F3, P1); VOICED_AFTER_REF never moves a held final into the capture text (P2);
-            // only the row 13 STT_FINAL path of a listening capture with no carried text sets
-            // closeAfterPlayback (round 8 A).
+            // PLAYBACK_DONE never starts a turn from a held final; any capture at PLAYBACK_DONE gives no
+            // close request (round 8 B); VOICED_AFTER_REF never moves a held final into the capture
+            // text (P2); only the row 13 STT_FINAL path of a listening capture with no carried text
+            // sets closeAfterPlayback (round 8 A); close_grace runs only with no capture.
             if (
               event.type === "TIMEOUT" &&
               event.key === "stt_final" &&
@@ -1402,21 +1400,14 @@ describe("session reducer — property invariants (G9)", () => {
             }
             if (event.type === "PLAYBACK_DONE") {
               expect(res1.effects.some((e) => e.type === "start_llm")).toBe(false);
-              const heldGoodbye = prevState.heldFinalText !== "" && endsWithGoodbye(prevState.heldFinalText);
-              const openResult =
+              const anyCapture =
+                prevState.captureTurnId !== null ||
+                prevState.heldFinalText !== "" ||
                 prevState.finalizeAt !== null ||
-                prevState.sttTurnOpen ||
                 prevState.captureFinalText !== "" ||
-                prevState.heldFinalText !== "";
-              if (
-                prevState.state === "SPEAKING" &&
-                res1.state.state === "LISTENING" &&
-                prevState.captureOrigin === "playback" &&
-                prevState.captureTurnId !== null &&
-                openResult &&
-                !heldGoodbye
-              ) {
-                branchCounts.openCaptureAtPlaybackDone += 1;
+                prevState.sttTurnOpen;
+              if (prevState.state === "SPEAKING" && res1.state.state === "LISTENING" && anyCapture) {
+                branchCounts.captureAtPlaybackDone += 1;
                 expect(res1.state.closeRequested).toBe(false);
                 expect(res1.state.closeGracePending).toBe(false);
               }
@@ -1437,6 +1428,9 @@ describe("session reducer — property invariants (G9)", () => {
                 expect(prevState.captureOrigin).toBe("listening");
                 expect(prevState.turnUserText).toBe("");
               }
+            }
+            if (res1.state.closeGracePending) {
+              expect(res1.state.captureTurnId).toBeNull();
             }
             if (event.type === "VOICED_AFTER_REF" && prevState.state === "LISTENING") {
               expect(res1.state.state).toBe("LISTENING");
@@ -1604,11 +1598,11 @@ describe("session reducer — property invariants (G9)", () => {
     expect(branchCounts.closeGraceRestarted).toBeGreaterThan(0);
   });
 
-  it("reaches the G32 branches: TIMEOUT(stt_final) in a close request, a fallback clip that clears it, an open playback capture that keeps the call open VOICED_AFTER_REF with a held final and a close-eligible turn", () => {
+  it("reaches the G32 branches: TIMEOUT(stt_final) in a close request, a fallback clip that clears it, a capture at PLAYBACK_DONE that keeps the call open, VOICED_AFTER_REF with a held final and a close-eligible turn", () => {
     expect(branchCounts.sttFinalTimeoutInClose).toBeGreaterThan(0);
     expect(branchCounts.closeFallbackClipCleared).toBeGreaterThan(0);
     expect(branchCounts.closeKeptOpen).toBeGreaterThan(0);
-    expect(branchCounts.openCaptureAtPlaybackDone).toBeGreaterThan(0);
+    expect(branchCounts.captureAtPlaybackDone).toBeGreaterThan(0);
     expect(branchCounts.voicedWithHeldFinal).toBeGreaterThan(0);
     expect(branchCounts.closeEligibleTurn).toBeGreaterThan(0);
   });

@@ -1,4 +1,3 @@
-import { endsWithGoodbye } from "../pipeline/closing-turn.js";
 import { isBadPreToolAck } from "../pipeline/pretool-ack.js";
 import { computeHeardPrefix } from "./heard.js";
 import {
@@ -1591,11 +1590,11 @@ function handlePlaybackDone(
   }
 
   // [PROPOSED G32] The row 26 echo rules apply to a playback capture as before, and no turn
-  // starts from it. G32 ends a call only with clear proof: a playback capture with a pending or
-  // partial result, or with a held final that does not end with a goodbye, is no clear proof of
-  // the end. Then the call stays open: no close request, and the silence timer applies.
+  // starts from it. G32 ends a call only with clear proof: any capture at PLAYBACK_DONE is no
+  // clear proof of the end. Then the call stays open: no close request, and the silence timer
+  // applies.
   const baseNext = clearActiveTurnFields(state);
-  if (closeRequested && hasOpenPlaybackCapture(baseNext)) {
+  if (closeRequested && hasPlaybackCapture(baseNext)) {
     closeRequested = false;
     effects.push({
       type: "log",
@@ -1609,8 +1608,8 @@ function handlePlaybackDone(
   if (!closeRequested) {
     return listening;
   }
-  // [PROPOSED G32] The derived close-grace rule (applyCloseGrace) starts close_grace after the
-  // row 26 echo rules: an echo-suspect capture does not stop it.
+  // [PROPOSED G32] Here the state is LISTENING with no capture, so the derived close-grace rule
+  // (applyCloseGrace) starts close_grace.
   return {
     state: { ...listening.state, closeRequested: true },
     effects: [
@@ -1621,22 +1620,16 @@ function handlePlaybackDone(
 }
 
 /**
- * [PROPOSED G32] A playback capture with an open STT turn (speech or a final still to come:
- * sttTurnOpen, finalizeAt), a partial result (captureFinalText) or a held final, and no held
- * final that ends with a goodbye. An echo tail at PLAYBACK_DONE is such a capture.
+ * [PROPOSED G32] A capture from the playback, or a result of one: an open capture, a held final,
+ * a pending final, a partial result or an open STT turn. Also a held goodbye is such a capture.
  */
-function hasOpenPlaybackCapture(state: SessionContext): boolean {
-  if (state.captureOrigin !== "playback" || state.captureTurnId === null) {
-    return false;
-  }
-  if (state.heldFinalText !== "" && endsWithGoodbye(state.heldFinalText)) {
-    return false;
-  }
+function hasPlaybackCapture(state: SessionContext): boolean {
   return (
+    state.captureTurnId !== null ||
+    state.heldFinalText !== "" ||
     state.finalizeAt !== null ||
-    state.sttTurnOpen ||
     state.captureFinalText !== "" ||
-    state.heldFinalText !== ""
+    state.sttTurnOpen
   );
 }
 
@@ -3014,10 +3007,10 @@ function applyDerivedSilence(
 /**
  * [PROPOSED G32] The derived close-grace rule. It runs after each transition:
  * - A new active turn (a reply, a clip or a goodbye clip) or the end of the call clears closeRequested.
- * - close_grace runs only while closeRequested is true and the state is LISTENING with no capture
- *   or an echo-suspect capture. It starts with a new gen each time that this becomes true,
- *   for example after a capture that gave no turn.
- * - A capture that is not an echo suspect cancels close_grace. closeRequested stays true.
+ * - close_grace runs only while closeRequested is true and the state is LISTENING with no capture.
+ *   It starts with a new gen each time that this becomes true, for example after a capture that
+ *   gave no turn.
+ * - A capture cancels close_grace. closeRequested stays true.
  */
 function applyCloseGrace(result: ReduceResult, config: SessionConfig): ReduceResult {
   const next = result.state;
@@ -3027,9 +3020,7 @@ function applyCloseGrace(result: ReduceResult, config: SessionConfig): ReduceRes
   const requested =
     next.closeRequested && next.state !== "ENDED" && next.activeTurnId === null;
   const graceAllowed =
-    requested &&
-    next.state === "LISTENING" &&
-    (next.captureTurnId === null || next.echoSuspect);
+    requested && next.state === "LISTENING" && next.captureTurnId === null;
 
   if (graceAllowed) {
     if (next.closeGracePending) {
