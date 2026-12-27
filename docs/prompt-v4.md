@@ -85,7 +85,7 @@ The pure function `isGoodbyeOnly` compares the text with the list. These are its
 
 Thus "Thanks, bye." matches, but "Bye, where is my order?" does not match.
 
-The reducer calls `startGoodbyeReply` for such a turn, and the server logs `goodbye_reply`. The call does not end. After the clip, the state goes back to `LISTENING`. A longer goodbye text starts an LLM request as before, and rule G28 applies.
+The reducer calls `startGoodbyeReply` for such a turn, and the server logs `goodbye_reply`. Rule G32 in [DESIGN.md](DESIGN.md) changes the end of the turn: the call ends after the clip, with the end reason `user_end_call`. A longer goodbye text starts an LLM request as before, and rule G28 applies. If the reply of that closing turn has no question mark and the turn has no tool call, the call also ends after the reply.
 
 This change is in the reducer, not in the prompt. Thus it applies to each prompt version and to each LLM provider.
 

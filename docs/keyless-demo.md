@@ -50,7 +50,7 @@ Line 2 names the seeded order 1042. It causes one `get_order_status` tool call w
 
 Lines 3 and 4 do not name an order. Their replies use the tool result of turn 2, which is in the history of the call.
 
-After line 5, the script starts again at line 1. Thus the turn after the last line gets the text of line 1. The call does not stop after line 5: click End Call to stop it.
+Line 5 is a closing turn (rule G28 in [DESIGN.md](DESIGN.md)), and its reply has no question mark. Thus the server ends the call after the reply of line 5, with the end reason `user_end_call` (rule G32). If you interrupt that reply, the call stays open. Then the script starts again at line 1, and the next turn gets the text of line 1.
 
 Each call starts at line 1, because each call gets new demo adapters.
 
