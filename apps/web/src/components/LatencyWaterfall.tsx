@@ -38,7 +38,7 @@ function WaterfallRow({ bar, scaleMs, reducedMotion }: WaterfallRowProps) {
       data-placed={placed ? "true" : "false"}
       className="border-t border-line"
     >
-      <th scope="row" className="py-2 pr-3 text-left align-middle font-normal whitespace-nowrap">
+      <th scope="row" className="py-2 pr-3 text-left align-middle font-normal sm:whitespace-nowrap">
         <span data-testid="waterfall-label" className="block text-sm text-text">
           {bar.label}
         </span>
@@ -59,7 +59,7 @@ function WaterfallRow({ bar, scaleMs, reducedMotion }: WaterfallRowProps) {
         {formatMs(bar.valueMs)}
       </td>
       <td className="w-full py-2 align-middle">
-        <div aria-hidden="true" className="relative h-3 w-full min-w-30 bg-raised">
+        <div aria-hidden="true" className="relative h-3 w-full min-w-20 bg-raised sm:min-w-30">
           <div
             data-testid="waterfall-fill"
             data-waterfall-bar={bar.field}
@@ -92,8 +92,9 @@ export function WaterfallTable({ waterfall, reducedMotion }: { readonly waterfal
               Time
             </th>
             <td aria-hidden="true" className="pb-1">
-              <div className="flex justify-between tabular-nums">
-                <span>{formatMs(0)}</span>
+              {/* A phone has no room for both ends of the axis. The bars start at 0. */}
+              <div className="flex justify-end tabular-nums whitespace-nowrap sm:justify-between">
+                <span className="hidden sm:inline">{formatMs(0)}</span>
                 <span>{formatMs(waterfall.scaleMs)}</span>
               </div>
             </td>
