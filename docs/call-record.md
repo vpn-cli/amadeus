@@ -89,6 +89,7 @@ All offsets are in ms from the start of the audio data of the file. Each offset 
 
 - `mic.start_ms` is the mic frame number of the start of speech, multiplied by 20 ms. If the turn has more than one start of speech, the first one counts.
 - `mic.end_ms` is the mic frame number of the end of speech plus 1, multiplied by 20 ms. If the turn has more than one end of speech, the last one counts.
+- This rule also applies to a turn with no transcript, for example an echo, or a short sound while the agent thinks or speaks.
 - If the turn has a start of speech but no end of speech, `mic.end_ms` is the end of the mic file.
 - `mic` is `null` when the turn has no start of speech, for example a turn with only agent audio.
 - `agent.start_ms` is the count of agent bytes before the first frame of the turn, divided by 48. The agent file has 48 bytes in each ms.
