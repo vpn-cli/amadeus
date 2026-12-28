@@ -20,7 +20,8 @@ describe("pipeline/order-intent bare order number (G33)", () => {
     ["451 289.", "451289"],
     ["451-289", "451289"],
     ["1 0 8 9.", "1089"],
-    ["1042 1089", "1042"],
+    // "Ten forty-two" for order 1042.
+    ["10 42.", "1042"],
     // Short lead words.
     ["It's 451289.", "451289"],
     ["It\u2019s 451289.", "451289"],
@@ -46,8 +47,12 @@ describe("pipeline/order-intent bare order number (G33)", () => {
     "It's 100.",
     "42",
     "1 0 4",
-    // A phone number: the first group of rule G27 has 3 digits.
+    // A group of more than 3 digits: rule G27 does not join the groups, and a part is a wrong ID.
+    "4512 89.",
+    "1042 1089",
     "555-123-4567",
+    "98765 43210",
+    "2025-12-28",
     // A number with other words is not only an order number.
     "I was born in 1985.",
     "It costs 1500 rupees.",

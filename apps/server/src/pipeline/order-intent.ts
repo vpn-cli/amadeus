@@ -53,7 +53,8 @@ function joinDigitGroups(captured: string): string {
 
 /**
  * G33: the order ID of a turn that is only an order number, for example `451289.` or
- * `Yes, it's 451 289.`. Gives null for each other text and for an ID of fewer than 4 digits.
+ * `Yes, it's 451 289.`. Gives null for each other text and for an ID of fewer than 4 digits. Also
+ * gives null when rule G27 does not join all digit groups, because a part of a number is a wrong ID.
  */
 function bareOrderId(userText: string): string | null {
   const captured = BARE_ORDER_NUMBER_RE.exec(userText.replace(CURLY_APOSTROPHE_RE, "'"))?.[1];
@@ -61,7 +62,8 @@ function bareOrderId(userText: string): string | null {
     return null;
   }
   const id = joinDigitGroups(captured);
-  return id.length >= MIN_BARE_ORDER_DIGITS ? id : null;
+  const hasAllDigits = id === captured.replace(/[ -]/g, "");
+  return hasAllDigits && id.length >= MIN_BARE_ORDER_DIGITS ? id : null;
 }
 
 /**
