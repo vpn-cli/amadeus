@@ -17,6 +17,7 @@
     "help-search-report": "tsx scripts/help-search-report.ts",
     "help-retriever-compare": "tsx scripts/help-retriever-compare.ts",
     "model:embeddings": "tsx scripts/download-embeddings-model.ts",
+    "model:smart-turn": "tsx scripts/download-smart-turn-model.ts",
     "llm-failover-cost": "tsx scripts/llm-failover-cost.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

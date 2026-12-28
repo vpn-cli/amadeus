@@ -70,6 +70,7 @@ import {
   type TurnDetectorConfig,
   type TurnDetectorName,
 } from "./turn-detector/config.js";
+import { resolveSmartTurnModelPath } from "./turn-detector/smart-turn-files.js";
 import { TextRuleTurnDetectorAdapter } from "./turn-detector/text-rule.js";
 import {
   preloadSileroModel,
@@ -398,6 +399,16 @@ export function loadTurnDetectorConfig(
     );
   }
   return { detector, policy, scoreTimeoutMs };
+}
+
+/**
+ * Reads SMART_TURN_MODEL_PATH: the path of the Smart Turn model file. Only this file
+ * reads the variable. No value, an empty value or spaces only give
+ * apps/server/models/smart-turn/smart-turn-v3.2-cpu.onnx. A relative value resolves
+ * from the repo root. The loader does no I/O: it does not examine the file.
+ */
+export function loadSmartTurnModelPath(env: Record<string, string | undefined> = process.env): string {
+  return resolveSmartTurnModelPath(env.SMART_TURN_MODEL_PATH);
 }
 
 /**
