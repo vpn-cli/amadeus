@@ -146,7 +146,7 @@ The files of a call are complete after each of these ends:
 
 At a server shutdown, the server waits until the files of each open call are complete. Then it stops. At a shutdown, the server also closes the WebSocket connection of each open call. Thus the `end_reason` of such a call is `ws_drop` or `server_shutdown`. The value is `server_shutdown` only when the call did not end before the server closes its record.
 
-If the server process stops without a shutdown, the files of an open call stay incomplete. In this case, the call can have WAV files but no JSON file.
+If the server process stops without a shutdown, the files of an open call stay incomplete. In this case, the call can have WAV files but no JSON file. The automatic delete rule never deletes such files. A person removes an incomplete record by hand.
 
 ## Routes
 
@@ -215,7 +215,8 @@ The sweep uses these rules:
 - A `sessions` row with no value in `ended_at` is expired when `started_at` is older than the limit and the session is not open.
 - An open session stays. A session is open when it is a live session of the server, or when its record is not complete.
 - The record files of one session ID are expired when the newest modification time of these files is older than the limit. The files of an open session stay.
-- A record with no `sessions` row follows the same rule.
+- A record with no `sessions` row follows the same rules as a record with a row.
+- A record with no JSON file (`<session ID>.json`) is incomplete. The sweep never deletes the files of an incomplete record, also when they are old. A `.json.tmp` file is not the JSON file.
 - The rule of the `sessions` row and the rule of the record files are separate. Thus one sweep can delete the row of a session and keep its files, or the reverse.
 
 The sweep deletes only plain files at the top level of the record folder. The name of each file must be one of these names:
@@ -238,6 +239,8 @@ At start, the server logs `data_retention_on` with the count of days. Each sweep
 An error of the folder read or of one file delete gives one error line `data_retention_file_failed`. An error of the database gives one error line `data_retention_db_failed`, and the sweep deletes no more rows. Then the sweep and the server continue. A delete batch does not wait for the lock of another database connection. A locked database gives this error line at once, and the next sweep tries again. A file that is already gone gives no error line.
 
 The read of the modification time of a record file can fail with an error other than `ENOENT`. Then the age of the record is not known, so the sweep keeps all files of that record. For each such record, it logs one warning line `data_retention_record_kept` with the fields `sessionId` and `code`. This line has no file content and no transcript text. The next sweep examines the record again.
+
+When a sweep keeps old incomplete records, it logs one warning line `data_retention_incomplete_kept` with the field `incomplete_records`. This field gives the count of these records. An open record is not in the count. A person removes these records by hand.
 
 The rule adds no npm dependency and no paid service. It uses only Node.js and SQLite through the present database code. Node.js has the MIT licence, and SQLite is in the public domain.
 

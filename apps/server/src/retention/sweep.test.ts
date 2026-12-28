@@ -684,11 +684,12 @@ describe("runRetentionSweep", { timeout: 15_000 }, () => {
     const { recDir } = await makeBase();
     const { repo } = openDb();
     const id = randomUUID();
+    // The JSON file stays, so the record is complete; the newest file is a WAV file.
     const oldFiles = [
       await writeAt(path.join(recDir, `${id}.mic.wav`), OLD),
-      await writeAt(path.join(recDir, `${id}.agent.wav`), OLD),
+      await writeAt(path.join(recDir, `${id}.json`), OLD),
     ];
-    const newest = await writeAt(path.join(recDir, `${id}.json`), RECENT);
+    const newest = await writeAt(path.join(recDir, `${id}.agent.wav`), RECENT);
     const spies = makeFs({
       lstat: (file) =>
         path.basename(file) === path.basename(newest)
@@ -746,6 +747,121 @@ describe("runRetentionSweep", { timeout: 15_000 }, () => {
     expect(await existing(files)).toEqual(files.map((p) => path.basename(p)));
     expect(log.error).not.toHaveBeenCalled();
     expectOneSummaryLine(log, 0, 0, [id]);
+  });
+});
+
+describe("runRetentionSweep incomplete records", { timeout: 15_000 }, () => {
+  it("keeps an old record with WAV files and no JSON file, and logs 1 warning line with the count", async () => {
+    const { recDir } = await makeBase();
+    const { handle, repo } = openDb();
+    const crashed = randomUUID();
+    const tmpOnly = randomUUID();
+    const complete = randomUUID();
+    insertSession(handle.client, crashed, OLD - 60_000, OLD);
+    const crashedFiles = [
+      await writeAt(path.join(recDir, `${crashed}.mic.wav`), OLD),
+      await writeAt(path.join(recDir, `${crashed}.agent.wav`), OLD),
+    ];
+    // A .json.tmp file is not the JSON file: the rename did not happen.
+    const tmpOnlyFiles = [
+      await writeAt(path.join(recDir, `${tmpOnly}.mic.wav`), OLD),
+      await writeAt(path.join(recDir, `${tmpOnly}.json.tmp`), OLD),
+    ];
+    const completeFiles = await writeRecord(recDir, complete, OLD);
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: recDir,
+      openSessionIds: new Set<string>(),
+      log,
+    });
+
+    // The sessions row follows its own rule and goes; the incomplete files stay.
+    expect(result).toEqual({ deletedSessions: 1, deletedFiles: 3 });
+    expect(sessionCount(handle.client, crashed)).toBe(0);
+    expect(await existing(crashedFiles)).toEqual(crashedFiles.map((p) => path.basename(p)));
+    expect(await existing(tmpOnlyFiles)).toEqual(tmpOnlyFiles.map((p) => path.basename(p)));
+    expect(await existing(completeFiles)).toEqual([]);
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn).toHaveBeenCalledWith({ incomplete_records: 2 }, "data_retention_incomplete_kept");
+    expect(log.error).not.toHaveBeenCalled();
+    expectOneSummaryLine(log, 1, 3, [crashed, tmpOnly, complete]);
+  });
+
+  it("deletes an old complete record and logs no incomplete line", async () => {
+    const { recDir } = await makeBase();
+    const { repo } = openDb();
+    const id = randomUUID();
+    const files = await writeRecord(recDir, id, OLD);
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: recDir,
+      openSessionIds: new Set<string>(),
+      log,
+    });
+
+    expect(result).toEqual({ deletedSessions: 0, deletedFiles: 3 });
+    expect(await existing(files)).toEqual([]);
+    expect(log.warn).not.toHaveBeenCalled();
+    expectOneSummaryLine(log, 0, 3, [id]);
+  });
+
+  it("does not count a recent incomplete record or an open incomplete record", async () => {
+    const { recDir } = await makeBase();
+    const { repo } = openDb();
+    const recent = randomUUID();
+    const open = randomUUID();
+    const recentFile = await writeAt(path.join(recDir, `${recent}.mic.wav`), RECENT);
+    const openFile = await writeAt(path.join(recDir, `${open}.mic.wav`), OLD);
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: recDir,
+      openSessionIds: new Set([open]),
+      log,
+    });
+
+    expect(result).toEqual({ deletedSessions: 0, deletedFiles: 0 });
+    expect(await existing([recentFile, openFile])).toEqual([recentFile, openFile].map((p) => path.basename(p)));
+    expect(log.warn).not.toHaveBeenCalled();
+    expectOneSummaryLine(log, 0, 0, [recent, open]);
+  });
+
+  it("keeps a record whose JSON file is gone at lstat (ENOENT), because it has no JSON file", async () => {
+    const { recDir } = await makeBase();
+    const { repo } = openDb();
+    const id = randomUUID();
+    const files = await writeRecord(recDir, id, OLD);
+    const spies = makeFs({
+      lstat: (file) =>
+        path.basename(file) === `${id}.json` ? Promise.reject(fsError("ENOENT")) : NODE_RETENTION_FS.lstat(file),
+    });
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: recDir,
+      openSessionIds: new Set<string>(),
+      log,
+      fs: spies.fs,
+    });
+
+    expect(result).toEqual({ deletedSessions: 0, deletedFiles: 0 });
+    expect(spies.unlink).not.toHaveBeenCalled();
+    expect(await existing(files)).toEqual(files.map((p) => path.basename(p)));
+    expect(log.warn).toHaveBeenCalledWith({ incomplete_records: 1 }, "data_retention_incomplete_kept");
   });
 });
 

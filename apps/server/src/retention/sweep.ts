@@ -167,6 +167,34 @@ async function readRecordFiles(
   return kept.size === 0 ? files : files.filter((item) => !kept.has(item.sessionId));
 }
 
+/** The times of the record files for the policy. */
+function fileTimes(files: readonly RecordFile[]): RecordFileTime[] {
+  return files.map(({ sessionId, mtimeMs }) => ({ sessionId, mtimeMs }));
+}
+
+/**
+ * Splits the record files into the files of complete records and the files of incomplete records.
+ * A record is complete only when its JSON file (the manifest) is there, because the recorder writes
+ * it last. A crash of the server can leave WAV files with no JSON file.
+ */
+function splitByManifest(files: readonly RecordFile[]): {
+  readonly complete: RecordFile[];
+  readonly incomplete: RecordFile[];
+} {
+  const withManifest = new Set<string>();
+  for (const item of files) {
+    if (path.basename(item.file) === callRecordFileNames(item.sessionId).manifest) {
+      withManifest.add(item.sessionId);
+    }
+  }
+  const complete: RecordFile[] = [];
+  const incomplete: RecordFile[] = [];
+  for (const item of files) {
+    (withManifest.has(item.sessionId) ? complete : incomplete).push(item);
+  }
+  return { complete, incomplete };
+}
+
 /** Runs one sweep of the data retention rule. It never rejects. */
 export async function runRetentionSweep(
   options: RetentionSweepOptions,
@@ -193,13 +221,29 @@ export async function runRetentionSweep(
       log.error({ err }, "data_retention_db_failed");
     }
 
-    const files = recordDir === null ? [] : await readRecordFiles(recordDir, fs, log);
-    const recordFiles: RecordFileTime[] = files.map(({ sessionId, mtimeMs }) => ({
-      sessionId,
-      mtimeMs,
-    }));
+    const listed = recordDir === null ? [] : await readRecordFiles(recordDir, fs, log);
+    // The sweep never deletes an incomplete record (no JSON file). A person removes it by hand.
+    const { complete: files, incomplete } = splitByManifest(listed);
 
-    const selection = selectExpired({ nowMs, days, sessions: rows, recordFiles, openSessionIds });
+    const selection = selectExpired({
+      nowMs,
+      days,
+      sessions: rows,
+      recordFiles: fileTimes(files),
+      openSessionIds,
+    });
+
+    // The count of the old incomplete records that the rule keeps. An open record is not counted.
+    const keptIncomplete = selectExpired({
+      nowMs,
+      days,
+      sessions: [],
+      recordFiles: fileTimes(incomplete),
+      openSessionIds,
+    }).recordSessionIds.length;
+    if (keptIncomplete > 0) {
+      log.warn({ incomplete_records: keptIncomplete }, "data_retention_incomplete_kept");
+    }
 
     // One short transaction for each batch, and one turn of the event loop before each batch.
     // A database error stops the row deletes of this sweep. The next sweep deletes the rest.
