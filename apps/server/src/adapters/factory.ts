@@ -57,6 +57,7 @@ import { createCloudflareLlmAdapter } from "./llm/cloudflare.js";
 import { createGeminiLlmAdapter, normalizeGeminiModelId } from "./llm/gemini.js";
 import { createGroqHttpAgent, GroqLlmAdapter } from "./llm/groq.js";
 import { createLocalLlmAdapter, parseLocalLlmBaseUrl } from "./llm/local.js";
+import { isLoopbackHost } from "./llm/loopback.js";
 import { LlmRateLimitRegistry } from "./llm/rate-limits.js";
 import { DeepgramSttAdapter } from "./stt/deepgram.js";
 import { GroqWhisperSttAdapter } from "./stt/groq-whisper.js";
@@ -1099,7 +1100,8 @@ export interface SummaryLlmAdapterOptions {
  * read no key. Else options.provider selects the adapter:
  * - "groq" (default): reads GROQ_API_KEY and throws if it is absent.
  * - "local": reads LOCAL_LLM_BASE_URL and throws an Error that names it if it is
- *   absent or not valid. It sends no authorization header and needs no key.
+ *   absent or not valid. It sends no authorization header and needs no key. If the
+ *   host is not a loopback address, it logs 1 warning and does not throw.
  * Both get maxTokens 1024 and temperature 0. The function makes no network call.
  */
 export function createSummaryLlmAdapter(
@@ -1117,15 +1119,24 @@ export function createSummaryLlmAdapter(
   }
 
   if ((options.provider ?? "groq") === "local") {
-    const baseUrl = emptyToUndefined(env.LOCAL_LLM_BASE_URL);
-    if (baseUrl === undefined) {
+    const rawBaseUrl = emptyToUndefined(env.LOCAL_LLM_BASE_URL);
+    if (rawBaseUrl === undefined) {
       throw new Error(
         "Missing required environment variable: LOCAL_LLM_BASE_URL. CALL_SUMMARY_PROVIDER=local needs the URL of the local OpenAI-compatible server.",
       );
     }
+    // A wrong value throws an Error that names LOCAL_LLM_BASE_URL.
+    const baseUrl = parseLocalLlmBaseUrl(rawBaseUrl);
+    const host = new URL(baseUrl).hostname;
+    if (!isLoopbackHost(host)) {
+      // Log only the host: the URL can hold a user name or a password.
+      options.logger?.warn(
+        { host, detail: "The call text of each summary goes to this host." },
+        "call_summary_host_not_loopback",
+      );
+    }
     return createLocalLlmAdapter({
-      // A wrong value throws an Error that names LOCAL_LLM_BASE_URL.
-      baseUrl: parseLocalLlmBaseUrl(baseUrl),
+      baseUrl,
       model: options.model,
       maxTokens: SUMMARY_MAX_TOKENS,
       temperature: SUMMARY_TEMPERATURE,
