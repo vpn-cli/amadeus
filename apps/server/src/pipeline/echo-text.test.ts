@@ -54,6 +54,10 @@ describe("isEchoText", () => {
     ["I want a refund.", "Do you want a refund?"],
     ["It should not arrive tomorrow.", "It should arrive tomorrow."],
     ["Should it arrive tomorrow by 6 PM?", LONG_NO_QUESTION],
+    // The caller speaks directly before or after the echo.
+    ["Wait! Your order has shipped.", "Your order has shipped."],
+    ["Your order has shipped today", "Your order has shipped."],
+    ["Stop. It should arrive tomorrow by 6 PM.", ORDER],
     // A goodbye of the caller.
     ["Bye.", "It should arrive tomorrow by 6 PM."],
     ["Bye.", "You are welcome. Goodbye."],

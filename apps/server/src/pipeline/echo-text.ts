@@ -65,6 +65,25 @@ function sentenceRuns(text: string): string[] {
   );
 }
 
+/** The number of letters before the first word of `list` that the other list also has. */
+function lettersBeforeShared(list: readonly string[], other: readonly string[]): number {
+  const first = list.findIndex((word) => other.includes(word));
+  return list.slice(0, Math.max(0, first)).join("").length;
+}
+
+/** The STT can write a word in a different form with this number of letters more, but not a new word. */
+const MAX_EXTRA_LETTERS = 1;
+
+/** True when the final has words of the caller before or after the words of the agent. */
+function hasWordsAroundEcho(user: readonly string[], agent: readonly string[]): boolean {
+  return [
+    [user, agent],
+    [user.toReversed(), agent.toReversed()],
+  ].some(
+    ([u, a]) => lettersBeforeShared(u!, a!) > lettersBeforeShared(a!, u!) + MAX_EXTRA_LETTERS,
+  );
+}
+
 /** True when the final has a sign that the caller answers with the words of the agent. */
 function isAnswer(user: readonly string[], agent: readonly string[]): boolean {
   const isNegative = (list: readonly string[]) => list.some((word) => NEGATIONS.has(word));
@@ -99,7 +118,8 @@ export function isEchoText(userText: string, agentText: string): boolean {
       shared >= MIN_USER_SHARE * user.length &&
       shared >= minAgentShare * agent.length &&
       numbers.every((word) => agent.includes(word)) &&
-      !isAnswer(user, agent)
+      !isAnswer(user, agent) &&
+      !hasWordsAroundEcho(user, agent)
     );
   });
 }
