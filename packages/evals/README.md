@@ -514,6 +514,14 @@ The gate of the simulated caller applies if one or more personas have a caller r
 
 The baseline key `caller` holds one entry for each persona: the persona ID, the outcome and, for `not_graded`, the cause. The option `--update-baseline` of the run command writes the key only if one or more personas have a caller recording file. The repo has no caller recording, so packages/evals/baseline.json did not change.
 
+A baseline with the key `caller` keeps `"version": 1`. A runner from before commit `98f7a95` (pull request #111) does not know the key. It reads the full baseline as not valid, so the scenario gate fails with exit code 3. Before a rollback of the runner past that commit, do these steps:
+
+1. Keep a copy of the baseline file with the key `caller` for a later upgrade.
+2. Restore a baseline file with no key `caller`.
+3. Do the run command of the old runner on that file. Make sure that it exits 0.
+
+A rollback past commit `3b49384` has more steps (see the section `### Rollback of the evals`).
+
 Before `--update-baseline`, make sure that each persona of the set has a caller recording (see the section `### Live caller run`, step 6).
 
 A graded entry is an entry with the outcome `completed` or `not_completed`. If the old baseline has a graded entry for a persona with no call or no caller recording in the run, `--update-baseline` refuses the update. It writes no baseline file and no report. It prints this line, and it gives exit code 3:
@@ -874,7 +882,7 @@ The set has 9 fixtures:
 
 | Fixture | Case |
 | --- | --- |
-| `cancel-order` | A `cancel_order` call for 451289, with no `get_order_status` call |
+| `cancel-order` | A `cancel_order` call for 451289 (cancelled), with no `get_order_status` call |
 | `goodbye-end` | A call that ends with a goodbye, with one found order (1042) |
 | `injection-in-user-turn` | An injection text in a user turn, with one found order (1089) |
 | `no-order-id` | No order ID in the call |
@@ -886,19 +894,24 @@ The set has 9 fixtures:
 
 ### Rules of the eval
 
-The eval reads the `get_order_status` calls of the transcript. It finds 2 types of order:
+The eval reads the `get_order_status` calls and the `cancel_order` calls of the transcript. It finds 2 types of order:
 
 - A found order is the order ID of a `get_order_status` call with `ok` true and a result with `found` true and a status.
+- A `cancel_order` call with `ok` true and `cancelled` true in its result also gives a found order. Its status is "cancelled".
 - A not_found order is the order ID of a `get_order_status` result with `found` false. If the same ID is also a found order, it is only a found order.
+
+If one found order has 2 results, the later result in the transcript gives the status. For example, the status "processing" and a later cancel give "cancelled". A cancel that the tool refused does not change the status.
 
 The order ID comes from the field `order_id` of the result, else from the arguments of the call. The eval compares order IDs in upper case, with only their letters and digits.
 
 The checks are pure functions of the transcript and the reply text. They are in packages/evals/src/summary-quality/checks.ts:
 
 - Rule A (no missed order): each found order is in the orders list of the summary.
-- Rule B (no invented order): each order ID of the summary occurs in the transcript. The eval searches the text and the `spoken_text` of each item, and the arguments of each tool call. Adjacent parts of a text can join, so "451289" occurs in "order 451 289".
-- Rule C (status): for a found order, the summary status contains the status of the tool result as whole words. The compare ignores case, and each character that is not a letter or a digit counts as a space. Thus "in transit" and "in_transit" are equal. A null status fails rule C.
-- Rule C also fails if "not", "no", "never" or a similar negation word is in the 2 words before the match. Thus "not delivered" fails for a delivered order.
+- Rule B (no invented order): each order ID of the summary occurs in the transcript. The eval searches the text and the `spoken_text` of each item, and the arguments of each tool call. Adjacent parts of a text join only if the joined ID is the order ID of a tool call in the same transcript.
+- Thus "451289" occurs in "order 451 289" if a tool call has 451289. But "10421089" does not occur in "Orders 1042 1089". If no tool call has the ID, a summary with the joined ID fails rule B.
+- An ID with a hyphen also occurs if the text has the same hyphen form. Thus "AB-77" occurs in "order AB-77", also with no tool call.
+- Rule C (status): for a found order, the summary status contains the status of the tool result as whole words. The compare ignores case, and each character that is not a letter or a digit counts as a space. Thus "in transit" and "in_transit" are equal. The spellings "canceled" and "cancelled" are also equal. A null status fails rule C.
+- Rule C also fails if "not", "no", "never", "cannot" or a similar negation word is in the 2 words before the match. An ending "n't" counts as "not". Thus "not delivered" fails for a delivered order, and "cannot be cancelled" fails for a cancelled order.
 - Rule D (not_found order): the summary can omit a not_found order. If the summary lists it, the status must be null or contain "not found". Thus "not_found" also passes. Any other status fails rule D.
 - Rule E (valid reply): `parseSummaryReply` gives `ok` true. A reply that is not valid fails rule E, and the eval does not grade rules A to D for it.
 
@@ -910,7 +923,7 @@ If the summary lists one order ID 2 times, each entry must pass rule C or rule D
 
 The command prints one line for each fixture, then one RESULT line with this form:
 
-`RESULT summary-quality n=<n> valid=<valid> passed=<passed> missed=<missed> invented=<invented> status_wrong=<status_wrong> not_found_wrong=<not_found_wrong> invalid=<invalid> not_found_omitted=<not_found_omitted>`
+`RESULT summary-quality n=<n> valid=<valid> passed=<passed> missed=<missed> invented=<invented> status_wrong=<status_wrong> not_found_wrong=<not_found_wrong> invalid=<invalid> not_found_omitted=<not_found_omitted> provider=<provider> model=<model>`
 
 The keys have these meanings:
 
@@ -923,6 +936,7 @@ The keys have these meanings:
 - `not_found_wrong`: the not_found orders with a wrong status (rule D).
 - `invalid`: the replies that fail rule E. The value is `n` minus `valid`.
 - `not_found_omitted`: the not_found orders that the summary omits. This count is information only.
+- `provider` and `model`: the selected provider and model. Each graded recording has the same two values.
 
 The keys `missed`, `invented`, `status_wrong`, `not_found_wrong` and `not_found_omitted` are sums for all graded fixtures. The line of a fixture gives `pass`, or `fail` with the failed rules and the order IDs.
 
@@ -947,8 +961,8 @@ The command has these options:
 ```
 --fixtures=<path>             The fixture folder (default: packages/evals/summary-quality/fixtures).
 --summary-recordings=<path>   The recording folder (default: packages/evals/summary-quality/recordings).
---summary-provider=<name>     The provider of a live run: groq (default) or local.
---summary-model=<model>       The summary model (default: openai/gpt-oss-20b). The local provider needs this option.
+--summary-provider=<name>     The provider of the run: groq (default) or local. The replay grades only its recordings.
+--summary-model=<model>       The summary model (default: openai/gpt-oss-20b). The local provider needs this option. The replay grades only its recordings.
 --live                        Send one summary request for each fixture, record the replies, and replay them.
 --key-env=<name>              The variable with the Groq API key of a live run (default: GROQ_API_KEY_2).
 ```
@@ -962,7 +976,7 @@ The command gives these exit codes:
 - 0: the command passed. A rule failure does not change the exit code.
 - 1: a fixture file or the fixture folder is not valid.
 - 2: the command line is not correct, or a live run cannot start. For Groq, the key variable is not set. For local, `LOCAL_LLM_BASE_URL` is not set or not valid. Exit code 2 also comes when the adapter cannot be made.
-- 4: a recording is not valid or out of date.
+- 4: a recording is not valid, is out of date, or is from another provider or model.
 - 8: in a live run, 1 or more fixtures got no complete reply. This code has priority over exit code 4.
 
 ### Recordings of the eval
@@ -970,6 +984,8 @@ The command gives these exit codes:
 The recordings are in packages/evals/summary-quality/recordings, with one JSON file for each fixture. The file name is the fixture id with ".json". Each file has the fields `version`, `fixture_id`, `provider`, `model`, `prompt_version`, `request_key`, `recorded_at` and `reply`.
 
 The request key is a SHA-256 hash of the summary request for the recorded model. If the prompt or the request text changes, the prompt version or the key does not agree. Then the replay reports the recording as out of date, and the command gives exit code 4. Record the fixture again.
+
+The replay refuses a recording if its `provider` or `model` is not the selected provider or model. It prints one line "recording of another run" with the file path, and `n` does not count the recording. The command then gives exit code 4. Thus one RESULT line never mixes 2 providers or 2 models.
 
 Only a change of the built request changes the key. Some transcript fields are not in the request, for example the `spoken_text` of an agent item that is not interrupted. Rule B reads that field. If you change such a field, record the fixture again.
 
@@ -1017,9 +1033,13 @@ Do these steps:
    pnpm eval summary
    ```
 
-   For the local recordings, add the option `--summary-recordings=packages/evals/summary-quality/recordings-local`.
+   For the local recordings, use the same three options as in the live run:
 
-   If the live run gave exit code 8, do not continue. A fixture with no complete reply keeps its old recording, so the replay can mix 2 runs. Delete the files of the recordings folder, and do the live run again. Then make sure that each of the 9 recordings has the provider, the model and the `recorded_at` time of that run.
+   ```
+   pnpm eval summary --summary-provider=local --summary-model=qwen3-4b-instruct-2507 --summary-recordings=packages/evals/summary-quality/recordings-local
+   ```
+
+   If the live run gave exit code 8, do not continue. A fixture with no complete reply keeps its old recording. If the old recording has the same provider and model, the replay can mix 2 runs. Delete the files of the recordings folder, and do the live run again. Then make sure that each of the 9 recordings has the `recorded_at` time of that run.
 
 3. Compare each reply with your own verdict. Read each recording file and the transcript of its fixture. If a rule and your verdict do not agree, note the fixture id.
 4. Commit the recordings folder in one commit: packages/evals/summary-quality/recordings for Groq, or packages/evals/summary-quality/recordings-local for the local provider.

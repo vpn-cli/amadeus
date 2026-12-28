@@ -1,17 +1,24 @@
+import type { EvalLlmProvider } from "../llm-provider.js";
 import { checkSummaryReply, type SummaryCheckResult, type SummaryRule } from "./checks.js";
 import type { LoadedSummaryFixture } from "./fixture.js";
-import { readSummaryRecording } from "./recording.js";
+import { readSummaryRecording, summaryRecordingFile } from "./recording.js";
 
 /**
  * The replay step of the summary quality eval. It reads the recorded summary replies, grades each
- * one with rules A to E, and gives one line for each fixture and the RESULT line. It sends no
- * request.
+ * one with rules A to E, and gives one line for each fixture and the RESULT line. It grades only the
+ * recordings of the selected provider and model, so one result never mixes 2 runs. It sends no request.
  */
 
 /** The last line of a replay with no graded fixture. */
 export const SUMMARY_NOT_RUN_LINE = "Summary quality: not run. No fixture has a recorded reply.";
 
-export type SummaryOutcomeStatus = "graded" | "not_recorded" | "bad_recording" | "out_of_date";
+export type SummaryOutcomeStatus = "graded" | "not_recorded" | "bad_recording" | "out_of_date" | "other_run";
+
+/** The provider and the model of the selected run. */
+export interface SummaryRunSource {
+  readonly provider: EvalLlmProvider;
+  readonly model: string;
+}
 
 export interface SummaryFixtureOutcome {
   readonly fixtureId: string;
@@ -33,6 +40,7 @@ export interface SummaryQualityTotals {
 }
 
 export interface SummaryQualityRun {
+  readonly source: SummaryRunSource;
   readonly outcomes: readonly SummaryFixtureOutcome[];
   readonly totals: SummaryQualityTotals;
 }
@@ -59,14 +67,27 @@ function totalsOf(outcomes: readonly SummaryFixtureOutcome[]): SummaryQualityTot
   };
 }
 
+/** The problem text of a recording of another provider or model, or null if it agrees with `source`. */
+function otherRunProblem(file: string, recording: SummaryRunSource, source: SummaryRunSource): string | null {
+  if (recording.provider === source.provider && recording.model === source.model) return null;
+  return (
+    `${file} has the provider ${recording.provider} and the model ${recording.model},` +
+    ` not ${source.provider} and ${source.model}`
+  );
+}
+
 /**
  * Grades the recording of each fixture, in fixture sequence. A fixture with no recording gives
- * not_recorded. A recording file with no fixture is ignored.
+ * not_recorded. A recording of another provider or model gives other_run, and it is not graded. A
+ * recording file with no fixture is ignored.
  */
 export async function runSummaryQuality(options: {
   readonly fixtures: readonly LoadedSummaryFixture[];
   readonly recordingsDir: string;
+  readonly provider: EvalLlmProvider;
+  readonly model: string;
 }): Promise<SummaryQualityRun> {
+  const source: SummaryRunSource = { provider: options.provider, model: options.model };
   const outcomes: SummaryFixtureOutcome[] = [];
   for (const { fixture } of options.fixtures) {
     const read = await readSummaryRecording(options.recordingsDir, fixture);
@@ -80,30 +101,40 @@ export async function runSummaryQuality(options: {
       case "out_of_date":
         outcomes.push({ fixtureId: fixture.id, status: "out_of_date", check: null, problem: read.problem });
         break;
-      case "ok":
-        outcomes.push({
-          fixtureId: fixture.id,
-          status: "graded",
-          check: checkSummaryReply(fixture.transcript, read.recording.reply),
-          problem: null,
-        });
+      case "ok": {
+        const problem = otherRunProblem(summaryRecordingFile(options.recordingsDir, fixture.id), read.recording, source);
+        outcomes.push(
+          problem === null
+            ? {
+                fixtureId: fixture.id,
+                status: "graded",
+                check: checkSummaryReply(fixture.transcript, read.recording.reply),
+                problem: null,
+              }
+            : { fixtureId: fixture.id, status: "other_run", check: null, problem },
+        );
         break;
+      }
     }
   }
-  return { outcomes, totals: totalsOf(outcomes) };
+  return { source, outcomes, totals: totalsOf(outcomes) };
 }
 
-/** True if 1 or more recordings are bad or out of date. */
+/** True if 1 or more recordings are bad, out of date or of another run. */
 export function hasSummaryRecordingProblem(run: SummaryQualityRun): boolean {
-  return run.outcomes.some((outcome) => outcome.status === "bad_recording" || outcome.status === "out_of_date");
+  return run.outcomes.some(
+    (outcome) =>
+      outcome.status === "bad_recording" || outcome.status === "out_of_date" || outcome.status === "other_run",
+  );
 }
 
 /** The RESULT line of a replay, with the keys in a fixed sequence. */
-export function formatSummaryResultLine(totals: SummaryQualityTotals): string {
+export function formatSummaryResultLine(totals: SummaryQualityTotals, source: SummaryRunSource): string {
   return (
     `RESULT summary-quality n=${totals.n} valid=${totals.valid} passed=${totals.passed} missed=${totals.missed}` +
     ` invented=${totals.invented} status_wrong=${totals.statusWrong} not_found_wrong=${totals.notFoundWrong}` +
-    ` invalid=${totals.invalid} not_found_omitted=${totals.notFoundOmitted}`
+    ` invalid=${totals.invalid} not_found_omitted=${totals.notFoundOmitted}` +
+    ` provider=${source.provider} model=${source.model}`
   );
 }
 
@@ -143,6 +174,8 @@ function outcomeLine(outcome: SummaryFixtureOutcome): string {
       return `fixture ${outcome.fixtureId}: bad recording: ${outcome.problem ?? ""}`;
     case "out_of_date":
       return `fixture ${outcome.fixtureId}: out of date: ${outcome.problem ?? ""}`;
+    case "other_run":
+      return `fixture ${outcome.fixtureId}: recording of another run: ${outcome.problem ?? ""}`;
   }
 }
 
@@ -152,6 +185,6 @@ function outcomeLine(outcome: SummaryFixtureOutcome): string {
  */
 export function formatSummaryRunText(run: SummaryQualityRun): string {
   const lines = run.outcomes.map(outcomeLine);
-  lines.push(run.totals.n > 0 ? formatSummaryResultLine(run.totals) : SUMMARY_NOT_RUN_LINE);
+  lines.push(run.totals.n > 0 ? formatSummaryResultLine(run.totals, run.source) : SUMMARY_NOT_RUN_LINE);
   return lines.join("\n");
 }

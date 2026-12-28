@@ -25,8 +25,9 @@ const SUMMARY_MODEL = "openai/gpt-oss-20b";
 const LOCAL_MODEL = "qwen3-4b-instruct-2507";
 const LOCAL_URL = "http://127.0.0.1:8081";
 const NO_REQUEST = "No request was sent. A live run needs the option --live.";
-const ALL_PASS =
-  "RESULT summary-quality n=9 valid=9 passed=9 missed=0 invented=0 status_wrong=0 not_found_wrong=0 invalid=0 not_found_omitted=0";
+const allPass = (provider: string, model: string): string =>
+  "RESULT summary-quality n=9 valid=9 passed=9 missed=0 invented=0 status_wrong=0 not_found_wrong=0 invalid=0 not_found_omitted=0" +
+  ` provider=${provider} model=${model}`;
 
 const PACKAGE_DIR = fileURLToPath(new URL("../..", import.meta.url));
 const REPO_DIR = path.resolve(PACKAGE_DIR, "..", "..");
@@ -159,7 +160,7 @@ describe("pnpm eval summary", () => {
     expect(run.sleeps).toEqual([8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000]);
     const out = linesOf(run.stdout);
     expect(out).toContain("Summary requests sent: 9. Replies recorded: 9.");
-    expect(out).toContain(ALL_PASS);
+    expect(out).toContain(allPass("groq", SUMMARY_MODEL));
     expect(out.filter((line) => line.startsWith("Wrote the summary recording: "))).toHaveLength(9);
     expect([...run.stdout, ...run.stderr].some((text) => text.includes(KEY))).toBe(false);
     expect(run.stderr).toEqual([]);
@@ -175,7 +176,7 @@ describe("pnpm eval summary", () => {
     expect(run.spy).toEqual([{ provider: "local", model: LOCAL_MODEL, apiKey: "", baseUrl: LOCAL_URL }]);
     expect(run.sleeps).toEqual([]);
     expect(await filesIn(dir)).toHaveLength(9);
-    expect(linesOf(run.stdout)).toContain(ALL_PASS);
+    expect(linesOf(run.stdout)).toContain(allPass("local", LOCAL_MODEL));
     expect(linesOf(run.stdout)).toContain("Summary provider: local");
   });
 
@@ -256,7 +257,7 @@ describe("pnpm eval summary", () => {
     expect(out.filter((line) => line.startsWith("RESULT "))).toHaveLength(1);
   });
 
-  it("a replay of correct recordings exits 0 and prints the RESULT line of 9 passes", async () => {
+  async function recordLocal(): Promise<void> {
     for (const { fixture } of fixtures) {
       await writeSummaryRecording(dir, {
         version: 1,
@@ -269,10 +270,33 @@ describe("pnpm eval summary", () => {
         reply: CORRECT_SUMMARY_REPLIES[fixture.id] ?? "",
       });
     }
-    const run = await runSummary(["summary", `--summary-recordings=${dir}`]);
+  }
+
+  it("a replay of correct recordings exits 0 and prints the RESULT line of 9 passes", async () => {
+    await recordLocal();
+    const run = await runSummary([
+      "summary",
+      "--summary-provider=local",
+      `--summary-model=${LOCAL_MODEL}`,
+      `--summary-recordings=${dir}`,
+    ]);
 
     expect(run.code).toBe(0);
-    expect(linesOf(run.stdout)).toContain(ALL_PASS);
+    expect(linesOf(run.stdout)).toContain(allPass("local", LOCAL_MODEL));
+  });
+
+  it.each([
+    ["provider", ["--summary-provider=groq", `--summary-model=${LOCAL_MODEL}`]],
+    ["model", ["--summary-provider=local", "--summary-model=other-model"]],
+  ])("a replay of recordings of another %s gives exit 4 and names each file", async (_name, options) => {
+    await recordLocal();
+    const run = await runSummary(["summary", ...options, `--summary-recordings=${dir}`]);
+
+    expect(run.code).toBe(4);
+    const refused = linesOf(run.stdout).filter((line) => line.includes(": recording of another run: "));
+    expect(refused).toHaveLength(9);
+    expect(refused[0]).toContain(path.join(dir, "cancel-order.json"));
+    expect(linesOf(run.stdout).filter((line) => line.startsWith("RESULT "))).toEqual([]);
   });
 
   it("a bad --fixtures folder gives exit 1", async () => {

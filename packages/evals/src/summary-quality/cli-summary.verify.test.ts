@@ -24,8 +24,9 @@ const NOW = "2026-12-28T10:00:00.000Z";
 const KEY = "test-key-123";
 const DEFAULT_MODEL = "openai/gpt-oss-20b";
 const LOCAL_MODEL = "qwen3-4b-instruct-2507";
-const ALL_PASS =
-  "RESULT summary-quality n=9 valid=9 passed=9 missed=0 invented=0 status_wrong=0 not_found_wrong=0 invalid=0 not_found_omitted=0";
+const allPass = (provider: string, model: string): string =>
+  "RESULT summary-quality n=9 valid=9 passed=9 missed=0 invented=0 status_wrong=0 not_found_wrong=0 invalid=0 not_found_omitted=0" +
+  ` provider=${provider} model=${model}`;
 const NO_LIVE_LINE = "No request was sent. A live run needs the option --live.";
 
 const PACKAGE_DIR = fileURLToPath(new URL("../..", import.meta.url));
@@ -178,7 +179,7 @@ describe("the summary command", () => {
       }
       expect(out).toContain("Summary requests sent: 9. Replies recorded: 9.");
       expect(out.filter((line) => line.startsWith("Wrote the summary recording: "))).toHaveLength(9);
-      expect(resultLines(run.stdout)).toEqual([ALL_PASS]);
+      expect(resultLines(run.stdout)).toEqual([allPass("groq", DEFAULT_MODEL)]);
       expect(run.stdout.includes(KEY)).toBe(false);
       expect(run.stderr.includes(KEY)).toBe(false);
       const first = JSON.parse(await readFile(path.join(rec, "cancel-order.json"), "utf8")) as Record<string, unknown>;
@@ -213,7 +214,7 @@ describe("the summary command", () => {
     for (const line of planLines("local", LOCAL_MODEL)) {
       expect(out).toContain(line);
     }
-    expect(resultLines(run.stdout)).toEqual([ALL_PASS]);
+    expect(resultLines(run.stdout)).toEqual([allPass("local", LOCAL_MODEL)]);
   });
 
   it("a live groq run with no key variable gives exit 2, makes no adapter and writes no file", async () => {

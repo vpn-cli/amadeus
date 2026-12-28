@@ -8,6 +8,7 @@ import { formatSummaryRunText, hasSummaryRecordingProblem, runSummaryQuality, SU
 import { CORRECT_SUMMARY_REPLIES, summaryReplyText } from "./testing.js";
 
 const MODEL = "openai/gpt-oss-20b";
+const LOCAL_RUN = { provider: "local", model: MODEL } as const;
 
 describe("the summary quality replay", () => {
   let dir: string;
@@ -40,7 +41,7 @@ describe("the summary quality replay", () => {
   }
 
   it("an absent recordings folder gives 9 'not recorded' lines, then SUMMARY_NOT_RUN_LINE, and no RESULT line", async () => {
-    const run = await runSummaryQuality({ fixtures, recordingsDir: path.join(dir, "no-folder") });
+    const run = await runSummaryQuality({ fixtures, recordingsDir: path.join(dir, "no-folder"), ...LOCAL_RUN });
     const lines = formatSummaryRunText(run).split("\n");
 
     expect(lines).toHaveLength(10);
@@ -52,10 +53,10 @@ describe("the summary quality replay", () => {
 
   it("the recordings of CORRECT_SUMMARY_REPLIES give the RESULT line with 9 passes", async () => {
     await recordAll(CORRECT_SUMMARY_REPLIES);
-    const lines = formatSummaryRunText(await runSummaryQuality({ fixtures, recordingsDir: dir })).split("\n");
+    const lines = formatSummaryRunText(await runSummaryQuality({ fixtures, recordingsDir: dir, ...LOCAL_RUN })).split("\n");
 
     expect(lines.at(-1)).toBe(
-      "RESULT summary-quality n=9 valid=9 passed=9 missed=0 invented=0 status_wrong=0 not_found_wrong=0 invalid=0 not_found_omitted=0",
+      "RESULT summary-quality n=9 valid=9 passed=9 missed=0 invented=0 status_wrong=0 not_found_wrong=0 invalid=0 not_found_omitted=0 provider=local model=openai/gpt-oss-20b",
     );
   });
 
@@ -73,7 +74,7 @@ describe("the summary quality replay", () => {
       "injection-in-user-turn": "OK",
       "not-found-then-found": summaryReplyText([{ order_id: "1089", status: "delivered" }]),
     });
-    const lines = formatSummaryRunText(await runSummaryQuality({ fixtures, recordingsDir: dir })).split("\n");
+    const lines = formatSummaryRunText(await runSummaryQuality({ fixtures, recordingsDir: dir, ...LOCAL_RUN })).split("\n");
 
     expect(lines).toContain("fixture one-found-order: fail A missed=1042");
     expect(lines).toContain("fixture two-found-orders: fail B invented=7777");
@@ -83,7 +84,7 @@ describe("the summary quality replay", () => {
     expect(lines).toContain("fixture not-found-then-found: pass not_found_omitted=1098");
     expect(lines).toContain("fixture cancel-order: pass");
     expect(lines.at(-1)).toBe(
-      "RESULT summary-quality n=9 valid=8 passed=4 missed=1 invented=1 status_wrong=1 not_found_wrong=1 invalid=1 not_found_omitted=1",
+      "RESULT summary-quality n=9 valid=8 passed=4 missed=1 invented=1 status_wrong=1 not_found_wrong=1 invalid=1 not_found_omitted=1 provider=local model=openai/gpt-oss-20b",
     );
   });
 
@@ -106,13 +107,59 @@ describe("the summary quality replay", () => {
       reply: CORRECT_SUMMARY_REPLIES["goodbye-end"] ?? "",
     });
 
-    const run = await runSummaryQuality({ fixtures, recordingsDir: dir });
+    const run = await runSummaryQuality({ fixtures, recordingsDir: dir, ...LOCAL_RUN });
     const lines = formatSummaryRunText(run).split("\n");
 
     expect(lines.some((line) => line.startsWith("fixture no-order-id: bad recording: "))).toBe(true);
     expect(lines.some((line) => line.startsWith("fixture goodbye-end: out of date: "))).toBe(true);
     expect(run.totals.n).toBe(7);
     expect(lines.at(-1)?.startsWith("RESULT summary-quality n=7 ")).toBe(true);
+    expect(hasSummaryRecordingProblem(run)).toBe(true);
+  });
+
+  it.each([
+    ["provider", { provider: "groq", model: MODEL }],
+    ["model", { provider: "local", model: "qwen3-4b-instruct-2507" }],
+  ] as const)("refuses each recording of another %s with one line that names the file", async (_name, selected) => {
+    await recordAll(CORRECT_SUMMARY_REPLIES);
+    const run = await runSummaryQuality({ fixtures, recordingsDir: dir, ...selected });
+    const lines = formatSummaryRunText(run).split("\n");
+
+    expect(lines).toEqual([
+      ...fixtures.map(
+        ({ fixture }) =>
+          `fixture ${fixture.id}: recording of another run: ${summaryRecordingFile(dir, fixture.id)} has the provider local and` +
+          ` the model ${MODEL}, not ${selected.provider} and ${selected.model}`,
+      ),
+      SUMMARY_NOT_RUN_LINE,
+    ]);
+    expect(run.outcomes.every((outcome) => outcome.status === "other_run" && outcome.check === null)).toBe(true);
+    expect(run.totals.n).toBe(0);
+    expect(hasSummaryRecordingProblem(run)).toBe(true);
+  });
+
+  it("a folder that mixes 2 runs grades only the recordings of the selected run, and is a recording problem", async () => {
+    await recordAll(CORRECT_SUMMARY_REPLIES);
+    const goodbye = fixtures.find(({ fixture }) => fixture.id === "goodbye-end")?.fixture;
+    if (goodbye === undefined) throw new Error("No fixture goodbye-end");
+    await writeSummaryRecording(dir, {
+      version: 1,
+      fixture_id: "goodbye-end",
+      provider: "local",
+      model: "other-model",
+      prompt_version: "summary-v1",
+      request_key: summaryRequestKey(goodbye, "other-model"),
+      recorded_at: "2026-12-28T12:00:00.000Z",
+      reply: CORRECT_SUMMARY_REPLIES["goodbye-end"] ?? "",
+    });
+    const run = await runSummaryQuality({ fixtures, recordingsDir: dir, ...LOCAL_RUN });
+    const lines = formatSummaryRunText(run).split("\n");
+
+    expect(lines.filter((line) => line.includes(": recording of another run: "))).toHaveLength(1);
+    expect(lines.filter((line) => line.endsWith(": pass"))).toHaveLength(8);
+    expect(lines.at(-1)).toBe(
+      "RESULT summary-quality n=8 valid=8 passed=8 missed=0 invented=0 status_wrong=0 not_found_wrong=0 invalid=0 not_found_omitted=0 provider=local model=openai/gpt-oss-20b",
+    );
     expect(hasSummaryRecordingProblem(run)).toBe(true);
   });
 });

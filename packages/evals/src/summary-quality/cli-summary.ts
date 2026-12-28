@@ -165,9 +165,9 @@ async function liveAdapterOptions(
  * set or not valid (local) gives exit code 2 before the adapter is made. A live run then sends one
  * summary request for each fixture and writes the recordings. In both modes the command then
  * replays the recordings and prints one line for each fixture and the RESULT line (or the not-run
- * line). A live run with one or more problems gives exit code 8. Else a recording that is not valid
- * or out of date gives exit code 4. A rule failure does not change the exit code. No output line
- * holds the key.
+ * line). A live run with one or more problems gives exit code 8. Else a recording that is not valid,
+ * out of date or of another provider or model gives exit code 4. A rule failure does not change the
+ * exit code. No output line holds the key.
  */
 export async function runSummaryCommand(argv: readonly string[], io: CliIo): Promise<number> {
   const args = parseSummaryArgs(argv);
@@ -235,7 +235,7 @@ export async function runSummaryCommand(argv: readonly string[], io: CliIo): Pro
     liveProblems = result.problems.length;
   }
 
-  const run = await runSummaryQuality({ fixtures, recordingsDir });
+  const run = await runSummaryQuality({ fixtures, recordingsDir, provider: args.summaryProvider, model });
   io.stdout(formatSummaryRunText(run));
   if (liveProblems > 0) {
     return CLI_EXIT_RECORD_INCOMPLETE;
