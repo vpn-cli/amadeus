@@ -281,6 +281,24 @@ describe("DbTurnStore", () => {
     expect(store.metrics[0]!.client_latency_source).toBe("outputLatency");
   });
 
+  it("tells if the call has an interrupted reply", () => {
+    const { store } = setup("55555555-5555-4555-8555-555555555555");
+    store.createSession({ timezone: "UTC", startedAt: 1000 });
+    store.upsertUserTurn(1, "When will it arrive?", 1100);
+    expect(store.hasInterruptedReply()).toBe(false);
+    store.commitAgentTurn({
+      turnId: 1,
+      text: "It should...",
+      ackText: "",
+      replyText: "It should...",
+      playedMs: 80,
+      interrupted: true,
+      heardEstimated: true,
+      createdAt: 1200,
+    });
+    expect(store.hasInterruptedReply()).toBe(true);
+  });
+
   it("persists recoverable LLM failover and retry errors to SQLite errors table (D1)", async () => {
     const { repo, store, logger, sessionId } = setup("55555555-5555-4555-8555-555555555555");
     const scheduler = new NodeTimerScheduler();

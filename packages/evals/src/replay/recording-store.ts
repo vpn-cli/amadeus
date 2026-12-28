@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LlmStreamEvent } from "@amadeus/server/src/adapters/types.js";
 import { z } from "zod";
+import { EVAL_LLM_PROVIDERS, type EvalLlmProvider } from "../llm-provider.js";
 import { formatIssuePath, ScenarioIdSchema } from "../scenario.js";
 import { llmRequestKey, normalizeLlmRequest, type LlmRequest } from "./request-key.js";
 
@@ -30,7 +31,18 @@ export interface Recording {
   readonly scenarioId: string;
   /** The time of the record run, as an ISO date and time with a UTC offset. */
   readonly recordedAt: string;
+  /** The provider of the LLM that made the recording. No key means groq (see `recordingProviderOf`). */
+  readonly provider?: EvalLlmProvider;
   readonly entries: readonly RecordingEntry[];
+}
+
+/**
+ * The provider of the LLM that made a recording. A recording with no `provider` key counts as groq:
+ * groq was the only provider before the key existed, and a groq run still writes no key. The value is
+ * fixed here. It does not follow `DEFAULT_EVAL_LLM_PROVIDER`, because a new default does not change old files.
+ */
+export function recordingProviderOf(recording: Pick<Recording, "provider">): EvalLlmProvider {
+  return recording.provider ?? "groq";
 }
 
 const ToolCallSchema = z.object({ id: z.string(), name: z.string(), argumentsJson: z.string() }).strict();
@@ -123,6 +135,7 @@ export const RecordingSchema = z
     version: z.literal(RECORDING_VERSION),
     scenarioId: ScenarioIdSchema,
     recordedAt: z.iso.datetime({ offset: true }),
+    provider: z.enum(EVAL_LLM_PROVIDERS).exactOptional(),
     entries: z.array(RecordingEntrySchema),
   })
   .strict();
@@ -180,6 +193,7 @@ export function normalizeRecording(recording: Recording): Recording {
     version: recording.version,
     scenarioId: recording.scenarioId,
     recordedAt: recording.recordedAt,
+    ...(recording.provider !== undefined ? { provider: recording.provider } : {}),
     entries: recording.entries.map((entry) => ({
       key: entry.key,
       request: normalizeLlmRequest(entry.request),
@@ -203,7 +217,8 @@ function listLines(name: string, items: readonly unknown[], indent: number, comm
 
 /**
  * Writes a recording as JSON text. Each message, each tool and each event is on one line, so a
- * `git diff` of two recordings shows the changed messages and events.
+ * `git diff` of two recordings shows the changed messages and events. The `provider` line is there
+ * only if the recording names its provider.
  */
 export function serializeRecording(recording: Recording): string {
   const normal = normalizeRecording(recording);
@@ -212,6 +227,7 @@ export function serializeRecording(recording: Recording): string {
     `  "version": ${JSON.stringify(normal.version)},`,
     `  "scenarioId": ${JSON.stringify(normal.scenarioId)},`,
     `  "recordedAt": ${JSON.stringify(normal.recordedAt)},`,
+    ...(normal.provider !== undefined ? [`  "provider": ${JSON.stringify(normal.provider)},`] : []),
   ];
   if (normal.entries.length === 0) {
     lines.push('  "entries": []');

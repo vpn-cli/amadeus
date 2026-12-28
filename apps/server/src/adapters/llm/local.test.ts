@@ -87,6 +87,29 @@ describe("local OpenAI-compatible server vendor file", () => {
     expect(() => parseLocalLlmBaseUrl("")).toThrow(/^Invalid LOCAL_LLM_BASE_URL/);
   });
 
+  it.each([
+    ["a value that is not a URL", "http://alice:s3#cret@10.0.0.5:8081/v1", "Invalid LOCAL_LLM_BASE_URL: the value is not a URL"],
+    [
+      "a user name and a password",
+      "http://alice:s3cret@10.0.0.5:8081/v1",
+      "Invalid LOCAL_LLM_BASE_URL: the URL must have no user name and no password",
+    ],
+    [
+      "a user name only",
+      "http://alice@10.0.0.5:8081/v1",
+      "Invalid LOCAL_LLM_BASE_URL: the URL must have no user name and no password",
+    ],
+  ])("parseLocalLlmBaseUrl refuses %s, and the error does not hold the value", (_name, value, message) => {
+    let thrown: unknown;
+    try {
+      parseLocalLlmBaseUrl(value);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe(message);
+  });
+
   it("a local entry sends POST LOCAL_LLM_BASE_URL + /chat/completions with no authorization header", async () => {
     const srv = await startMock();
     servers.push(srv);

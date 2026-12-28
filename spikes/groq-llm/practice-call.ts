@@ -269,7 +269,10 @@ export function buildPracticeCallProbeContext(
       ackText: "",
       replyText: agentText,
       playedMs: 0,
-      interrupted: turn.interrupted,
+      // Not `turn.interrupted`: the measured requests of 2026-12-17 had the heard text of each
+      // interrupted reply as an assistant message. Since rule G35, the store removes the cut words
+      // of an interrupted reply from the LLM history.
+      interrupted: false,
       heardEstimated: false,
       createdAt: (clock += 1),
     });

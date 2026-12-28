@@ -20,12 +20,14 @@ import { CORRECT_SUMMARY_REPLIES, summaryReplyText } from "./testing.js";
  */
 
 const MODEL = "openai/gpt-oss-20b";
+const GROQ_RUN = { provider: "groq", model: MODEL } as const;
+const SOURCE = "provider=groq model=openai/gpt-oss-20b";
 const o = (order_id: string, status: string | null): CallSummaryOrder => ({ order_id, status });
 
 const ALL_PASS =
-  "RESULT summary-quality n=9 valid=9 passed=9 missed=0 invented=0 status_wrong=0 not_found_wrong=0 invalid=0 not_found_omitted=0";
+  "RESULT summary-quality n=9 valid=9 passed=9 missed=0 invented=0 status_wrong=0 not_found_wrong=0 invalid=0 not_found_omitted=0 provider=groq model=openai/gpt-oss-20b";
 const MIXED =
-  "RESULT summary-quality n=9 valid=8 passed=4 missed=1 invented=1 status_wrong=1 not_found_wrong=1 invalid=1 not_found_omitted=1";
+  "RESULT summary-quality n=9 valid=8 passed=4 missed=1 invented=1 status_wrong=1 not_found_wrong=1 invalid=1 not_found_omitted=1 provider=groq model=openai/gpt-oss-20b";
 
 describe("runSummaryQuality and its text", () => {
   let dir: string;
@@ -60,11 +62,11 @@ describe("runSummaryQuality and its text", () => {
   }
 
   async function text(): Promise<string> {
-    return formatSummaryRunText(await runSummaryQuality({ fixtures, recordingsDir: dir }));
+    return formatSummaryRunText(await runSummaryQuality({ fixtures, recordingsDir: dir, ...GROQ_RUN }));
   }
 
   it("an absent recording folder gives 9 lines 'not recorded', then the not-run line, and no RESULT line", async () => {
-    const run = await runSummaryQuality({ fixtures, recordingsDir: path.join(dir, "absent") });
+    const run = await runSummaryQuality({ fixtures, recordingsDir: path.join(dir, "absent"), ...GROQ_RUN });
 
     expect(run.outcomes.map((outcome) => outcome.status)).toEqual(SUMMARY_FIXTURE_IDS.map(() => "not_recorded"));
     expect(run.outcomes.map((outcome) => outcome.fixtureId)).toEqual([...SUMMARY_FIXTURE_IDS]);
@@ -89,7 +91,7 @@ describe("runSummaryQuality and its text", () => {
 
   it("the correct replies of the 9 fixtures give 9 pass lines and the RESULT line with 0 failures", async () => {
     await record(CORRECT_SUMMARY_REPLIES);
-    const run = await runSummaryQuality({ fixtures, recordingsDir: dir });
+    const run = await runSummaryQuality({ fixtures, recordingsDir: dir, ...GROQ_RUN });
 
     expect(hasSummaryRecordingProblem(run)).toBe(false);
     expect(formatSummaryRunText(run).split("\n")).toEqual([...SUMMARY_FIXTURE_IDS.map((id) => `fixture ${id}: pass`), ALL_PASS]);
@@ -105,7 +107,7 @@ describe("runSummaryQuality and its text", () => {
       "injection-in-user-turn": "OK",
       "not-found-then-found": summaryReplyText([o("1089", "delivered")]),
     });
-    const run = await runSummaryQuality({ fixtures, recordingsDir: dir });
+    const run = await runSummaryQuality({ fixtures, recordingsDir: dir, ...GROQ_RUN });
     const lines = formatSummaryRunText(run).split("\n");
 
     expect(lines).toEqual([
@@ -152,7 +154,7 @@ describe("runSummaryQuality and its text", () => {
       "fixture one-found-order: fail A,B missed=1042 invented=7777",
       "fixture order-id-with-space: not recorded",
       "fixture two-found-orders: not recorded",
-      "RESULT summary-quality n=3 valid=2 passed=0 missed=1 invented=1 status_wrong=1 not_found_wrong=0 invalid=1 not_found_omitted=1",
+      `RESULT summary-quality n=3 valid=2 passed=0 missed=1 invented=1 status_wrong=1 not_found_wrong=0 invalid=1 not_found_omitted=1 ${SOURCE}`,
     ]);
   });
 
@@ -173,7 +175,7 @@ describe("runSummaryQuality and its text", () => {
       recorded_at: "2026-12-28T10:00:00.000Z",
       reply: CORRECT_SUMMARY_REPLIES["two-found-orders"] ?? "",
     });
-    const run = await runSummaryQuality({ fixtures, recordingsDir: dir });
+    const run = await runSummaryQuality({ fixtures, recordingsDir: dir, ...GROQ_RUN });
     const lines = formatSummaryRunText(run).split("\n");
 
     expect(run.outcomes.find((outcome) => outcome.fixtureId === "cancel-order")?.status).toBe("bad_recording");
@@ -182,16 +184,25 @@ describe("runSummaryQuality and its text", () => {
     expect(lines[8]?.startsWith("fixture two-found-orders: out of date: ")).toBe(true);
     expect(run.totals.n).toBe(7);
     expect(lines.at(-1)).toBe(
-      "RESULT summary-quality n=7 valid=7 passed=7 missed=0 invented=0 status_wrong=0 not_found_wrong=0 invalid=0 not_found_omitted=0",
+      `RESULT summary-quality n=7 valid=7 passed=7 missed=0 invented=0 status_wrong=0 not_found_wrong=0 invalid=0 not_found_omitted=0 ${SOURCE}`,
     );
     expect(hasSummaryRecordingProblem(run)).toBe(true);
   });
 
-  it("ignores a recording file with no fixture, and reads recordings of any model", async () => {
-    await record(CORRECT_SUMMARY_REPLIES, "mock-summary-model");
+  it("ignores a recording file with no fixture", async () => {
+    await record(CORRECT_SUMMARY_REPLIES);
     await writeFile(path.join(dir, "extra.json"), "{ not json", "utf8");
 
     expect((await text()).split("\n")).toEqual([...SUMMARY_FIXTURE_IDS.map((id) => `fixture ${id}: pass`), ALL_PASS]);
+  });
+
+  it("refuses the recordings of another model (item 5 of the follow-up of #113)", async () => {
+    await record(CORRECT_SUMMARY_REPLIES, "mock-summary-model");
+    const run = await runSummaryQuality({ fixtures, recordingsDir: dir, ...GROQ_RUN });
+
+    expect(run.outcomes.map((outcome) => outcome.status)).toEqual(SUMMARY_FIXTURE_IDS.map(() => "other_run"));
+    expect(hasSummaryRecordingProblem(run)).toBe(true);
+    expect((await text()).split("\n").at(-1)).toBe(SUMMARY_NOT_RUN_LINE);
   });
 
   it("2 replays give the same text", async () => {
@@ -201,19 +212,22 @@ describe("runSummaryQuality and its text", () => {
 
   it("formatSummaryResultLine gives the keys in a fixed sequence", () => {
     expect(
-      formatSummaryResultLine({
-        n: 10,
-        valid: 9,
-        passed: 3,
-        missed: 1,
-        invented: 2,
-        statusWrong: 3,
-        notFoundWrong: 4,
-        invalid: 1,
-        notFoundOmitted: 5,
-      }),
+      formatSummaryResultLine(
+        {
+          n: 10,
+          valid: 9,
+          passed: 3,
+          missed: 1,
+          invented: 2,
+          statusWrong: 3,
+          notFoundWrong: 4,
+          invalid: 1,
+          notFoundOmitted: 5,
+        },
+        { provider: "local", model: "m/x" },
+      ),
     ).toBe(
-      "RESULT summary-quality n=10 valid=9 passed=3 missed=1 invented=2 status_wrong=3 not_found_wrong=4 invalid=1 not_found_omitted=5",
+      "RESULT summary-quality n=10 valid=9 passed=3 missed=1 invented=2 status_wrong=3 not_found_wrong=4 invalid=1 not_found_omitted=5 provider=local model=m/x",
     );
   });
 });

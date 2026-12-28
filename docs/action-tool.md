@@ -115,7 +115,7 @@ The function `runTools` in `apps/server/src/runtime/executors/tools.ts` does the
 
 1. It examines the tool executor. A confirming tool executor has the methods `requiresConfirmation` and `executeWithConfirmation`.
 2. If a tool call of the turn needs a confirmation, it reads the 2 texts of the turn 1 time.
-3. The agent reply is the last message of `ctx.turnStore.getLlmHistory()`. It counts only if it is an assistant message with text and with no tool calls.
+3. The agent reply is the last message of `ctx.turnStore.getLlmHistory()`. It counts only if it is an assistant message with text and with no tool calls. If an interrupted reply stops in a sentence, this message has the cut words only if the heard text passes `replyAsksToCancel` (rule G35 in [DESIGN.md](DESIGN.md#9-provider-connection-lifecycle-decided)). If the heard text does not pass, the guard refuses with `no_question`, as before that rule.
 4. The user text is `turnUserText` of the session state.
 5. For a call of `cancel_order`, it calls `executeWithConfirmation` with the tool context and the 2 texts.
 6. For a call of `search_help`, it calls `executeWithUserText` with the tool context and the user text. See [help-search.md](help-search.md).
@@ -200,6 +200,7 @@ The feature costs nothing.
 - `Okay` or `Right` alone is not a yes. The guard refuses it with `not_yes`.
 - The guard reads the text that the caller heard. A barge-in can cut the question before the order ID or the word yes. Then the guard refuses.
 - The guard reads the last message of the LLM history. If a turn between the question and the yes is not in the LLM history, the guard reads the question before that turn. Examples are the fallback clip and a stopped turn.
+- If the LLM reply after a successful cancel is cut 2 times (rule G34 in [DESIGN.md](DESIGN.md#9-provider-connection-lifecycle-decided)), the caller hears the agent error clip. The clip does not say that the order is cancelled. A clip with a different text needs a new audio file, and a live TTS request makes that file.
 - The data change lives in one call. A new call starts with the seeded orders.
 - `get_order_status` does not remove spaces inside an order ID, but `cancel_order` does. `get_order_status` removes only 1 `#` at the start and the spaces at the start and the end.
 

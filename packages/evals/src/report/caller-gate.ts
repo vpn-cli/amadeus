@@ -128,12 +128,17 @@ function notGradedNowText(cause: NotGradedNowCause): string {
   return cause === "call_problem" ? "call problem" : notGradedCauseText(cause);
 }
 
+/** True if the call has no caller recording, so the run did not play the call. */
+function hasNoRecording(call: CallerGateCall): boolean {
+  return call.outcome === "not_graded" && call.notGraded === "no_recording";
+}
+
 /** The result of one call: a failure, an improvement or nothing. */
 function gateCall(
   call: CallerGateCall,
   entry: BaselineCallerEntry | undefined,
 ): CallerGateFailure | "improvement" | null {
-  if (call.outcome === "not_graded" && call.notGraded === "no_recording") {
+  if (hasNoRecording(call)) {
     return entry !== undefined && entry.outcome !== "not_graded"
       ? failure(call.personaId, "no_recording_now", "the call was graded in the baseline and has no recording now.")
       : null;
@@ -200,6 +205,23 @@ export function checkCallerGate(
  */
 export function forbiddenPersonaIds(summary: CallerSummary | undefined): string[] {
   return summary === undefined ? [] : summary.calls.filter((call) => call.forbiddenRule).map((call) => call.personaId);
+}
+
+/**
+ * The IDs of the graded baseline entries (`completed` or `not_completed`) whose persona has no call
+ * or no caller recording (`no_recording`) in the run, in the sequence of `baselineCaller`. Such a run
+ * has no evidence for a new entry, so `--update-baseline` stops if this list is not empty. No summary
+ * counts as 0 calls. Other not-graded causes give no ID. Gives `[]` for no key `caller`.
+ */
+export function gradedPersonasWithoutEvidence(
+  summary: CallerSummary | undefined,
+  baselineCaller: readonly BaselineCallerEntry[] | undefined,
+): string[] {
+  const calls = summary?.calls ?? [];
+  const idsWithEvidence = new Set(calls.filter((call) => !hasNoRecording(call)).map((call) => call.personaId));
+  return (baselineCaller ?? [])
+    .filter((entry) => entry.outcome !== "not_graded" && !idsWithEvidence.has(entry.id))
+    .map((entry) => entry.id);
 }
 
 function compareText(a: string, b: string): number {

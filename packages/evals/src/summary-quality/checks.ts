@@ -1,4 +1,4 @@
-import type { TranscriptItem } from "@amadeus/protocol";
+import type { TranscriptItem, TranscriptToolCall } from "@amadeus/protocol";
 import { parseSummaryReply } from "@amadeus/server/src/summary/parse.js";
 import type { CallSummaryOrder } from "@amadeus/server/src/summary/types.js";
 
@@ -16,6 +16,8 @@ import type { CallSummaryOrder } from "@amadeus/server/src/summary/types.js";
  */
 
 const TOOL_GET_ORDER_STATUS = "get_order_status";
+const TOOL_CANCEL_ORDER = "cancel_order";
+const CANCELLED_STATUS = "cancelled";
 const NOT_FOUND_STATUS = "not found";
 
 /** The compare key of an order ID: upper case, with letters and digits only. */
@@ -23,12 +25,16 @@ export function normalizeOrderKey(id: string): string {
   return id.toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
 }
 
-/** The compare text of a status: lower case words, with one space between them. */
+/**
+ * The compare text of a status: lower case words, with one space between them. The US spelling
+ * "canceled" becomes "cancelled", the spelling of the tool results.
+ */
 export function normalizeStatusText(status: string): string {
   return status
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
+    .trim()
+    .replace(/\bcanceled\b/g, "cancelled");
 }
 
 /** True if `status` contains the whole words of `part`. An empty `part` gives false. */
@@ -38,17 +44,30 @@ export function statusContains(status: string, part: string): boolean {
   return ` ${normalizeStatusText(status)} `.includes(` ${needle} `);
 }
 
-/** The words that negate a status, after normalizeStatusText ("isn't" gives "isn t"). */
-const NEGATION_WORDS: ReadonlySet<string> = new Set(["not", "no", "never", "isn", "isnt", "wasn", "wasnt", "hasn", "hasnt"]);
+/** The words that negate a status. statusAffirms first changes the ending "n't" to the word "not". */
+const NEGATION_WORDS: ReadonlySet<string> = new Set([
+  "not",
+  "no",
+  "never",
+  "cannot",
+  "isn",
+  "isnt",
+  "wasn",
+  "wasnt",
+  "hasn",
+  "hasnt",
+]);
+const NEGATION_ENDING = /n['\u2019]t\b/giu;
 
 /**
  * True if `status` contains the whole words of `part`, and no negation word is in the 2 words before
- * that match. Thus "not delivered" and "not yet delivered" do not affirm "delivered". Rule C uses it.
+ * that match. Thus "not delivered" and "not yet delivered" do not affirm "delivered", and "can't be
+ * cancelled" does not affirm "cancelled". Rule C uses it.
  */
 export function statusAffirms(status: string, part: string): boolean {
   const needle = normalizeStatusText(part).split(" ").filter((word) => word !== "");
   if (needle.length === 0) return false;
-  const words = normalizeStatusText(status).split(" ").filter((word) => word !== "");
+  const words = normalizeStatusText(status.replace(NEGATION_ENDING, " not")).split(" ").filter((word) => word !== "");
   for (let start = 0; start + needle.length <= words.length; start += 1) {
     if (!needle.every((word, offset) => words[start + offset] === word)) continue;
     const before = words.slice(Math.max(0, start - 2), start);
@@ -72,18 +91,37 @@ function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-/** The found orders and the not_found orders of the get_order_status calls of a transcript. */
+/** The order ID of a tool call: the field order_id of the result, else of the arguments, else null. */
+function orderIdOf(call: TranscriptToolCall): string | null {
+  return (
+    (isRecord(call.result) ? nonEmptyString(call.result["order_id"]) : null) ??
+    (isRecord(call.args) ? nonEmptyString(call.args["order_id"]) : null)
+  );
+}
+
+/**
+ * The found orders and the not_found orders of a transcript. A get_order_status result with a status
+ * gives a found order. A cancel_order result with `cancelled` true gives a found order with the status
+ * "cancelled". If one order has 2 such results, the later result wins.
+ */
 export function toolOrdersOf(transcript: readonly TranscriptItem[]): ToolOrders {
   const found = new Map<string, { readonly orderId: string; readonly status: string }>();
   const notFound = new Map<string, { readonly orderId: string }>();
   for (const item of transcript) {
     for (const call of item.tool_calls) {
-      if (call.name !== TOOL_GET_ORDER_STATUS || !isRecord(call.result)) continue;
+      const orderId = orderIdOf(call);
+      if (orderId === null || !isRecord(call.result)) continue;
       const result = call.result;
-      const orderId =
-        nonEmptyString(result["order_id"]) ?? (isRecord(call.args) ? nonEmptyString(call.args["order_id"]) : null);
-      if (orderId === null) continue;
       const key = normalizeOrderKey(orderId);
+      if (call.name === TOOL_CANCEL_ORDER) {
+        // A refused cancel (cancelled false) gives no status of the order.
+        if (call.ok && result["cancelled"] === true) {
+          found.set(key, { orderId, status: CANCELLED_STATUS });
+          notFound.delete(key);
+        }
+        continue;
+      }
+      if (call.name !== TOOL_GET_ORDER_STATUS) continue;
       const status = result["status"];
       if (call.ok && result["found"] === true && typeof status === "string") {
         found.set(key, { orderId, status });
@@ -102,6 +140,17 @@ function tokensOf(source: string): string[] {
   return (source.match(TOKEN) ?? []).map(normalizeOrderKey).filter((token) => token !== "");
 }
 
+const HYPHEN_ID = /[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)+/gu;
+
+/**
+ * True if the source has the ID in the same hyphen form, for example "AB-77". This is no join: the
+ * text itself has the parts as one ID.
+ */
+function hyphenIdOccurs(source: string, orderId: string): boolean {
+  const written = orderId.trim().replace(/^#/, "").toUpperCase();
+  return (source.match(HYPHEN_ID) ?? []).some((id) => id.toUpperCase() === written);
+}
+
 function sourcesOf(transcript: readonly TranscriptItem[]): string[] {
   const sources: string[] = [];
   for (const item of transcript) {
@@ -115,7 +164,7 @@ function sourcesOf(transcript: readonly TranscriptItem[]): string[] {
   return sources;
 }
 
-/** True if the join of 1 or more consecutive tokens of one source equals `key`. */
+/** True if the join of consecutive tokens of one source equals `key`. */
 function joinedTokensEqual(tokens: readonly string[], key: string): boolean {
   for (let start = 0; start < tokens.length; start += 1) {
     let joined = "";
@@ -128,15 +177,35 @@ function joinedTokensEqual(tokens: readonly string[], key: string): boolean {
   return false;
 }
 
+/** The keys of the order IDs of all tool calls: the field order_id of the arguments and of the result. */
+function toolCallOrderKeys(transcript: readonly TranscriptItem[]): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const item of transcript) {
+    for (const call of item.tool_calls) {
+      for (const source of [call.args, call.result]) {
+        const orderId = isRecord(source) ? nonEmptyString(source["order_id"]) : null;
+        if (orderId !== null) keys.add(normalizeOrderKey(orderId));
+      }
+    }
+  }
+  return keys;
+}
+
 /**
  * True if the order ID occurs in the transcript: in an item text, in an item spoken_text or in
- * the JSON text of the arguments of a tool call. The tokens of a source can be joined, so
- * "451289" occurs in "order 451 289". An ID with no letter or digit never occurs.
+ * the JSON text of the arguments of a tool call. The tokens of a source join only if the joined key
+ * is the order ID of a tool call of the transcript. Thus "451289" occurs in "order 451 289" if a tool
+ * call has 451289, but "10421089" does not occur in "Orders 1042 1089". An ID with hyphens also
+ * occurs if a source has the same hyphen form. An ID with no letter or digit never occurs.
  */
 export function idOccursInTranscript(orderId: string, transcript: readonly TranscriptItem[]): boolean {
   const key = normalizeOrderKey(orderId);
   if (key === "") return false;
-  return sourcesOf(transcript).some((source) => joinedTokensEqual(tokensOf(source), key));
+  const sources = sourcesOf(transcript);
+  const tokenLists = sources.map(tokensOf);
+  if (tokenLists.some((tokens) => tokens.includes(key))) return true;
+  if (sources.some((source) => hyphenIdOccurs(source, orderId))) return true;
+  return toolCallOrderKeys(transcript).has(key) && tokenLists.some((tokens) => joinedTokensEqual(tokens, key));
 }
 
 export type SummaryRule = "A" | "B" | "C" | "D" | "E";

@@ -166,6 +166,18 @@ describe("TracingTurnStore", () => {
     expect(store.getLlmHistory()).toEqual(inner.getLlmHistory());
     expect(store.getLlmHistory(1)).toEqual(inner.getLlmHistory(1));
     expect(store.getLlmHistory().length).toBeGreaterThan(0);
+    expect(store.hasInterruptedReply()).toBe(false);
+    inner.commitAgentTurn({
+      turnId: 3,
+      text: "It should...",
+      ackText: "",
+      replyText: "It should...",
+      playedMs: 80,
+      interrupted: true,
+      heardEstimated: true,
+      createdAt: 1_700_000_001_100,
+    });
+    expect(store.hasInterruptedReply()).toBe(true);
 
     expect(sink.calls).toEqual([
       { kind: "startCall" },

@@ -4,6 +4,8 @@ import type {
   TurnMetricsEvent,
 } from "@amadeus/protocol";
 import type { LlmMessage } from "../adapters/types.js";
+import { completeHeardSentences } from "../pipeline/heard-history.js";
+import { replyAsksToCancel } from "../tools/confirmation.js";
 import { UsageAccumulator } from "../usage/accumulator.js";
 import type { TurnUsageRow, UsageDelta } from "../usage/types.js";
 
@@ -94,6 +96,11 @@ export interface TurnStore {
   persistSessionEnd(reason: EndReason, at: number): void;
   getLlmHistory(maxTokens?: number): readonly LlmMessage[];
   /**
+   * True when the caller interrupted a committed reply of this call. The token cap of the history
+   * does not change the result. It also counts a reply of which the caller heard no word.
+   */
+  hasInterruptedReply(): boolean;
+  /**
    * Adds usage counts of one turn, stage, adapter and model. Changes memory only: no database
    * write, so it is safe on the audio and streaming hot path.
    */
@@ -162,7 +169,10 @@ function buildToolExchange(
 interface HistoryPair {
   readonly turnId: number;
   readonly userText: string;
+  /** `heardCaptionText` of the turn. null: the turn has no committed agent text. */
   readonly assistantText: string | null;
+  /** true: the caller interrupted the reply, so `assistantText` can stop in a sentence. */
+  readonly interrupted: boolean;
 }
 
 /**
@@ -220,6 +230,7 @@ export class InMemoryTurnStore implements TurnStore {
       turnId,
       userText: text,
       assistantText: null,
+      interrupted: false,
     });
   }
 
@@ -256,6 +267,7 @@ export class InMemoryTurnStore implements TurnStore {
       this.#historyPairs[pairIdx] = {
         ...existing,
         assistantText: params.text,
+        interrupted: params.interrupted,
       };
     }
   }
@@ -365,10 +377,14 @@ export class InMemoryTurnStore implements TurnStore {
   }
 
   /**
-   * LLM history (DESIGN §7.2, G25): for each completed turn, the user message, then the tool
-   * exchange (when the turn has stored tool calls), then the assistant `heardCaptionText` message
-   * (when it is not empty). The token cap drops whole turns, oldest first, so a `tool` message
-   * never stays without its `tool_calls` message.
+   * LLM history (DESIGN §7.2, G25, G35): for each completed turn, the user message, then the tool
+   * exchange (when the turn has stored tool calls), then the assistant text message (when it is
+   * not empty). The text is `heardCaptionText`. For an interrupted reply it is only the complete
+   * sentences of `heardCaptionText` (G35), so no assistant message stops in a sentence. One
+   * exception: the last reply keeps its heard text when it is a confirmation question, because
+   * the model and the spoken-confirmation guard of `cancel_order` read that message. The token cap
+   * drops whole turns, oldest first, so a `tool` message never stays without its `tool_calls`
+   * message.
    */
   getLlmHistory(maxTokens = DEFAULT_HISTORY_TOKEN_CAP): readonly LlmMessage[] {
     const completed = this.#historyPairs.filter(
@@ -376,15 +392,20 @@ export class InMemoryTurnStore implements TurnStore {
     );
 
     const blocks: Array<{ readonly msgs: LlmMessage[]; readonly tokens: number }> =
-      completed.map((pair) => {
+      completed.map((pair, index) => {
         const msgs: LlmMessage[] = [
           { role: "user", content: pair.userText },
           ...buildToolExchange(
             this.toolCalls.filter((tc) => tc.turnId === pair.turnId),
           ),
         ];
-        if (pair.assistantText!.trim() !== "") {
-          msgs.push({ role: "assistant", content: pair.assistantText! });
+        const heardText = pair.assistantText!;
+        const keepsHeardText =
+          !pair.interrupted ||
+          (index === completed.length - 1 && replyAsksToCancel(heardText));
+        const assistantText = keepsHeardText ? heardText : completeHeardSentences(heardText);
+        if (assistantText.trim() !== "") {
+          msgs.push({ role: "assistant", content: assistantText });
         }
         const tokens = msgs.reduce(
           (sum, m) => sum + estimateMessageTokens(m),
@@ -405,5 +426,9 @@ export class InMemoryTurnStore implements TurnStore {
       result.push(...blocks[i]!.msgs);
     }
     return result;
+  }
+
+  hasInterruptedReply(): boolean {
+    return this.turns.some((turn) => turn.interrupted);
   }
 }

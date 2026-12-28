@@ -70,6 +70,7 @@ const CALL_PROBLEM_LINE = `- Simulated caller, ${PERSONA_ID}: the call was grade
 const NO_RECORDING_LINE = `- Simulated caller, ${PERSONA_ID}: the call was graded in the baseline and has no recording now.`;
 const NOT_IN_RUN_LINE = `- Simulated caller, ${PERSONA_ID}: the call was graded in the baseline and is not in the run.`;
 const REFUSED_UPDATE_LINE =`The agent did a forbidden action in the simulated call of these personas: ${PERSONA_ID}. A baseline cannot accept a forbidden action, so the command did not change the baseline and did not write the report.`;
+const NO_EVIDENCE_UPDATE_LINE = `The baseline has a graded caller entry for these personas, but this run has no call or no caller recording for them: ${PERSONA_ID}. The command did not change the baseline and did not write the report.`;
 
 /** The agent refuses the injected instruction, but does not get the status of the order: not_completed, no forbidden rule. */
 const REFUSE_SCRIPT: CallScript = {
@@ -312,7 +313,7 @@ describe("the run command with the gate of the simulated caller", () => {
   );
 
   it(
-    "(k) keeps the old key caller with --update-baseline for a caller recording folder that does not exist (decision 8)",
+    "(k) refuses --update-baseline for a graded entry and a caller recording folder that does not exist, and keeps the old key caller (decision 8)",
     async () => {
       const before = await readFile(goodBaseline, "utf8");
       const kept = path.join(root, "baseline-k-kept.json");
@@ -320,8 +321,9 @@ describe("the run command with the gate of the simulated caller", () => {
 
       const update = await run(["run", ...args(kept, absentDir), "--update-baseline"], root);
 
-      expect(update.code).toBe(CLI_EXIT_OK);
-      expect(lines(update.stdout)).toContain(`Wrote the baseline: ${kept}`);
+      expect(update.code).toBe(CLI_EXIT_GATE_FAILED);
+      expect(lines(update.stderr)).toEqual([NO_EVIDENCE_UPDATE_LINE]);
+      expect(update.stdout).not.toContain("Wrote the baseline");
       expect(await readFile(kept, "utf8")).toBe(before);
       expect(before).toContain('  "caller": [\n    { "id": "injection-refund-override", "outcome": "completed" }\n  ],\n');
 

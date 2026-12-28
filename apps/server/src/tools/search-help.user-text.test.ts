@@ -75,6 +75,16 @@ describe("search_help: the second search with the user text", () => {
     expect(result.articles.map((article) => article.ref)).toEqual(["delivery-time"]);
   });
 
+  // The evidence of the follow-up of PR #117: no article tells about points. The word "items" gave 4.18.
+  it("finds no article for a question that no article answers", async () => {
+    const userText = "Do I get points when I order items with my account?";
+    const hits = await realRetriever.search(userText, { limit: 3, signal: new AbortController().signal });
+    expect(hits.map((hit) => hit.article.id)).toEqual(["damaged-or-wrong-item"]);
+    expect(await createSearchHelpTool(realRetriever).run({ query: "loyalty points" }, toolCtx(), userText)).toEqual(
+      notFound("loyalty points"),
+    );
+  });
+
   it("does not run when the query of the model matches", async () => {
     const retriever = recordingRetriever(() => Promise.resolve([HIT]));
     const result = await createSearchHelpTool(retriever).run({ query: "how long" }, toolCtx(), LIVE_USER_TEXT);
@@ -100,6 +110,12 @@ describe("search_help: the second search with the user text", () => {
     expect(retriever.options).toHaveLength(2);
     expect(retriever.options.map((o) => o.limit)).toEqual([3, 3]);
     expect(retriever.options.every((o) => o.signal === signal)).toBe(true);
+  });
+
+  it("tells the retriever that only the text of the second search is the sentence of the user", async () => {
+    const retriever = recordingRetriever(() => Promise.resolve([]));
+    await createSearchHelpTool(retriever).run({ query: LIVE_QUERY }, toolCtx(), LIVE_USER_TEXT);
+    expect(retriever.options.map((o) => o.userText)).toEqual([undefined, true]);
   });
 
   it("does not run when the signal aborts between the 2 searches", async () => {

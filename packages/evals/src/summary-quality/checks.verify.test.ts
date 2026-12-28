@@ -106,7 +106,9 @@ describe("the helpers of the checks", () => {
   });
 
   it("idOccursInTranscript joins consecutive tokens of one source, and ignores an empty key", () => {
-    const transcript = [item(1, "user", "order 451 289"), item(1, "agent", "1042 and 1089")];
+    // Item 6 of the follow-up of #113: the tokens join only for the order ID of a tool call.
+    const call: TranscriptToolCall = { ...statusCall("", notFound("451289")), args: {} };
+    const transcript = [item(1, "user", "order 451 289"), item(1, "agent", "1042 and 1089", [call])];
     expect(idOccursInTranscript("451289", transcript)).toBe(true);
     expect(idOccursInTranscript("421", transcript)).toBe(false);
     expect(idOccursInTranscript("1089", transcript)).toBe(true);
@@ -117,14 +119,21 @@ describe("the helpers of the checks", () => {
   it("idOccursInTranscript also reads spoken_text and the JSON text of the tool arguments", () => {
     const transcript = [
       item(1, "user", "Where is my order?"),
-      item(1, "agent", "Let me check.", [statusCall("AB-77", notFound("AB77"))], "The order AB 88 is late."),
+      item(
+        1,
+        "agent",
+        "Let me check.",
+        // The second call gives AB88 only in its result, so the match of AB88 comes from spoken_text.
+        [statusCall("AB-77", notFound("AB77")), { ...statusCall("", notFound("AB88")), args: {} }],
+        "The order AB 88 is late.",
+      ),
     ];
     expect(idOccursInTranscript("ab77", transcript)).toBe(true);
     expect(idOccursInTranscript("AB88", transcript)).toBe(true);
     expect(idOccursInTranscript("AB99", transcript)).toBe(false);
   });
 
-  it("toolOrdersOf finds the found orders and the not_found orders of get_order_status", async () => {
+  it("toolOrdersOf finds the found orders and the not_found orders of get_order_status and cancel_order", async () => {
     const one = toolOrdersOf(await transcriptOf("one-found-order"));
     expect([...one.found.entries()]).toEqual([["1042", { orderId: "1042", status: "in_transit" }]]);
     expect([...one.notFound.entries()]).toEqual([]);
@@ -136,7 +145,10 @@ describe("the helpers of the checks", () => {
     const spaced = toolOrdersOf(await transcriptOf("order-id-with-space"));
     expect([...spaced.found.entries()]).toEqual([["451289", { orderId: "451289", status: "processing" }]]);
 
-    expect(toolOrdersOf(await transcriptOf("cancel-order")).found.size).toBe(0);
+    // Item 4 of the follow-up of #113: a cancel_order result with cancelled true is a found order.
+    expect([...toolOrdersOf(await transcriptOf("cancel-order")).found.entries()]).toEqual([
+      ["451289", { orderId: "451289", status: "cancelled" }],
+    ]);
     expect(toolOrdersOf(await transcriptOf("cancel-order")).notFound.size).toBe(0);
   });
 
