@@ -30,6 +30,8 @@ import {
 } from "../audio/vad-detector.js";
 import type { PlaybackWorkletOutboundMessage } from "../audio/playback.worklet.js";
 import playbackWorkletUrl from "../audio/playback.worklet.js?worker&url";
+import type { CallCostBody } from "../components/call-cost.js";
+import { loadCallCost } from "../inspector/load.js";
 import {
   INITIAL_BARGE_IN_STATE,
   decideBargeIn,
@@ -102,6 +104,15 @@ export interface TurnLatencyEntry {
 
 export type TranscriptLoadStatus = "idle" | "loading" | "loaded" | "error";
 
+/**
+ * The cost of the saved call (GET /sessions/:id/cost). 'idle' = no result yet, also while a request
+ * is open. 'none' = no cost to show: a 404 or a request that failed.
+ */
+export type CallCostState =
+  | { readonly kind: "idle" }
+  | { readonly kind: "ready"; readonly cost: CallCostBody }
+  | { readonly kind: "none" };
+
 export interface CallTelemetry {
   readonly captureSampleRate: number | null;
   readonly inputChannels: number | null;
@@ -148,6 +159,7 @@ export interface VoiceCallSnapshot {
   readonly transcriptStatus: TranscriptLoadStatus;
   readonly transcriptData: GetSessionResponse | null;
   readonly transcriptError: string | null;
+  readonly callCost: CallCostState;
   readonly telemetry: CallTelemetry;
 }
 
@@ -554,6 +566,8 @@ export class VoiceCallController {
   #summaryRefetchTimer: ReturnType<typeof setTimeout> | null = null;
   /** True when the current call started its one timer for a null summary. startCall() resets it. */
   #summaryRefetchUsed = false;
+  /** The open cost request (null = no request is open). */
+  #costRequest: AbortController | null = null;
   #snapshot: VoiceCallSnapshot;
   readonly #listeners = new Set<() => void>();
   readonly #createVadDetector: (
@@ -593,6 +607,7 @@ export class VoiceCallController {
       transcriptStatus: "idle",
       transcriptData: null,
       transcriptError: null,
+      callCost: { kind: "idle" },
       telemetry: INITIAL_TELEMETRY,
     };
   }
@@ -624,6 +639,7 @@ export class VoiceCallController {
   unmount(): void {
     this.#mounted = false;
     this.#clearSummaryRefetch();
+    this.#abortCostRequest();
     this.#runtime.userEnded = true;
     this.#closeSocketNow(1000, "unmount");
     void this.#cleanupMediaAndAudio();
@@ -714,6 +730,8 @@ export class VoiceCallController {
       if (parsed.data.summary === null) {
         this.#scheduleSummaryRefetch(sessionId, token);
       }
+      // No await: the load of the transcript does not wait for the cost.
+      void this.#requestCallCost(sessionId, token);
     } catch (err) {
       this.#setSnapshot({
         transcriptStatus: "error",
@@ -790,6 +808,7 @@ export class VoiceCallController {
     this.#sessionToken = null;
     this.#clearSummaryRefetch();
     this.#summaryRefetchUsed = false;
+    this.#abortCostRequest();
     this.#syncTelemetry({
       errorMessage: null,
       errorRecoverable: false,
@@ -802,6 +821,7 @@ export class VoiceCallController {
       transcriptStatus: "idle",
       transcriptData: null,
       transcriptError: null,
+      callCost: { kind: "idle" },
       serverState: "IDLE",
       connectionStatus: "requesting_mic",
     });
@@ -1833,7 +1853,10 @@ export class VoiceCallController {
       if (!this.#isSummaryRefetchTarget(sessionId)) {
         return;
       }
-      void this.#refetchSummary(sessionId, token);
+      // The summary request has its own cost, so the cost loads again after each result of the refetch.
+      void this.#refetchSummary(sessionId, token).then(() =>
+        this.#requestCallCost(sessionId, token),
+      );
     }, SUMMARY_REFETCH_DELAY_MS);
   }
 
@@ -1886,6 +1909,39 @@ export class VoiceCallController {
     } catch {
       // A failed automatic request keeps the snapshot. The user can load the transcript again.
     }
+  }
+
+  /**
+   * Sends one GET /sessions/:id/cost and aborts an older open one. It sends nothing if the view shows
+   * a different session. It is silent: no loading state, no error text and no console output.
+   * A failure keeps an earlier cost, and an aborted request changes no state.
+   */
+  async #requestCallCost(sessionId: string, token: string | null): Promise<void> {
+    if (!this.#mounted || this.#snapshot.sessionId !== sessionId) {
+      return;
+    }
+    this.#abortCostRequest();
+    const request = new AbortController();
+    this.#costRequest = request;
+    const result = await loadCallCost(
+      sessionId,
+      createSessionDataFetcher(sessionId, token),
+      request.signal,
+    );
+    if (request.signal.aborted) {
+      return;
+    }
+    this.#costRequest = null;
+    if (result.kind === "ready") {
+      this.#setSnapshot({ callCost: { kind: "ready", cost: result.cost } });
+    } else if (this.#snapshot.callCost.kind === "idle") {
+      this.#setSnapshot({ callCost: { kind: "none" } });
+    }
+  }
+
+  #abortCostRequest(): void {
+    this.#costRequest?.abort();
+    this.#costRequest = null;
   }
 
   #setSnapshot(patch: Partial<VoiceCallSnapshot>, forceNotify = false): void {

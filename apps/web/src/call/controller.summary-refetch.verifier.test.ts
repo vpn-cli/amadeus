@@ -21,6 +21,7 @@ const SESSION_URL = `/sessions/${SESSION_ID}`;
 const SECOND_URL = `/sessions/${SECOND_ID}`;
 const TOKEN = "v1.1767225600000.Ab+c/d=e&f?g#h";
 const TOKEN_URL = `/sessions/${SESSION_ID}?token=v1.1767225600000.Ab%2Bc%2Fd%3De%26f%3Fg%23h`;
+const TOKEN_COST_URL = `/sessions/${SESSION_ID}/cost?token=v1.1767225600000.Ab%2Bc%2Fd%3De%26f%3Fg%23h`;
 
 interface FakeSocket {
   url: string;
@@ -431,7 +432,8 @@ describe("VoiceCallController (verifier: second request for a null summary)", ()
     await flush();
 
     const getCalls = h.fetchMock.mock.calls.filter((call) => call[0] !== "/sessions");
-    expect(getCalls).toEqual([[TOKEN_URL], [TOKEN_URL]]);
+    const costCall = [TOKEN_COST_URL, { signal: expect.any(AbortSignal) }];
+    expect(getCalls).toEqual([[TOKEN_URL], costCall, [TOKEN_URL], costCall]);
 
     ctrl.unmount();
   });

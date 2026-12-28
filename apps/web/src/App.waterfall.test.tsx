@@ -29,6 +29,7 @@ function callResult(overrides: Partial<UseVoiceCallResult>): UseVoiceCallResult 
     transcriptStatus: "idle",
     transcriptData: null,
     transcriptError: null,
+    callCost: { kind: "idle" },
     telemetry: INITIAL_TELEMETRY,
     startCall: async () => {},
     endCall: () => {},
