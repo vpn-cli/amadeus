@@ -18,6 +18,8 @@ export interface CallCostLine {
   readonly llm_prompt_tokens: number;
   readonly llm_completion_tokens: number;
   readonly llm_requests: number;
+  /** The LLM requests that ended with no usage report. If it is above 0, cost_usd can be too low. */
+  readonly llm_requests_without_usage: number;
   readonly tts_chars: number;
 }
 
@@ -79,6 +81,7 @@ function parseLine(raw: unknown): CallCostLine | null {
     llm_prompt_tokens,
     llm_completion_tokens,
     llm_requests,
+    llm_requests_without_usage,
     tts_chars,
   } = raw;
   if (
@@ -91,6 +94,7 @@ function parseLine(raw: unknown): CallCostLine | null {
     !isCount(llm_prompt_tokens) ||
     !isCount(llm_completion_tokens) ||
     !isCount(llm_requests) ||
+    !isCount(llm_requests_without_usage) ||
     !isCount(tts_chars)
   ) {
     return null;
@@ -105,6 +109,7 @@ function parseLine(raw: unknown): CallCostLine | null {
     llm_prompt_tokens,
     llm_completion_tokens,
     llm_requests,
+    llm_requests_without_usage,
     tts_chars,
   };
 }
@@ -205,6 +210,7 @@ function lineQuantity(line: CallCostLine): string {
         countOf(line.llm_prompt_tokens, "prompt token", "prompt tokens"),
         countOf(line.llm_completion_tokens, "completion token", "completion tokens"),
         countOf(line.llm_requests, "request", "requests"),
+        ...(line.llm_requests_without_usage > 0 ? [`${line.llm_requests_without_usage} with no usage`] : []),
       ].join(", ");
     case "tts":
       return countOf(line.tts_chars, "character", "characters");

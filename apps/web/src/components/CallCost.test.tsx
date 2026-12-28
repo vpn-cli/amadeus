@@ -75,6 +75,18 @@ describe("CallCost", () => {
     expect(textOf(root, "call-cost-empty")).toBe("No usage is stored for this call");
   });
 
+  it("shows the count of LLM requests with no usage in the usage text of the LLM row", () => {
+    const root = show({
+      ...COST_KNOWN,
+      lines: COST_KNOWN.lines.map((line) => (line.stage === "llm" ? { ...line, llm_requests_without_usage: 1 } : line)),
+    });
+    const row = root.querySelector('[data-testid="call-cost-line"][data-stage="llm"]');
+    expect(row).not.toBeNull();
+    expect(textOf(row!, "call-cost-line-quantity")).toBe(
+      "65 prompt tokens, 32 completion tokens, 3 requests, 1 with no usage",
+    );
+  });
+
   it("shows an adapter that looks like HTML as text only", () => {
     const unsafe: CallCostBody = {
       ...COST_KNOWN,
