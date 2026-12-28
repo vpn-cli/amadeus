@@ -268,6 +268,21 @@ To remove the verdicts, first remove the key `judge` and each key `faithfulness`
 
 If the old baseline file is not valid, `--update-baseline` replaces it. It cannot compare the old verdicts or the old graded caller entries, and it prints 1 line that tells this. Thus, after you edit the file, first run the command without `--update-baseline`. That run tells if the file is not valid.
 
+### Rollback of the evals
+
+The recording key `provider` and the baseline key `judge` are new in pull request #118. An eval version from before commit `3b49384` accepts neither key:
+
+- It reads a baseline with the key `judge` as not valid, and the gate fails with exit code 3.
+- It reads a recording with the key `provider` as not valid. A live run of that version sends the requests again and writes the file again, with no `provider`.
+
+Before a rollback past that commit, do these steps:
+
+1. Keep a copy of the baseline file and of the recording directories of the local provider.
+2. Get the baseline file of the earlier version from git.
+3. Do not use `--update-baseline` of the earlier version to correct the failure. It cannot read the file, so it can remove the verdicts and the graded caller entries.
+
+After you install the new version again, use the copies.
+
 ### Limits
 
 - No live judge run is done. The repo has no judge recording, so the run command reports that the judge was not run.
