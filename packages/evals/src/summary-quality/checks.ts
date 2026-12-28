@@ -99,7 +99,7 @@ export function toolOrdersOf(transcript: readonly TranscriptItem[]): ToolOrders 
 const TOKEN = /[\p{L}\p{N}]+/gu;
 
 function tokensOf(source: string): string[] {
-  return (source.match(TOKEN) ?? []).map((token) => token.toUpperCase());
+  return (source.match(TOKEN) ?? []).map(normalizeOrderKey).filter((token) => token !== "");
 }
 
 function sourcesOf(transcript: readonly TranscriptItem[]): string[] {

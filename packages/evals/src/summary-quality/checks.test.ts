@@ -119,6 +119,10 @@ describe("idOccursInTranscript", () => {
     expect(idOccursInTranscript("451289", [item("user", "order 451 289")])).toBe(true);
   });
 
+  it("normalizes the transcript tokens as order IDs (upper case of ǰ gives J and a mark)", () => {
+    expect(idOccursInTranscript("ǰ7", [item("user", "order ǰ7")])).toBe(true);
+  });
+
   it("does not join parts of different tokens", () => {
     expect(idOccursInTranscript("421", [item("agent", "1042 and 1089")])).toBe(false);
   });
