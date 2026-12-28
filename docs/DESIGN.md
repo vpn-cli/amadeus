@@ -1079,7 +1079,7 @@ export interface ToolExecutor {
      - The shared words are at least `0.75` of the user final.
      - The shared words are at least `0.6` of the agent text. If the final has a number, this limit is `0.8`.
      - Each number of the final is in the agent text. A number in groups of digits ("451 289") is one number.
-     - The final has no sign of an answer of the caller.
+     - The final has no sign of an answer of the caller, and no new words before or after the words of the agent.
    - These are the signs of an answer:
      - The final starts with an answer word ("yes", "no", "okay"), and the agent text does not start with it.
      - The final has a person word ("I", "my", "you") that the agent text does not have.
@@ -1106,7 +1106,7 @@ export interface ToolExecutor {
    - The latency values from `t0` are null for this turn, because it has no user speech.
    - Limits:
      - If the server VAD finds no speech after the `INTERRUPT`, no final comes and the agent does not continue.
-     - A timeout of the STT final gives the fallback clip, as before.
+     - If the STT final has a timeout and no text came, the fallback clip plays, as before. An echo text at the timeout ends the capture as above.
      - A continued reply does not end the call (G32).
 
 ---
@@ -1454,7 +1454,7 @@ amadeus/
   - *Reference:* `playback.worklet.ts` posts `played_audio` for each 20 ms: the played samples at 4 kHz, also for silence. The controller keeps this audio and the mic audio in `SampleHistory` (`echo-reference.ts`).
   - *Test:* `detectEcho` in `echo-guard.ts` compares the last 240 ms of the mic with the played audio, for each delay from 0 ms to 1500 ms. It uses the normalized cross-correlation.
   - *Limits of the correlation:* The limit is `0.6`. It is `0.45` if the delay is that of the last echo of the call (`80 ms` more or less). The pre-emphasized audio must also correlate at the same delay, with `0.2` or more.
-  - *Caller during an echo:* `EchoFollower` repeats the test each 40 ms until the speech ends. A test finds the caller if the correlation is below `0.35` and the mic level is -45 dBFS or more. After 4 such tests in sequence, the client sends `interrupt`.
+  - *Caller during an echo:* `EchoFollower` repeats the test each 40 ms until the speech ends. A test finds the caller if the correlation is below `0.35` and the mic level is -45 dBFS or more. After 4 such tests in sequence, the barge-in starts as for a speech start.
   - *Two-stage option:* An echo gives no pause and no `resume`. See [barge-in-two-stage.md](barge-in-two-stage.md).
   - *Telemetry:* The panel shows the count of the echoes and the delay of the last echo. It also shows the type of the default output device at the start of the call (`output-device.ts`). The client asks for no new permission, and it does not keep or show the device name.
   - *Limit:* If the caller speaks at the same time as an echo, the guard can find the caller late or not at all. The text guard of the server (§7, item 5) is the second protection.
