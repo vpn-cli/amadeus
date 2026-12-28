@@ -1,21 +1,26 @@
 /**
- * The one place that makes the URL of a data route of a saved session: GET /sessions/:id and
- * the 3 read-only record routes of docs/call-record.md. The session token is in the query
- * string of each URL (see docs/abuse-protection.md, section 'Web client').
+ * The one place that makes the URL of a data route of a saved session: GET /sessions/:id,
+ * the 3 read-only record routes of docs/call-record.md and GET /sessions/:id/cost of
+ * docs/call-cost.md. The session token is in the query string of each URL (see
+ * docs/abuse-protection.md, section 'Web client').
  *
  * The fetcher holds the session ID and the token in a closure. Thus the token is in each
  * request, but it is not in a React prop, in the DOM or in the snapshot of the controller.
  */
 
 /** The path of a data route after `/sessions/:id`. */
-export type SessionDataPath = "" | "/record" | "/record/mic.wav" | "/record/agent.wav";
+export type SessionDataPath = "" | "/record" | "/record/mic.wav" | "/record/agent.wav" | "/cost";
 
-/** The 4 data paths: the saved session, the JSON file of the record, the caller file and the agent file. */
+/**
+ * The 5 data paths: the saved session, the JSON file of the record, the caller file, the agent file
+ * and the cost of the call (GET /sessions/:id/cost).
+ */
 export const SESSION_DATA_PATHS: readonly SessionDataPath[] = Object.freeze([
   "",
   "/record",
   "/record/mic.wav",
   "/record/agent.wav",
+  "/cost",
 ] as const);
 
 /** The part of a fetch Response that the load functions read. A test can give a plain object. */
