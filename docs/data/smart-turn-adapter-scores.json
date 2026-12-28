@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "detector": "smart_turn_adapter",
+  "model": {
+    "name": "Smart Turn v3.2",
+    "file": "smart-turn-v3.2-cpu.onnx",
+    "revision": "f766f81d3cfdf7737ac64aad813d91bbfd56bf93",
+    "sha256": "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f",
+    "licence": "BSD-2-Clause"
+  },
+  "window": {
+    "id": "pre100-tail0-frames",
+    "preRollMs": 100,
+    "tailMs": 0,
+    "frameMs": 20
+  },
+  "points": [
+    {
+      "clipId": "speech-normal",
+      "turn": 1,
+      "kind": "turn_end",
+      "atMs": 3950,
+      "score": 0.975929319858551,
+      "frameStartMs": 1500,
+      "frameEndMs": 3960
+    },
+    {
+      "clipId": "speech-normal",
+      "turn": 2,
+      "kind": "turn_end",
+      "atMs": 6629,
+      "score": 0.9540347456932068,
+      "frameStartMs": 5320,
+      "frameEndMs": 6640
+    },
+    {
+      "clipId": "speech-normal",
+      "turn": 3,
+      "kind": "turn_end",
+      "atMs": 9180,
+      "score": 0.9522762298583984,
+      "frameStartMs": 7740,
+      "frameEndMs": 9180
+    },
+    {
+      "clipId": "speech-normal",
+      "turn": 4,
+      "kind": "turn_end",
+      "atMs": 11147,
+      "score": 0.9380639791488647,
+      "frameStartMs": 10260,
+      "frameEndMs": 11160
+    },
+    {
+      "clipId": "mid-pause",
+      "turn": 1,
+      "kind": "turn_end",
+      "atMs": 2713,
+      "score": 0.09924137592315674,
+      "frameStartMs": 1020,
+      "frameEndMs": 2720
+    },
+    {
+      "clipId": "mid-pause",
+      "turn": 2,
+      "kind": "pause",
+      "atMs": 8586,
+      "score": 0.01574045419692993,
+      "frameStartMs": 6840,
+      "frameEndMs": 8600
+    },
+    {
+      "clipId": "mid-pause",
+      "turn": 2,
+      "kind": "turn_end",
+      "atMs": 10972,
+      "score": 0.9308329224586487,
+      "frameStartMs": 6840,
+      "frameEndMs": 10980
+    }
+  ]
+}
