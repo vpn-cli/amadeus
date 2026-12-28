@@ -259,7 +259,8 @@ async function runListCommand(args: ParsedArgs, io: CliIo, set: EvalSet | undefi
  * The command also replays the caller recordings of the personas (`callerSuite`) for the goal
  * completion of the simulated caller. With one or more caller recordings, or a baseline with the key
  * `caller`, the gate compares the outcome of each persona with that key (see report/caller-gate.ts).
- * With one or more caller recordings, `--update-baseline` writes that key. A caller failure fails
+ * With one or more caller recordings, `--update-baseline` writes that key. With no caller recording,
+ * it keeps the key `caller` of the old baseline file unchanged. A caller failure fails
  * the gate, so the exit code is 3. If the agent did a forbidden action in a call, `--update-baseline`
  * writes no file and gives exit code 3. With no caller recording and no key `caller`, the caller
  * changes nothing: the gate, the baseline and the exit code are the same as with no personas.
@@ -321,6 +322,11 @@ async function runRunCommand(
       }
       io.stderr(`${err.message}\nThe command did not change the baseline, and it did not write the report.`);
       return hasRecordingProblem(suite) ? CLI_EXIT_RECORDING_PROBLEM : CLI_EXIT_GATE_FAILED;
+    }
+    // With no caller recording, the run has no key caller. The update then keeps the key caller of
+    // the old baseline file, so the deletion of the caller recordings cannot remove the caller gate.
+    if (next.caller === undefined && baseline !== null && baseline.caller !== undefined) {
+      next = { ...next, caller: baseline.caller };
     }
     // A baseline never accepts a forbidden action. The refusal uses the exit code of a refused
     // update above (CLI_EXIT_GATE_FAILED), because a forbidden action also fails the gate.

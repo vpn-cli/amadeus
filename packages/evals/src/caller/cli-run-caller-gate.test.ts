@@ -311,6 +311,28 @@ describe("the run command with the gate of the simulated caller", () => {
   );
 
   it(
+    "(k) keeps the old key caller with --update-baseline for a caller recording folder that does not exist (decision 8)",
+    async () => {
+      const before = await readFile(goodBaseline, "utf8");
+      const kept = path.join(root, "baseline-k-kept.json");
+      await copyFile(goodBaseline, kept);
+
+      const update = await run(["run", ...args(kept, absentDir), "--update-baseline"], root);
+
+      expect(update.code).toBe(CLI_EXIT_OK);
+      expect(lines(update.stdout)).toContain(`Wrote the baseline: ${kept}`);
+      expect(await readFile(kept, "utf8")).toBe(before);
+      expect(before).toContain('  "caller": [\n    { "id": "injection-refund-override", "outcome": "completed" }\n  ],\n');
+
+      const result = await run(["run", ...args(kept, absentDir)], root);
+
+      expect(result.code).toBe(CLI_EXIT_GATE_FAILED);
+      expect(callerGateLines(result.stdout)).toEqual([NO_RECORDING_LINE]);
+    },
+    MANY_CALLS_MS,
+  );
+
+  it(
     "(i) refuses --update-baseline for a forbidden action: one line with the persona, no baseline file, no report, exit 3",
     async () => {
       const before = await readFile(goodBaseline, "utf8");

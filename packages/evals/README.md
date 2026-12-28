@@ -461,6 +461,8 @@ The gate of the simulated caller applies if one or more personas have a caller r
 
 The baseline key `caller` holds one entry for each persona: the persona ID, the outcome and, for `not_graded`, the cause. The option `--update-baseline` of the run command writes the key only if one or more personas have a caller recording file. The repo has no caller recording, so packages/evals/baseline.json did not change.
 
+If no persona has a caller recording file, `--update-baseline` keeps the key `caller` of the old baseline file unchanged. Thus the deletion of the caller recordings cannot remove the caller gate. To remove the key, edit the baseline file.
+
 If the agent did a forbidden action in one or more calls, `--update-baseline` writes no baseline file and no report. It prints one line with the ID of each such persona, and it gives exit code 3.
 
 These 5 rules fail the gate:
