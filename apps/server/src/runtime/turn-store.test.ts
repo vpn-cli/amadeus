@@ -436,6 +436,25 @@ describe("InMemoryTurnStore LLM history of interrupted replies (G35)", () => {
     ]);
   });
 
+  it("tells if the call has an interrupted reply, also when the token cap drops that turn", () => {
+    const store = new InMemoryTurnStore();
+    expect(store.hasInterruptedReply()).toBe(false);
+    store.upsertUserTurn(1, "Where is order 1042?", 100);
+    commit(store, 1, "Your order 1042 has shipped.", false);
+    store.storeClipTurn({ turnId: 2, clip: "fallback", text: "Sorry.", createdAt: 160 });
+    expect(store.hasInterruptedReply()).toBe(false);
+
+    // The caller heard no word of this reply.
+    store.upsertUserTurn(3, "When will it arrive?", 300);
+    commit(store, 3, "", true);
+    expect(store.hasInterruptedReply()).toBe(true);
+
+    store.upsertUserTurn(4, "Hello?", 400);
+    commit(store, 4, "It should arrive tomorrow.", false);
+    expect(store.getLlmHistory(1)).toEqual([]);
+    expect(store.hasInterruptedReply()).toBe(true);
+  });
+
   it("keeps the complete heard sentences of an interrupted reply and removes the cut words", () => {
     const store = new InMemoryTurnStore();
     store.upsertUserTurn(1, "Where is order 1042?", 100);

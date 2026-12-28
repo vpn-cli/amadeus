@@ -96,6 +96,11 @@ export interface TurnStore {
   persistSessionEnd(reason: EndReason, at: number): void;
   getLlmHistory(maxTokens?: number): readonly LlmMessage[];
   /**
+   * True when the caller interrupted a committed reply of this call. The token cap of the history
+   * does not change the result. It also counts a reply of which the caller heard no word.
+   */
+  hasInterruptedReply(): boolean;
+  /**
    * Adds usage counts of one turn, stage, adapter and model. Changes memory only: no database
    * write, so it is safe on the audio and streaming hot path.
    */
@@ -421,5 +426,9 @@ export class InMemoryTurnStore implements TurnStore {
       result.push(...blocks[i]!.msgs);
     }
     return result;
+  }
+
+  hasInterruptedReply(): boolean {
+    return this.turns.some((turn) => turn.interrupted);
   }
 }
