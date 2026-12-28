@@ -420,6 +420,9 @@ export interface SessionContext {
   readonly activeTurnKind: "reply" | "clip" | null;
   readonly captureTurnId: number | null;              // open STT capture; allocated at VAD_SPEECH_CONFIRM
   readonly captureOrigin: "listening" | "playback" | null; // [DECIDED R4, R7]
+  readonly captureStartedAt: number | null;           // [PROPOSED G36] start of the speech of a "listening" capture
+  readonly lastAgentAudio: AgentAudioText | null;     // [PROPOSED G36, G37] text, end time and unheard rest of the last agent audio
+  readonly continues: ContinuedReply | null;          // [PROPOSED G37] the interrupted reply that the active turn continues
   readonly finalizeAt: number | null;                 // [DECIDED R4, R7] timestamp of VAD_END stt_finalize
   readonly nextTurnId: number;                        // monotonic 1..N (may have gaps, e.g. discarded echo)
   readonly turnUserText: string;                      // [DECIDED R5, R7] active turn's committed text (or N5 carry-over)
@@ -1067,6 +1070,45 @@ export interface ToolExecutor {
    - The `1,500`-token history cap still applies. The token estimate of a `tool_calls` message adds the length of each tool name and arguments JSON. When the cap trims the history, it removes a whole turn (user message, tool exchange and assistant text). A `tool` message never stays without its `tool_calls` message, because the API rejects such a request.
    - Tests: `turn-store.test.ts` (tool turns, 2 tool calls in one turn, a tool error result, trimming at the cap with no orphan `tool` message) and `session-runtime.test.ts` (turn-2 request is `[system, user, assistant(tool_calls), tool, assistant(heardCaptionText), user]`).
 
+5. **Text guard against the echo of the agent (`[PROPOSED G36]`):**
+   - A loudspeaker can give the voice of the agent back to the microphone. The STT then makes a user final of the words of the agent.
+   - In the live call of 2026-12-29, the agent said "I don't have that information." and the STT gave "I have no information.". The agent answered it.
+   - `isEchoText` in `pipeline/echo-text.ts` is a pure function. It compares the user final with each run of consecutive sentences of the last agent text.
+   - The final is an echo when all of these are true:
+     - It shares 3 words or more with the agent text, in the same sequence.
+     - The shared words are at least `0.75` of the user final.
+     - The shared words are at least `0.6` of the agent text. If the final has a number, this limit is `0.8`.
+     - Each number of the final is in the agent text. A number in groups of digits ("451 289") is one number.
+     - The final has no sign of an answer of the caller, and no new words before or after the words of the agent.
+   - These are the signs of an answer:
+     - The final starts with an answer word ("yes", "no", "okay"), and the agent text does not start with it.
+     - The final has a person word ("I", "my", "you") that the agent text does not have.
+     - Only one of the two texts has a negation.
+     - The final is a question, and the agent text has no question.
+   - A plain "Bye", "Goodbye" or "Good bye" is an echo only when the agent text is only a goodbye. If that goodbye did not ask for the end of the call, a second goodbye after it is a user turn. Thus "Yes." after "Say yes to confirm." is a user turn.
+   - The guard applies only to speech that starts during the agent audio, or a maximum of `1500 ms` after its end.
+   - For an interrupted reply, the agent text is `heardCaptionText`. The guard does not know the words of the fallback clip.
+   - An echo final starts no turn. The reducer ends the capture, sends an empty `transcript_partial`, and logs `echo_text_discarded`. A close request (G32) stays open.
+   - Limit: if the caller speaks and the echo is in the same final, the guard keeps the full final.
+
+6. **Continuation after a false interruption (`[PROPOSED G37]`):**
+   - An `INTERRUPT` can come from a sound that is not speech, or from an echo. Then the agent stopped, and no user text comes.
+   - At an `INTERRUPT` of a reply in `SPEAKING`, the reducer keeps the rest of the reply in `lastAgentAudio.unfinished`. The rest starts at the first sentence that the caller did not hear in full.
+   - The reducer keeps no rest if the LLM text is not complete (`speakableChars === 0`), or if the caller heard each sentence.
+   - The rest is said when all of these are true:
+     - The capture ends with an empty final, or the text guard (G36) drops its text.
+     - The speech of the capture started before the `INTERRUPT`, or a maximum of `1500 ms` after it.
+   - The reducer starts a new reply turn with a new turn ID (`startReplyContinuation` in `reducer-helpers.ts`). It sends no LLM request and stores no user turn. The log is `reply_continued`.
+   - The effect `queue_reply_sentences` gives the sentences to the runtime. Then `stream_llm_tokens` and `flush_chunker` send them to the TTS.
+   - A reply continues a maximum of 1 time. If the continuation is interrupted, no rest is kept.
+   - If the caller speaks before the audio of the rest starts, row 8 stops the turn and listens to the caller.
+   - The LLM history has one assistant message for the two parts. It is the heard text before the rest, and then the text of the continuation.
+   - The latency values from `t0` are null for this turn, because it has no user speech.
+   - Limits:
+     - If the server VAD finds no speech after the `INTERRUPT`, no final comes and the agent does not continue.
+     - If the STT final has a timeout and no text came, the fallback clip plays, as before. An echo text at the timeout ends the capture as above.
+     - A continued reply does not end the call (G32).
+
 ---
 
 ## 8. Persistence (SQLite + Drizzle) & `GET /sessions/:id`
@@ -1407,4 +1449,13 @@ amadeus/
 - **Echo mute default:** Gate the echo mute default behind `echoMode`. When `echoMode` is true, start playback gain at `0` with an explicit unmute button to prevent speaker feedback; agent mode starts unmuted.
 - **Capture timing and pre-ready frames:** Drop mic frames produced before `session_ready` and count them in `preReadyDropped` (never send binary frames before `session_ready`). Define `startDelayMs` as the time of the first capture-worklet frame minus the `Start Call` click time. Define `driftFrames = (highestWorkletSeq + 1) - (Math.floor((now - firstWorkletFrameAt) / 20) + 1)` from capture-worklet output, updated at the first frame and every `1,000 ms` alongside min and max drift.
 - **Client barge-in (`@ricky0123/vad-web@0.0.31`, `[DECIDED I1, I5, I6, I7]`):** Run `MicVAD` (`model: "v5"`, `512` samples / `32 ms` frame) sharing the existing `MediaStream` and `captureCtx` (no second `getUserMedia`), serving model/worklet/WASM assets locally from `apps/web`. Configure `minSpeechMs: 96` (`3` frames), `positiveSpeechThreshold: 0.65`, `negativeSpeechThreshold: 0.40`, `redemptionMs: 256`, `preSpeechPadMs: 0`, and handle `onSpeechRealStart` to reject short speaker AEC spikes as `onVADMisfire`. Arm barge-in only while `audio_start.kind` is `"ack"` or `"reply"` for the active turn (never for `"clip"` turns such as fallback or goodbye). On confirmed barge-in, start a `5 ms` linear ramp on `playbackGain.gain` to `0`, call `streamGate.markInterrupted(turnId)`, post `{ type: "interrupt", turnId }` to `playback.worklet.ts`, await the `{ type: "interrupted", turnId, playedSamples }` reply (`20 ms` fallback), and send `{ type: "interrupt", turn_id, played_ms: playedSamples / 24, detect_to_stop_ms }`. Restore `playbackGain.gain` with a `5 ms` linear ramp to `outputMuted ? 0 : 1` when a non-interrupted turn starts, and count `clientVadTriggersDuringPlayback` and `clientVadMisfiresDuringPlayback` in client telemetry.
+- **Echo guard (`[PROPOSED G36]`):** The client examines each speech start of `MicVAD` during the agent audio. If the speech is the echo of the agent, the client sends no `interrupt` and the agent speaks on.
+  - *Fault:* A Bluetooth speaker adds a long delay, and the echo canceller of the browser did not remove the echo. In 2 recorded live calls, the echo came 605 ms to 696 ms after the playback (n = 8 echoes).
+  - *Reference:* `playback.worklet.ts` posts `played_audio` for each 20 ms: the played samples at 4 kHz, also for silence. The controller keeps this audio and the mic audio in `SampleHistory` (`echo-reference.ts`).
+  - *Test:* `detectEcho` in `echo-guard.ts` compares the last 240 ms of the mic with the played audio, for each delay from 0 ms to 1500 ms. It uses the normalized cross-correlation.
+  - *Limits of the correlation:* The limit is `0.6`. It is `0.45` if the delay is that of the last echo of the call (`80 ms` more or less). The pre-emphasized audio must also correlate at the same delay, with `0.2` or more.
+  - *Caller during an echo:* `EchoFollower` repeats the test each 40 ms until the speech ends. A test finds the caller if the correlation is below `0.35` and the mic level is -45 dBFS or more. After 4 such tests in sequence, the barge-in starts as for a speech start.
+  - *Two-stage option:* An echo gives no pause and no `resume`. See [barge-in-two-stage.md](barge-in-two-stage.md).
+  - *Telemetry:* The panel shows the count of the echoes and the delay of the last echo. It also shows the type of the default output device at the start of the call (`output-device.ts`). The client asks for no new permission, and it does not keep or show the device name.
+  - *Limit:* If the caller speaks at the same time as an echo, the guard can find the caller late or not at all. The text guard of the server (§7, item 5) is the second protection.
 - **Dev and preview proxy:** Proxy `/sessions` and `/ws` (`ws: true`) in `apps/web/vite.config.ts` (`server.proxy` and `preview.proxy`) to `http://127.0.0.1:8787` (or `VITE_API_TARGET`).

@@ -6,6 +6,7 @@ import type {
 import type { FastifyBaseLogger } from "fastify";
 import type { AdapterSelection, AgentAdaptersBundle } from "../adapters/factory.js";
 import type { LlmMessage } from "../adapters/types.js";
+import type { ContinuedReply } from "../session/types.js";
 import type { Clock } from "../runtime/clock.js";
 import { DEFAULT_PROMPT_VERSION } from "../runtime/executors/context.js";
 import {
@@ -200,6 +201,7 @@ export class DbTurnStore implements TurnStore {
     readonly interrupted: boolean;
     readonly heardEstimated: boolean;
     readonly createdAt: number;
+    readonly continues?: ContinuedReply;
   }): void {
     this.#memory.commitAgentTurn(params);
     this.#pendingAgentTurns.set(params.turnId, {

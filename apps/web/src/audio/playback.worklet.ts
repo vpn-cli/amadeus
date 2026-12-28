@@ -1,3 +1,4 @@
+import { BoxDecimator, ECHO_SAMPLE_RATE } from "./echo-reference.js";
 import {
   PLAYBACK_SAMPLE_RATE,
   PREBUFFER_SAMPLES,
@@ -7,6 +8,8 @@ import {
 
 export { PLAYBACK_SAMPLE_RATE, PREBUFFER_SAMPLES, RING_CAPACITY_SAMPLES };
 export const RMS_WINDOW_SAMPLES = 4800; // 200 ms at 24 kHz
+/** The samples of one played_audio message: 20 ms at ECHO_SAMPLE_RATE. */
+const PLAYED_AUDIO_SAMPLES = ECHO_SAMPLE_RATE / 50;
 const MIN_RMS_DB = -160;
 
 export type PlaybackWorkletInboundMessage =
@@ -63,6 +66,11 @@ export type PlaybackWorkletOutboundMessage =
   | {
       type: "pause_overflow";
       turnId: number;
+    }
+  | {
+      /** The output of the worklet at ECHO_SAMPLE_RATE, also its silence (for the echo test). */
+      type: "played_audio";
+      samples: Float32Array;
     };
 
 class PlaybackProcessor extends AudioWorkletProcessor {
@@ -77,6 +85,9 @@ class PlaybackProcessor extends AudioWorkletProcessor {
   private stopped = false;
   // A maximum of 1 pause_overflow message for each pause.
   private pauseOverflowPosted = false;
+  private readonly echoDecimator = new BoxDecimator(PLAYBACK_SAMPLE_RATE / ECHO_SAMPLE_RATE);
+  private playedAudio = new Float32Array(PLAYED_AUDIO_SAMPLES);
+  private playedAudioCount = 0;
 
   constructor(options?: AudioWorkletNodeOptions) {
     super(options);
@@ -163,6 +174,22 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.port.postMessage(msg);
   }
 
+  private postPlayedAudio(output: Float32Array): void {
+    for (const sample of this.echoDecimator.process(output)) {
+      this.playedAudio[this.playedAudioCount] = sample;
+      this.playedAudioCount += 1;
+      if (this.playedAudioCount === PLAYED_AUDIO_SAMPLES) {
+        const msg: PlaybackWorkletOutboundMessage = {
+          type: "played_audio",
+          samples: this.playedAudio,
+        };
+        this.port.postMessage(msg, [this.playedAudio.buffer]);
+        this.playedAudio = new Float32Array(PLAYED_AUDIO_SAMPLES);
+        this.playedAudioCount = 0;
+      }
+    }
+  }
+
   override process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     if (this.stopped) {
       return false;
@@ -176,6 +203,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
 
     const quantumLength = channel0.length;
     const consumed = this.ring.renderQuantum(channel0);
+    this.postPlayedAudio(channel0);
 
     if (output && output.length > 1) {
       for (let ch = 1; ch < output.length; ch++) {

@@ -1031,6 +1031,7 @@ describe("session reducer — rows 14–27", () => {
       activeTurnId: null,
       activeTurnKind: null,
       sentences: [],
+      lastAgentAudio: { text: "Hello. How can I help?", endedAt: 2600 },
       timerGen: { ...ctx.timerGen, silence: 2 },
     });
     expect(res.effects).toEqual([

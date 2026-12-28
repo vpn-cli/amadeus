@@ -104,6 +104,29 @@ export interface SentenceRecord {
   readonly text: string;
 }
 
+/** The last agent audio that the caller could hear (for the text guard, pipeline/echo-text.ts). */
+export interface AgentAudioText {
+  readonly text: string;
+  /** The end of the playback, or null while a clip plays. */
+  readonly endedAt: number | null;
+  /** The rest of a reply that an INTERRUPT stopped. A reply that is a continuation has no rest. */
+  readonly unfinished?: UnfinishedReply;
+}
+
+/** An interrupted reply that a new turn continues ([PROPOSED G37]). */
+export interface ContinuedReply {
+  /** The turn of the user text that the reply answers. */
+  readonly turnId: number;
+  /** The text of the reply before the continuation. The caller heard all of it. */
+  readonly heardText: string;
+}
+
+/** The part of an interrupted reply that the caller did not hear in full ([PROPOSED G37]). */
+export interface UnfinishedReply extends ContinuedReply {
+  /** From the first sentence that the caller did not hear in full. Never empty. */
+  readonly sentences: readonly string[];
+}
+
 export interface ToolCallRef {
   readonly callId: string;
   readonly name: string;
@@ -118,6 +141,10 @@ export interface SessionContext {
   readonly activeTurnKind: "reply" | "clip" | null;
   readonly captureTurnId: number | null;
   readonly captureOrigin: "listening" | "playback" | null;
+  /** The start of the speech of a capture with captureOrigin "listening", or null if it is not known. */
+  readonly captureStartedAt: number | null;
+  /** Null if no agent audio played, or if the text of the last audio is not known (a fallback clip). */
+  readonly lastAgentAudio: AgentAudioText | null;
   readonly finalizeAt: number | null;
   readonly nextTurnId: number;
   readonly turnUserText: string;
@@ -151,6 +178,8 @@ export interface SessionContext {
   readonly sentences: readonly SentenceRecord[];
   readonly sentence1AudioMs: number | null;
   readonly replyAudioMsTotal: number | null;
+  /** The interrupted reply that the active turn continues ([PROPOSED G37]), or null. */
+  readonly continues: ContinuedReply | null;
   readonly goodbyeTurnId: number | null;
   readonly goodbyeEndReason: EndReason | null;
   /**
@@ -187,7 +216,13 @@ export type ReducerEvent =
       readonly message: string;
     }
   | { readonly type: "MIC_FRAME"; readonly at: number; readonly byteLength: number }
-  | { readonly type: "VAD_SPEECH_CONFIRM"; readonly at: number; readonly turnId?: number }
+  | {
+      readonly type: "VAD_SPEECH_CONFIRM";
+      readonly at: number;
+      readonly turnId?: number;
+      /** The time from the start of the speech to this event. Absent: the shortest confirm time. */
+      readonly onsetMs?: number;
+    }
   | {
       readonly type: "VOICED_AFTER_REF";
       readonly at: number;
@@ -469,6 +504,14 @@ export type Effect =
       readonly reqGen: number;
       readonly modelIndex: number;
     }
+  /** The reply text of a turn with no LLM request ([PROPOSED G37]). stream_llm_tokens comes after it. */
+  | {
+      readonly type: "queue_reply_sentences";
+      readonly turnId: number;
+      readonly reqGen: number;
+      readonly continuesTurnId: number;
+      readonly sentences: readonly string[];
+    }
   | {
       readonly type: "stream_llm_tokens";
       readonly turnId: number;
@@ -521,6 +564,8 @@ export type Effect =
       readonly playedMs: number;
       readonly interrupted: boolean;
       readonly heardEstimated: boolean;
+      /** The interrupted reply that this text continues ([PROPOSED G37]). */
+      readonly continues?: ContinuedReply;
     }
   | {
       readonly type: "store_clip_turn";

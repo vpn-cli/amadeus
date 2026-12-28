@@ -139,6 +139,20 @@ export function TelemetryPanel({
               {telemetry.clientVadTriggersDuringPlayback} / {telemetry.clientVadMisfiresDuringPlayback}
             </dd>
           </div>
+
+          <div>
+            <dt className="text-muted">Agent echoes / last echo delay</dt>
+            <dd data-testid="echo-telemetry" className="font-mono text-text tabular-nums">
+              {telemetry.echoOnsetCount} / {formatNumber(telemetry.lastEchoDelayMs, "ms", 0)}
+            </dd>
+          </div>
+
+          <div>
+            <dt className="text-muted">Output device type</dt>
+            <dd data-testid="output-device-telemetry" className="font-mono text-text tabular-nums">
+              {telemetry.outputDeviceType ?? "n/a"}
+            </dd>
+          </div>
         </dl>
       </div>
 

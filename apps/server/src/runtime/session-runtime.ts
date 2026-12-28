@@ -51,7 +51,7 @@ import {
   runPrewarm,
   scheduleTimeout,
 } from "./executors/lifecycle.js";
-import { runStartLlm } from "./executors/llm.js";
+import { runQueueReplySentences, runStartLlm } from "./executors/llm.js";
 import {
   createTurnDetectorState,
   runAbortTurnDetector,
@@ -668,6 +668,10 @@ export class SessionRuntime {
 
       case "start_llm":
         runStartLlm(this.#ctx, effect.turnId, effect.reqGen, effect.modelIndex);
+        return;
+
+      case "queue_reply_sentences":
+        runQueueReplySentences(this.#ctx, effect);
         return;
 
       case "stream_llm_tokens":

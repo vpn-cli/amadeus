@@ -4,6 +4,7 @@ import type {
   TurnMetricsEvent,
 } from "@amadeus/protocol";
 import type { LlmMessage } from "../adapters/types.js";
+import type { ContinuedReply } from "../session/types.js";
 import { completeHeardSentences } from "../pipeline/heard-history.js";
 import { replyAsksToCancel } from "../tools/confirmation.js";
 import { UsageAccumulator } from "../usage/accumulator.js";
@@ -66,6 +67,8 @@ export interface TurnStore {
     readonly interrupted: boolean;
     readonly heardEstimated: boolean;
     readonly createdAt: number;
+    /** The interrupted reply that this text continues ([PROPOSED G37]). This turn has no user text. */
+    readonly continues?: ContinuedReply;
   }): void;
   storeClipTurn(params: {
     readonly turnId: number;
@@ -244,6 +247,7 @@ export class InMemoryTurnStore implements TurnStore {
     readonly interrupted: boolean;
     readonly heardEstimated: boolean;
     readonly createdAt: number;
+    readonly continues?: ContinuedReply;
   }): void {
     this.turns.push({
       turnId: params.turnId,
@@ -259,14 +263,15 @@ export class InMemoryTurnStore implements TurnStore {
       createdAt: params.createdAt,
     });
 
-    const pairIdx = this.#historyPairs.findIndex(
-      (p) => p.turnId === params.turnId,
-    );
-    if (pairIdx !== -1 && !this.#excludedTurnIds.has(params.turnId)) {
+    const pairTurnId = params.continues?.turnId ?? params.turnId;
+    const pairIdx = this.#historyPairs.findIndex((p) => p.turnId === pairTurnId);
+    if (pairIdx !== -1 && !this.#excludedTurnIds.has(pairTurnId)) {
       const existing = this.#historyPairs[pairIdx]!;
+      // [PROPOSED G37] The heard text and its continuation are one reply in the history.
+      const heardBefore = params.continues?.heardText ?? "";
       this.#historyPairs[pairIdx] = {
         ...existing,
-        assistantText: params.text,
+        assistantText: [heardBefore, params.text].filter((text) => text !== "").join(" "),
         interrupted: params.interrupted,
       };
     }

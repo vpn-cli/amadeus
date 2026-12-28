@@ -14,6 +14,7 @@ import {
   buildContextLines,
   buildSystemPromptWithTime,
 } from "../../pipeline/prompt.js";
+import type { Effect } from "../../session/types.js";
 import { DEFAULT_HISTORY_TOKEN_CAP } from "../turn-store.js";
 import {
   emitStageError,
@@ -91,6 +92,24 @@ function getOrCreateReplyStream(
     ctx.replyStreams.set(key, stream);
   }
   return stream;
+}
+
+/**
+ * Puts the text of a reply with no LLM request in its reply stream ([PROPOSED G37]). The turn uses
+ * the order IDs of the turn that it continues, so the TTS says them in the same form.
+ */
+export function runQueueReplySentences(
+  ctx: RuntimeExecutorContext,
+  effect: Extract<Effect, { readonly type: "queue_reply_sentences" }>,
+): void {
+  const knownIds = ctx.knownIdsByTurn.get(effect.continuesTurnId);
+  if (knownIds !== undefined) {
+    ctx.knownIdsByTurn.set(effect.turnId, new Set(knownIds));
+  }
+  getOrCreateReplyStream(
+    ctx,
+    makeRequestKey(effect.turnId, effect.reqGen),
+  ).bufferedSentences.push(...effect.sentences);
 }
 
 /**

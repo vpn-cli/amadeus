@@ -3,6 +3,7 @@ import {
   GetSessionResponseSchema,
   PROTOCOL_VERSION,
   ServerJsonEventSchema,
+  pcm16LeToFloat32,
   type AudioStartKind,
   type EndReason,
   type GetSessionResponse,
@@ -17,7 +18,13 @@ import {
   decodeServerAudioFrame,
 } from "../audio/audio-codec.js";
 import type { CaptureWorkletOutboundMessage } from "../audio/capture.worklet.js";
+import {
+  BoxDecimator,
+  ECHO_SAMPLE_RATE,
+  SampleHistory,
+} from "../audio/echo-reference.js";
 import { createLevelTap, type LevelTap } from "../audio/level-tap.js";
+import { readOutputDeviceType, type OutputDeviceType } from "../audio/output-device.js";
 import captureWorkletUrl from "../audio/capture.worklet.js?worker&url";
 import {
   PLAYBACK_SAMPLE_RATE,
@@ -40,6 +47,13 @@ import {
   type BargeInEvent,
   type BargeInState,
 } from "./barge-in.js";
+import {
+  ECHO_FOLLOW_STEP_MS,
+  ECHO_REFERENCE_SAMPLES,
+  ECHO_WINDOW_SAMPLES,
+  EchoFollower,
+  detectEcho,
+} from "./echo-guard.js";
 import {
   SUMMARY_REFETCH_DELAY_MS,
   createSessionDataFetcher,
@@ -139,6 +153,12 @@ export interface CallTelemetry {
   readonly clientVadMisfiresDuringPlayback: number;
   readonly bargeInCount: number;
   readonly lastDetectToStopMs: number | null;
+  /** The speech starts during the playback that were an echo of the agent (no interrupt). */
+  readonly echoOnsetCount: number;
+  /** The delay of the last echo, from the playback worklet to the microphone. */
+  readonly lastEchoDelayMs: number | null;
+  /** The type of the default audio output at the start of the call. It never holds the device name. */
+  readonly outputDeviceType: OutputDeviceType | null;
 }
 
 export interface VoiceCallSnapshot {
@@ -177,6 +197,8 @@ export interface VoiceCallControllerOptions {
 }
 
 const FRAME_MS = 20;
+const MIC_SAMPLE_RATE = 16000;
+const ECHO_FOLLOW_FRAMES = ECHO_FOLLOW_STEP_MS / FRAME_MS;
 const DRIFT_INTERVAL_MS = 1000;
 const END_CALL_CLOSE_TIMEOUT_MS = 300;
 const MAX_SENT_TIMESTAMPS = 2048;
@@ -209,6 +231,9 @@ export const INITIAL_TELEMETRY: CallTelemetry = {
   clientVadMisfiresDuringPlayback: 0,
   bargeInCount: 0,
   lastDetectToStopMs: null,
+  echoOnsetCount: 0,
+  lastEchoDelayMs: null,
+  outputDeviceType: null,
 };
 
 export function resolveInitialMode(
@@ -434,6 +459,12 @@ interface BargeInPause {
   readonly commitTimerId: ReturnType<typeof setTimeout>;
 }
 
+/** The speech that started as an echo. It is examined until its end (see EchoFollower). */
+interface EchoSpeech {
+  readonly follower: EchoFollower;
+  framesSinceTest: number;
+}
+
 interface MutableRuntime {
   ws: WebSocket | null;
   captureCtx: AudioContext | null;
@@ -461,6 +492,10 @@ interface MutableRuntime {
   pendingInterrupts: Map<number, PendingInterrupt>;
   bargeInPause: BargeInPause | null;
   playbackGainMutedForBargeIn: boolean;
+  readonly micEchoDecimator: BoxDecimator;
+  readonly micHistory: SampleHistory;
+  readonly playedHistory: SampleHistory;
+  echoSpeech: EchoSpeech | null;
   sessionReady: boolean;
   userEnded: boolean;
   startClickPerfMs: number | null;
@@ -489,6 +524,9 @@ interface MutableRuntime {
   clientVadMisfiresDuringPlayback: number;
   bargeInCount: number;
   lastDetectToStopMs: number | null;
+  echoOnsetCount: number;
+  lastEchoDelayMs: number | null;
+  outputDeviceType: OutputDeviceType | null;
 }
 
 function createInitialRuntime(): MutableRuntime {
@@ -519,6 +557,10 @@ function createInitialRuntime(): MutableRuntime {
     pendingInterrupts: new Map(),
     bargeInPause: null,
     playbackGainMutedForBargeIn: false,
+    micEchoDecimator: new BoxDecimator(MIC_SAMPLE_RATE / ECHO_SAMPLE_RATE),
+    micHistory: new SampleHistory(ECHO_WINDOW_SAMPLES),
+    playedHistory: new SampleHistory(ECHO_REFERENCE_SAMPLES),
+    echoSpeech: null,
     sessionReady: false,
     userEnded: false,
     startClickPerfMs: null,
@@ -547,6 +589,9 @@ function createInitialRuntime(): MutableRuntime {
     clientVadMisfiresDuringPlayback: 0,
     bargeInCount: 0,
     lastDetectToStopMs: null,
+    echoOnsetCount: 0,
+    lastEchoDelayMs: null,
+    outputDeviceType: null,
   };
 }
 
@@ -852,6 +897,10 @@ export class VoiceCallController {
       return;
     }
     rt.mediaStream = stream;
+    // The microphone permission also gives the names of the outputs, so this asks for nothing.
+    void readOutputDeviceType(navigator.mediaDevices).then((type) => {
+      rt.outputDeviceType = type;
+    });
 
     // F6: Call resume() after getUserMedia; fail cleanly if a context stays suspended.
     try {
@@ -946,6 +995,10 @@ export class VoiceCallController {
       ) => {
         const msg = event.data;
         if (!msg) {
+          return;
+        }
+        if (msg.type === "played_audio") {
+          rt.playedHistory.push(msg.samples);
           return;
         }
         if (msg.type === "interrupted") {
@@ -1072,6 +1125,11 @@ export class VoiceCallController {
             rt.maxDriftFrames = drift;
             this.#syncTelemetry();
           }
+
+          rt.micHistory.push(
+            rt.micEchoDecimator.process(pcm16LeToFloat32(msg.pcm16Le)),
+          );
+          this.#followEchoSpeech();
 
           // F5: Drop frames before session_ready and count them.
           if (!rt.sessionReady || ws.readyState !== WebSocket.OPEN) {
@@ -1547,6 +1605,7 @@ export class VoiceCallController {
   }
 
   #handleVadMisfire(): void {
+    this.#runtime.echoSpeech = null;
     if (this.#getArmedTurnId() === null) {
       return;
     }
@@ -1556,6 +1615,69 @@ export class VoiceCallController {
 
   #handleVadSpeechRealStart(): void {
     const detectedAt = performance.now();
+    if (!this.#isEchoAtSpeechStart()) {
+      this.#startBargeIn(detectedAt);
+    }
+  }
+
+  /**
+   * The echo test at a speech start (see ./echo-guard.ts). For an echo, the playback goes on and
+   * the controller examines the rest of the speech in #followEchoSpeech.
+   */
+  #isEchoAtSpeechStart(): boolean {
+    const rt = this.#runtime;
+    rt.echoSpeech = null;
+    if (this.#getArmedTurnId() === null || rt.bargeInPause !== null) {
+      return false;
+    }
+    const match = detectEcho(
+      rt.micHistory.tail(ECHO_WINDOW_SAMPLES),
+      rt.playedHistory.tail(ECHO_REFERENCE_SAMPLES),
+      rt.lastEchoDelayMs,
+    );
+    if (!match.isEcho) {
+      return false;
+    }
+    rt.echoSpeech = {
+      follower: new EchoFollower(match.delayMs),
+      framesSinceTest: 0,
+    };
+    rt.echoOnsetCount += 1;
+    rt.lastEchoDelayMs = match.delayMs;
+    this.#syncTelemetry();
+    return true;
+  }
+
+  /** One mic frame came. If the caller speaks now in the speech that started as an echo, barge in. */
+  #followEchoSpeech(): void {
+    const rt = this.#runtime;
+    const speech = rt.echoSpeech;
+    if (speech === null) {
+      return;
+    }
+    // The caller can speak on into the next reply, and the client VAD gives no new speech start then.
+    if (this.#getArmedTurnId() === null) {
+      return;
+    }
+    speech.framesSinceTest += 1;
+    if (speech.framesSinceTest < ECHO_FOLLOW_FRAMES) {
+      return;
+    }
+    speech.framesSinceTest = 0;
+    const detectedAt = performance.now();
+    if (
+      speech.follower.next(
+        rt.micHistory.tail(ECHO_WINDOW_SAMPLES),
+        rt.playedHistory.tail(ECHO_REFERENCE_SAMPLES),
+      )
+    ) {
+      rt.echoSpeech = null;
+      this.#startBargeIn(detectedAt);
+    }
+  }
+
+  /** The caller speaks: stop the armed turn, or pause it in the two-stage mode. */
+  #startBargeIn(detectedAt: number): void {
     if (this.#bargeIn.mode === "two-stage") {
       this.#handleTwoStageOnset(detectedAt, this.#bargeIn.commitLimitMs);
       return;
@@ -1656,6 +1778,7 @@ export class VoiceCallController {
   }
 
   #handleVadSpeechEnd(): void {
+    this.#runtime.echoSpeech = null;
     if (this.#bargeIn.mode !== "two-stage") {
       return;
     }
@@ -1987,6 +2110,9 @@ export class VoiceCallController {
       clientVadMisfiresDuringPlayback: rt.clientVadMisfiresDuringPlayback,
       bargeInCount: rt.bargeInCount,
       lastDetectToStopMs: rt.lastDetectToStopMs,
+      echoOnsetCount: rt.echoOnsetCount,
+      lastEchoDelayMs: rt.lastEchoDelayMs,
+      outputDeviceType: rt.outputDeviceType,
     };
     this.#snapshot = {
       ...this.#snapshot,

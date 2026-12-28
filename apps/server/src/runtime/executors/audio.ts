@@ -222,7 +222,11 @@ export function emitVadEvents(
   for (const ev of events) {
     if (ev.type === "speech_confirm") {
       ctx.setLastSpeechStartSeq(ev.startSeq);
-      ctx.enqueue({ type: "VAD_SPEECH_CONFIRM", at });
+      ctx.enqueue({
+        type: "VAD_SPEECH_CONFIRM",
+        at,
+        onsetMs: (ev.seq - ev.startSeq) * MIC_FRAME_MS,
+      });
     } else {
       hasSpeechEnd = true;
       ctx.setEchoRefAt(null);

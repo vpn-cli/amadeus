@@ -13,6 +13,9 @@ import {
   cancelToolTimers,
   clearActiveTurnFields,
   clearCaptureFields,
+  continuesField,
+  endAgentAudio,
+  endCaptureWithoutText,
   enterFallbackClip,
   gateListeningFallback,
   ignored,
@@ -25,6 +28,8 @@ import {
   stale,
   startGoodbyeClip,
   startTurn,
+  startTurnUnlessEcho,
+  unfinishedReplyOf,
 } from "./reducer-helpers.js";
 import type {
   Effect,
@@ -33,6 +38,7 @@ import type {
   SessionConfig,
   SessionContext,
   TimeoutKey,
+  UnfinishedReply,
 } from "./types.js";
 
 const TURN_TIMER_KEYS: ReadonlySet<TimeoutKey> = new Set([
@@ -534,6 +540,7 @@ function abortThinkingAndMerge(
     state: "LISTENING",
     captureTurnId,
     captureOrigin: "listening",
+    captureStartedAt: null,
     nextTurnId,
     turnUserText: carriedUserText,
     finalizeAt: null,
@@ -551,7 +558,13 @@ function abortThinkingAndMerge(
   return { state: nextState, effects };
 }
 
-function handleVadSpeechConfirm(state: SessionContext): ReduceResult {
+/** VAD_SPEECH_CONFIRM comes at the earliest this time after the start of the speech (8 windows of 32 ms). */
+const VAD_ONSET_CONFIRM_MS = 256;
+
+function handleVadSpeechConfirm(
+  state: SessionContext,
+  event: Extract<ReducerEvent, { readonly type: "VAD_SPEECH_CONFIRM" }>,
+): ReduceResult {
   if (state.state === "IDLE") {
     return ignored(state);
   }
@@ -608,11 +621,13 @@ function handleVadSpeechConfirm(state: SessionContext): ReduceResult {
   let captureTurnId = state.captureTurnId;
   let nextTurnId = state.nextTurnId;
   let captureOrigin = state.captureOrigin;
+  let captureStartedAt = state.captureStartedAt;
 
   if (captureTurnId === null) {
     captureTurnId = nextTurnId;
     nextTurnId += 1;
     captureOrigin = "listening";
+    captureStartedAt = event.at - (event.onsetMs ?? VAD_ONSET_CONFIRM_MS);
   }
 
   const effects: Effect[] = [
@@ -625,6 +640,7 @@ function handleVadSpeechConfirm(state: SessionContext): ReduceResult {
       ...state,
       captureTurnId,
       captureOrigin,
+      captureStartedAt,
       nextTurnId,
       finalizeAt: null,
       speechInProgress: true,
@@ -943,29 +959,14 @@ function handleSttFinal(
     const combined = joinTextParts(prefix, state.captureFinalText, event.text);
 
     if (combined === "") {
-      return {
-        state: {
-          ...state,
-          captureTurnId: null,
-          captureOrigin: null,
-          finalizeAt: null,
-          turnUserText: "",
-          captureFinalText: "",
-          heldFinalText: "",
-          lastInterimText: "",
-          bufferedPartials: [],
-          sttTurnOpen: false,
-          echoSuspect: false,
-        },
-        effects: preEffects,
-      };
+      return endCaptureWithoutText(state, preEffects);
     }
 
     // [PROPOSED G32] Only this path can end the call after the turn: the text comes from real STT
     // finals of a listening capture, and no aborted turn carried text into it (abortThinkingAndMerge).
     const closeEligible =
       state.captureOrigin === "listening" && state.turnUserText === "";
-    return startTurn(state, combined, event.at, config, preEffects, {
+    return startTurnUnlessEcho(state, combined, event.at, config, preEffects, {
       closeEligible,
     });
   }
@@ -1555,12 +1556,14 @@ function handlePlaybackDone(
   // [PROPOSED G32] The goodbye clip of a goodbye-only turn asks for the end of the call.
   let closeRequested =
     state.activeTurnKind === "clip" && state.closeAfterPlayback;
+  let playedText: string | null = null;
   if (state.activeTurnKind === "reply") {
     effects.push(...cancelReplyPlaybackTimers(state, turnId));
     const ackText =
       state.ackSource === "model" ? (state.modelAckText ?? "") : "";
     const replyText = state.sentences.map((s) => s.text).join(" ");
     const fullText = joinTextParts(ackText, replyText);
+    playedText = fullText;
     effects.push(
       {
         type: "commit_agent_turn",
@@ -1571,6 +1574,7 @@ function handlePlaybackDone(
         playedMs: event.playedMs,
         interrupted: false,
         heardEstimated: false,
+        ...continuesField(state),
       },
       {
         type: "flush_turn_metrics",
@@ -1593,7 +1597,7 @@ function handlePlaybackDone(
   // starts from it. G32 ends a call only with clear proof: any capture at PLAYBACK_DONE is no
   // clear proof of the end. Then the call stays open: no close request, and the silence timer
   // applies.
-  const baseNext = clearActiveTurnFields(state);
+  const baseNext = endAgentAudio(clearActiveTurnFields(state), playedText, event.at);
   if (closeRequested && hasPlaybackCapture(baseNext)) {
     closeRequested = false;
     effects.push({
@@ -1747,7 +1751,7 @@ function handleInterrupt(
       },
     ];
     const cleared: SessionContext = {
-      ...clearActiveTurnFields(state),
+      ...endAgentAudio(clearActiveTurnFields(state), heard.text, event.at),
       reqGen: nextReqGen,
     };
     return promoteOrContinueCapture(cleared, event.at, config, preEffects);
@@ -1760,17 +1764,23 @@ function handleInterrupt(
     const turnId = state.activeTurnId!;
     const nextReqGen = state.reqGen + 1;
     const isReply = state.activeTurnKind === "reply";
+    let heardText: string | null = null;
+    let unfinished: UnfinishedReply | null = null;
     const preEffects: Effect[] = [
       { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: isReply },
     ];
     if (isReply) {
       preEffects.push(...cancelReplyPlaybackTimers(state, turnId));
-      preEffects.push(
-        ...buildSpeakingInterruptEffects(state, event.playedMs, config),
-      );
+      for (const effect of buildSpeakingInterruptEffects(state, event.playedMs, config)) {
+        preEffects.push(effect);
+        if (effect.type === "commit_agent_turn") {
+          heardText = effect.text;
+          unfinished = unfinishedReplyOf(state, effect);
+        }
+      }
     }
     const cleared: SessionContext = {
-      ...clearActiveTurnFields(state),
+      ...endAgentAudio(clearActiveTurnFields(state), heardText, event.at, unfinished),
       reqGen: nextReqGen,
     };
     return promoteOrContinueCapture(cleared, event.at, config, preEffects);
@@ -1855,7 +1865,7 @@ function handleTimeout(
         const prefix =
           state.captureOrigin === "listening" ? state.turnUserText : "";
         const combinedCapture = joinTextParts(prefix, state.captureFinalText);
-        return startTurn(state, combinedCapture, event.at, config, [
+        return startTurnUnlessEcho(state, combinedCapture, event.at, config, [
           {
             type: "log",
             level: "warn",
@@ -1875,7 +1885,7 @@ function handleTimeout(
       }
       const combined = `${state.turnUserText} ${state.lastInterimText}`.trim();
       if (state.lastInterimText.trim() !== "") {
-        return startTurn(state, combined, event.at, config);
+        return startTurnUnlessEcho(state, combined, event.at, config);
       }
       if (state.turnUserText.trim() !== "") {
         return startTurn(state, state.turnUserText.trim(), event.at, config);
@@ -3079,7 +3089,7 @@ function reduceCore(
     case "MIC_FRAME":
       return handleMicFrame(state, event, config);
     case "VAD_SPEECH_CONFIRM":
-      return handleVadSpeechConfirm(state);
+      return handleVadSpeechConfirm(state, event);
     case "VOICED_AFTER_REF":
       return handleVoicedAfterRef(state);
     case "VAD_END":

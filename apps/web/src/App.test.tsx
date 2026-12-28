@@ -108,6 +108,9 @@ describe("App and TelemetryPanel", () => {
           clientVadMisfiresDuringPlayback: 0,
           bargeInCount: 1,
           lastDetectToStopMs: 2.5,
+          echoOnsetCount: 3,
+          lastEchoDelayMs: 628.4,
+          outputDeviceType: "bluetooth",
         }}
       />,
     );
@@ -118,6 +121,8 @@ describe("App and TelemetryPanel", () => {
     expect(screen.getByTestId("drift-frames").textContent).toBe("-1 frames (-2 / 0)");
     expect(screen.getByTestId("playback-underruns-overflows").textContent).toBe("0 / 3");
     expect(screen.getByTestId("ws-buffered-amount").textContent).toBe("640 B / 1920 B");
+    expect(screen.getByTestId("echo-telemetry").textContent).toBe("3 / 628 ms");
+    expect(screen.getByTestId("output-device-telemetry").textContent).toBe("bluetooth");
     expect(screen.getByTestId("ws-rtt").textContent).toBe("n/a (no protocol ping)");
   });
 
@@ -152,6 +157,9 @@ describe("App and TelemetryPanel", () => {
             clientVadMisfiresDuringPlayback: 0,
             bargeInCount: 0,
             lastDetectToStopMs: null,
+            echoOnsetCount: 0,
+            lastEchoDelayMs: null,
+            outputDeviceType: null,
           }}
           turnLatencies={[
             {
