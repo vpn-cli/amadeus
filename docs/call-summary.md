@@ -289,7 +289,7 @@ The e2e job of CI does not run this command. The default agent e2e run (the scri
 - The web client sends a maximum of one automatic second request for each call.
 - The summary e2e run is not a step of CI.
 - The delay of 3000 ms of the second request is not measured.
-- There is no eval of the summary quality.
+- The eval of the summary quality uses 9 fixtures, not real calls, and it has no recorded reply yet. See [packages/evals/README.md](../packages/evals/README.md), section 'Summary quality'.
 - With the fake LLM provider, the summary adapter gives a fixed fake summary (`FAKE_SUMMARY_REPLY` in `apps/server/src/adapters/factory.ts`).
 - The server does not examine if the order IDs of the reply are in the transcript.
 - There is no second request, no retry and no failover to a different model after a failure.
@@ -306,6 +306,7 @@ These steps need Vipin. An agent must not do them.
 3. The contract proposal for `GetSessionResponseSchema`. The change is below.
    Decision: Vipin approved the text below on 2026-12-24 (card summary-3). Decision plan-2 of Vipin (2026-12-24) adds `.optional()` to the last line, thus the field is nullable and optional. The change is on `main`: pull request #67, merge commit `911533f`. This step is done.
 4. A look at the summary view in Chrome after a call with `CALL_SUMMARY=on`. The look uses the fake adapters and needs no key. The steps are below.
+5. The live run of the summary quality eval with Groq or the local provider, and the commit of its recordings. The steps are in [packages/evals/README.md](../packages/evals/README.md), section 'Summary quality'.
 
 Steps of the live check:
 

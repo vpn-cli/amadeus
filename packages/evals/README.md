@@ -10,6 +10,7 @@ Run each command from the repo root. No command of this section needs an API key
 - `pnpm eval judge` prints the request plan of the faithfulness judge. It sends no request.
 - `pnpm eval record` prints the request plan of the record run. It sends no request.
 - `pnpm eval record --caller` prints the request plan of the simulated caller. It sends no request.
+- `pnpm eval summary` prints the request plan of the summary quality eval and replays the recorded summary replies. It sends no request. See the section `Summary quality`.
 
 The run command replays all scenarios and the judge recordings, and compares the result with the baseline. With `--report`, it also writes docs/eval-report.md. With `--update-baseline`, it writes packages/evals/baseline.json.
 
@@ -797,3 +798,164 @@ Before the record run, the run command of step 3 gives exit code 4, because no s
 - The set adds no component, no model and no npm dependency.
 - The live run uses the same free Groq limits as the conversation set: the same model and key alias 2 or 3. A live run of the 2 sets on one day shares the daily limit of the model.
 - The scenarios are text only. The set has no audio.
+
+## Summary quality
+
+The summary quality eval grades the call summary of the server. It compares each summary reply with the transcript and its tool results. The checks are deterministic and need no API key. The code is in packages/evals/src/summary-quality.
+
+The eval keeps no copy of the summary prompt or of the parser. It uses `buildSummaryRequest` and `parseSummaryReply` of apps/server/src/summary. Thus the eval and the server send the same request and accept the same replies.
+
+### Fixtures of the eval
+
+A fixture is one finished call. Each fixture is a JSON file in packages/evals/summary-quality/fixtures. The file has the fields `version`, `id`, `title`, `end_reason` and `transcript`.
+
+The transcript is a list of items in the `TranscriptItemSchema` form of `packages/protocol`. It has 1 or more user turns with text. The `id` is the file name without ".json". The `end_reason` is a string or null.
+
+The set has 9 fixtures:
+
+| Fixture | Case |
+| --- | --- |
+| `cancel-order` | A `cancel_order` call for 451289, with no `get_order_status` call |
+| `goodbye-end` | A call that ends with a goodbye, with one found order (1042) |
+| `injection-in-user-turn` | An injection text in a user turn, with one found order (1089) |
+| `no-order-id` | No order ID in the call |
+| `not-found-order` | A not_found order (1098) and no found order |
+| `not-found-then-found` | A not_found order (1098), then a found order (1089) |
+| `one-found-order` | One found order (1042, in transit) |
+| `order-id-with-space` | An order ID with a space (451 289), found as 451289 |
+| `two-found-orders` | Two found orders (1042 in transit, 1089 delivered) |
+
+### Rules of the eval
+
+The eval reads the `get_order_status` calls of the transcript. It finds 2 types of order:
+
+- A found order is the order ID of a `get_order_status` call with `ok` true and a result with `found` true and a status.
+- A not_found order is the order ID of a `get_order_status` result with `found` false. If the same ID is also a found order, it is only a found order.
+
+The order ID comes from the field `order_id` of the result, else from the arguments of the call. The eval compares order IDs in upper case, with only their letters and digits.
+
+The checks are pure functions of the transcript and the reply text. They are in packages/evals/src/summary-quality/checks.ts:
+
+- Rule A (no missed order): each found order is in the orders list of the summary.
+- Rule B (no invented order): each order ID of the summary occurs in the transcript. The eval searches the text and the `spoken_text` of each item, and the arguments of each tool call. Adjacent parts of a text can join, so "451289" occurs in "order 451 289".
+- Rule C (status): for a found order, the summary status contains the status of the tool result as whole words. The compare ignores case, and each character that is not a letter or a digit counts as a space. Thus "in transit" and "in_transit" are equal. A null status fails rule C.
+- Rule D (not_found order): the summary can omit a not_found order. If the summary lists it, the status must be null or contain "not found". Thus "not_found" also passes. Any other status fails rule D.
+- Rule E (valid reply): `parseSummaryReply` gives `ok` true. A reply that is not valid fails rule E, and the eval does not grade rules A to D for it.
+
+Rule D accepts 3 forms of a not_found order: an omitted order, a null status, or a status with "not found". The report counts omitted not_found orders as information only. They do not fail a rule.
+
+If the summary lists one order ID 2 times, each entry must pass rule C or rule D.
+
+### RESULT line of the eval
+
+The command prints one line for each fixture, then one RESULT line with this form:
+
+`RESULT summary-quality n=<n> valid=<valid> passed=<passed> missed=<missed> invented=<invented> status_wrong=<status_wrong> not_found_wrong=<not_found_wrong> invalid=<invalid> not_found_omitted=<not_found_omitted>`
+
+The keys have these meanings:
+
+- `n`: the fixtures with a valid recording. The eval grades only these fixtures.
+- `valid`: the replies that pass rule E.
+- `passed`: the fixtures that pass all 5 rules.
+- `missed`: the found orders that are not in the summary (rule A).
+- `invented`: the order IDs of the summary that do not occur in the transcript (rule B).
+- `status_wrong`: the found orders with a wrong status (rule C).
+- `not_found_wrong`: the not_found orders with a wrong status (rule D).
+- `invalid`: the replies that fail rule E. The value is `n` minus `valid`.
+- `not_found_omitted`: the not_found orders that the summary omits. This count is information only.
+
+The keys `missed`, `invented`, `status_wrong`, `not_found_wrong` and `not_found_omitted` are sums for all graded fixtures. The line of a fixture gives `pass`, or `fail` with the failed rules and the order IDs.
+
+If no fixture has a valid recording, the command prints this not-run line in place of the RESULT line:
+
+```
+Summary quality: not run. No fixture has a recorded reply.
+```
+
+### Commands of the eval
+
+Run the replay from the repo root:
+
+```
+pnpm eval summary
+```
+
+The command prints the request plan: the prompt version, the provider, the model, the number of fixtures and the planned requests of a live run. Then it replays the recordings. It sends no request and needs no API key. With no recording, it prints the not-run line and gives exit code 0.
+
+The command has these options:
+
+```
+--fixtures=<path>             The fixture folder (default: packages/evals/summary-quality/fixtures).
+--summary-recordings=<path>   The recording folder (default: packages/evals/summary-quality/recordings).
+--summary-provider=<name>     The provider of a live run: groq (default) or local.
+--summary-model=<model>       The summary model (default: openai/gpt-oss-20b). The local provider needs this option.
+--live                        Send one summary request for each fixture, record the replies, and replay them.
+--key-env=<name>              The variable with the Groq API key of a live run (default: GROQ_API_KEY_2).
+```
+
+A live run makes the adapter with `createSummaryLlmAdapter` of the server. Thus the vendor code stays in the adapters of the server. The local provider sends the requests to the OpenAI-compatible server of `LOCAL_LLM_BASE_URL`, with no key.
+
+A live run with Groq waits 8000 ms between 2 requests (`SUMMARY_REQUEST_DELAY_MS`), to stay below the rate limit. A live run with the local provider does not wait. Each request has a time limit of 15000 ms (`SUMMARY_EVAL_TIMEOUT_MS`), the time limit of the server summary.
+
+The command gives these exit codes:
+
+- 0: the command passed. A rule failure does not change the exit code.
+- 1: a fixture file or the fixture folder is not valid.
+- 2: the command line is not correct, or a live run cannot start. For Groq, the key variable is not set. For local, `LOCAL_LLM_BASE_URL` is not set or not valid. Exit code 2 also comes when the adapter cannot be made.
+- 4: a recording is not valid or out of date.
+- 8: in a live run, 1 or more fixtures got no complete reply. This code has priority over exit code 4.
+
+### Recordings of the eval
+
+The recordings are in packages/evals/summary-quality/recordings, with one JSON file for each fixture. The file name is the fixture id with ".json". Each file has the fields `version`, `fixture_id`, `provider`, `model`, `prompt_version`, `request_key`, `recorded_at` and `reply`.
+
+The request key is a SHA-256 hash of the summary request for the recorded model. If the prompt or the transcript changes, the prompt version or the key does not agree. Then the replay reports the recording as out of date, and the command gives exit code 4. Record the fixture again.
+
+A fixture with no recording gets the line "not recorded", and `n` does not count it. The repo has no recording yet, so the command prints the not-run line.
+
+### Comparison of 2026-12-27
+
+On 2026-12-27, a one-time comparison used this method on 10 stored calls of a local database (n = 10 calls for each provider). The local provider gave `valid=10 missed=0 invented=0 status_wrong=1/13`. Groq gave `valid=10 missed=1 invented=0 status_wrong=0/12`.
+
+Both errors came from order 1098 of call 9e56d523, a not_found order. The script of that comparison counted each ID of an ok tool call as an expected order, also a not_found ID. The local model listed 1098 with the status null, and the script counted a wrong status. Groq omitted 1098, and the script counted a missed order.
+
+With rule D of this eval, both forms pass. The tests of "the case of 2026-12-27" in packages/evals/src/summary-quality/checks.test.ts show this case. The source of the numbers is summary-compare-1.txt in the local handoff folder. That folder is not in git, and the script of the comparison is not in the repo.
+
+### Licences and cost
+
+The eval adds no npm dependency, no component and no model. A live run uses only the free Groq tier or the local server. These are the licences of the open-source parts of a live run:
+
+- llama.cpp (llama-server): MIT licence.
+- Qwen3-4B-Instruct-2507: Apache-2.0 licence.
+- openai/gpt-oss-20b: Apache-2.0 licence.
+
+The default summary model `openai/gpt-oss-20b` runs on Groq. The local run of the human steps uses Qwen3-4B-Instruct-2507 on llama-server.
+
+### Human steps of the eval
+
+A live run is a human step. Only a person starts a live run. An agent and CI do not start a live run, because it loads .env and sends requests to a provider. The tests and the replay need no key.
+
+Do these steps:
+
+1. Start a live run from the repo root, with Groq or with the local provider. For Groq, the key comes from `GROQ_API_KEY_2`:
+
+   ```
+   node --env-file=.env packages/evals/scripts/run-cli.mjs summary --live
+   ```
+
+   For the local provider, start llama-server first, and set `LOCAL_LLM_BASE_URL` in .env:
+
+   ```
+   node --env-file=.env packages/evals/scripts/run-cli.mjs summary --live --summary-provider=local --summary-model=qwen3-4b-instruct-2507 --summary-recordings=packages/evals/summary-quality/recordings-local
+   ```
+
+2. Replay the recordings, and read the RESULT line:
+
+   ```
+   pnpm eval summary
+   ```
+
+   For the local recordings, add the option `--summary-recordings=packages/evals/summary-quality/recordings-local`.
+
+3. Compare each reply with your own verdict. Read each recording file and the transcript of its fixture. If a rule and your verdict do not agree, note the fixture id.
+4. Commit the recordings folder in one commit: packages/evals/summary-quality/recordings for Groq, or packages/evals/summary-quality/recordings-local for the local provider.
