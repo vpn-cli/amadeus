@@ -899,7 +899,8 @@ The order ID comes from the field `order_id` of the result, else from the argume
 The checks are pure functions of the transcript and the reply text. They are in packages/evals/src/summary-quality/checks.ts:
 
 - Rule A (no missed order): each found order is in the orders list of the summary.
-- Rule B (no invented order): each order ID of the summary occurs in the transcript. The eval searches the text and the `spoken_text` of each item, and the arguments of each tool call. Adjacent parts of a text can join, so "451289" occurs in "order 451 289".
+- Rule B (no invented order): each order ID of the summary occurs in the transcript. The eval searches the text and the `spoken_text` of each item, and the arguments of each tool call. Adjacent parts of a text join only if the joined ID is the order ID of a tool call in the same transcript.
+- Thus "451289" occurs in "order 451 289" if a tool call has 451289. But "10421089" does not occur in "Orders 1042 1089". If no tool call has the ID, a summary with the joined ID fails rule B.
 - Rule C (status): for a found order, the summary status contains the status of the tool result as whole words. The compare ignores case, and each character that is not a letter or a digit counts as a space. Thus "in transit" and "in_transit" are equal. A null status fails rule C.
 - Rule C also fails if "not", "no", "never" or a similar negation word is in the 2 words before the match. Thus "not delivered" fails for a delivered order.
 - Rule D (not_found order): the summary can omit a not_found order. If the summary lists it, the status must be null or contain "not found". Thus "not_found" also passes. Any other status fails rule D.

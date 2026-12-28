@@ -115,8 +115,47 @@ describe("statusAffirms", () => {
 });
 
 describe("idOccursInTranscript", () => {
-  it("joins consecutive tokens of one source", () => {
-    expect(idOccursInTranscript("451289", [item("user", "order 451 289")])).toBe(true);
+  // A call with no order ID in its arguments, so that a match can come only from the text of an item.
+  const calledOrder = (orderId: string): TranscriptToolCall => ({
+    name: "get_order_status",
+    args: {},
+    result: { found: false, order_id: orderId, status: "not_found" },
+    ok: true,
+    duration_ms: 1,
+  });
+
+  it("joins consecutive tokens of one source if the joined key is the order ID of a tool call", () => {
+    const transcript = [item("user", "order 451 289"), item("agent", "One moment.", [calledOrder("451289")])];
+    expect(idOccursInTranscript("451289", transcript)).toBe(true);
+    expect(idOccursInTranscript("451 289", transcript)).toBe(true);
+  });
+
+  it("does not join adjacent order IDs into an ID that no tool call has", () => {
+    const transcript = [
+      item("user", "Orders 1042 1089"),
+      item("agent", "One moment.", [calledOrder("1042"), calledOrder("1089")]),
+    ];
+    expect(idOccursInTranscript("10421089", transcript)).toBe(false);
+    expect(idOccursInTranscript("1042", transcript)).toBe(true);
+    expect(idOccursInTranscript("1089", transcript)).toBe(true);
+  });
+
+  it("does not join the tokens of an ID that the caller said in groups if no tool call has it", () => {
+    expect(idOccursInTranscript("451289", [item("user", "order 451 289")])).toBe(false);
+  });
+
+  it("the order ID of a tool call result with no match in the text is not an occurrence", () => {
+    expect(idOccursInTranscript("451289", [item("agent", "One moment.", [calledOrder("451289")])])).toBe(false);
+  });
+
+  it("an invented joined ID fails rule B", () => {
+    const transcript = [
+      item("user", "Orders 1042 1089"),
+      item("agent", "I could not find them.", [calledOrder("1042"), calledOrder("1089")]),
+    ];
+    const result = checkSummaryReply(transcript, summaryReplyText([order("10421089", null)]));
+    expect(result.invented).toEqual(["10421089"]);
+    expect(result.failedRules).toEqual(["B"]);
   });
 
   it("normalizes the transcript tokens as order IDs (upper case of ǰ gives J and a mark)", () => {

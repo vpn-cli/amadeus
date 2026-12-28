@@ -106,7 +106,9 @@ describe("the helpers of the checks", () => {
   });
 
   it("idOccursInTranscript joins consecutive tokens of one source, and ignores an empty key", () => {
-    const transcript = [item(1, "user", "order 451 289"), item(1, "agent", "1042 and 1089")];
+    // Item 6 of the follow-up of #113: the tokens join only for the order ID of a tool call.
+    const call: TranscriptToolCall = { ...statusCall("", notFound("451289")), args: {} };
+    const transcript = [item(1, "user", "order 451 289"), item(1, "agent", "1042 and 1089", [call])];
     expect(idOccursInTranscript("451289", transcript)).toBe(true);
     expect(idOccursInTranscript("421", transcript)).toBe(false);
     expect(idOccursInTranscript("1089", transcript)).toBe(true);
@@ -117,7 +119,14 @@ describe("the helpers of the checks", () => {
   it("idOccursInTranscript also reads spoken_text and the JSON text of the tool arguments", () => {
     const transcript = [
       item(1, "user", "Where is my order?"),
-      item(1, "agent", "Let me check.", [statusCall("AB-77", notFound("AB77"))], "The order AB 88 is late."),
+      item(
+        1,
+        "agent",
+        "Let me check.",
+        // The second call gives AB88 only in its result, so the match of AB88 comes from spoken_text.
+        [statusCall("AB-77", notFound("AB77")), { ...statusCall("", notFound("AB88")), args: {} }],
+        "The order AB 88 is late.",
+      ),
     ];
     expect(idOccursInTranscript("ab77", transcript)).toBe(true);
     expect(idOccursInTranscript("AB88", transcript)).toBe(true);

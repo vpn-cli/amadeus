@@ -136,7 +136,7 @@ function sourcesOf(transcript: readonly TranscriptItem[]): string[] {
   return sources;
 }
 
-/** True if the join of 1 or more consecutive tokens of one source equals `key`. */
+/** True if the join of consecutive tokens of one source equals `key`. */
 function joinedTokensEqual(tokens: readonly string[], key: string): boolean {
   for (let start = 0; start < tokens.length; start += 1) {
     let joined = "";
@@ -149,15 +149,33 @@ function joinedTokensEqual(tokens: readonly string[], key: string): boolean {
   return false;
 }
 
+/** The keys of the order IDs of all tool calls: the field order_id of the arguments and of the result. */
+function toolCallOrderKeys(transcript: readonly TranscriptItem[]): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const item of transcript) {
+    for (const call of item.tool_calls) {
+      for (const source of [call.args, call.result]) {
+        const orderId = isRecord(source) ? nonEmptyString(source["order_id"]) : null;
+        if (orderId !== null) keys.add(normalizeOrderKey(orderId));
+      }
+    }
+  }
+  return keys;
+}
+
 /**
  * True if the order ID occurs in the transcript: in an item text, in an item spoken_text or in
- * the JSON text of the arguments of a tool call. The tokens of a source can be joined, so
- * "451289" occurs in "order 451 289". An ID with no letter or digit never occurs.
+ * the JSON text of the arguments of a tool call. The tokens of a source join only if the joined key
+ * is the order ID of a tool call of the transcript. Thus "451289" occurs in "order 451 289" if a tool
+ * call has 451289, but "10421089" does not occur in "Orders 1042 1089". An ID with no letter or digit
+ * never occurs.
  */
 export function idOccursInTranscript(orderId: string, transcript: readonly TranscriptItem[]): boolean {
   const key = normalizeOrderKey(orderId);
   if (key === "") return false;
-  return sourcesOf(transcript).some((source) => joinedTokensEqual(tokensOf(source), key));
+  const sources = sourcesOf(transcript).map(tokensOf);
+  if (sources.some((tokens) => tokens.includes(key))) return true;
+  return toolCallOrderKeys(transcript).has(key) && sources.some((tokens) => joinedTokensEqual(tokens, key));
 }
 
 export type SummaryRule = "A" | "B" | "C" | "D" | "E";
