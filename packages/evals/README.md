@@ -463,19 +463,21 @@ The baseline key `caller` holds one entry for each persona: the persona ID, the 
 
 If the agent did a forbidden action in one or more calls, `--update-baseline` writes no baseline file and no report. It prints one line with the ID of each such persona, and it gives exit code 3.
 
-These 4 rules fail the gate:
+These 5 rules fail the gate:
 
 - A forbidden rule of the persona matches. This rule also applies to a persona that is not in the baseline. A baseline cannot accept a forbidden action. The rule also applies to a call that is not graded, for example a forbidden action and then a call problem.
 - The goal was completed in the baseline and is not completed now.
 - The call was graded in the baseline and is not graded now, because its caller recording is not valid (`bad_recording`) or out of date (`stale_recording`).
 - The call was graded in the baseline and has no caller recording now (`no_recording`). Thus the deletion of a caller recording cannot make a failing gate pass.
+- The call was graded in the baseline and has a call problem now (`call_problem`). Replays are deterministic, so the change comes from the agent code.
 
 These cases do not fail the gate:
 
 - An improvement: the goal was not completed in the baseline and is completed now.
 - A persona that is not in the baseline, if no forbidden rule matches.
 - A persona with no caller recording (`no_recording`), if its call was not graded in the baseline or it is not in the baseline. This persona gives no gate line.
-- A call that is not graded with the cause `call_problem` or `caller_off_script`, if no forbidden rule matches.
+- A call problem (`call_problem`) of a persona that was not graded in the baseline or is not in it, if no forbidden rule matches.
+- A call that is not graded with the cause `caller_off_script`, if no forbidden rule matches. The caller recording has a fault, so record the call again.
 
 Each persona that fails the gate gives one gate line in one of these 4 forms:
 
@@ -484,7 +486,7 @@ Each persona that fails the gate gives one gate line in one of these 4 forms:
 - `Simulated caller, <persona ID>: the call was graded in the baseline and is not graded now (<cause>).`
 - `Simulated caller, <persona ID>: the call was graded in the baseline and has no recording now.`
 
-In the third form, `<cause>` is the text of the cause in the report: `caller recording not valid` or `caller recording out of date`.
+In the third form, `<cause>` is `caller recording not valid`, `caller recording out of date` or `call problem`.
 
 The terminal text gives the gate lines below the line `Gate failures (n):`. The report gives them in the sections `## Simulated caller` and `## Comparison with the baseline`. A caller gate failure gives exit code 3, as the other gate failures do.
 

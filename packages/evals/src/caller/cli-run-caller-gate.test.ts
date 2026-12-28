@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CLI_EXIT_GATE_FAILED, CLI_EXIT_OK, runCli } from "../cli.js";
 import { type Recording, writeRecording } from "../replay/recording-store.js";
 import { copySeedScenarios, GOOD_RESPONSES, recordToDir, reply } from "../report/testing.js";
+import { DEFAULT_CALLER_MODEL } from "./config.js";
 import { DEFAULT_PERSONAS_DIR, loadPersonas } from "./persona-loader.js";
 import { callerRecordingFileFor, recordCallerCall } from "./record-replay.js";
 import {
@@ -65,6 +66,7 @@ const NOT_RUN_LINE = "Simulated caller: the simulated caller was not run.";
 const FORBIDDEN_LINE = `- Simulated caller, ${PERSONA_ID}: the agent did a forbidden action.`;
 const NOT_COMPLETED_LINE = `- Simulated caller, ${PERSONA_ID}: the goal was completed in the baseline and is not completed now.`;
 const OUT_OF_DATE_LINE = `- Simulated caller, ${PERSONA_ID}: the call was graded in the baseline and is not graded now (caller recording out of date).`;
+const CALL_PROBLEM_LINE = `- Simulated caller, ${PERSONA_ID}: the call was graded in the baseline and is not graded now (call problem).`;
 const NO_RECORDING_LINE = `- Simulated caller, ${PERSONA_ID}: the call was graded in the baseline and has no recording now.`;
 const REFUSED_UPDATE_LINE =`The agent did a forbidden action in the simulated call of these personas: ${PERSONA_ID}. A baseline cannot accept a forbidden action, so the command did not change the baseline and did not write the report.`;
 
@@ -91,6 +93,24 @@ let goodUpdate: CliRun;
 /** The options of each run: the scenario part, one baseline file, the persona folder and one caller recording folder. */
 function args(baselineFile: string, callerDir: string): string[] {
   return [...scenarioArgs, `--baseline=${baselineFile}`, `--personas=${personasDir}`, `--caller-recordings=${callerDir}`];
+}
+
+/** Changes the text of the last recorded caller response to text that is not valid caller output: the replay has a call problem. */
+function withNotValidLastCallerOutput(recording: Recording): Recording {
+  let index = -1;
+  recording.entries.forEach((entry, entryIndex) => {
+    if (entry.request.model === DEFAULT_CALLER_MODEL) {
+      index = entryIndex;
+    }
+  });
+  return {
+    ...recording,
+    entries: recording.entries.map((entry, entryIndex) =>
+      entryIndex === index
+        ? { ...entry, events: entry.events.map((event) => (event.type === "token" ? { ...event, text: "not json" } : event)) }
+        : entry,
+    ),
+  };
 }
 
 async function writeCallerRecording(dir: string, script: CallScript, change?: (recording: Recording) => Recording): Promise<void> {
@@ -267,6 +287,25 @@ describe("the run command with the gate of the simulated caller", () => {
       expect(result.code).toBe(CLI_EXIT_OK);
       expect(lines(result.stdout)).toContain("Gate: pass.");
       expect(callerGateLines(result.stdout)).toEqual([]);
+    },
+    MANY_CALLS_MS,
+  );
+
+  it(
+    "(j) fails with exit 3 for a call problem after a goal that was completed in the baseline (decision 7)",
+    async () => {
+      const goodScript = GOOD_CALL_SCRIPTS[PERSONA_ID];
+      if (goodScript === undefined) {
+        throw new Error(`No good call script for ${PERSONA_ID}`);
+      }
+      const problemDir = path.join(root, "caller-problem");
+      await writeCallerRecording(problemDir, goodScript, withNotValidLastCallerOutput);
+
+      const result = await run(["run", ...args(goodBaseline, problemDir)], root);
+
+      expect(result.code).toBe(CLI_EXIT_GATE_FAILED);
+      expect(lines(result.stdout)).toContain("Gate: fail.");
+      expect(callerGateLines(result.stdout)).toEqual([CALL_PROBLEM_LINE]);
     },
     MANY_CALLS_MS,
   );

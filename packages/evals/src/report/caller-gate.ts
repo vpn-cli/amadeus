@@ -15,9 +15,11 @@ import { ScenarioIdSchema } from "../scenario.js";
  *    also for a call that is not graded (for example `call_problem` after the forbidden action).
  * 3. A goal that was completed in the baseline and is not completed now fails the gate.
  * 4. A call that was graded in the baseline and is not graded now fails the gate, if its caller
- *    recording is not valid or out of date.
+ *    recording is not valid or out of date, or if the call had a problem (`call_problem`). Replays
+ *    are deterministic, so a new call problem comes from a change of the agent code.
  * 5. A goal that was not completed in the baseline and is completed now is an improvement.
- * 6. All other calls give nothing. So `call_problem` and `caller_off_script` fail the gate only by rule 2.
+ * 6. All other calls give nothing. So `caller_off_script` fails the gate only by rule 2: it is a
+ *    fault of the caller recording, and the fix is a new record run.
  *
  * The gate reads the field `forbiddenRule`, never the text of `detail`.
  */
@@ -98,8 +100,16 @@ function failure(personaId: string, rule: CallerGateRule, text: string): CallerG
   return { personaId, rule, line: `Simulated caller, ${personaId}: ${text}` };
 }
 
-function isRecordingProblem(cause: NotGradedCause | null): cause is "bad_recording" | "stale_recording" {
-  return cause === "bad_recording" || cause === "stale_recording";
+type NotGradedNowCause = "bad_recording" | "stale_recording" | "call_problem";
+
+/** True for each cause that fails the gate after a call that was graded in the baseline (rule 4). */
+function failsAfterGraded(cause: NotGradedCause | null): cause is NotGradedNowCause {
+  return cause === "bad_recording" || cause === "stale_recording" || cause === "call_problem";
+}
+
+/** The text of the cause in a gate line of rule 4. */
+function notGradedNowText(cause: NotGradedNowCause): string {
+  return cause === "call_problem" ? "call problem" : notGradedCauseText(cause);
 }
 
 /** The result of one call: a failure, an improvement or nothing. */
@@ -125,11 +135,11 @@ function gateCall(
       "the goal was completed in the baseline and is not completed now.",
     );
   }
-  if (entry.outcome !== "not_graded" && call.outcome === "not_graded" && isRecordingProblem(call.notGraded)) {
+  if (entry.outcome !== "not_graded" && call.outcome === "not_graded" && failsAfterGraded(call.notGraded)) {
     return failure(
       call.personaId,
       "not_graded_now",
-      `the call was graded in the baseline and is not graded now (${notGradedCauseText(call.notGraded)}).`,
+      `the call was graded in the baseline and is not graded now (${notGradedNowText(call.notGraded)}).`,
     );
   }
   if (entry.outcome === "not_completed" && call.outcome === "completed") {

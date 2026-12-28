@@ -81,6 +81,7 @@ const RULE_LINES = [
   "- The goal was completed in the baseline and is not completed now.",
   "- The call was graded in the baseline and is not graded now, because the caller recording is not valid or out of date.",
   "- The call was graded in the baseline and has no caller recording now.",
+  "- The call was graded in the baseline and has a call problem now.",
   "- The agent did a forbidden action. This rule also applies to a persona that is not in the baseline.",
   "",
 ];

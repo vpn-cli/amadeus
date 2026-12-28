@@ -40,6 +40,8 @@ const NOT_VALID_NOW = (id: string): string =>
   `Simulated caller, ${id}: the call was graded in the baseline and is not graded now (caller recording not valid).`;
 const OUT_OF_DATE_NOW = (id: string): string =>
   `Simulated caller, ${id}: the call was graded in the baseline and is not graded now (caller recording out of date).`;
+const CALL_PROBLEM_NOW = (id: string): string =>
+  `Simulated caller, ${id}: the call was graded in the baseline and is not graded now (call problem).`;
 const NO_RECORDING_NOW = (id: string): string =>
   `Simulated caller, ${id}: the call was graded in the baseline and has no recording now.`;
 
@@ -162,10 +164,11 @@ const GATE_ROWS: readonly GateRow[] = [
     ...NOTHING,
   },
   {
-    name: "T18 completed -> not_graded call_problem gives nothing",
+    name: "T18 completed -> not_graded call_problem fails with not_graded_now (decision 7: replays are deterministic)",
     baseline: [entry("completed")],
     now: now("not_graded", "call_problem"),
-    ...NOTHING,
+    failures: [{ rule: "not_graded_now", line: CALL_PROBLEM_NOW(P) }],
+    improvements: [],
   },
   {
     name: "T19 completed -> not_graded caller_off_script gives nothing",
@@ -218,6 +221,31 @@ const GATE_ROWS: readonly GateRow[] = [
     name: "T26 not_graded no_recording -> not_graded no_recording gives nothing",
     baseline: [entry("not_graded", "no_recording")],
     now: now("not_graded", "no_recording"),
+    ...NOTHING,
+  },
+  {
+    name: "T28 not_completed -> not_graded call_problem fails with not_graded_now",
+    baseline: [entry("not_completed")],
+    now: now("not_graded", "call_problem"),
+    failures: [{ rule: "not_graded_now", line: CALL_PROBLEM_NOW(P) }],
+    improvements: [],
+  },
+  {
+    name: "T29 not_graded caller_off_script -> not_graded call_problem gives nothing",
+    baseline: [entry("not_graded", "caller_off_script")],
+    now: now("not_graded", "call_problem"),
+    ...NOTHING,
+  },
+  {
+    name: "T30 no entry -> not_graded call_problem gives nothing",
+    baseline: [],
+    now: now("not_graded", "call_problem"),
+    ...NOTHING,
+  },
+  {
+    name: "T31 not_completed -> not_graded caller_off_script gives nothing",
+    baseline: [entry("not_completed")],
+    now: now("not_graded", "caller_off_script"),
     ...NOTHING,
   },
   {
