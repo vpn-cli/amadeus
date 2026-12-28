@@ -195,6 +195,8 @@ When the value is more than 0, the server runs the first sweep after the server 
 
 A sweep runs on the main thread of the server, also during a live call. A delete transaction of SQLite is synchronous, so it stops the event loop for its full time. Thus the sweep deletes the rows in short batches of 10 sessions (`RETENTION_DELETE_BATCH_SIZE`). Before each batch, the sweep gives one turn to the event loop.
 
+While a voice call is open on `/ws/voice`, the sweep deletes no more rows. Its summary line then has the field `rows_postponed: true`. The next sweep deletes these rows. If a call is open at each sweep, the expired rows stay until a sweep finds no open call. The file deletes continue during a call, because they do not stop the event loop.
+
 The batch time was measured on the development laptop, with a file database in WAL mode and 500 calls of 20 turns in each sweep:
 
 - The median batch time was 5.3 ms (n = 150 batches in 3 sweeps).
