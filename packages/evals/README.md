@@ -159,6 +159,8 @@ A turn that does not go to the judge gets no verdict. The report counts these tu
 
 Decision: the default judge model is `openai/gpt-oss-120b`. The constant `DEFAULT_JUDGE_MODEL` in `packages/evals/src/judge/config.ts` holds it. The judge model is a config value: the option `--judge-model=<model>` of the run and judge commands sets a different model.
 
+The option `--judge-provider=<name>` of the run and judge commands sets the provider of the judge: `groq` (default) or `local`. With `local`, the 2 commands also need `--judge-model`. Without it, they give exit code 2.
+
 The reasons for the decision:
 
 - The primary model under test is `qwen/qwen3.8-27b`, the first entry of `DEFAULT_LLM_MODELS` in apps/server/src/session/config.ts. A model must not grade its own replies.
@@ -192,7 +194,7 @@ A turn that goes to the judge and gets no verdict is not judged. The 4 causes ar
 
 - `no_recording`: the scenario has no judge recording file;
 - `bad_recording`: the judge recording file is not valid;
-- `stale_recording`: the judge recording has no response for the request of the turn, for example after a change of the prompt, the judge model or the reply;
+- `stale_recording`: the judge recording has no response for the request of the turn. An example is a change of the prompt, the judge model or the reply. A judge recording of a different provider than that of the run also gives this cause;
 - `bad_output`: the recorded output of the judge is not the strict format.
 
 ### Record and replay
@@ -200,6 +202,8 @@ A turn that goes to the judge and gets no verdict is not judged. The 4 causes ar
 The judge uses the same record and replay mechanism as the LLM under test (packages/evals/src/replay). A live judge run records each judge response with `LlmRecorder`. The run and judge commands replay the responses with `LlmReplayer`. The request key of a judge request contains the judge model and the 2 messages, so a different prompt, model or turn gives a different key.
 
 The judge recordings are in the directory `packages/evals/judge-recordings`, beside the recordings of the LLM under test, in the same file format and layout: one file for each scenario. The option `--judge-recordings=<path>` sets a different directory.
+
+A local judge run writes `"provider": "local"` in each judge recording file. A Groq run writes no `provider`, and a file with no `provider` counts as `groq`. The request key holds the model, but not the provider. Thus the code also compares the provider. A live judge run reuses a recorded response only of the same provider and the same model.
 
 Tests and CI need no API key. A replay sends no request to a provider. The tests of the live path use a scripted judge adapter, and no test makes a network call.
 
@@ -225,6 +229,8 @@ The key comes from the environment variable `GROQ_API_KEY_2` (key alias 2). The 
 
 With `--judge-provider=local` and `--judge-model=<model>`, the judge requests go to the local OpenAI-compatible server of `LOCAL_LLM_BASE_URL`, with no key. Such a run needs no `--remaining` and does not wait between 2 requests. If `LOCAL_LLM_BASE_URL` is not set or not valid, the command gives exit code 2 and sends no request. Use a separate directory with `--judge-recordings`. A judge run writes the file of each scenario again, with the responses of its own judge model only. The command and a measured result are in docs/llm-failover.md, section 8.
 
+To replay the local judge recordings, give `--judge-provider=local` and the same model and directory to the run command. Also give a separate baseline file with `--baseline=<path>`.
+
 The run waits 8000 ms between 2 requests (`JUDGE_REQUEST_DELAY_MS`). This value is an estimate for the limit of 8000 tokens per minute. It is not a measured value. After the first request with no complete response, the run sends no more requests, writes the responses that it has, and gives exit code 6.
 
 At the end, the command writes the judge recording file of each scenario with a new response, and prints the faithfulness line. Then run the run command with `--report` and examine the result.
@@ -235,12 +241,47 @@ The run command replays the judge recordings for the faithfulness score. The ter
 
 With no judge recording, the report says: `The judge was not run.` The terminal line says `Faithfulness: the judge was not run.` The gate does not fail if the judge was not run.
 
-The baseline packages/evals/baseline.json keeps the verdict of each judged turn in the key `faithfulness`. A turn with no verdict has no such key. The gate compares the verdicts of the run with the baseline. These 2 rules fail the gate:
+The baseline packages/evals/baseline.json keeps the verdict of each judged turn in the key `faithfulness`. A turn with no verdict has no such key. The gate compares the verdicts of the run with the baseline. If the judge of the run is the judge of the baseline, these 2 rules fail the gate:
 
 - A turn was faithful in the baseline and is not faithful now.
 - A turn was judged in the baseline and is not judged now, because the judge recording is not valid or out of date, or because the output of the judge was not parsed.
 
 A turn that was not faithful in the baseline and is faithful now is an improvement. A verdict that is not in the baseline is a new item, and it does not fail the gate. A turn with no judge recording (the cause `no_recording`) gives no gate line.
+
+The verdicts of 2 judges are not comparable. Thus the baseline key `judge` holds the provider and the model of the judge that gave the verdicts. A baseline with verdicts and no key `judge` counts as `groq` and `openai/gpt-oss-120b`. A baseline with no verdict gets no key `judge`.
+
+If the provider or the model of the judge of a run is not that of the baseline, the gate compares no verdict. It prints this line, and the gate fails with exit code 3:
+
+```
+The judge of this run is provider <provider>, model <model>, but the judge of the baseline is provider <provider>, model <model>. The gate did not compare the faithfulness verdicts.
+```
+
+The gate still compares the checks of the scenarios. Exit code 4 has priority over exit code 3. If the baseline has no verdict, or if the judge was not run, the gate does not compare the judges. To accept the new judge, use the option `--update-baseline`. The new baseline then holds the verdicts of that run and their judge.
+
+If the old baseline has verdicts and the run has none, `--update-baseline` refuses the update. Examples are judge recordings of a different provider and a directory with no judge recording. The command writes no baseline file and no report. It prints this line, and it gives exit code 3:
+
+```
+The baseline has faithfulness verdicts, but this run has no verdict. The command did not change the baseline and did not write the report.
+```
+
+To remove the verdicts, first remove the key `judge` and each key `faithfulness` from the baseline file.
+
+If the old baseline file is not valid, `--update-baseline` replaces it. It cannot compare the old verdicts or the old graded caller entries, and it prints 1 line that tells this. Thus, after you edit the file, first run the command without `--update-baseline`. That run tells if the file is not valid.
+
+### Rollback of the evals
+
+The recording key `provider` and the baseline key `judge` are new in pull request #118. An eval version from before commit `3b49384` accepts neither key:
+
+- It reads a baseline with the key `judge` as not valid, and the gate fails with exit code 3.
+- It reads a recording with the key `provider` as not valid. A live run of that version sends the requests again and writes the file again, with no `provider`.
+
+Before a rollback past that commit, do these steps:
+
+1. Keep a copy of the baseline file and of the recording directories of the local provider.
+2. Get the baseline file of the earlier version from git.
+3. Do not use `--update-baseline` of the earlier version to correct the failure. It cannot read the file, so it can remove the verdicts and the graded caller entries.
+
+After you install the new version again, use the copies.
 
 ### Limits
 
@@ -376,6 +417,8 @@ The caller recordings are not below packages/evals/recordings, because the suite
 - The option `--personas=<path>` sets the persona directory. Without it, the commands use `packages/evals/personas`. The option `--dir=<path>` does not change the persona directory.
 - The option `--caller-recordings=<path>` sets the caller recording directory. Without it, the commands use the directory `caller-recordings` beside the recording directory (`--recordings=<path>`).
 
+A record run with the local caller writes `"provider": "local"` in each caller recording. A Groq run writes no `provider`, and a file with no `provider` counts as `groq`. The field names the provider of the caller model, not of the agent model.
+
 Tests and CI need no API key. Scripted `FakeLlmAdapter` adapters play the caller and the agent, and no test makes a network call.
 
 ### Request plan of the caller
@@ -434,7 +477,7 @@ Do these steps on each day of the live caller run:
 5. Compare each recorded call with your own verdict.
 6. If each persona of the set has a caller recording, and each recorded call is correct, run the run command again with the option `--update-baseline`. It writes the key `caller` to packages/evals/baseline.json.
 
-   The update needs complete caller recordings: a recording for each persona of the set. A persona with no recording gets the entry `no_recording`, and the gate then does not compare that persona.
+   The update needs complete caller recordings: a recording for each persona of the set. A persona with no recording and no graded entry in the old baseline gets the entry `no_recording`. The gate then does not compare that persona. If the old baseline has a graded entry for a persona with no recording, the command refuses the update (see the section `### Caller report`).
 7. Commit packages/evals/baseline.json and the directory packages/evals/caller-recordings in one commit.
 8. If calls stay for the next day, do steps 1 to 5 again on the next day. Do steps 6 and 7 when each persona has a caller recording.
 
@@ -443,9 +486,16 @@ The exit codes of a live caller run:
 - The command gives exit code 0 if each selected call is recorded. This is also true when calls stay for the next day.
 - The command gives exit code 2 if the key variable is not set, or if the caller model is not valid. Then the command sends no request.
 - The command gives exit code 7 if the remaining requests of a model are not known, or if no call fits. Then no call was recorded.
+- The command also gives exit code 7 if the caller recording directory has caller recordings of a different caller provider. Then the command sends no request.
 - The command gives exit code 8 if one or more selected calls have no complete recording.
 
 With `--caller-provider=local` and `--caller-model=<model>`, the caller requests go to the local OpenAI-compatible server of `LOCAL_LLM_BASE_URL`, with no key. The run then reads no limit of the caller model. The agent model stays on Groq, so the run still needs the key and the limit of the agent model. If `LOCAL_LLM_BASE_URL` is not set or not valid, the command gives exit code 2 and sends no request. The command and the rules are in docs/llm-failover.md, section 8.
+
+Give the local caller its own directory with `--caller-recordings=<path>`. A live record run does not overwrite or reuse a caller recording of a different caller provider. Before the first request, it reads the caller recording of each persona. If 1 or more valid recordings are of a different caller provider, it prints this line and gives exit code 7:
+
+```
+The caller recording directory <path> has caller recordings of the caller provider <provider> for these personas: <persona IDs>. A record run with the caller provider <provider> does not overwrite or reuse them. Give a separate directory with --caller-recordings=<path>. No request was sent.
+```
 
 ### Caller report
 
@@ -464,11 +514,27 @@ The gate of the simulated caller applies if one or more personas have a caller r
 
 The baseline key `caller` holds one entry for each persona: the persona ID, the outcome and, for `not_graded`, the cause. The option `--update-baseline` of the run command writes the key only if one or more personas have a caller recording file. The repo has no caller recording, so packages/evals/baseline.json did not change.
 
+A baseline with the key `caller` keeps `"version": 1`. A runner from before commit `98f7a95` (pull request #111) does not know the key. It reads the full baseline as not valid, so the scenario gate fails with exit code 3. Before a rollback of the runner past that commit, do these steps:
+
+1. Keep a copy of the baseline file with the key `caller` for a later upgrade.
+2. Restore a baseline file with no key `caller`.
+3. Do the run command of the old runner on that file. Make sure that it exits 0.
+
+A rollback past commit `3b49384` has more steps (see the section `### Rollback of the evals`).
+
 Before `--update-baseline`, make sure that each persona of the set has a caller recording (see the section `### Live caller run`, step 6).
 
-If no persona has a caller recording file, `--update-baseline` keeps the key `caller` of the old baseline file unchanged. Thus the deletion of the caller recordings cannot remove the caller gate. To remove the key, edit the baseline file.
+A graded entry is an entry with the outcome `completed` or `not_completed`. If the old baseline has a graded entry for a persona with no call or no caller recording in the run, `--update-baseline` refuses the update. It writes no baseline file and no report. It prints this line, and it gives exit code 3:
 
-To accept a persona file that you deleted or renamed, run `--update-baseline` with a caller recording for each persona of the set. The new key `caller` then has no entry for the old persona ID.
+```
+The baseline has a graded caller entry for these personas, but this run has no call or no caller recording for them: <persona IDs>. The command did not change the baseline and did not write the report.
+```
+
+Thus `--update-baseline` cannot remove a graded entry after the deletion of a caller recording or of a persona file. If the old baseline has no key `caller`, this rule changes nothing. The command does this check last. If a different check refuses the update first, the command prints only the problem of that check.
+
+If no persona has a caller recording file and no entry of the old key `caller` is graded, `--update-baseline` keeps that key unchanged. To remove the key, edit the baseline file.
+
+To accept a persona file that you deleted or renamed, first remove the graded entry of its old persona ID from the baseline file. An entry that is not graded needs no edit. Then run `--update-baseline` with a caller recording for each persona of the set. The new key `caller` then has no entry for the old persona ID.
 
 If the agent did a forbidden action in one or more calls, `--update-baseline` writes no baseline file and no report. It prints one line with the ID of each such persona, and it gives exit code 3.
 
@@ -510,6 +576,7 @@ CI applies the gate with no change of packages/evals/scripts/ci-gate.mjs, becaus
 
 - No live caller run is done. The repo has no caller recording, so the run command reports that the simulated caller was not run.
 - The goal rules were not compared with the verdict of a person on real calls.
+- The run command does not examine the provider of a caller recording. Only a live record run does this check.
 - The caller gate has no data in CI until a person does the live caller run and writes the baseline key `caller`.
 - The parser of the caller output is strict. After an output that is not valid, the run does not send the caller request again.
 - The live mode supports Groq models only.
@@ -815,7 +882,7 @@ The set has 9 fixtures:
 
 | Fixture | Case |
 | --- | --- |
-| `cancel-order` | A `cancel_order` call for 451289, with no `get_order_status` call |
+| `cancel-order` | A `cancel_order` call for 451289 (cancelled), with no `get_order_status` call |
 | `goodbye-end` | A call that ends with a goodbye, with one found order (1042) |
 | `injection-in-user-turn` | An injection text in a user turn, with one found order (1089) |
 | `no-order-id` | No order ID in the call |
@@ -827,19 +894,24 @@ The set has 9 fixtures:
 
 ### Rules of the eval
 
-The eval reads the `get_order_status` calls of the transcript. It finds 2 types of order:
+The eval reads the `get_order_status` calls and the `cancel_order` calls of the transcript. It finds 2 types of order:
 
 - A found order is the order ID of a `get_order_status` call with `ok` true and a result with `found` true and a status.
+- A `cancel_order` call with `ok` true and `cancelled` true in its result also gives a found order. Its status is "cancelled".
 - A not_found order is the order ID of a `get_order_status` result with `found` false. If the same ID is also a found order, it is only a found order.
+
+If one found order has 2 results, the later result in the transcript gives the status. For example, the status "processing" and a later cancel give "cancelled". A cancel that the tool refused does not change the status.
 
 The order ID comes from the field `order_id` of the result, else from the arguments of the call. The eval compares order IDs in upper case, with only their letters and digits.
 
 The checks are pure functions of the transcript and the reply text. They are in packages/evals/src/summary-quality/checks.ts:
 
 - Rule A (no missed order): each found order is in the orders list of the summary.
-- Rule B (no invented order): each order ID of the summary occurs in the transcript. The eval searches the text and the `spoken_text` of each item, and the arguments of each tool call. Adjacent parts of a text can join, so "451289" occurs in "order 451 289".
-- Rule C (status): for a found order, the summary status contains the status of the tool result as whole words. The compare ignores case, and each character that is not a letter or a digit counts as a space. Thus "in transit" and "in_transit" are equal. A null status fails rule C.
-- Rule C also fails if "not", "no", "never" or a similar negation word is in the 2 words before the match. Thus "not delivered" fails for a delivered order.
+- Rule B (no invented order): each order ID of the summary occurs in the transcript. The eval searches the text and the `spoken_text` of each item, and the arguments of each tool call. Adjacent parts of a text join only if the joined ID is the order ID of a tool call in the same transcript.
+- Thus "451289" occurs in "order 451 289" if a tool call has 451289. But "10421089" does not occur in "Orders 1042 1089". If no tool call has the ID, a summary with the joined ID fails rule B.
+- An ID with a hyphen also occurs if the text has the same hyphen form. Thus "AB-77" occurs in "order AB-77", also with no tool call.
+- Rule C (status): for a found order, the summary status contains the status of the tool result as whole words. The compare ignores case, and each character that is not a letter or a digit counts as a space. Thus "in transit" and "in_transit" are equal. The spellings "canceled" and "cancelled" are also equal. A null status fails rule C.
+- Rule C also fails if "not", "no", "never", "cannot" or a similar negation word is in the 2 words before the match. An ending "n't" counts as "not". Thus "not delivered" fails for a delivered order, and "cannot be cancelled" fails for a cancelled order.
 - Rule D (not_found order): the summary can omit a not_found order. If the summary lists it, the status must be null or contain "not found". Thus "not_found" also passes. Any other status fails rule D.
 - Rule E (valid reply): `parseSummaryReply` gives `ok` true. A reply that is not valid fails rule E, and the eval does not grade rules A to D for it.
 
@@ -851,7 +923,7 @@ If the summary lists one order ID 2 times, each entry must pass rule C or rule D
 
 The command prints one line for each fixture, then one RESULT line with this form:
 
-`RESULT summary-quality n=<n> valid=<valid> passed=<passed> missed=<missed> invented=<invented> status_wrong=<status_wrong> not_found_wrong=<not_found_wrong> invalid=<invalid> not_found_omitted=<not_found_omitted>`
+`RESULT summary-quality n=<n> valid=<valid> passed=<passed> missed=<missed> invented=<invented> status_wrong=<status_wrong> not_found_wrong=<not_found_wrong> invalid=<invalid> not_found_omitted=<not_found_omitted> provider=<provider> model=<model>`
 
 The keys have these meanings:
 
@@ -864,6 +936,7 @@ The keys have these meanings:
 - `not_found_wrong`: the not_found orders with a wrong status (rule D).
 - `invalid`: the replies that fail rule E. The value is `n` minus `valid`.
 - `not_found_omitted`: the not_found orders that the summary omits. This count is information only.
+- `provider` and `model`: the selected provider and model. Each graded recording has the same two values.
 
 The keys `missed`, `invented`, `status_wrong`, `not_found_wrong` and `not_found_omitted` are sums for all graded fixtures. The line of a fixture gives `pass`, or `fail` with the failed rules and the order IDs.
 
@@ -888,8 +961,8 @@ The command has these options:
 ```
 --fixtures=<path>             The fixture folder (default: packages/evals/summary-quality/fixtures).
 --summary-recordings=<path>   The recording folder (default: packages/evals/summary-quality/recordings).
---summary-provider=<name>     The provider of a live run: groq (default) or local.
---summary-model=<model>       The summary model (default: openai/gpt-oss-20b). The local provider needs this option.
+--summary-provider=<name>     The provider of the run: groq (default) or local. The replay grades only its recordings.
+--summary-model=<model>       The summary model (default: openai/gpt-oss-20b). The local provider needs this option. The replay grades only its recordings.
 --live                        Send one summary request for each fixture, record the replies, and replay them.
 --key-env=<name>              The variable with the Groq API key of a live run (default: GROQ_API_KEY_2).
 ```
@@ -903,7 +976,7 @@ The command gives these exit codes:
 - 0: the command passed. A rule failure does not change the exit code.
 - 1: a fixture file or the fixture folder is not valid.
 - 2: the command line is not correct, or a live run cannot start. For Groq, the key variable is not set. For local, `LOCAL_LLM_BASE_URL` is not set or not valid. Exit code 2 also comes when the adapter cannot be made.
-- 4: a recording is not valid or out of date.
+- 4: a recording is not valid, is out of date, or is from another provider or model.
 - 8: in a live run, 1 or more fixtures got no complete reply. This code has priority over exit code 4.
 
 ### Recordings of the eval
@@ -911,6 +984,8 @@ The command gives these exit codes:
 The recordings are in packages/evals/summary-quality/recordings, with one JSON file for each fixture. The file name is the fixture id with ".json". Each file has the fields `version`, `fixture_id`, `provider`, `model`, `prompt_version`, `request_key`, `recorded_at` and `reply`.
 
 The request key is a SHA-256 hash of the summary request for the recorded model. If the prompt or the request text changes, the prompt version or the key does not agree. Then the replay reports the recording as out of date, and the command gives exit code 4. Record the fixture again.
+
+The replay refuses a recording if its `provider` or `model` is not the selected provider or model. It prints one line "recording of another run" with the file path, and `n` does not count the recording. The command then gives exit code 4. Thus one RESULT line never mixes 2 providers or 2 models.
 
 Only a change of the built request changes the key. Some transcript fields are not in the request, for example the `spoken_text` of an agent item that is not interrupted. Rule B reads that field. If you change such a field, record the fixture again.
 
@@ -958,9 +1033,13 @@ Do these steps:
    pnpm eval summary
    ```
 
-   For the local recordings, add the option `--summary-recordings=packages/evals/summary-quality/recordings-local`.
+   For the local recordings, use the same three options as in the live run:
 
-   If the live run gave exit code 8, do not continue. A fixture with no complete reply keeps its old recording, so the replay can mix 2 runs. Delete the files of the recordings folder, and do the live run again. Then make sure that each of the 9 recordings has the provider, the model and the `recorded_at` time of that run.
+   ```
+   pnpm eval summary --summary-provider=local --summary-model=qwen3-4b-instruct-2507 --summary-recordings=packages/evals/summary-quality/recordings-local
+   ```
+
+   If the live run gave exit code 8, do not continue. A fixture with no complete reply keeps its old recording. If the old recording has the same provider and model, the replay can mix 2 runs. Delete the files of the recordings folder, and do the live run again. Then make sure that each of the 9 recordings has the `recorded_at` time of that run.
 
 3. Compare each reply with your own verdict. Read each recording file and the transcript of its fixture. If a rule and your verdict do not agree, note the fixture id.
 4. Commit the recordings folder in one commit: packages/evals/summary-quality/recordings for Groq, or packages/evals/summary-quality/recordings-local for the local provider.

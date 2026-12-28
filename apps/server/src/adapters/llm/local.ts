@@ -5,6 +5,8 @@ import type { LlmRateLimitRegistry } from "./rate-limits.js";
 /**
  * Parses LOCAL_LLM_BASE_URL: the OpenAI-compatible endpoint of a local server
  * (for example llama-server). Accepts only http and https. Removes a trailing "/".
+ * It refuses a user name or a password in the URL: fetch rejects such a URL, and the
+ * text of that error holds the full URL. No error of this function holds the value.
  */
 export function parseLocalLlmBaseUrl(value: string): string {
   const trimmed = value.trim();
@@ -12,10 +14,13 @@ export function parseLocalLlmBaseUrl(value: string): string {
   try {
     url = new URL(trimmed);
   } catch {
-    throw new Error(`Invalid LOCAL_LLM_BASE_URL: not a URL: "${trimmed}"`);
+    throw new Error("Invalid LOCAL_LLM_BASE_URL: the value is not a URL");
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error(`Invalid LOCAL_LLM_BASE_URL: the protocol must be http or https, not "${url.protocol}"`);
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new Error("Invalid LOCAL_LLM_BASE_URL: the URL must have no user name and no password");
   }
   return trimmed.replace(/\/$/, "");
 }

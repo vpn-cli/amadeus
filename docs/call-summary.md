@@ -36,9 +36,23 @@ With a real LLM, `CALL_SUMMARY_PROVIDER` selects the provider of the summary req
 The summary adapter of each provider has `maxTokens` 1024 and `temperature` 0. Set `CALL_SUMMARY_MODEL` to the model name of the local server, for example `qwen3-4b-instruct-2507`. The measured numbers of the local provider are in [llm-failover.md](llm-failover.md#8-local-llm-for-summary-and-evals).
 
 Decision summary-4 of Vipin (2026-12-24): with `CALL_SUMMARY=on`, the call text can go to Groq, also for calls of other persons.
-With `CALL_SUMMARY_PROVIDER=local`, the call text stays on the computer of the local server.
+With a real LLM and `CALL_SUMMARY_PROVIDER=local`, the summary request sends the call text to the host of `LOCAL_LLM_BASE_URL`, and not to Groq.
 
 When the summary is on, the server writes the log line `call_summary_on` at the start. It gives the model, the provider, the prompt version and the timeout.
+
+### Host of the local server
+
+A loopback address is `localhost`, an address of 127.0.0.0/8, or ::1. With a loopback address in `LOCAL_LLM_BASE_URL`, the summary request sends no data off the computer of the server.
+
+If the host of `LOCAL_LLM_BASE_URL` is not a loopback address, the server writes 1 warning at the start. The log line is `call_summary_host_not_loopback`. It gives the host, but not the URL. The server still starts, and the call text of each summary goes to that host.
+
+The check reads only the text of the URL and does no DNS lookup. The server does the check only with `CALL_SUMMARY=on`, a real LLM and `CALL_SUMMARY_PROVIDER=local`.
+
+With the same settings, a user name or a password in `LOCAL_LLM_BASE_URL` stops the server start. The reason is that the HTTP client refuses each request to such a URL. The error does not hold the value.
+
+### Rollback to an earlier version
+
+A server version from before merge commit `6d97a4c` (pull request #108) ignores `CALL_SUMMARY_PROVIDER=local`. With `CALL_SUMMARY=on` and a real LLM, it sends the call text to Groq. With the same settings and no `GROQ_API_KEY`, it does not start. Before a rollback past that commit, set `CALL_SUMMARY=off`.
 
 ## When the request starts
 

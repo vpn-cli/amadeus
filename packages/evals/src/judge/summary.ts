@@ -1,3 +1,5 @@
+import type { EvalLlmProvider } from "../llm-provider.js";
+
 /** The verdict of the faithfulness judge for one turn. */
 export type JudgeVerdict = "faithful" | "not_faithful";
 
@@ -29,6 +31,8 @@ export interface TurnFaithfulness {
 export interface FaithfulnessSummary {
   /** The judge model. */
   readonly model: string;
+  /** The judge provider of the run. No key means groq. */
+  readonly provider?: EvalLlmProvider;
   /** The version of the judge prompt (`JUDGE_PROMPT_VERSION`). */
   readonly promptVersion: string;
   /** `false` if the run did not use the judge, for example with no judge recording. */

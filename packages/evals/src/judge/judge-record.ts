@@ -1,5 +1,6 @@
 import type { LlmAdapter } from "@amadeus/server/src/adapters/types.js";
-import { RECORDING_VERSION, type RecordingEntry, writeRecording } from "../replay/recording-store.js";
+import type { EvalLlmProvider } from "../llm-provider.js";
+import { RECORDING_VERSION, type RecordingEntry, recordingProviderOf, writeRecording } from "../replay/recording-store.js";
 import { LlmRecorder } from "../replay/replay-llm.js";
 import { llmRequestKey } from "../replay/request-key.js";
 import type { ScenarioSummary, SuiteSummary } from "../report/run-suite.js";
@@ -51,8 +52,15 @@ interface ScenarioWork {
 /**
  * Finds the turns of the suite that go to the judge, and the recorded response of each turn. One
  * recorded entry serves one turn. A judge recording file that is not valid gives no recorded response.
+ * A judge recording of a different provider also gives none: the same model name on another provider
+ * is a different judge. The request key holds the model, so a different model finds no entry.
  */
-async function collectWork(suite: SuiteSummary, config: JudgeConfig, judgeRecordingsDir?: string): Promise<ScenarioWork[]> {
+async function collectWork(
+  suite: SuiteSummary,
+  config: JudgeConfig,
+  provider: EvalLlmProvider,
+  judgeRecordingsDir?: string,
+): Promise<ScenarioWork[]> {
   const work: ScenarioWork[] = [];
   for (const scenario of suite.scenarios) {
     const routes = routesOf(scenario);
@@ -62,7 +70,7 @@ async function collectWork(suite: SuiteSummary, config: JudgeConfig, judgeRecord
     const file = judgeRecordingFileFor(scenario.file, judgeRecordingsDir);
     const state = await readJudgeRecording(file);
     const unused = new Map<string, RecordingEntry[]>();
-    if (state.kind === "valid") {
+    if (state.kind === "valid" && recordingProviderOf(state.recording) === provider) {
       for (const entry of state.recording.entries) {
         const queue = unused.get(entry.key);
         if (queue === undefined) {
@@ -88,11 +96,12 @@ async function collectWork(suite: SuiteSummary, config: JudgeConfig, judgeRecord
 
 /**
  * Plans the requests of a live judge run. It reads the judge recordings and sends no request. A turn
- * with a recorded response needs no request.
+ * with a recorded response of the same provider and the same model needs no request.
  */
 export async function planJudge(suite: SuiteSummary, options: JudgeSuiteOptions = {}): Promise<JudgePlan> {
   const config = options.config ?? resolveJudgeConfig();
-  const work = await collectWork(suite, config, options.judgeRecordingsDir);
+  const provider = options.provider ?? "groq";
+  const work = await collectWork(suite, config, provider, options.judgeRecordingsDir);
   const all = work.flatMap((scenario) => scenario.turns);
   const turns = all.length;
   const cached = all.filter((turn) => turn.cached !== null).length;
@@ -136,12 +145,14 @@ function realSleep(ms: number): Promise<void> {
  * no more requests after the first request with no complete response.
  *
  * At the end, it writes the judge recording file of each scenario with one or more new responses.
- * The file holds the recorded responses of the judged turns of the scenario, in turn sequence. A
- * complete response that is not the strict format is recorded as it is. In a replay, that turn is
- * not judged ("bad_output"). Throws if the model of the adapter is not the judge model.
+ * The file holds the recorded responses of the judged turns of the scenario, in turn sequence. It
+ * names the provider only if the provider is not groq, so a groq file keeps its format. A complete
+ * response that is not the strict format is recorded as it is. In a replay, that turn is not judged
+ * ("bad_output"). Throws if the model of the adapter is not the judge model.
  */
 export async function recordJudge(suite: SuiteSummary, options: RecordJudgeOptions): Promise<RecordJudgeResult> {
   const config = options.config ?? resolveJudgeConfig();
+  const provider = options.provider ?? "groq";
   if (options.adapter.model !== config.model) {
     throw new Error(
       `The judge adapter has the model ${options.adapter.model}, but the judge model is ${config.model}. Give an adapter of the judge model.`,
@@ -150,7 +161,7 @@ export async function recordJudge(suite: SuiteSummary, options: RecordJudgeOptio
   const delayMs = options.delayMs ?? JUDGE_REQUEST_DELAY_MS;
   const sleep = options.sleep ?? realSleep;
   // Find the recorded responses of all turns first, so that a run that stops early keeps them.
-  const work = await collectWork(suite, config, options.judgeRecordingsDir);
+  const work = await collectWork(suite, config, provider, options.judgeRecordingsDir);
 
   let requestsSent = 0;
   let stopped = false;
@@ -218,6 +229,7 @@ export async function recordJudge(suite: SuiteSummary, options: RecordJudgeOptio
       version: RECORDING_VERSION,
       scenarioId: scenarioWork.scenario.id,
       recordedAt: options.recordedAt,
+      ...(provider === "groq" ? {} : { provider }),
       entries: allEntries,
     });
     filesWritten.push(scenarioWork.file);
