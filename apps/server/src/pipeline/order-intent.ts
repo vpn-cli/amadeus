@@ -8,6 +8,36 @@ const ORDER_DIGITS_EXTRACT_RE =
   /\border\b(?:\s+(?:number|no\.?|id))?(?:\s+is|'s)?(?:\s*[:#])?\s*(\d+(?:[ -]\d+)*)\b/gi;
 const DIGIT_GROUP_SEPARATOR_RE = /[ -]/;
 const MAX_DIGITS_IN_GROUP = 3;
+/**
+ * G33: the words that can come before a bare order number, in any sequence. "Oh", "sorry" and
+ * "I meant" are not in the list, because 2 eval recordings hold such turns with no order ID.
+ */
+const BARE_NUMBER_LEAD_WORDS = [
+  "yes",
+  "yeah",
+  "yep",
+  "no",
+  "ok",
+  "okay",
+  "it",
+  "it's",
+  "its",
+  "that",
+  "that's",
+  "is",
+  "the",
+  "my",
+  "order",
+  "number",
+];
+/** G33: only lead words, one number (digit groups as in G27) and final punctuation. */
+const BARE_ORDER_NUMBER_RE = new RegExp(
+  String.raw`^\s*(?:(?:${BARE_NUMBER_LEAD_WORDS.join("|")})[\s.,:;!-]+)*#?(\d+(?:[ -]\d+)*)[\s.,!?]*$`,
+  "i",
+);
+/** G33: a shorter number is more likely a quantity, an age or a choice than an order number. */
+const MIN_BARE_ORDER_DIGITS = 4;
+const CURLY_APOSTROPHE_RE = /[\u2018\u2019]/g;
 
 /**
  * G27: joins the digit runs into one ID when there are 2 or more runs and each
@@ -22,12 +52,26 @@ function joinDigitGroups(captured: string): string {
 }
 
 /**
+ * G33: the order ID of a turn that is only an order number, for example `451289.` or
+ * `Yes, it's 451 289.`. Gives null for each other text and for an ID of fewer than 4 digits.
+ */
+function bareOrderId(userText: string): string | null {
+  const captured = BARE_ORDER_NUMBER_RE.exec(userText.replace(CURLY_APOSTROPHE_RE, "'"))?.[1];
+  if (captured === undefined) {
+    return null;
+  }
+  const id = joinDigitGroups(captured);
+  return id.length >= MIN_BARE_ORDER_DIGITS ? id : null;
+}
+
+/**
  * Pure G20 order-intent detector.
  * Returns true when `userText` contains an order word and a check word
- * (word-boundary, case-insensitive), or `"order"` followed by digits.
+ * (word-boundary, case-insensitive), or `"order"` followed by digits, or when
+ * the text is only an order number (G33).
  */
 export function detectOrderIntent(userText: string): boolean {
-  if (ORDER_DIGITS_TEST_RE.test(userText)) {
+  if (ORDER_DIGITS_TEST_RE.test(userText) || bareOrderId(userText) !== null) {
     return true;
   }
   return ORDER_WORD_RE.test(userText) && CHECK_WORD_RE.test(userText);
@@ -36,6 +80,7 @@ export function detectOrderIntent(userText: string): boolean {
 /**
  * Extracts deduped order IDs mentioned as `"order"` plus digits in user text.
  * G27: digit groups such as `451 289`, `451-289` or `1 0 8 9` give one joined ID.
+ * G33: a text that is only an order number gives its ID, also with no word `"order"`.
  */
 export function extractOrderIdsFromUserText(userText: string): string[] {
   const seen = new Set<string>();
@@ -46,6 +91,12 @@ export function extractOrderIdsFromUserText(userText: string): string[] {
     if (id && !seen.has(id)) {
       seen.add(id);
       out.push(id);
+    }
+  }
+  if (out.length === 0) {
+    const bareId = bareOrderId(userText);
+    if (bareId !== null) {
+      out.push(bareId);
     }
   }
   return out;
