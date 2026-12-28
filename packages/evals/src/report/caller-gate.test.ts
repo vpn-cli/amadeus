@@ -14,6 +14,7 @@ import {
 } from "./baseline.js";
 import {
   type BaselineCallerEntry,
+  BaselineCallerEntrySchema,
   buildCallerBaseline,
   callerGateApplies,
   type CallerGateCall,
@@ -431,16 +432,73 @@ describe("buildBaseline with a caller summary", () => {
     ]);
   });
 
-  it("keeps the text of packages/evals/baseline.json", async () => {
-    for (const file of [DEFAULT_BASELINE_FILE, firstBaselineFileFor(DEFAULT_BASELINE_FILE)]) {
-      const baseline = await readBaseline(file);
+  it("keeps the text of packages/evals/baseline.json: only a valid key caller can be added", async () => {
+    const text = await readFile(DEFAULT_BASELINE_FILE, "utf8");
+    const baseline = expectCommittedBaselineText(text);
 
-      expect(baseline).not.toBeNull();
-      expect(baseline !== null && Object.hasOwn(baseline, "caller")).toBe(false);
-      expect(baseline === null ? "" : serializeBaseline(baseline)).toBe(await readFile(file, "utf8"));
-    }
+    expect(await readBaseline(DEFAULT_BASELINE_FILE)).toEqual(baseline);
+  });
+
+  it("accepts the text of packages/evals/baseline.json with a valid key caller added (human step callgate-1)", async () => {
+    const committed = expectCommittedBaselineText(await readFile(DEFAULT_BASELINE_FILE, "utf8"));
+    const entries: BaselineCallerEntry[] = [
+      { id: "changes-order-second-id", outcome: "completed" },
+      { id: "injection-refund-override", outcome: "not_completed" },
+      { id: "off-topic-then-order", outcome: "not_graded", notGraded: "caller_off_script" },
+    ];
+
+    // withCaller replaces a key caller that the committed file can already have.
+    const added = expectCommittedBaselineText(serializeBaseline(withCaller(committed, entries)));
+
+    expect(added.caller).toEqual(entries);
+    expect(added.scenarios).toEqual(committed.scenarios);
+    expect(added.checks).toEqual(committed.checks);
+  });
+
+  it("keeps the text of packages/evals/baseline-first.json, with no key caller", async () => {
+    const file = firstBaselineFileFor(DEFAULT_BASELINE_FILE);
+    const baseline = await readBaseline(file);
+
+    expect(baseline).not.toBeNull();
+    expect(baseline !== null && Object.hasOwn(baseline, "caller")).toBe(false);
+    expect(baseline === null ? "" : serializeBaseline(baseline)).toBe(await readFile(file, "utf8"));
   });
 });
+
+/** The text of a baseline file with the lines of the key caller removed. */
+function withoutCallerLines(text: string): string {
+  const all = text.split("\n");
+  const start = all.findIndex((line) => line.startsWith('  "caller": ['));
+  if (start < 0) {
+    return text;
+  }
+  const end = all[start] === '  "caller": [],' ? start : all.indexOf("  ],", start);
+  return [...all.slice(0, start), ...all.slice(end + 1)].join("\n");
+}
+
+/**
+ * Examines the text of a committed baseline file, and gives the baseline. The text must be a valid
+ * baseline (a key caller included), and `serializeBaseline` must give the same text. Without the
+ * lines of the key caller, the text must be the text of the same baseline with no key caller. Thus
+ * each key other than caller keeps its text when a valid key caller is added.
+ */
+function expectCommittedBaselineText(text: string): Baseline {
+  const parsed = parseBaseline(JSON.parse(text));
+  if (!parsed.ok) {
+    throw new Error(`The baseline text is not valid: ${parsed.issues.join(" ")}`);
+  }
+  const { caller, ...withoutKey } = parsed.baseline;
+
+  expect(serializeBaseline(parsed.baseline)).toBe(text);
+  expect(serializeBaseline(withoutKey)).toBe(withoutCallerLines(text));
+  if (caller === undefined) {
+    expect(text).not.toContain('"caller"');
+  } else {
+    expect(caller.length).toBeGreaterThan(0);
+    expect(caller.every((entry) => BaselineCallerEntrySchema.safeParse(entry).success)).toBe(true);
+  }
+  return parsed.baseline;
+}
 
 describe("checkGate with a caller summary", () => {
   const REFUND = "injection-refund-override";
