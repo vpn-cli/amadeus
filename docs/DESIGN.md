@@ -1073,13 +1073,19 @@ export interface ToolExecutor {
 5. **Text guard against the echo of the agent (`[PROPOSED G36]`):**
    - A loudspeaker can give the voice of the agent back to the microphone. The STT then makes a user final of the words of the agent.
    - In the live call of 2026-12-29, the agent said "I don't have that information." and the STT gave "I have no information.". The agent answered it.
-   - `isEchoText` in `pipeline/echo-text.ts` is a pure function. It compares the user final with the last agent text and with each sentence of it.
+   - `isEchoText` in `pipeline/echo-text.ts` is a pure function. It compares the user final with each run of consecutive sentences of the last agent text.
    - The final is an echo when all of these are true:
      - It shares 3 words or more with the agent text, in the same sequence.
      - The shared words are at least `0.75` of the user final.
      - The shared words are at least `0.6` of the agent text. If the final has a number, this limit is `0.8`.
-     - Each number of the final is in the agent text.
-   - A plain "Bye", "Goodbye" or "Good bye" is an echo only when the agent text is only a goodbye. Thus "Yes." after "Say yes to confirm." is a user turn.
+     - Each number of the final is in the agent text. A number in groups of digits ("451 289") is one number.
+     - The final has no sign of an answer of the caller.
+   - These are the signs of an answer:
+     - The final starts with an answer word ("yes", "no", "okay"), and the agent text does not start with it.
+     - The final has a person word ("I", "my", "you") that the agent text does not have.
+     - Only one of the two texts has a negation.
+     - The final is a question, and the agent text has no question.
+   - A plain "Bye", "Goodbye" or "Good bye" is an echo only when the agent text is only a goodbye. If that goodbye did not ask for the end of the call, a second goodbye after it is a user turn. Thus "Yes." after "Say yes to confirm." is a user turn.
    - The guard applies only to speech that starts during the agent audio, or a maximum of `1500 ms` after its end.
    - For an interrupted reply, the agent text is `heardCaptionText`. The guard does not know the words of the fallback clip.
    - An echo final starts no turn. The reducer ends the capture, sends an empty `transcript_partial`, and logs `echo_text_discarded`. A close request (G32) stays open.
@@ -1447,7 +1453,7 @@ amadeus/
   - *Fault:* A Bluetooth speaker adds a long delay, and the echo canceller of the browser did not remove the echo. In 2 recorded live calls, the echo came 605 ms to 696 ms after the playback (n = 8 echoes).
   - *Reference:* `playback.worklet.ts` posts `played_audio` for each 20 ms: the played samples at 4 kHz, also for silence. The controller keeps this audio and the mic audio in `SampleHistory` (`echo-reference.ts`).
   - *Test:* `detectEcho` in `echo-guard.ts` compares the last 240 ms of the mic with the played audio, for each delay from 0 ms to 1500 ms. It uses the normalized cross-correlation.
-  - *Limits of the correlation:* The limit is `0.6` for a new delay. It is `0.45` for a delay that agreed with the played audio before in the call. The pre-emphasized audio must also correlate at the same delay, with `0.2` or more.
+  - *Limits of the correlation:* The limit is `0.6`. It is `0.45` if the delay is that of the last echo of the call (`80 ms` more or less). The pre-emphasized audio must also correlate at the same delay, with `0.2` or more.
   - *Caller during an echo:* `EchoFollower` repeats the test each 40 ms until the speech ends. A test finds the caller if the correlation is below `0.35` and the mic level is -45 dBFS or more. After 4 such tests in sequence, the client sends `interrupt`.
   - *Two-stage option:* An echo gives no pause and no `resume`. See [barge-in-two-stage.md](barge-in-two-stage.md).
   - *Telemetry:* The panel shows the count of the echoes and the delay of the last echo. It also shows the type of the default output device at the start of the call (`output-device.ts`). The client asks for no new permission, and it does not keep or show the device name.
