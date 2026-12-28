@@ -146,6 +146,7 @@ function foundResult(query: string, hits: readonly HelpSearchHit[]): SearchHelpF
  * If the query of the model finds no article, the tool searches 1 more time with the final text of the
  * user turn. Reason: the model can rewrite the question and lose the words that match. In a live call,
  * "How long does delivery take?" became "delivery time", and that query is below the minimum score.
+ * The option `userText` tells the retriever that the text is a full sentence, which needs a stronger match.
  */
 export function createSearchHelpTool(retriever: HelpRetriever): UserTextTool<SearchHelpArgs> {
   return {
@@ -154,12 +155,12 @@ export function createSearchHelpTool(retriever: HelpRetriever): UserTextTool<Sea
     argsSchema: SearchHelpArgsSchema,
     async run(args: SearchHelpArgs, ctx: ToolContext, userText = ""): Promise<SearchHelpResult> {
       const { signal } = ctx;
-      const search = async (text: string): Promise<readonly HelpSearchHit[]> => {
+      const search = async (text: string, options: { userText?: true } = {}): Promise<readonly HelpSearchHit[]> => {
         if (signal.aborted) {
           throw abortedError();
         }
         const hits = await untilAbort(
-          retriever.search(text, { limit: SEARCH_HELP_MAX_ARTICLES, signal }),
+          retriever.search(text, { limit: SEARCH_HELP_MAX_ARTICLES, signal, ...options }),
           signal,
         );
         if (signal.aborted) {
@@ -176,7 +177,7 @@ export function createSearchHelpTool(retriever: HelpRetriever): UserTextTool<Sea
       if (spoken !== "" && spoken !== args.query) {
         let spokenHits: readonly HelpSearchHit[] = [];
         try {
-          spokenHits = await search(spoken);
+          spokenHits = await search(spoken, { userText: true });
         } catch (err) {
           // The first search already gave a valid answer: no article. Only an abort replaces it.
           if (signal.aborted) {
