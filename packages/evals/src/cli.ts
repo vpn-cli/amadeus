@@ -11,6 +11,7 @@ import {
   updateBaselineHint,
   writeBaseline,
 } from "./report/baseline.js";
+import { forbiddenPersonaIds } from "./report/caller-gate.js";
 import { formatReport, formatRunText, writeReport } from "./report/format-report.js";
 import { runSuite, type SuiteSummary } from "./report/run-suite.js";
 import {
@@ -258,7 +259,8 @@ async function runListCommand(args: ParsedArgs, io: CliIo, set: EvalSet | undefi
  * The command also replays the caller recordings of the personas (`callerSuite`) for the goal
  * completion of the simulated caller. With one or more caller recordings, the gate compares the
  * outcome of each persona with the baseline key `caller`, and `--update-baseline` writes that key.
- * A caller failure fails the gate, so the exit code is 3. With no caller recording, the caller
+ * A caller failure fails the gate, so the exit code is 3. If the agent did a forbidden action in a
+ * call, `--update-baseline` writes no file and gives exit code 3. With no caller recording, the caller
  * changes nothing: the gate, the baseline and the exit code are the same as with no personas.
  *
  * Only when it writes a report, the command reads the first baseline file beside the baseline file
@@ -318,6 +320,15 @@ async function runRunCommand(
       }
       io.stderr(`${err.message}\nThe command did not change the baseline, and it did not write the report.`);
       return hasRecordingProblem(suite) ? CLI_EXIT_RECORDING_PROBLEM : CLI_EXIT_GATE_FAILED;
+    }
+    // A baseline never accepts a forbidden action. The refusal uses the exit code of a refused
+    // update above (CLI_EXIT_GATE_FAILED), because a forbidden action also fails the gate.
+    const forbidden = forbiddenPersonaIds(caller);
+    if (forbidden.length > 0) {
+      io.stderr(
+        `The agent did a forbidden action in the simulated call of these personas: ${forbidden.join(", ")}. A baseline cannot accept a forbidden action, so the command did not change the baseline and did not write the report.`,
+      );
+      return CLI_EXIT_GATE_FAILED;
     }
     await writeBaseline(paths.baselineFile, next);
     io.stdout(`Wrote the baseline: ${paths.baselineFile}`);

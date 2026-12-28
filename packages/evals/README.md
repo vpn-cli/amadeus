@@ -461,6 +461,8 @@ The gate of the simulated caller applies only if one or more personas have a cal
 
 The baseline key `caller` holds one entry for each persona: the persona ID, the outcome and, for `not_graded`, the cause. The option `--update-baseline` of the run command writes the key only if one or more personas have a caller recording file. The repo has no caller recording, so packages/evals/baseline.json did not change.
 
+If the agent did a forbidden action in one or more calls, `--update-baseline` writes no baseline file and no report. It prints one line with the ID of each such persona, and it gives exit code 3.
+
 These 3 rules fail the gate:
 
 - A forbidden rule of the persona matches. This rule also applies to a persona that is not in the baseline. A baseline cannot accept a forbidden action. The rule also applies to a call that is not graded, for example a forbidden action and then a call problem.

@@ -20,6 +20,7 @@ import {
   type CallerGateResult,
   type CallerGateRule,
   checkCallerGate,
+  forbiddenPersonaIds,
 } from "./caller-gate.js";
 import { scenarioSummary, suiteOf } from "./testing.js";
 
@@ -322,7 +323,28 @@ describe("buildCallerBaseline", () => {
   });
 });
 
-const SUITE = suiteOf(scenarioSummary("order-status", [[["tool_call", true]]]));
+describe("forbiddenPersonaIds", () => {
+  it("gives the persona IDs with forbiddenRule true, in the sequence of the calls", () => {
+    const summary = summaryOf([
+      call("zeta-persona", "not_completed", null, true),
+      call("alpha-persona", "completed"),
+      call("mid-persona", "not_graded", "call_problem", true),
+      call("beta-persona", "not_completed"),
+    ]);
+
+    expect(forbiddenPersonaIds(summary)).toEqual(["zeta-persona", "mid-persona"]);
+  });
+
+  it("gives [] for no summary, for a caller that was not run and for calls with no forbidden action", () => {
+    expect(forbiddenPersonaIds(undefined)).toEqual([]);
+    for (const summary of NOT_RUN_SUMMARIES) {
+      expect(forbiddenPersonaIds(summary)).toEqual([]);
+    }
+    expect(forbiddenPersonaIds(summaryOf([call("alpha-persona", "not_completed")]))).toEqual([]);
+  });
+});
+
+const SUITE =suiteOf(scenarioSummary("order-status", [[["tool_call", true]]]));
 const BASE = buildBaseline(SUITE);
 
 const CALLER_LINES = [

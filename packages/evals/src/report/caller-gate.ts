@@ -149,6 +149,15 @@ export function checkCallerGate(
   return { failures, improvements };
 }
 
+/**
+ * The IDs of the personas whose call matches a forbidden rule (`forbiddenRule`), in the sequence of
+ * the calls. A baseline cannot accept a forbidden action, so `--update-baseline` stops if this list
+ * is not empty. Gives `[]` for no summary.
+ */
+export function forbiddenPersonaIds(summary: CallerSummary | undefined): string[] {
+  return summary === undefined ? [] : summary.calls.filter((call) => call.forbiddenRule).map((call) => call.personaId);
+}
+
 function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
