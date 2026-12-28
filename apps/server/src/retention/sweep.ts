@@ -8,7 +8,7 @@ import { retentionLimitMs, selectExpired, type RecordFileTime, type SessionTimes
 /**
  * The I/O part of the data retention rule. One sweep reads the candidate sessions rows and the
  * record files, applies the pure policy and deletes the expired items. A sweep never rejects:
- * each error gives one error line, and the sweep continues with the next item.
+ * each error gives one log line, and the sweep continues with the next item.
  */
 
 /** The maximum count of sessions rows that one sweep deletes. The next sweep deletes the rest. */
@@ -64,7 +64,7 @@ export interface RetentionSweepOptions {
   readonly recordDir: string | null;
   /** The IDs of the live sessions and of the open recorders of this process. */
   readonly openSessionIds: ReadonlySet<string>;
-  readonly log: Pick<FastifyBaseLogger, "info" | "error">;
+  readonly log: Pick<FastifyBaseLogger, "info" | "warn" | "error">;
   readonly fs?: RetentionFs;
 }
 
@@ -79,15 +79,23 @@ interface RecordFile {
   readonly mtimeMs: number;
 }
 
-function isNotFound(err: unknown): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    (err as { readonly code?: unknown }).code === "ENOENT"
-  );
+/** The `code` of a Node.js file error, or "UNKNOWN" when the error has no string code. */
+function errorCode(err: unknown): string {
+  const code =
+    typeof err === "object" && err !== null ? (err as { readonly code?: unknown }).code : undefined;
+  return typeof code === "string" ? code : "UNKNOWN";
 }
 
-/** Reads the record files at the top level of the folder. Errors give one error line each. */
+function isNotFound(err: unknown): boolean {
+  return errorCode(err) === "ENOENT";
+}
+
+/**
+ * Reads the record files at the top level of the folder. A readdir error gives one error line.
+ * A file that is gone (ENOENT) is not in the result. When an lstat of one file fails with a
+ * different code, the age of its record is not known: the sweep keeps all files of that record
+ * and logs one warning line with the session ID and the error code.
+ */
 async function readRecordFiles(
   dir: string,
   fs: RetentionFs,
@@ -103,6 +111,8 @@ async function readRecordFiles(
     return [];
   }
   const files: RecordFile[] = [];
+  /** The session IDs of the records with an lstat error other than ENOENT, with the first code. */
+  const kept = new Map<string, string>();
   for (const entry of entries) {
     if (!entry.isFile()) {
       continue;
@@ -116,12 +126,15 @@ async function readRecordFiles(
       const stats = await fs.lstat(file);
       files.push({ file, sessionId, mtimeMs: stats.mtimeMs });
     } catch (err) {
-      if (!isNotFound(err)) {
-        log.error({ err }, "data_retention_file_failed");
+      if (!isNotFound(err) && !kept.has(sessionId)) {
+        kept.set(sessionId, errorCode(err));
       }
     }
   }
-  return files;
+  for (const [sessionId, code] of kept) {
+    log.warn({ sessionId, code }, "data_retention_record_kept");
+  }
+  return kept.size === 0 ? files : files.filter((item) => !kept.has(item.sessionId));
 }
 
 /** Runs one sweep of the data retention rule. It never rejects. */

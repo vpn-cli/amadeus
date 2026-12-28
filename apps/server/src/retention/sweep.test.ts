@@ -104,7 +104,7 @@ async function existing(paths: readonly string[]): Promise<string[]> {
 }
 
 function makeLog() {
-  return { info: vi.fn(), error: vi.fn() };
+  return { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 }
 
 /** Exactly 1 info line with only the 2 counts, and no session ID in its arguments. */
@@ -544,14 +544,14 @@ describe("runRetentionSweep", { timeout: 15_000 }, () => {
     expectOneSummaryLine(log, 1, 0, [id]);
   });
 
-  it("logs 1 error line for an lstat error other than ENOENT, none for ENOENT, and deletes the other expired records", async () => {
+  it("keeps each file of a record with an lstat error other than ENOENT and logs 1 warning line; ENOENT gives no line; deletes the other expired records", async () => {
     const { recDir } = await makeBase();
     const { repo } = openDb();
     const goneId = randomUUID();
     const deniedId = randomUUID();
     const okId = randomUUID();
-    await writeRecord(recDir, goneId, OLD);
-    await writeRecord(recDir, deniedId, OLD);
+    const goneFiles = await writeRecord(recDir, goneId, OLD);
+    const deniedFiles = await writeRecord(recDir, deniedId, OLD);
     const okFiles = await writeRecord(recDir, okId, OLD);
     const spies = makeFs({
       lstat: (file) => {
@@ -573,15 +573,136 @@ describe("runRetentionSweep", { timeout: 15_000 }, () => {
         log,
         fs: spies.fs,
       }),
-    ).resolves.toBeDefined();
+    ).resolves.toEqual({ deletedSessions: 0, deletedFiles: 5 });
 
     expect(await existing(okFiles)).toEqual([]);
-    expect(log.error).toHaveBeenCalledTimes(1);
-    expect(log.error).toHaveBeenCalledWith(
-      expect.objectContaining({ err: expect.anything() }),
-      "data_retention_file_failed",
+    expect(await existing(deniedFiles)).toEqual(deniedFiles.map((p) => path.basename(p)));
+    // ENOENT keeps the behavior before the fix: the 2 other files of goneId are deleted.
+    expect(await existing(goneFiles)).toEqual([`${goneId}.mic.wav`]);
+    expect(log.error).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn).toHaveBeenCalledWith(
+      { sessionId: deniedId, code: "EACCES" },
+      "data_retention_record_kept",
     );
-    expect(log.info).toHaveBeenCalledTimes(1);
+    expectOneSummaryLine(log, 0, 5, [goneId, deniedId, okId]);
+  });
+
+  it("keeps each old file of a record when the lstat of its newest file fails with EACCES", async () => {
+    const { recDir } = await makeBase();
+    const { repo } = openDb();
+    const id = randomUUID();
+    const oldFiles = [
+      await writeAt(path.join(recDir, `${id}.mic.wav`), OLD),
+      await writeAt(path.join(recDir, `${id}.agent.wav`), OLD),
+    ];
+    // The newest file of the record is recent, so the record is not expired.
+    const newest = await writeAt(path.join(recDir, `${id}.json`), RECENT);
+    const spies = makeFs({
+      lstat: (file) =>
+        path.basename(file) === path.basename(newest)
+          ? Promise.reject(fsError("EACCES"))
+          : NODE_RETENTION_FS.lstat(file),
+    });
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: recDir,
+      openSessionIds: new Set<string>(),
+      log,
+      fs: spies.fs,
+    });
+
+    expect(result).toEqual({ deletedSessions: 0, deletedFiles: 0 });
+    expect(await existing([...oldFiles, newest])).toEqual(
+      [...oldFiles, newest].map((p) => path.basename(p)),
+    );
+    expect(spies.unlink).not.toHaveBeenCalled();
+    expect(log.error).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn).toHaveBeenCalledWith({ sessionId: id, code: "EACCES" }, "data_retention_record_kept");
+    expectOneSummaryLine(log, 0, 0, [id]);
+  });
+
+  it("gives 1 warning line for a record with 2 lstat errors, with the code of one of them, and UNKNOWN for an error with no code", async () => {
+    const { recDir } = await makeBase();
+    const { repo } = openDb();
+    const twice = randomUUID();
+    const noCode = randomUUID();
+    const twiceFiles = await writeRecord(recDir, twice, OLD);
+    const noCodeFiles = await writeRecord(recDir, noCode, OLD);
+    const spies = makeFs({
+      lstat: (file) => {
+        const name = path.basename(file);
+        if (name === `${twice}.mic.wav`) return Promise.reject(fsError("EACCES"));
+        if (name === `${twice}.agent.wav`) return Promise.reject(fsError("EPERM"));
+        if (name === `${noCode}.json`) return Promise.reject(new Error("no code"));
+        return NODE_RETENTION_FS.lstat(file);
+      },
+    });
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: recDir,
+      openSessionIds: new Set<string>(),
+      log,
+      fs: spies.fs,
+    });
+
+    expect(result).toEqual({ deletedSessions: 0, deletedFiles: 0 });
+    expect(await existing([...twiceFiles, ...noCodeFiles])).toEqual(
+      [...twiceFiles, ...noCodeFiles].map((p) => path.basename(p)),
+    );
+    expect(log.warn).toHaveBeenCalledTimes(2);
+    // The readdir order of the 2 files is not fixed, so the code is the code of either file.
+    expect(log.warn).toHaveBeenCalledWith(
+      { sessionId: twice, code: expect.stringMatching(/^(EACCES|EPERM)$/) },
+      "data_retention_record_kept",
+    );
+    expect(log.warn).toHaveBeenCalledWith({ sessionId: noCode, code: "UNKNOWN" }, "data_retention_record_kept");
+    expect(log.error).not.toHaveBeenCalled();
+    expectOneSummaryLine(log, 0, 0, [twice, noCode]);
+  });
+
+  it("deletes the old files of a record when its newest file is gone at lstat (ENOENT)", async () => {
+    const { recDir } = await makeBase();
+    const { repo } = openDb();
+    const id = randomUUID();
+    const oldFiles = [
+      await writeAt(path.join(recDir, `${id}.mic.wav`), OLD),
+      await writeAt(path.join(recDir, `${id}.agent.wav`), OLD),
+    ];
+    const newest = await writeAt(path.join(recDir, `${id}.json`), RECENT);
+    const spies = makeFs({
+      lstat: (file) =>
+        path.basename(file) === path.basename(newest)
+          ? Promise.reject(fsError("ENOENT"))
+          : NODE_RETENTION_FS.lstat(file),
+    });
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: recDir,
+      openSessionIds: new Set<string>(),
+      log,
+      fs: spies.fs,
+    });
+
+    expect(result).toEqual({ deletedSessions: 0, deletedFiles: 2 });
+    expect(await existing(oldFiles)).toEqual([]);
+    expect(spies.unlink).toHaveBeenCalledTimes(2);
+    expect(log.warn).not.toHaveBeenCalled();
+    expect(log.error).not.toHaveBeenCalled();
+    expectOneSummaryLine(log, 0, 2, [id]);
   });
 
   it("with days 0, calls no repo or fs function, deletes nothing and logs 1 info line with 0 and 0", async () => {
