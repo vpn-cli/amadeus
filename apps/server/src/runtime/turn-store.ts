@@ -4,7 +4,8 @@ import type {
   TurnMetricsEvent,
 } from "@amadeus/protocol";
 import type { LlmMessage } from "../adapters/types.js";
-import { cutHeardWords, interruptedReplyNote } from "../pipeline/heard-history.js";
+import { completeHeardSentences } from "../pipeline/heard-history.js";
+import { replyAsksToCancel } from "../tools/confirmation.js";
 import { UsageAccumulator } from "../usage/accumulator.js";
 import type { TurnUsageRow, UsageDelta } from "../usage/types.js";
 
@@ -93,17 +94,7 @@ export interface TurnStore {
   ): void;
   persistError(error: StoredError): void;
   persistSessionEnd(reason: EndReason, at: number): void;
-  /**
-   * The history of an LLM request. An interrupted reply that stops in a sentence gives a system
-   * note with the heard words (G35), so no assistant message stops in the middle of a sentence.
-   */
   getLlmHistory(maxTokens?: number): readonly LlmMessage[];
-  /**
-   * The same history with the full heard text of each interrupted reply (`heardCaptionText`,
-   * with the cut words and `...`). It is for server rules that read what the caller heard, for
-   * example the spoken-confirmation guard. It never goes to the LLM.
-   */
-  getHeardHistory(maxTokens?: number): readonly LlmMessage[];
   /**
    * Adds usage counts of one turn, stage, adapter and model. Changes memory only: no database
    * write, so it is safe on the audio and streaming hot path.
@@ -178,9 +169,6 @@ interface HistoryPair {
   /** true: the caller interrupted the reply, so `assistantText` can stop in a sentence. */
   readonly interrupted: boolean;
 }
-
-/** Which form of an interrupted reply a history gives: the G35 note for the LLM, or the heard text. */
-type HistoryForm = "llm" | "heard";
 
 /**
  * In-memory TurnStore implementation for Phase 1 Task 5a (5c adds SQLite).
@@ -385,28 +373,21 @@ export class InMemoryTurnStore implements TurnStore {
 
   /**
    * LLM history (DESIGN §7.2, G25, G35): for each completed turn, the user message, then the tool
-   * exchange (when the turn has stored tool calls), then the assistant message with
-   * `heardCaptionText` (when it is not empty). For an interrupted reply that stops in a sentence,
-   * a system note with the heard words takes the place of the assistant message (G35). The token
-   * cap drops whole turns, oldest first, so a `tool` message never stays without its `tool_calls`
+   * exchange (when the turn has stored tool calls), then the assistant text message (when it is
+   * not empty). The text is `heardCaptionText`. For an interrupted reply it is only the complete
+   * sentences of `heardCaptionText` (G35), so no assistant message stops in a sentence. One
+   * exception: the last reply keeps its heard text when it is a confirmation question, because
+   * the model and the spoken-confirmation guard of `cancel_order` read that message. The token cap
+   * drops whole turns, oldest first, so a `tool` message never stays without its `tool_calls`
    * message.
    */
   getLlmHistory(maxTokens = DEFAULT_HISTORY_TOKEN_CAP): readonly LlmMessage[] {
-    return this.#history(maxTokens, "llm");
-  }
-
-  /** The history with the full `heardCaptionText` of each interrupted reply. Not for the LLM. */
-  getHeardHistory(maxTokens = DEFAULT_HISTORY_TOKEN_CAP): readonly LlmMessage[] {
-    return this.#history(maxTokens, "heard");
-  }
-
-  #history(maxTokens: number, form: HistoryForm): readonly LlmMessage[] {
     const completed = this.#historyPairs.filter(
       (p) => p.assistantText !== null && !this.#excludedTurnIds.has(p.turnId),
     );
 
     const blocks: Array<{ readonly msgs: LlmMessage[]; readonly tokens: number }> =
-      completed.map((pair) => {
+      completed.map((pair, index) => {
         const msgs: LlmMessage[] = [
           { role: "user", content: pair.userText },
           ...buildToolExchange(
@@ -414,15 +395,12 @@ export class InMemoryTurnStore implements TurnStore {
           ),
         ];
         const heardText = pair.assistantText!;
-        const cutWords =
-          form === "llm" && pair.interrupted ? cutHeardWords(heardText) : null;
-        if (cutWords !== null) {
-          // G35: no assistant message stops in a sentence. No heard word gives no message.
-          if (cutWords !== "") {
-            msgs.push({ role: "system", content: interruptedReplyNote(cutWords) });
-          }
-        } else if (heardText.trim() !== "") {
-          msgs.push({ role: "assistant", content: heardText });
+        const keepsHeardText =
+          !pair.interrupted ||
+          (index === completed.length - 1 && replyAsksToCancel(heardText));
+        const assistantText = keepsHeardText ? heardText : completeHeardSentences(heardText);
+        if (assistantText.trim() !== "") {
+          msgs.push({ role: "assistant", content: assistantText });
         }
         const tokens = msgs.reduce(
           (sum, m) => sum + estimateMessageTokens(m),

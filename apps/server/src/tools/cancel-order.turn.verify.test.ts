@@ -230,11 +230,11 @@ class RecordingConfirmingExecutor implements ConfirmingToolExecutor {
 describe("verify S3: readTurnConfirmationInputs", () => {
   const ctxWith = (history: readonly LlmMessage[], turnUserText: string) =>
     ({
-      turnStore: { getHeardHistory: () => history },
+      turnStore: { getLlmHistory: () => history },
       getState: () => ({ turnUserText }),
     }) as unknown as RuntimeExecutorContext;
 
-  it("gives the last agent reply of the heard history and the user text of the turn", () => {
+  it("gives the last agent reply of the LLM history and the user text of the turn", () => {
     expect(
       readTurnConfirmationInputs(
         ctxWith(

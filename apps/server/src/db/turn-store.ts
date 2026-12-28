@@ -480,10 +480,6 @@ export class DbTurnStore implements TurnStore {
     return this.#memory.getLlmHistory(maxTokens);
   }
 
-  getHeardHistory(maxTokens?: number): readonly LlmMessage[] {
-    return this.#memory.getHeardHistory(maxTokens);
-  }
-
   /**
    * Changes memory only. The counts go to SQLite in the turn flush of their turn, or at the
    * session end, so no database write happens on the audio and streaming hot path.
