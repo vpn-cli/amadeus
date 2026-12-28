@@ -81,8 +81,9 @@ export interface RetentionSweepOptions {
   readonly log: Pick<FastifyBaseLogger, "info" | "warn" | "error">;
   readonly fs?: RetentionFs;
   /**
-   * Stops a sweep that runs. The sweep examines it before each delete batch and before each file
-   * delete. After an abort, the sweep deletes nothing more and logs its summary line.
+   * Stops a sweep that runs. The sweep examines it before each file lstat, each delete batch and
+   * each file delete. After an abort, the sweep makes no database call and deletes nothing more.
+   * It logs its summary line.
    */
   readonly signal?: AbortSignal;
   /** The maximum count of sessions rows in one delete transaction. Default: RETENTION_DELETE_BATCH_SIZE. */
@@ -130,6 +131,7 @@ async function readRecordFiles(
   dir: string,
   fs: RetentionFs,
   log: RetentionSweepOptions["log"],
+  signal: AbortSignal | undefined,
 ): Promise<RecordFile[]> {
   let entries: readonly RetentionDirEntry[];
   try {
@@ -150,6 +152,10 @@ async function readRecordFiles(
     const sessionId = recordFileSessionId(entry.name);
     if (sessionId === null) {
       continue;
+    }
+    if (signal?.aborted === true) {
+      // A stopped sweep deletes no file, so the rest of the list is not necessary.
+      return [];
     }
     const file = path.join(dir, entry.name);
     try {
@@ -221,7 +227,7 @@ export async function runRetentionSweep(
       log.error({ err }, "data_retention_db_failed");
     }
 
-    const listed = recordDir === null ? [] : await readRecordFiles(recordDir, fs, log);
+    const listed = recordDir === null ? [] : await readRecordFiles(recordDir, fs, log, signal);
     // The sweep never deletes an incomplete record (no JSON file). A person removes it by hand.
     const { complete: files, incomplete } = splitByManifest(listed);
 

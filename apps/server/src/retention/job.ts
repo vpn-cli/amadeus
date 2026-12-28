@@ -10,6 +10,9 @@ import type { TimerScheduler } from "../runtime/timers.js";
 /** The time between the end of one sweep and the start of the next sweep: 1 hour. */
 export const RETENTION_SWEEP_INTERVAL_MS = 3_600_000;
 
+/** The maximum time that onClose waits for a running sweep after it aborts the sweep: 2000 ms. */
+export const RETENTION_STOP_TIMEOUT_MS = 2_000;
+
 export interface DataRetentionJobOptions {
   /** Gives the timers. The default scheduler of buildApp has unref'd Node timers. */
   readonly scheduler: Pick<TimerScheduler, "schedule">;
@@ -63,13 +66,39 @@ export class DataRetentionJob {
    * that sweep. It never rejects. After stop, no sweep starts and no timer is scheduled.
    */
   async stop(): Promise<void> {
+    this.#halt();
+    if (this.#running !== null) {
+      await this.#running;
+    }
+  }
+
+  /**
+   * Like stop(), but waits for a running sweep for a maximum of `timeoutMs` (a timer of the
+   * scheduler). It never rejects. It resolves true when no sweep runs, and false when the time
+   * limit came first. After false, the sweep can still run, but its signal is aborted.
+   */
+  stopWithin(timeoutMs: number): Promise<boolean> {
+    this.#halt();
+    const running = this.#running;
+    if (running === null) {
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+      const cancel = this.#scheduler.schedule(timeoutMs, () => {
+        resolve(false);
+      });
+      void running.then(() => {
+        cancel();
+        resolve(true);
+      });
+    });
+  }
+
+  #halt(): void {
     this.#stopped = true;
     this.#abort.abort();
     this.#cancelTimer?.();
     this.#cancelTimer = null;
-    if (this.#running !== null) {
-      await this.#running;
-    }
   }
 
   #scheduleSweep(delayMs: number): void {

@@ -55,8 +55,8 @@ import { handleEchoVoiceConnection } from "./echo/handler.js";
 import { ConnectionDrainer } from "./lifecycle/drain.js";
 import { SystemClock, type Clock } from "./runtime/clock.js";
 import { NodeTimerScheduler, type TimerScheduler } from "./runtime/timers.js";
-import { DataRetentionJob } from "./retention/job.js";
-import { runRetentionSweep } from "./retention/sweep.js";
+import { DataRetentionJob, RETENTION_STOP_TIMEOUT_MS } from "./retention/job.js";
+import { runRetentionSweep, type RetentionFs } from "./retention/sweep.js";
 import { SessionStore } from "./session-store.js";
 import { loadCallRecordConfig } from "./record/config.js";
 import { registerCallRecordRoutes } from "./record/routes.js";
@@ -118,6 +118,8 @@ export interface BuildAppOptions {
    * NodeTimerScheduler, whose timers are unref'd, so they do not keep the process alive.
    */
   readonly retentionScheduler?: Pick<TimerScheduler, "schedule">;
+  /** The file functions of the data retention sweep. Default: node:fs. Tests can replace them. */
+  readonly retentionFs?: RetentionFs;
 }
 
 type LoggerOption = Exclude<FastifyServerOptions["logger"], undefined>;
@@ -449,6 +451,7 @@ export async function buildApp(
           ]),
           log: app.log,
           signal,
+          ...(options.retentionFs !== undefined ? { fs: options.retentionFs } : {}),
           // A delete batch stops the event loop, so the sweep deletes no rows while a call is open.
           callOpen: () => drainer.openCount > 0,
         }),
@@ -482,8 +485,11 @@ export async function buildApp(
 
   app.addHook("onClose", async () => {
     try {
-      // Stop the retention timer and wait for a running sweep before the database closes.
-      await retentionJob?.stop();
+      // Abort a running retention sweep and wait for it for a maximum of 2000 ms. After an abort,
+      // the sweep makes no database call, so the close can continue when the limit comes first.
+      if (retentionJob !== null && !(await retentionJob.stopWithin(RETENTION_STOP_TIMEOUT_MS))) {
+        app.log.warn({ timeout_ms: RETENTION_STOP_TIMEOUT_MS }, "data_retention_stop_timeout");
+      }
       sessions.clear();
       // Complete the files of each open call record before the server stops.
       await callRecordRegistry?.closeAll();

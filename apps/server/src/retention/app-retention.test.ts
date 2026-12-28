@@ -9,9 +9,11 @@ import { buildApp, getDataRetentionJob, type BuildAppOptions } from "../app.js";
 import { DATA_RETENTION_DAYS_MESSAGE } from "../config.js";
 import { openDatabase } from "../db/client.js";
 import { TurnRepository } from "../db/repo.js";
+import { SessionRetentionRepository } from "../db/retention-repo.js";
 import { ConnectionDrainer } from "../lifecycle/drain.js";
 import { VirtualClock } from "../runtime/clock.js";
 import { VirtualTimerScheduler } from "../runtime/timers.js";
+import { NODE_RETENTION_FS, type RetentionDirEntry, type RetentionFs } from "./sweep.js";
 
 // Locked test of the verifier (run 20261228-0202-retain, subtask S4).
 // Each test builds an app with a temp database file and a VirtualTimerScheduler. Each HTTP
@@ -429,6 +431,83 @@ describe("data retention in buildApp", { timeout: 15_000 }, () => {
     expect(sweeps[1]!.rows_postponed).toBeUndefined();
     expect(await statusOf(app, oldId)).toBe(404);
     expect(log.errorLines()).toEqual([]);
+  });
+
+  it("slow sweep: close continues after 2000 ms with 1 warning line, and no delete batch starts after the stop", async () => {
+    const { dbPath, recDir } = await makeDirs();
+    const oldId = randomUUID();
+    seedSessions(dbPath, [{ id: oldId, startedAt: WALL0 - 8 * DAY - 60_000, endedAt: WALL0 - 8 * DAY }]);
+    await writeRecord(recDir, oldId, WALL0 - 8 * DAY);
+    // A slow file layer: readdir resolves only when the test opens the gate.
+    let openGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    const readdir = vi.fn(async (dir: string): Promise<readonly RetentionDirEntry[]> => {
+      await gate;
+      return NODE_RETENTION_FS.readdir(dir);
+    });
+    const retentionFs: RetentionFs = { ...NODE_RETENTION_FS, readdir };
+    const deleteSpy = vi.spyOn(SessionRetentionRepository.prototype, "deleteSessions");
+    const clock = new VirtualClock();
+    const scheduler = new VirtualTimerScheduler(clock);
+    const log = makeLogger();
+    const app = await makeApp({
+      logger: log.logger,
+      databasePath: dbPath,
+      callRecord: { enabled: true, dir: recDir },
+      clock,
+      retentionScheduler: scheduler,
+      retentionFs,
+      config: { dataRetentionDays: 7 },
+    });
+    await app.ready();
+    scheduler.advanceBy(0);
+    await vi.waitFor(() => {
+      expect(readdir).toHaveBeenCalledTimes(1);
+    });
+    const job = getDataRetentionJob(app)!;
+    expect(scheduler.liveCount).toBe(0);
+
+    let closed = false;
+    const closing = closeApp(app).then(() => {
+      closed = true;
+    });
+    // onClose aborts the sweep and starts the 2000 ms timer of the scheduler.
+    await vi.waitFor(() => {
+      expect(scheduler.liveCount).toBe(1);
+    });
+    scheduler.advanceBy(1999);
+    for (let i = 0; i < 5; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(closed).toBe(false);
+    scheduler.advanceBy(1);
+    await closing;
+    expect(closed).toBe(true);
+    const timeouts = log.linesWith("data_retention_stop_timeout");
+    expect(timeouts).toHaveLength(1);
+    expect(timeouts[0]!.level).toBe(40);
+    expect(timeouts[0]!.timeout_ms).toBe(2000);
+    expect(log.linesWith("data_retention_sweep")).toHaveLength(0);
+
+    // The slow readdir ends after the close: the sweep starts no batch and deletes no file.
+    openGate();
+    await job.idle();
+    expect(deleteSpy).not.toHaveBeenCalled();
+    const sweeps = log.linesWith("data_retention_sweep");
+    expect(sweeps).toHaveLength(1);
+    expect(sweeps[0]!.deleted_sessions).toBe(0);
+    expect(sweeps[0]!.deleted_files).toBe(0);
+    expect(log.errorLines()).toEqual([]);
+    const check = openDatabase(dbPath);
+    try {
+      const row = check.client.prepare("SELECT COUNT(*) AS n FROM sessions WHERE id = ?").get(oldId) as {
+        n: number;
+      };
+      expect(Number(row.n)).toBe(1);
+    } finally {
+      check.close();
+    }
+    deleteSpy.mockRestore();
   });
 
   it("default scheduler: with no retentionScheduler option, the first sweep runs after ready and close resolves", async () => {

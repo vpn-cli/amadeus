@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { VirtualClock } from "../runtime/clock.js";
 import { VirtualTimerScheduler } from "../runtime/timers.js";
-import { DataRetentionJob, RETENTION_SWEEP_INTERVAL_MS } from "./job.js";
+import { DataRetentionJob, RETENTION_STOP_TIMEOUT_MS, RETENTION_SWEEP_INTERVAL_MS } from "./job.js";
 
 // Locked test of the verifier (run 20261228-0202-retain, subtask S4).
 // The virtual scheduler gives the time: no test waits for real hours.
@@ -215,7 +215,81 @@ describe("DataRetentionJob", () => {
     expect(signals.every((signal) => signal.aborted)).toBe(true);
   });
 
-    it("idle() resolves at once when no sweep runs", async () => {
+    it("RETENTION_STOP_TIMEOUT_MS is 2000", () => {
+    expect(RETENTION_STOP_TIMEOUT_MS).toBe(2000);
+  });
+
+  it("stopWithin() resolves true at once when no sweep runs, and cancels the timer of the next sweep", async () => {
+    const sweep = vi.fn(async () => undefined);
+    const { scheduler, job } = setup(sweep);
+    job.start();
+    expect(scheduler.liveCount).toBe(1);
+    await expect(job.stopWithin(2000)).resolves.toBe(true);
+    expect(scheduler.liveCount).toBe(0);
+    scheduler.advanceBy(36_000_000);
+    expect(sweep).not.toHaveBeenCalled();
+  });
+
+  it("stopWithin() resolves true when the sweep ends before the limit, and leaves no timer", async () => {
+    const pending = deferred();
+    const signals: AbortSignal[] = [];
+    const sweep = vi.fn((signal: AbortSignal) => {
+      signals.push(signal);
+      return pending.promise;
+    });
+    const { scheduler, job } = setup(sweep);
+    job.start();
+    scheduler.advanceBy(0);
+    const stopping = job.stopWithin(2000);
+    expect(signals[0]!.aborted).toBe(true);
+    expect(scheduler.liveCount).toBe(1);
+    scheduler.advanceBy(1999);
+    pending.resolve();
+    await expect(stopping).resolves.toBe(true);
+    expect(scheduler.liveCount).toBe(0);
+    expect(job.completedSweeps).toBe(1);
+  });
+
+  it("stopWithin() resolves false at the limit when the sweep does not end, and starts no new sweep", async () => {
+    const pending = deferred();
+    const sweep = vi.fn(() => pending.promise);
+    const { scheduler, job } = setup(sweep);
+    job.start();
+    scheduler.advanceBy(0);
+    let result: boolean | undefined;
+    const stopping = job.stopWithin(2000).then((value) => {
+      result = value;
+    });
+    scheduler.advanceBy(1999);
+    await flush();
+    expect(result).toBeUndefined();
+    scheduler.advanceBy(1);
+    await stopping;
+    expect(result).toBe(false);
+    expect(scheduler.liveCount).toBe(0);
+
+    // The sweep ends later: the job schedules no next sweep.
+    pending.resolve();
+    await job.idle();
+    expect(job.completedSweeps).toBe(1);
+    expect(scheduler.liveCount).toBe(0);
+    scheduler.advanceBy(36_000_000);
+    expect(sweep).toHaveBeenCalledTimes(1);
+  });
+
+  it("stopWithin() never rejects, also when the running sweep rejects", async () => {
+    const pending = deferred();
+    const sweep = vi.fn(() => pending.promise);
+    const { scheduler, job } = setup(sweep);
+    job.start();
+    scheduler.advanceBy(0);
+    const stopping = job.stopWithin(2000);
+    pending.reject(new Error("sweep failed"));
+    await expect(stopping).resolves.toBe(true);
+    expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("idle() resolves at once when no sweep runs", async () => {
     const sweep = vi.fn(async () => undefined);
     const { job } = setup(sweep);
     await expect(job.idle()).resolves.toBeUndefined();

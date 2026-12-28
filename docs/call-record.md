@@ -205,7 +205,9 @@ The batch time was measured on the development laptop, with a file database in W
 - A full sweep took 750 to 822 ms (n = 3 sweeps).
 - Before the batches, one transaction deleted the 500 sessions and took 505 to 579 ms (n = 3 sweeps).
 
-At a server shutdown, the server stops the timer of the sweep. It also stops a sweep that runs: that sweep deletes no more rows or files after its current batch. The server waits for the end of that sweep. Then it closes the database.
+At a server shutdown, the server stops the timer of the sweep. It also stops a sweep that runs: that sweep deletes no more rows or files after its current batch. The server waits for the end of that sweep for a maximum of 2000 ms (`RETENTION_STOP_TIMEOUT_MS`). Then it closes the call records and the database.
+
+If the sweep does not end in 2000 ms, for example because of a slow disk, the server logs one warning line `data_retention_stop_timeout`. Then it continues the close. A stopped sweep makes no more database calls, so it does not use the closed database.
 
 The limit of a sweep is the wall time of the sweep minus `DATA_RETENTION_DAYS` multiplied by 86400000 ms. An item is expired when its time is older than the limit. An item with a time exactly at the limit is not expired.
 
