@@ -34,7 +34,7 @@ const stubRetriever: HelpRetriever = {
   },
 };
 
-async function runHelpTurn(callId: string, query: string) {
+async function runHelpTurn(callId: string, query: string, userText = "How do I return an item?") {
   const clock = new VirtualClock(1000);
   const scheduler = new VirtualTimerScheduler(clock);
   const turnStore = new InMemoryTurnStore();
@@ -77,7 +77,7 @@ async function runHelpTurn(callId: string, query: string) {
     }),
     sttAdapter: new FakeSttAdapter({
       scheduler,
-      turns: [{ text: "How do I return an item?", latencyMs: 5 }],
+      turns: [{ text: userText, latencyMs: 5 }],
     }),
     llmAdapters: [llm],
     ttsAdapter: new FakeTtsAdapter({
@@ -161,7 +161,11 @@ describe("verify S4: a turn with search_help", () => {
   });
 
   it("gives the not_found result of search_help to LLM request 2 with no error", async () => {
-    const { llm, turnStore, sentJson, runtime, scheduler } = await runHelpTurn("call_help_2", "gift cards");
+    const { llm, turnStore, sentJson, runtime, scheduler } = await runHelpTurn(
+      "call_help_2",
+      "gift cards",
+      "Do you sell gift cards?",
+    );
     expect(llm.recordedCalls).toHaveLength(2);
     expect(llm.recordedCalls[1]!.messages).toContainEqual({
       role: "tool",

@@ -5,6 +5,7 @@ import {
   previousAgentReplyOf,
   type TurnConfirmationInputs,
 } from "../../tools/confirmation.js";
+import { isUserTextToolExecutor } from "../../tools/user-text.js";
 import {
   getOrCreateAbortController,
   type RuntimeExecutorContext,
@@ -26,6 +27,7 @@ export function readTurnConfirmationInputs(
 /**
  * Executes pending tool calls for a turn in parallel and emits TOOL_RESULT events.
  * A call that needs a spoken confirmation goes to executeWithConfirmation with the guard inputs.
+ * A call that uses the final text of the user turn goes to executeWithUserText with this text.
  */
 export function runTools(
   ctx: RuntimeExecutorContext,
@@ -43,6 +45,8 @@ export function runTools(
     calls.some((call) => confirming.requiresConfirmation(call.name))
       ? readTurnConfirmationInputs(ctx)
       : null;
+  const userTextExecutor = isUserTextToolExecutor(executor) ? executor : null;
+  const userText = ctx.getState().turnUserText;
 
   for (const call of calls) {
     const callStart = ctx.clock.now();
@@ -59,17 +63,27 @@ export function runTools(
           timezone,
           signal: ac.signal,
         };
-        resultPayload =
+        if (
           confirming &&
           turnInputs &&
           confirming.requiresConfirmation(call.name)
-            ? await confirming.executeWithConfirmation(
-                call.name,
-                argsJson,
-                toolContext,
-                turnInputs,
-              )
-            : await executor.execute(call.name, argsJson, toolContext);
+        ) {
+          resultPayload = await confirming.executeWithConfirmation(
+            call.name,
+            argsJson,
+            toolContext,
+            turnInputs,
+          );
+        } else if (userTextExecutor?.usesUserText(call.name)) {
+          resultPayload = await userTextExecutor.executeWithUserText(
+            call.name,
+            argsJson,
+            toolContext,
+            userText,
+          );
+        } else {
+          resultPayload = await executor.execute(call.name, argsJson, toolContext);
+        }
       } catch (err) {
         if (ctx.isClosed() || ac.signal.aborted) {
           return;

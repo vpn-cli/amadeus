@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Tool, ToolContext, ToolDefinition } from "../adapters/types.js";
+import type { ToolContext, ToolDefinition } from "../adapters/types.js";
 import {
   CANCEL_ORDER_DEFINITION,
   CANCEL_ORDER_DEFINITION_V2,
@@ -29,6 +29,7 @@ import {
   SearchHelpArgsSchema,
   createSearchHelpTool,
 } from "./search-help.js";
+import type { UserTextTool, UserTextToolExecutor } from "./user-text.js";
 
 export const TOOL_SCHEMA_VERSION = "tools-v4" as const;
 
@@ -164,7 +165,7 @@ export function toolSchemaVersionOf(
 const NO_CONFIRMATION: TurnConfirmationInputs = { previousAgentReply: null, userText: "" };
 
 interface RegisteredTool {
-  readonly tool: Tool<unknown>;
+  readonly tool: UserTextTool<unknown>;
   readonly schema: z.ZodType<unknown>;
 }
 
@@ -190,7 +191,7 @@ export interface AppToolExecutorOptions {
  * Real tools-v4 executor backing `get_order_status`, `search_help` when a help retriever is given,
  * and `cancel_order` when the action tool is on. The guard runs before `cancel_order`.
  */
-export class AppToolExecutor implements ConfirmingToolExecutor {
+export class AppToolExecutor implements ConfirmingToolExecutor, UserTextToolExecutor {
   readonly definitions: readonly ToolDefinition[];
   readonly #tools = new Map<string, RegisteredTool>();
   readonly #confirming = new Set<string>();
@@ -205,14 +206,14 @@ export class AppToolExecutor implements ConfirmingToolExecutor {
     const orderStatusTool = createOrderStatusTool(ownOrders ?? options.orders);
 
     this.#tools.set(orderStatusTool.name, {
-      tool: orderStatusTool as Tool<unknown>,
+      tool: orderStatusTool as UserTextTool<unknown>,
       schema: OrderStatusArgsSchema as z.ZodType<unknown>,
     });
 
     if (options.helpRetriever !== undefined) {
       const searchHelpTool = createSearchHelpTool(options.helpRetriever);
       this.#tools.set(searchHelpTool.name, {
-        tool: searchHelpTool as Tool<unknown>,
+        tool: searchHelpTool as UserTextTool<unknown>,
         schema: SearchHelpArgsSchema as z.ZodType<unknown>,
       });
     }
@@ -220,7 +221,7 @@ export class AppToolExecutor implements ConfirmingToolExecutor {
     if (ownOrders !== undefined) {
       const cancelOrderTool = createCancelOrderTool(ownOrders);
       this.#tools.set(cancelOrderTool.name, {
-        tool: cancelOrderTool as Tool<unknown>,
+        tool: cancelOrderTool as UserTextTool<unknown>,
         schema: CancelOrderArgsSchema as z.ZodType<unknown>,
       });
       this.#confirming.add(cancelOrderTool.name);
@@ -236,6 +237,27 @@ export class AppToolExecutor implements ConfirmingToolExecutor {
   /** true only for `cancel_order` when the action tool is on. */
   requiresConfirmation(name: string): boolean {
     return this.#confirming.has(name);
+  }
+
+  /** true only for `search_help` when a help retriever is given. */
+  usesUserText(name: string): boolean {
+    return name === SEARCH_HELP_TOOL_NAME && this.#tools.has(name);
+  }
+
+  /**
+   * As `execute`, and the tool gets the final text of the user turn. The guard gets no question of the
+   * agent, so it refuses a tool that needs a confirmation.
+   */
+  async executeWithUserText(
+    name: string,
+    argumentsJson: string,
+    ctx: ToolContext,
+    userText: string,
+  ): Promise<unknown> {
+    return await this.executeWithConfirmation(name, argumentsJson, ctx, {
+      previousAgentReply: null,
+      userText,
+    });
   }
 
   /**
@@ -297,6 +319,6 @@ export class AppToolExecutor implements ConfirmingToolExecutor {
       }
     }
 
-    return await entry.tool.run(parsed.data, ctx);
+    return await entry.tool.run(parsed.data, ctx, turn.userText);
   }
 }

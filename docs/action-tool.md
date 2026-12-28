@@ -118,7 +118,8 @@ The function `runTools` in `apps/server/src/runtime/executors/tools.ts` does the
 3. The agent reply is the last message of `ctx.turnStore.getLlmHistory()`. It counts only if it is an assistant message with text and with no tool calls.
 4. The user text is `turnUserText` of the session state.
 5. For a call of `cancel_order`, it calls `executeWithConfirmation` with the tool context and the 2 texts.
-6. For each other tool call, it calls `execute`, as on main.
+6. For a call of `search_help`, it calls `executeWithUserText` with the tool context and the user text. See [help-search.md](help-search.md).
+7. For each other tool call, it calls `execute`, as on main.
 
 `AppToolExecutor` in `apps/server/src/tools/registry.ts` does the checks of main first: abort, unknown tool, JSON and schema.
 Then it runs the guard. If the guard permits the action, the tool runs. If the guard refuses, the tool does not run.
