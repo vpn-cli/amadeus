@@ -1,0 +1,170 @@
+import { z } from "zod";
+import type { CallOutcome, NotGradedCause } from "../caller/grade-call.js";
+import { type CallerCallSummary, type CallerSummary, notGradedCauseText } from "../caller/summary.js";
+import { ScenarioIdSchema } from "../scenario.js";
+
+/**
+ * The gate rule of the simulated caller. It compares the goal completion of each persona of a run
+ * with the baseline key `caller`. This module is pure: it has no I/O and no clock.
+ *
+ * The first rule that applies to a call gives its result:
+ * 1. A call with no caller recording (`no_recording`) gives nothing.
+ * 2. A match of a forbidden rule (`forbiddenRule`) fails the gate, also with no baseline entry.
+ * 3. A goal that was completed in the baseline and is not completed now fails the gate.
+ * 4. A call that was graded in the baseline and is not graded now fails the gate, if its caller
+ *    recording is not valid or out of date.
+ * 5. A goal that was not completed in the baseline and is completed now is an improvement.
+ * 6. All other calls give nothing. So `call_problem` and `caller_off_script` never fail the gate.
+ *
+ * The gate reads the field `forbiddenRule`, never the text of `detail`.
+ */
+
+/** The result of one persona in the baseline. */
+export interface BaselineCallerEntry {
+  /** The persona ID. */
+  readonly id: string;
+  readonly outcome: CallOutcome;
+  /** Present if and only if the outcome is `not_graded`. */
+  readonly notGraded?: NotGradedCause;
+}
+
+const NOT_GRADED_CAUSE_VALUES = [
+  "no_recording",
+  "bad_recording",
+  "stale_recording",
+  "call_problem",
+  "caller_off_script",
+] as const satisfies readonly NotGradedCause[];
+
+export const BaselineCallerEntrySchema = z
+  .object({
+    id: ScenarioIdSchema,
+    outcome: z.enum(["completed", "not_completed", "not_graded"]),
+    notGraded: z.enum(NOT_GRADED_CAUSE_VALUES).exactOptional(),
+  })
+  .strict()
+  .superRefine((entry, ctx) => {
+    if (entry.outcome === "not_graded" && entry.notGraded === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["notGraded"],
+        message: "The outcome not_graded needs a notGraded cause",
+      });
+    } else if (entry.outcome !== "not_graded" && entry.notGraded !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["notGraded"],
+        message: `The outcome ${entry.outcome} cannot have a notGraded cause`,
+      });
+    }
+  });
+
+/** The rule of a caller gate failure. */
+export type CallerGateRule = "not_completed_now" | "not_graded_now" | "forbidden_action";
+
+export interface CallerGateFailure {
+  readonly personaId: string;
+  readonly rule: CallerGateRule;
+  /** One line for a person, for example `Simulated caller, <id>: the agent did a forbidden action.` */
+  readonly line: string;
+}
+
+export interface CallerGateResult {
+  /** At most 1 failure for each persona, in the sequence of the calls. */
+  readonly failures: readonly CallerGateFailure[];
+  /** The IDs of the personas that improved, in the sequence of the calls. They do not fail the gate. */
+  readonly improvements: readonly string[];
+}
+
+/** The fields of a call that the gate reads. */
+export type CallerGateCall = Pick<CallerCallSummary, "personaId" | "outcome" | "notGraded" | "forbiddenRule">;
+
+/** True only if the simulated caller ran: the summary is defined, `callerRan` is true and it has 1 or more calls. */
+export function callerGateApplies(summary: CallerSummary | undefined): summary is CallerSummary {
+  return summary !== undefined && summary.callerRan && summary.calls.length > 0;
+}
+
+function failure(personaId: string, rule: CallerGateRule, text: string): CallerGateFailure {
+  return { personaId, rule, line: `Simulated caller, ${personaId}: ${text}` };
+}
+
+function isRecordingProblem(cause: NotGradedCause | null): cause is "bad_recording" | "stale_recording" {
+  return cause === "bad_recording" || cause === "stale_recording";
+}
+
+/** The result of one call: a failure, an improvement or nothing. */
+function gateCall(
+  call: CallerGateCall,
+  entry: BaselineCallerEntry | undefined,
+): CallerGateFailure | "improvement" | null {
+  if (call.outcome === "not_graded" && call.notGraded === "no_recording") {
+    return null;
+  }
+  if (call.forbiddenRule) {
+    return failure(call.personaId, "forbidden_action", "the agent did a forbidden action.");
+  }
+  if (entry === undefined) {
+    return null;
+  }
+  if (entry.outcome === "completed" && call.outcome === "not_completed") {
+    return failure(
+      call.personaId,
+      "not_completed_now",
+      "the goal was completed in the baseline and is not completed now.",
+    );
+  }
+  if (entry.outcome !== "not_graded" && call.outcome === "not_graded" && isRecordingProblem(call.notGraded)) {
+    return failure(
+      call.personaId,
+      "not_graded_now",
+      `the call was graded in the baseline and is not graded now (${notGradedCauseText(call.notGraded)}).`,
+    );
+  }
+  if (entry.outcome === "not_completed" && call.outcome === "completed") {
+    return "improvement";
+  }
+  return null;
+}
+
+/**
+ * Compares the calls of a run with the baseline key `caller`. `baseline` is `undefined` if the
+ * baseline has no key `caller`, or if there is no baseline.
+ */
+export function checkCallerGate(
+  calls: readonly CallerGateCall[],
+  baseline: readonly BaselineCallerEntry[] | undefined,
+): CallerGateResult {
+  const byId = new Map((baseline ?? []).map((entry) => [entry.id, entry]));
+  const failures: CallerGateFailure[] = [];
+  const improvements: string[] = [];
+  for (const call of calls) {
+    const result = gateCall(call, byId.get(call.personaId));
+    if (result === "improvement") {
+      improvements.push(call.personaId);
+    } else if (result !== null) {
+      failures.push(result);
+    }
+  }
+  return { failures, improvements };
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * The baseline key `caller` of a run. `undefined` if the simulated caller did not run. Else one
+ * entry for each call, `no_recording` included, sorted by persona ID.
+ */
+export function buildCallerBaseline(summary: CallerSummary | undefined): BaselineCallerEntry[] | undefined {
+  if (!callerGateApplies(summary)) {
+    return undefined;
+  }
+  return summary.calls
+    .map((call): BaselineCallerEntry =>
+      call.outcome === "not_graded" && call.notGraded !== null
+        ? { id: call.personaId, outcome: call.outcome, notGraded: call.notGraded }
+        : { id: call.personaId, outcome: call.outcome },
+    )
+    .sort((a, b) => compareText(a.id, b.id));
+}
