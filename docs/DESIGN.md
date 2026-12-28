@@ -421,7 +421,8 @@ export interface SessionContext {
   readonly captureTurnId: number | null;              // open STT capture; allocated at VAD_SPEECH_CONFIRM
   readonly captureOrigin: "listening" | "playback" | null; // [DECIDED R4, R7]
   readonly captureStartedAt: number | null;           // [PROPOSED G36] start of the speech of a "listening" capture
-  readonly lastAgentAudio: AgentAudioText | null;     // [PROPOSED G36] text and end time of the last agent audio
+  readonly lastAgentAudio: AgentAudioText | null;     // [PROPOSED G36, G37] text, end time and unheard rest of the last agent audio
+  readonly continues: ContinuedReply | null;          // [PROPOSED G37] the interrupted reply that the active turn continues
   readonly finalizeAt: number | null;                 // [DECIDED R4, R7] timestamp of VAD_END stt_finalize
   readonly nextTurnId: number;                        // monotonic 1..N (may have gaps, e.g. discarded echo)
   readonly turnUserText: string;                      // [DECIDED R5, R7] active turn's committed text (or N5 carry-over)
@@ -1083,6 +1084,24 @@ export interface ToolExecutor {
    - For an interrupted reply, the agent text is `heardCaptionText`. The guard does not know the words of the fallback clip.
    - An echo final starts no turn. The reducer ends the capture, sends an empty `transcript_partial`, and logs `echo_text_discarded`. A close request (G32) stays open.
    - Limit: if the caller speaks and the echo is in the same final, the guard keeps the full final.
+
+6. **Continuation after a false interruption (`[PROPOSED G37]`):**
+   - An `INTERRUPT` can come from a sound that is not speech, or from an echo. Then the agent stopped, and no user text comes.
+   - At an `INTERRUPT` of a reply in `SPEAKING`, the reducer keeps the rest of the reply in `lastAgentAudio.unfinished`. The rest starts at the first sentence that the caller did not hear in full.
+   - The reducer keeps no rest if the LLM text is not complete (`speakableChars === 0`), or if the caller heard each sentence.
+   - The rest is said when all of these are true:
+     - The capture ends with an empty final, or the text guard (G36) drops its text.
+     - The speech of the capture started before the `INTERRUPT`, or a maximum of `1500 ms` after it.
+   - The reducer starts a new reply turn with a new turn ID (`startReplyContinuation` in `reducer-helpers.ts`). It sends no LLM request and stores no user turn. The log is `reply_continued`.
+   - The effect `queue_reply_sentences` gives the sentences to the runtime. Then `stream_llm_tokens` and `flush_chunker` send them to the TTS.
+   - A reply continues a maximum of 1 time. If the continuation is interrupted, no rest is kept.
+   - If the caller speaks before the audio of the rest starts, row 8 stops the turn and listens to the caller.
+   - The LLM history has one assistant message for the two parts. It is the heard text before the rest, and then the text of the continuation.
+   - The latency values from `t0` are null for this turn, because it has no user speech.
+   - Limits:
+     - If the server VAD finds no speech after the `INTERRUPT`, no final comes and the agent does not continue.
+     - A timeout of the STT final gives the fallback clip, as before.
+     - A continued reply does not end the call (G32).
 
 ---
 
