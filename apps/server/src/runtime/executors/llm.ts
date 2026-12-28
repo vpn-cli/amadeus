@@ -34,6 +34,9 @@ interface LlmStreamRequestMeta {
   readonly toolChoice: "auto" | "required";
 }
 
+/** The `llm_cut_reply` log holds only the end of the text, with the limit of the request previews. */
+const CUT_TEXT_LOG_CHARS = 80;
+
 type StreamWithMeta = (
   messages: readonly LlmMessage[],
   tools: readonly ToolDefinition[],
@@ -425,7 +428,8 @@ export function runStartLlm(
             action: isRetry ? "fallback" : "retry",
             finishReason: lastFinishReason,
             completionTokens,
-            text: cutText,
+            textChars: cutText.length,
+            textTail: cutText.slice(-CUT_TEXT_LOG_CHARS),
           },
           "llm_cut_reply",
         );

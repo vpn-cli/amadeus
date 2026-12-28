@@ -75,10 +75,22 @@ describe("cut reply retry in SessionRuntime (G34)", () => {
         action: "retry",
         finishReason: "stop",
         completionTokens: 10,
-        text: CUT,
+        textChars: CUT.length,
+        textTail: CUT,
       },
     ]);
     expect(call.liveTimers()).toBe(0);
+  });
+
+  it("logs only the last 80 characters of a long cut reply", async () => {
+    const long = `The address is ${"a very long street name, ".repeat(6)}and the door code is`;
+    const call = await start([[scriptedReply(long), scriptedReply(GOOD)]]);
+    await call.speak();
+    await call.listen();
+    call.runtime.close();
+
+    expect(cutLogs(call)).toMatchObject([{ textChars: long.length, textTail: long.slice(-80) }]);
+    expect(JSON.stringify(cutLogs(call))).not.toContain("The address is");
   });
 
   it("plays the agent error clip when the second reply is also cut, with no third request", async () => {
@@ -91,7 +103,7 @@ describe("cut reply retry in SessionRuntime (G34)", () => {
     expect(sentTexts(call)).toEqual([]);
     expect(audioStarts(call)).toEqual(["clip"]);
     expect(agentTexts(call)).toEqual([AGENT_ERROR_CLIP_TEXT]);
-    expect(cutLogs(call).map((log) => [log.action, log.text])).toEqual([
+    expect(cutLogs(call).map((log) => [log.action, log.textTail])).toEqual([
       ["retry", CUT],
       ["fallback", CUT_AGAIN],
     ]);
