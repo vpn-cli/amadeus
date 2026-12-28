@@ -144,7 +144,6 @@ describe("detectEcho", () => {
     const speech = CALLER.subarray(4000, 4000 + ECHO_REFERENCE_SAMPLES);
     expect(detectEcho(speech.subarray(0, ECHO_WINDOW_SAMPLES), silence)).toEqual({
       isEcho: false,
-      isMatch: false,
       correlation: 0,
       delayMs: 0,
     });
@@ -152,7 +151,7 @@ describe("detectEcho", () => {
   });
 });
 
-describe("the delay of an earlier match", () => {
+describe("the delay of the last echo", () => {
   const agent = fixture("bench-20turns/line-04.wav");
   const played = playedAudio(agent);
   const mic = echoOf(played, 700, -20);
@@ -172,9 +171,9 @@ describe("the delay of an earlier match", () => {
     const first = detectEcho(micTail, playedTail);
     expect(first.correlation).toBeGreaterThanOrEqual(0.45);
     expect(first.correlation).toBeLessThan(0.6);
-    expect(first).toMatchObject({ isMatch: true, isEcho: false });
-    expect(detectEcho(micTail, playedTail, [200, 640])).toMatchObject({ isMatch: true, isEcho: true });
-    expect(detectEcho(micTail, playedTail, [200, 600])).toMatchObject({ isMatch: true, isEcho: false });
+    expect(first.isEcho).toBe(false);
+    expect(detectEcho(micTail, playedTail, 640).isEcho).toBe(true);
+    expect(detectEcho(micTail, playedTail, 600).isEcho).toBe(false);
   });
 });
 

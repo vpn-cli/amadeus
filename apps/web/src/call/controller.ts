@@ -496,8 +496,6 @@ interface MutableRuntime {
   readonly micEchoDecimator: BoxDecimator;
   readonly micHistory: SampleHistory;
   readonly playedHistory: SampleHistory;
-  /** The delay of each speech start of the call that agreed with the played audio. */
-  readonly echoMatchDelaysMs: number[];
   echoSpeech: EchoSpeech | null;
   sessionReady: boolean;
   userEnded: boolean;
@@ -563,7 +561,6 @@ function createInitialRuntime(): MutableRuntime {
     micEchoDecimator: new BoxDecimator(MIC_SAMPLE_RATE / ECHO_SAMPLE_RATE),
     micHistory: new SampleHistory(ECHO_WINDOW_SAMPLES),
     playedHistory: new SampleHistory(ECHO_REFERENCE_SAMPLES),
-    echoMatchDelaysMs: [],
     echoSpeech: null,
     sessionReady: false,
     userEnded: false,
@@ -1638,11 +1635,8 @@ export class VoiceCallController {
     const match = detectEcho(
       rt.micHistory.tail(ECHO_WINDOW_SAMPLES),
       rt.playedHistory.tail(ECHO_REFERENCE_SAMPLES),
-      rt.echoMatchDelaysMs,
+      rt.lastEchoDelayMs,
     );
-    if (match.isMatch) {
-      rt.echoMatchDelaysMs.push(match.delayMs);
-    }
     if (!match.isEcho) {
       return false;
     }

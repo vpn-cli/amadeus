@@ -17,14 +17,14 @@ const SAMPLES_PER_MS = ECHO_SAMPLE_RATE / 1000;
 export const ECHO_WINDOW_MS = 240;
 /** The longest echo delay that the test finds. */
 export const ECHO_MAX_DELAY_MS = 1500;
-/** An echo has at least this correlation with the played audio, if the call had a match at this delay before. */
+/** An echo has at least this correlation with the played audio, if the last echo of the call had this delay. */
 export const ECHO_MIN_CORRELATION = 0.45;
 /**
- * An echo at a delay that the call did not have before has at least this correlation. The vowels
- * of 2 different voices can agree by chance at one of the delays, but not 2 times at the same delay.
+ * An echo at a different delay has at least this correlation. The vowels of 2 different voices can
+ * agree by chance at one of the delays.
  */
 export const ECHO_NEW_DELAY_CORRELATION = 0.6;
-/** Two matches with a difference of this value or less have the same delay. */
+/** Two echoes with a difference of this value or less have the same delay. */
 export const ECHO_SAME_DELAY_MS = 80;
 /**
  * An echo has at least this correlation at the same delay after the pre-emphasis filter. The pitch
@@ -54,8 +54,6 @@ const SILENCE_MEAN_SQUARE = 1e-7;
 export interface EchoMatch {
   /** True when the sound in the microphone is the voice of the agent. */
   readonly isEcho: boolean;
-  /** True when the sound agrees with the played audio. The caller of this function keeps the delay. */
-  readonly isMatch: boolean;
   /** The highest correlation (0 to 1) of the mic with the played audio. */
   readonly correlation: number;
   /** The delay of this correlation. */
@@ -121,25 +119,26 @@ function bestLag(
 /**
  * The echo test at a speech start. `mic` holds the last ECHO_WINDOW_SAMPLES mic samples and
  * `reference` the last ECHO_REFERENCE_SAMPLES played samples, both at ECHO_SAMPLE_RATE.
- * `matchDelaysMs` holds the delay of each earlier match of the call.
+ * `lastEchoDelayMs` is the delay of the last echo of the call, or null if the call had no echo.
+ * A match that is not an echo does not count: chance matches of the caller would add up in a call.
  */
 export function detectEcho(
   mic: Float32Array,
   reference: Float32Array,
-  matchDelaysMs: readonly number[] = [],
+  lastEchoDelayMs: number | null = null,
 ): EchoMatch {
   const { correlation, lag } = bestLag(mic, reference, 0, reference.length);
   const delayMs = lag / SAMPLES_PER_MS;
   if (correlation < ECHO_MIN_CORRELATION) {
-    return { isEcho: false, isMatch: false, correlation, delayMs };
+    return { isEcho: false, correlation, delayMs };
   }
   const emphasis = bestLag(preEmphasis(mic), preEmphasis(reference), lag - 1, lag + 1);
-  const isMatch = emphasis.correlation >= ECHO_MIN_EMPHASIS_CORRELATION;
+  const isSameDelay =
+    lastEchoDelayMs !== null && Math.abs(lastEchoDelayMs - delayMs) <= ECHO_SAME_DELAY_MS;
   const isEcho =
-    isMatch &&
-    (correlation >= ECHO_NEW_DELAY_CORRELATION ||
-      matchDelaysMs.some((known) => Math.abs(known - delayMs) <= ECHO_SAME_DELAY_MS));
-  return { isEcho, isMatch, correlation, delayMs };
+    emphasis.correlation >= ECHO_MIN_EMPHASIS_CORRELATION &&
+    (isSameDelay || correlation >= ECHO_NEW_DELAY_CORRELATION);
+  return { isEcho, correlation, delayMs };
 }
 
 /**
