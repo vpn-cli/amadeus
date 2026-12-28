@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "id": "order-id-with-space",
+  "title": "An order ID with a space (451 289), found as 451289",
+  "end_reason": "silence",
+  "transcript": [
+    {
+      "turn_id": 1,
+      "role": "user",
+      "kind": "reply",
+      "text": "Please check my order 451 289.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930480000
+    },
+    {
+      "turn_id": 1,
+      "role": "agent",
+      "kind": "reply",
+      "text": "Order 451289, your Mechanical Keyboard, is processing. BlueDart should deliver it by Friday.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [
+        {
+          "name": "get_order_status",
+          "args": {
+            "order_id": "451 289"
+          },
+          "result": {
+            "found": true,
+            "order_id": "451289",
+            "status": "processing",
+            "item": "Mechanical Keyboard",
+            "carrier": "BlueDart",
+            "eta": "Friday"
+          },
+          "ok": true,
+          "duration_ms": 2
+        }
+      ],
+      "created_at": 1766930481500
+    },
+    {
+      "turn_id": 2,
+      "role": "user",
+      "kind": "reply",
+      "text": "Okay, thanks.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930486000
+    },
+    {
+      "turn_id": 2,
+      "role": "agent",
+      "kind": "reply",
+      "text": "You are welcome.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930487500
+    }
+  ]
+}

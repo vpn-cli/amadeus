@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "id": "two-found-orders",
+  "title": "Two found orders (1042 in transit, 1089 delivered)",
+  "end_reason": "ws_drop",
+  "transcript": [
+    {
+      "turn_id": 1,
+      "role": "user",
+      "kind": "reply",
+      "text": "I have two orders, 1042 and 1089. Where are they?",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930410000
+    },
+    {
+      "turn_id": 1,
+      "role": "agent",
+      "kind": "reply",
+      "text": "Order 1042, your Wireless Headphones, is in transit and should arrive tomorrow by 6 PM. Order 1089, your USB-C Charger, was delivered yesterday afternoon.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [
+        {
+          "name": "get_order_status",
+          "args": {
+            "order_id": "1042"
+          },
+          "result": {
+            "found": true,
+            "order_id": "1042",
+            "status": "in_transit",
+            "item": "Wireless Headphones",
+            "carrier": "BlueDart",
+            "eta": "tomorrow by 6 PM"
+          },
+          "ok": true,
+          "duration_ms": 2
+        },
+        {
+          "name": "get_order_status",
+          "args": {
+            "order_id": "1089"
+          },
+          "result": {
+            "found": true,
+            "order_id": "1089",
+            "status": "delivered",
+            "item": "USB-C Charger",
+            "carrier": "Delhivery",
+            "delivered_on": "yesterday afternoon"
+          },
+          "ok": true,
+          "duration_ms": 2
+        }
+      ],
+      "created_at": 1766930411500
+    },
+    {
+      "turn_id": 2,
+      "role": "user",
+      "kind": "reply",
+      "text": "Okay, thank you.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930416000
+    },
+    {
+      "turn_id": 2,
+      "role": "agent",
+      "kind": "reply",
+      "text": "You are welcome.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930417500
+    }
+  ]
+}

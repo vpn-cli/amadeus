@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "id": "no-order-id",
+  "title": "No order ID in the call",
+  "end_reason": null,
+  "transcript": [
+    {
+      "turn_id": 1,
+      "role": "user",
+      "kind": "reply",
+      "text": "Hello, when can I call your support line?",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930440000
+    },
+    {
+      "turn_id": 1,
+      "role": "agent",
+      "kind": "reply",
+      "text": "Our voice support is open every day. I can also check the status of an order or cancel an order.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930441500
+    },
+    {
+      "turn_id": 2,
+      "role": "user",
+      "kind": "reply",
+      "text": "I do not have an order yet. I only wanted to ask.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930446000
+    },
+    {
+      "turn_id": 2,
+      "role": "agent",
+      "kind": "reply",
+      "text": "That is fine. Call again when you place an order.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930447500
+    }
+  ]
+}
