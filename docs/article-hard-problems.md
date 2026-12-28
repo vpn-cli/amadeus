@@ -125,7 +125,7 @@ The reducer `apps/server/src/session/reducer.ts` is pure, and it calls the pure 
 
 For the agent reply, the history keeps only the heard text, because the caller did not hear the other text. Thus the next LLM request must not contain that text as words of the agent. For a turn with tool calls, the history also keeps the tool calls and the tool results ([docs/DESIGN.md](DESIGN.md#7-barge-in-history--spoken-form-normalization)).
 
-Since rule G35 (2026-12-29), an LLM request has no assistant message that stops in a sentence. A system message gives the heard words of such an interrupted reply. The stored turn keeps the full heard text with `...`. An assistant message that stopped in a sentence caused cut replies of the model. In a replay of one live request, 6 of 10 replies were cut with the heard text in assistant messages (n = 10 requests). With the system message, 0 of 10 replies were cut (n = 10 requests) ([docs/DESIGN.md](DESIGN.md#9-provider-connection-lifecycle-decided), [data](data/interrupted-history-replay.json)).
+Since rule G35 (2026-12-29), an LLM request gets only the complete sentences of the heard text of an interrupted reply. The stored turn keeps the full heard text with `...`. An assistant message that stopped in a sentence caused cut replies of the model. In a replay of one live request, 6 of 10 replies were cut with the heard text (n = 10 requests). With only the complete sentences, 0 of 10 replies were cut (n = 10 requests). One exception stays: the last reply keeps its heard text if it is the confirmation question of `cancel_order` ([docs/DESIGN.md](DESIGN.md#9-provider-connection-lifecycle-decided), [data](data/interrupted-history-replay.json)).
 
 ### The measured result
 

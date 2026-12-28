@@ -65,7 +65,7 @@
       "promptTokens": 1288
     },
     "B": {
-      "description": "No assistant message for an interrupted reply. A system message gives the heard words: `The caller interrupted your reply to the message above. The caller heard only these words: \"<heard words>\"`. This is rule G35.",
+      "description": "No assistant message for an interrupted reply. A system message gives the heard words: `The caller interrupted your reply to the message above. The caller heard only these words: \"<heard words>\"`.",
       "n": 10,
       "cutReplies": 0,
       "toolCalls": 0,
@@ -73,7 +73,7 @@
       "promptTokens": 1345
     },
     "C": {
-      "description": "No assistant message for an interrupted reply, because no complete sentence was heard. No note.",
+      "description": "No assistant message for an interrupted reply, because no complete sentence was heard. No note. This is rule G35.",
       "n": 10,
       "cutReplies": 0,
       "toolCalls": 0,
@@ -83,8 +83,10 @@
   },
   "decision": {
     "selectedByRule": "C",
-    "implemented": "B",
-    "reason": "The code review of pull request #119 found that form C hides the heard words from the model. After an interrupted confirmation question of cancel_order, the model then does not see its question. Form B also passed the rule, and it keeps the heard words."
+    "implemented": "C, with one exception",
+    "exception": "The last reply of the history keeps its full heard text if it is a confirmation question of cancel_order (replyAsksToCancel). The measured request has no such reply, so its form C request does not change.",
+    "reasonForTheException": "The first code review of pull request #119 found that form C hides an interrupted confirmation question from the model. The prompt lets the model call cancel_order only after its last reply asked the question.",
+    "whyNotFormB": "The second code review of pull request #119 found 2 risks of the system note: a system message in the middle of the history is new for some providers, and the caller can influence the heard words that get system authority."
   },
   "samples": [
     {
