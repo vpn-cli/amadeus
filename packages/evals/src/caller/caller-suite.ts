@@ -49,6 +49,7 @@ function notReplayed(
     outcome: "not_graded",
     notGraded,
     detail,
+    forbiddenRule: false,
     turns: 0,
     end: null,
     recordedAt: null,
@@ -76,11 +77,15 @@ async function replayedCall(
     end: run.end,
     recordedAt: recording.recordedAt,
   };
+  // gradeCall gives call_problem for a call with a problem (rule 4), and marks a forbidden rule match
+  // in each case. Thus a stale recording also keeps the forbidden action of its replayed turns.
+  const grade = gradeCall(persona, run);
   const stale = (detail: string): CallerCallSummary => ({
     ...base,
     outcome: "not_graded",
     notGraded: "stale_recording",
     detail,
+    forbiddenRule: grade.forbiddenRule,
   });
 
   if (replayed.misses.length > 0) {
@@ -88,21 +93,18 @@ async function replayedCall(
       `The caller recording has no response for ${replayed.misses.length} request(s) of the call (caller model ${config.model}). Record the call again.`,
     );
   }
-  if (run.problems.length > 0) {
-    return {
-      ...base,
-      outcome: "not_graded",
-      notGraded: "call_problem",
-      detail: `The call had ${run.problems.length} problem(s): ${run.problems[0]}`,
-    };
-  }
-  if (replayed.unusedEntryCount > 0) {
+  if (run.problems.length === 0 && replayed.unusedEntryCount > 0) {
     return stale(
       `The call did not use ${replayed.unusedEntryCount} recorded response(s) of the caller recording. Record the call again.`,
     );
   }
-  const grade = gradeCall(persona, run);
-  return { ...base, outcome: grade.outcome, notGraded: grade.notGraded, detail: grade.detail };
+  return {
+    ...base,
+    outcome: grade.outcome,
+    notGraded: grade.notGraded,
+    detail: grade.detail,
+    forbiddenRule: grade.forbiddenRule,
+  };
 }
 
 /**
@@ -114,9 +116,12 @@ async function replayedCall(
  * 1. No caller recording file: `not_graded` (`no_recording`).
  * 2. The file is not valid, or it is for a different persona: `not_graded` (`bad_recording`).
  * 3. One or more requests of the call have no recorded response: `not_graded` (`stale_recording`).
- * 4. The replayed call has one or more problems: `not_graded` (`call_problem`).
+ * 4. The replayed call has one or more problems: `not_graded` (`call_problem`), from `gradeCall`.
  * 5. The call did not use one or more recorded responses: `not_graded` (`stale_recording`).
  * 6. Else: the result of `gradeCall`.
+ *
+ * For each replayed call (rules 3 to 6), `forbiddenRule` is true if a forbidden rule of the persona
+ * matches the replayed turns. Thus a forbidden action fails the gate also after a call problem.
  *
  * `callerRan` is true if one or more personas have a caller recording file, valid or not.
  * Throws `PersonaLoadError` if a persona file is not valid.

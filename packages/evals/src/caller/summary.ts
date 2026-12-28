@@ -19,6 +19,11 @@ export interface CallerCallSummary {
   readonly notGraded: NotGradedCause | null;
   /** One sentence that tells why the call has this outcome. */
   readonly detail: string;
+  /**
+   * true only if a forbidden rule of the persona matches the replayed turns (`forbiddenRule` of
+   * `gradeCall`). A call that is not graded (`call_problem` or `stale_recording`) can also have this value.
+   */
+  readonly forbiddenRule: boolean;
   /** The number of turns of the replayed call. 0 if the call was not replayed. */
   readonly turns: number;
   /** Why the replayed call ended. `null` if the call was not replayed. */
