@@ -4,6 +4,8 @@
  *
  * The history is built with the runtime's own InMemoryTurnStore (DESIGN §7.2, G16): each past turn is the
  * user text plus one assistant message with the committed (heard) text; no tool calls or tool results.
+ * The spike reads `getHeardHistory()`: it is the history of the measured requests. Since rule G35,
+ * `getLlmHistory()` gives a system note in place of an interrupted reply that stops in a sentence.
  */
 import { extractKnownIdsFromToolResult } from "../../apps/server/src/pipeline/spoken-form.js";
 import {
@@ -153,7 +155,7 @@ export interface PracticeCallProbeContext {
   /** The turn whose user text is the probe. */
   readonly probeTurnId: number;
   readonly userText: string;
-  /** Past turns, as `TurnStore.getLlmHistory()` returns them. */
+  /** Past turns, as `TurnStore.getHeardHistory()` returns them (the LLM history before rule G35). */
   readonly history: readonly PracticeCallHistoryMessage[];
   /** `knownOrderIds` at `start_llm` of the probe turn (user IDs are recorded at `upsert_user_turn`). */
   readonly knownOrderIds: readonly string[];
@@ -276,7 +278,7 @@ export function buildPracticeCallProbeContext(
   }
   knownOrderIds = mergeKnownOrderIds(knownOrderIds, extractOrderIdsFromUserText(userText));
 
-  const textHistory = store.getLlmHistory().map((msg): PracticeCallTextMessage => {
+  const textHistory = store.getHeardHistory().map((msg): PracticeCallTextMessage => {
     if ((msg.role !== "user" && msg.role !== "assistant") || typeof msg.content !== "string") {
       throw new Error(`Unexpected history message role=${msg.role}`);
     }
