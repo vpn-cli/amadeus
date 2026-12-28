@@ -188,7 +188,7 @@ describe("runCli judge --judge-provider=local", () => {
       expect(await jsonFilesBelow(judgeDir)).toHaveLength(2);
 
       // The run command replays the local judge recordings with the same judge model.
-      const run = await cli(["run", `--dir=${scenariosDir}`, `--recordings=${recordingsDir}`, `--judge-model=${LOCAL_MODEL}`]);
+      const run = await cli(["run", `--dir=${scenariosDir}`, `--recordings=${recordingsDir}`, "--judge-provider=local", `--judge-model=${LOCAL_MODEL}`]);
       expect(run.stdout.split("\n")).toContain(FAITHFUL_3_OF_3);
     },
     TIMEOUT_MS,

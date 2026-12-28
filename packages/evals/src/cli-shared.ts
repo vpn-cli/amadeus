@@ -104,7 +104,10 @@ export const CLI_EXIT_INVALID_SCENARIOS = 1;
  * not set, or LOCAL_LLM_BASE_URL of a live run with the local provider is not set or not valid.
  */
 export const CLI_EXIT_USAGE = 2;
-/** The gate failed: a regression, a session problem, a baseline that is absent or not valid. */
+/**
+ * The gate failed: a regression, a session problem, a baseline that is absent or not valid, or a
+ * judge that is not the judge of the baseline.
+ */
 export const CLI_EXIT_GATE_FAILED = 3;
 /** A recording is absent, not valid or out of date. This code has priority over `CLI_EXIT_GATE_FAILED`. */
 export const CLI_EXIT_RECORDING_PROBLEM = 4;
@@ -166,6 +169,11 @@ export const CLI_USAGE = [
   "  --report[=<path>]          Write the Markdown report (default path: docs/eval-report.md).",
   "  --update-baseline          Write the result of this run as the new baseline. Without this",
   "                             option, the command never changes the baseline.",
+  "  --judge-provider=<name>    The provider of the judge of the run: groq (default) or local. The",
+  "                             run replays only the judge recordings of this provider. With",
+  "                             local, the run needs --judge-model. If the provider or the model",
+  "                             is not that of the judge of the baseline, the gate fails and",
+  "                             compares no faithfulness verdict.",
   "",
   "Options of the simulated caller:",
   "  --personas=<path>          The persona directory of the run and record commands (default:",

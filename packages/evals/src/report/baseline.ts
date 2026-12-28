@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { canonicalJson } from "../canonical-json.js";
+import { DEFAULT_JUDGE_MODEL } from "../judge/config.js";
 import {
   type FaithfulnessSummary,
   findTurnFaithfulness,
@@ -11,6 +12,7 @@ import {
   type TurnFaithfulness,
 } from "../judge/summary.js";
 import type { CallerSummary } from "../caller/summary.js";
+import { EVAL_LLM_PROVIDERS, type EvalLlmProvider } from "../llm-provider.js";
 import { formatIssuePath, type ScenarioCheck, ScenarioCheckSchema, ScenarioIdSchema } from "../scenario.js";
 import {
   type BaselineCallerEntry,
@@ -38,6 +40,9 @@ import {
  * The gate matches the turns of a run with the turns of the baseline by their user texts, in the
  * sequence of the scenario. It matches a check by its full definition. So a check that moves in
  * its turn keeps its result, and a check that changes is a different check.
+ *
+ * The verdicts of two judges are not comparable. So the baseline also records the provider and the
+ * model of its judge, and the gate compares the verdicts only if the judge of the run is that judge.
  */
 
 export const BASELINE_VERSION = 1 as const;
@@ -78,10 +83,22 @@ export interface BaselineScenario {
   readonly turns: readonly BaselineTurn[];
 }
 
+/** The judge that gave the faithfulness verdicts of a baseline. */
+export interface BaselineJudge {
+  /** No key means groq. */
+  readonly provider?: EvalLlmProvider;
+  readonly model: string;
+}
+
 export interface Baseline {
   readonly version: typeof BASELINE_VERSION;
   /** The sum of the checks of all scenarios. */
   readonly checks: CheckCounts;
+  /**
+   * The judge of the faithfulness verdicts. Only a baseline with one or more verdicts has this key.
+   * A baseline from before this key can have verdicts and no key (see `baselineJudgeOf`).
+   */
+  readonly judge?: BaselineJudge;
   /**
    * The goal completion of each persona of the simulated caller, sorted by `id`. Only a baseline
    * from a run with one or more caller recordings has this key.
@@ -105,6 +122,10 @@ const BaselineTurnSchema = z
   })
   .strict();
 
+const BaselineJudgeSchema = z
+  .object({ provider: z.enum(EVAL_LLM_PROVIDERS).exactOptional(), model: z.string().min(1) })
+  .strict();
+
 const BaselineScenarioSchema = z.object({ id: ScenarioIdSchema, turns: z.array(BaselineTurnSchema).min(1) }).strict();
 
 function countBaselineChecks(scenarios: readonly BaselineScenario[]): CheckCounts {
@@ -116,6 +137,7 @@ export const BaselineSchema = z
   .object({
     version: z.literal(BASELINE_VERSION),
     checks: z.object({ total: CountSchema, passed: CountSchema }).strict(),
+    judge: BaselineJudgeSchema.exactOptional(),
     caller: z.array(BaselineCallerEntrySchema).exactOptional(),
     scenarios: z.array(BaselineScenarioSchema),
   })
@@ -206,13 +228,54 @@ function turnFaithfulness(
   return findTurnFaithfulness(faithfulness, scenarioId, turnIndex);
 }
 
+/** The judge of a run. A summary with no provider counts as groq. */
+function judgeOf(faithfulness: FaithfulnessSummary): Required<BaselineJudge> {
+  return { provider: faithfulness.provider ?? "groq", model: faithfulness.model };
+}
+
+/** True if one or more turns of the scenarios have a faithfulness verdict. */
+function hasVerdict(scenarios: readonly BaselineScenario[]): boolean {
+  return scenarios.some((scenario) => scenario.turns.some((turn) => turn.faithfulness !== undefined));
+}
+
+/**
+ * The judge of the faithfulness verdicts of a baseline. A baseline with no key `judge` is from
+ * before the key existed: its judge counts as groq with the default judge model, because that format
+ * recorded no judge. A key with no provider counts as groq.
+ */
+export function baselineJudgeOf(baseline: Baseline): Required<BaselineJudge> {
+  return { provider: baseline.judge?.provider ?? "groq", model: baseline.judge?.model ?? DEFAULT_JUDGE_MODEL };
+}
+
+/**
+ * The gate line for a run with a judge that is not the judge of the baseline: a different provider
+ * or a different model. Gives `null` if the judge is the same, or if there is nothing to compare: the
+ * baseline has no verdict, or the run did not use the judge.
+ */
+export function judgeMismatchLine(baseline: Baseline, faithfulness: FaithfulnessSummary | undefined): string | null {
+  if (faithfulness === undefined || !faithfulness.judgeRan || !hasVerdict(baseline.scenarios)) {
+    return null;
+  }
+  const run = judgeOf(faithfulness);
+  const base = baselineJudgeOf(baseline);
+  if (run.provider === base.provider && run.model === base.model) {
+    return null;
+  }
+  return (
+    `The judge of this run is provider ${run.provider}, model ${run.model}, ` +
+    `but the judge of the baseline is provider ${base.provider}, model ${base.model}. ` +
+    "The gate did not compare the faithfulness verdicts."
+  );
+}
+
 /**
  * Makes a baseline from a suite run. A failed check is permitted: the baseline then records that
  * the check fails. Throws `BaselineBuildError` if a scenario did not run to its end.
  *
- * With a faithfulness summary, each turn that has a verdict of the judge keeps that verdict. A turn
- * with no verdict has no `faithfulness` key, so a run with no verdict gives the same baseline as a
- * call with no summary.
+ * With a faithfulness summary, each turn that has a verdict of the judge keeps that verdict, and the
+ * key `judge` records the provider and the model of that judge. A turn with no verdict has no
+ * `faithfulness` key, and a baseline with no verdict has no key `judge`. So a run with no verdict
+ * gives the same baseline as a call with no summary.
  *
  * With a summary of a simulated caller that ran, the baseline gets the key `caller`: the outcome of
  * each persona. With no summary, or a summary of a caller that did not run, there is no key.
@@ -240,6 +303,7 @@ export function buildBaseline(
   return {
     version: BASELINE_VERSION,
     checks: countBaselineChecks(scenarios),
+    ...(faithfulness !== undefined && hasVerdict(scenarios) ? { judge: judgeOf(faithfulness) } : {}),
     ...(callerEntries === undefined ? {} : { caller: callerEntries }),
     scenarios,
   };
@@ -284,6 +348,11 @@ export function serializeBaseline(baseline: Baseline): string {
   lines.push("{");
   lines.push(`  "version": ${baseline.version},`);
   lines.push(`  "checks": { "total": ${baseline.checks.total}, "passed": ${baseline.checks.passed} },`);
+  if (baseline.judge !== undefined) {
+    const { provider, model } = baseline.judge;
+    const providerText = provider === undefined ? "" : `"provider": ${JSON.stringify(provider)}, `;
+    lines.push(`  "judge": { ${providerText}"model": ${JSON.stringify(model)} },`);
+  }
   if (baseline.caller !== undefined) {
     const caller = [...baseline.caller].sort((a, b) => compareText(a.id, b.id));
     if (caller.length === 0) {
@@ -684,6 +753,9 @@ function compareScenario(
  * to the judge), give no line. So with no summary, or with a run that did not use the judge, the
  * result is the same as the result of a call with no summary.
  *
+ * If the judge of the run (its provider and its model) is not the judge of the baseline, the gate
+ * compares no verdict. It fails with one line that names the two judges (`judgeMismatchLine`).
+ *
  * With a summary of a simulated caller that ran, or a baseline with the key `caller`, the gate also
  * applies `checkCallerGate` to each persona (see report/caller-gate.ts). The line of each caller
  * failure goes to the end of `failures`. With no summary, or a summary of a caller that did not run
@@ -711,6 +783,11 @@ export function checkGate(
   if (baseline === null) {
     lists.failures.push("There is no baseline. The gate cannot compare the run.");
   } else {
+    const judgeMismatch = judgeMismatchLine(baseline, faithfulness);
+    if (judgeMismatch !== null) {
+      lists.failures.push(judgeMismatch);
+    }
+    const comparableFaithfulness = judgeMismatch === null ? faithfulness : undefined;
     const byId = new Map(suite.scenarios.map((scenario) => [scenario.id, scenario]));
     const baselineIds = new Set(baseline.scenarios.map((scenario) => scenario.id));
     for (const base of baseline.scenarios) {
@@ -718,7 +795,7 @@ export function checkGate(
       if (scenario === undefined) {
         lists.failures.push(`${base.id}: the scenario is in the baseline, but not in the run.`);
       } else if (scenarioRan(scenario.status)) {
-        compareScenario(base, scenario, lists, faithfulness);
+        compareScenario(base, scenario, lists, comparableFaithfulness);
       }
     }
     for (const scenario of suite.scenarios) {
