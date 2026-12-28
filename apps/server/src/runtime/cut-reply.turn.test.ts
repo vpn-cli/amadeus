@@ -77,6 +77,7 @@ describe("cut reply retry in SessionRuntime (G34)", () => {
         completionTokens: 10,
         textChars: CUT.length,
         textTail: CUT,
+        afterInterruptedReply: false,
       },
     ]);
     expect(call.liveTimers()).toBe(0);
@@ -91,6 +92,47 @@ describe("cut reply retry in SessionRuntime (G34)", () => {
 
     expect(cutLogs(call)).toMatchObject([{ textChars: long.length, textTail: long.slice(-80) }]);
     expect(JSON.stringify(cutLogs(call))).not.toContain("The address is");
+  });
+
+  it("logs if the call has an interrupted reply before the request, with no more text", async () => {
+    const call = await start(
+      [
+        [
+          scriptedReply(CUT),
+          scriptedReply(GOOD),
+          scriptedReply(CUT),
+          scriptedReply(CUT_AGAIN),
+          scriptedReply(GOOD),
+          scriptedReply(CUT),
+          scriptedReply(GOOD),
+        ],
+      ],
+      ["Oh, yes.", "Which courier has it?", "Hello?", "The first one."],
+    );
+    // The caller interrupts only the reply of turn 1. The reply of turn 3 plays to its end.
+    for (const interruptAtMs of [80, undefined, undefined, undefined]) {
+      await call.speak();
+      await call.listen(interruptAtMs === undefined ? {} : { interruptAtMs });
+    }
+    call.runtime.close();
+
+    expect(call.turnStore.metrics.map((row) => row.outcome)).toEqual(["interrupted", "fallback", "ok", "ok"]);
+    const logs = cutLogs(call);
+    expect(logs.map((log) => [log.action, log.textTail, log.afterInterruptedReply])).toEqual([
+      ["retry", CUT, false],
+      ["retry", CUT, true],
+      ["fallback", CUT_AGAIN, true],
+      ["retry", CUT, true],
+    ]);
+    // Each log has the same fields, and the only text is the end of the cut reply.
+    const heard = call.turnStore.turns.find((turn) => turn.interrupted)!.text;
+    expect(heard).not.toBe("");
+    for (const log of logs) {
+      expect(Object.keys(log)).toEqual(Object.keys(logs[0]!));
+      expect(JSON.stringify(log)).not.toContain(heard);
+      expect(JSON.stringify(log)).not.toContain("courier");
+    }
+    expect(call.liveTimers()).toBe(0);
   });
 
   it("plays the agent error clip when the second reply is also cut, with no third request", async () => {

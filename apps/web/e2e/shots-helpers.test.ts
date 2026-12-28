@@ -12,6 +12,7 @@ import {
   SHOT_VIEWPORTS,
   checkShotFiles,
   expectedShotFiles,
+  runOnce,
   shotCheckLines,
   type ShotFileCheck,
 } from "./shots-helpers.js";
@@ -227,5 +228,50 @@ describe("shotCheckLines", () => {
     const out = shotCheckLines(await checkShotFiles(dir), waited);
     expect(out.pass).toBe(false);
     expect(out.lines).toContain("SHOTS-CHECK FAIL summary-1440x900.png: no named wait");
+  });
+});
+
+// Added for the CodeRabbit finding of #102 (the signal cleanup of e2e/shots.ts). No test sends a real signal.
+describe("runOnce", () => {
+  it("runs the cleanup steps one time for a signal call and a finally call, and the second call waits for the first", async () => {
+    const steps: string[] = [];
+    let processesStopped = (): void => {};
+    const stopped = new Promise<void>((resolve) => {
+      processesStopped = resolve;
+    });
+    const cleanUp = runOnce(async () => {
+      steps.push("stop the processes");
+      await stopped;
+      steps.push("remove the temporary folder");
+    });
+
+    const signalCall = cleanUp();
+    let finallyCallEnded = false;
+    const finallyCall = cleanUp().then(() => {
+      finallyCallEnded = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(steps).toEqual(["stop the processes"]);
+    expect(finallyCallEnded).toBe(false);
+
+    processesStopped();
+    await Promise.all([signalCall, finallyCall]);
+    expect(finallyCallEnded).toBe(true);
+    expect(steps).toEqual(["stop the processes", "remove the temporary folder"]);
+
+    await cleanUp();
+    expect(steps).toHaveLength(2);
+  });
+
+  it("gives the failure of the one run to each call", async () => {
+    let runs = 0;
+    const cleanUp = runOnce(async () => {
+      runs += 1;
+      await Promise.resolve();
+      throw new Error("no access to the folder");
+    });
+    await expect(cleanUp()).rejects.toThrow("no access to the folder");
+    await expect(cleanUp()).rejects.toThrow("no access to the folder");
+    expect(runs).toBe(1);
   });
 });

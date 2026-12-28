@@ -271,7 +271,7 @@ Read the data rule of Gemini in section 5 before you use this chain. The free ti
 
 ## 8. Local LLM for summary and evals
 
-A local LLM is a model on a local OpenAI-compatible server, for example llama-server. It sends no data off the computer. It needs no key and has no daily limit.
+A local LLM is a model on a local OpenAI-compatible server, for example llama-server. With a loopback address in `LOCAL_LLM_BASE_URL`, it sends no data off the computer. It needs no key and has no daily limit.
 
 The call summary and the evals (the judge and the simulated caller) make no tool calls. Before this change, each of their requests used the free daily limit of a Groq model. Now each of them can use the local server of `LOCAL_LLM_BASE_URL`. The default of each stays Groq.
 
@@ -307,6 +307,10 @@ CALL_SUMMARY_MODEL=qwen3-4b-instruct-2507
 ```
 
 The rules are in [call-summary.md](call-summary.md#config). The summary request keeps temperature 0 and a limit of 1024 tokens. It needs no `GROQ_API_KEY`.
+
+The summary request sends the call text to the host of `LOCAL_LLM_BASE_URL`. If this host is not a loopback address (`localhost`, 127.0.0.0/8 or ::1), the server writes 1 warning at the start. The log line is `call_summary_host_not_loopback`, and it gives the host. The server still starts.
+
+A server version from before merge commit `6d97a4c` (pull request #108) ignores `CALL_SUMMARY_PROVIDER=local`. With the summary on and a real LLM, it sends the call text to Groq. With the same settings and no `GROQ_API_KEY`, it does not start. Before a rollback past that commit, set `CALL_SUMMARY=off`.
 
 A one-time run on 2026-12-27 used the summary code with `CALL_SUMMARY_PROVIDER=local`: `CallSummarizer`, the summary prompt and the summary parser. It read the 10 newest recorded calls with a user turn from a copy of the local database. The output is `localuse-summary-measure.txt` in the local handoff folder.
 
@@ -360,8 +364,21 @@ node --env-file=.env packages/evals/scripts/run-cli.mjs judge --live --judge-pro
 - The local provider needs `--judge-model`. It reads no key, and it does not need `--remaining`. A given `--remaining` is still checked.
 - The run does not wait between 2 requests, because the local server has no rate limit.
 - Use a separate judge recording directory. A judge run writes the file of each scenario again, with the responses of its own judge model only.
+- The run writes `"provider": "local"` in each judge recording file. A file with no `provider` counts as `groq`.
+- The run reuses a recorded response only of the same provider and the same model.
 
-To read the score again, give the same model and directory to the run command: `pnpm eval run --judge-model=qwen3-4b-instruct-2507 --judge-recordings=handoff/judge-recordings-local`.
+To read the score again, give the same provider, model and directory to the run command. Also give a separate baseline file:
+
+```
+pnpm eval run --judge-provider=local --judge-model=qwen3-4b-instruct-2507 --judge-recordings=handoff/judge-recordings-local --baseline=handoff/baseline-judge-local.json
+```
+
+- The first run of this command needs the option `--update-baseline`, because the baseline file does not exist. Without the option, the gate fails with exit code 3.
+- The separate file keeps the verdicts of the local judge out of packages/evals/baseline.json.
+- A judge recording of a different provider gives no verdict. Its turns are not judged, with the cause `stale_recording`.
+- The baseline key `judge` holds the provider and the model of the judge. If the run has a different judge, the gate compares no verdict and fails with exit code 3.
+
+The rules of the judge and the gate are in [packages/evals/README.md](../packages/evals/README.md), section 'Report, baseline and gate'.
 
 A local judge run on the conversation set on 2026-12-27 gave these results. The output is `localuse-judge-local.txt` in the local handoff folder.
 
@@ -370,6 +387,8 @@ A local judge run on the conversation set on 2026-12-27 gave these results. The 
 - The whole command took 44805 ms (n = 1 run with 42 requests).
 - The run command then replayed the recordings and gave the same faithfulness line (n = 1 run).
 
+The judge recordings of that run have no `provider`, because the run was before the provider rule. Thus they count as `groq`, and the command above gives no verdict for their turns. Only a person starts the live judge run again. That run writes the files again with their provider. Use `--update-baseline` only after that run.
+
 The agreement of the local judge with the Groq judge is not measured, because no Groq judge recording exists.
 
 ### Simulated caller with the local LLM
@@ -377,14 +396,24 @@ The agreement of the local judge with the Groq judge is not measured, because no
 Start the live record run of the simulated caller from the repo root:
 
 ```
-node --env-file=.env packages/evals/scripts/run-cli.mjs record --caller --live --caller-provider=local --caller-model=qwen3-4b-instruct-2507
+node --env-file=.env packages/evals/scripts/run-cli.mjs record --caller --live --caller-provider=local --caller-model=qwen3-4b-instruct-2507 --caller-recordings=handoff/caller-recordings-local
 ```
 
 - The local provider needs `--caller-model`. The caller requests go to the local server with no key.
 - The run reads no limit of the caller model, because the local server has no daily limit.
 - The agent model stays on Groq. Thus the run still needs `GROQ_API_KEY_2` and the daily limit of the agent model.
+- Use a separate caller recording directory, as in the command. The default directory is for the recordings of the Groq caller.
+- The run writes `"provider": "local"` in each caller recording. A caller recording with no `provider` counts as `groq`.
+- A live run does not overwrite or reuse a caller recording of a different caller provider. If it finds one for a persona, it prints 1 line and gives exit code 7. It sends no request.
 
 No live run of the simulated caller with the local LLM was done. It needs a Groq key and the daily limit of the agent model.
+
+### Licences
+
+The change of 2026-12-28 adds the warning of the summary host and the provider rules of the evals. It adds no npm dependency, no component and no model. These are the licences of the open-source parts of the local LLM:
+
+- llama.cpp (llama-server): MIT licence.
+- Qwen3-4B-Instruct-2507: Apache-2.0 licence.
 
 ## 9. Open items for Vipin
 
@@ -399,5 +428,6 @@ No live run of the simulated caller with the local LLM was done. It needs a Groq
 - The adapter does not read the Gemini `retryDelay` value in the body of a 429 response. It uses the headers or the default wait.
 - The call summary adapter does not use the shared rate-limit memory. It uses the Groq model of `CALL_SUMMARY_MODEL`, or the local server with `CALL_SUMMARY_PROVIDER=local`.
 - Compare the text of local summaries with Groq summaries of the same calls. The run of section 8 measured only the schema and the latency.
+- Do the local judge run of section 8 again. The judge recordings of 2026-12-27 have no provider, so they give no verdict for the local judge.
 - Compare the local judge verdicts with the Groq judge on the same turns. The agreement is not measured.
-- Do one record run of the simulated caller with `--caller-provider=local`. It needs `GROQ_API_KEY_2` for the agent model.
+- Do one record run of the simulated caller with `--caller-provider=local`. It needs `GROQ_API_KEY_2` for the agent model. Use the command of section 8, because it gives a separate caller recording directory.

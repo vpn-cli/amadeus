@@ -25,6 +25,8 @@ The query set is `apps/server/config/help/queries.json`. It has 50 queries. Each
 The `expected` value is the id of the article that answers the query, or `none`.
 Of the 50 queries, 42 queries expect an article, and 8 queries expect `none`.
 
+The file `apps/server/config/help/user-text-pairs.json` has 164 pairs for the second search. The section "Rule of the second search" tells about them.
+
 The code in `apps/server/src/tools/help/corpus.ts` and `apps/server/src/tools/help/query-set.ts` reads and validates the 2 files.
 A query must not copy or contain the title of an article. Each `expected` value must be the id of an article or `none`.
 
@@ -41,9 +43,10 @@ It is pure TypeScript. It uses no model, no network, no I/O and no clock. It mak
 The retriever makes tokens from the text in these steps:
 
 1. It changes the text to lower case.
-2. It splits the text at each character that is not a-z or 0-9.
-3. It removes the words of a fixed list of common English words.
-4. It removes 1 final ing, ed, es or s from each word.
+2. It removes contractions. For example, it removes "doesn't", and "I've" becomes "I". These parts are common words only.
+3. It splits the text at each character that is not a-z or 0-9.
+4. It removes the words of a fixed list of common English words.
+5. It removes 1 final ing, ed, es or s from each word.
 
 The score is the BM25 score. The values of `DEFAULT_LEXICAL_PARAMS` are:
 
@@ -161,6 +164,7 @@ These are the rules of the second search:
 - It runs only if the first search finds no article.
 - It does not run if the user text is empty or is equal to the query of the LLM.
 - It has the same retriever, the same limit of 3 articles and the same minimum score as the first search.
+- The lexical retriever also asks for a stronger match. The section "Rule of the second search" gives this rule.
 - It has the same AbortSignal. If the signal is aborted between the 2 searches, the second search does not run.
 - If it fails with an error, the tool gives the not_found result of the first search. No log line shows this error.
 - The 2 searches are 1 tool call. Thus the time limit of the tool (3000 ms) applies to the 2 searches together.
@@ -178,13 +182,87 @@ The test `apps/server/src/tools/search-help.user-text.test.ts` uses the lexical 
 With each query as the user text, the tool gives the same result as before (n = 50 queries).
 If the first search finds an article, the user text of a different query does not change the result.
 
-The second search has a limit: it can find a wrong article for a question that no article answers.
-A full question has more words than a short query, and the score is the sum of the words that match.
-For example, no article tells about points. The query "loyalty program" finds nothing.
-But the text "Do I get points when I order items with my account?" gives `damaged-or-wrong-item` the score 4.18 (n = 1 query).
-Of the 8 queries that expect `none`, 1 query finds an article with its full text.
 If the user asks 2 questions in 1 turn, the second search can also find the article of the other question.
-The system prompt tells the LLM to answer only from the articles. No measurement with a real LLM exists for these cases.
+The system prompt tells the LLM to answer only from the articles. No measurement with a real LLM exists for this case.
+
+### Rule of the second search
+
+The fault: with only the minimum score, the second search finds a wrong article for many questions that no article answers.
+A full question has more words than a short query, and the score is the sum of the words that match.
+Thus 1 common word can be sufficient. For example, no article tells about points.
+But the text "Do I get points when I order items with my account?" gives `damaged-or-wrong-item` the score 4.18 (n = 1 query).
+
+The rule: the score, multiplied by the share of the words, must be 2 or more.
+The share is the number of different words of the user that the article has, divided by the number of different words of the user.
+The words are the tokens of the retriever, so a stop word does not count. A word that is in no article counts.
+In the example, the article has 1 of the 4 words, so the value is 4.18 x 0.25 = 1.05, and the tool gives `not_found`.
+For "How long does delivery take?", the article `delivery-time` has 3 of 3 words, so the value stays 8.17.
+
+The value 2 is `MIN_USER_TEXT_MATCH` in `apps/server/src/tools/help/lexical-retriever.ts`.
+The tool gives the option `userText` to the retriever for the second search only. The first search did not change.
+
+The test data are the 164 pairs in `apps/server/config/help/user-text-pairs.json`. A pair has a query of the LLM, a text of the user and the expected article.
+There are 84 pairs with an article, 4 for each of the 21 articles, and 80 pairs that no article answers.
+An agent wrote all pairs before the first measurement, and no pair changed after it. They are test data only, never training data.
+One half selects the rule, and the other half only tests it. Each half has 42 pairs with an article and 40 pairs with no article.
+
+The command `pnpm -C apps/server help-second-search` compares the rules on the first half.
+A result is wrong if it has articles, but not the expected article. A result is good if it has the expected article.
+The counts are for the full tool: the first search, and then the second search if the first search finds nothing.
+The selection takes the rule with the fewest wrong results. It permits a loss of at most 1 good pair in 20, and it must keep the live case.
+
+This table gives the best permitted rule of each family on the first half (n = 82 pairs for each row):
+
+| Rule | Wrong results (n = 82 pairs) | Wrong, and no article answers (n = 40 pairs) | Good results (n = 42 pairs) |
+| --- | --- | --- | --- |
+| Before: only the minimum score 2.75 | 32 | 30 | 40 |
+| Minimum score 4 | 21 | 19 | 39 |
+| Share of the words 0.5 | 17 | 15 | 39 |
+| Share with word weights 0.3 | 19 | 16 | 38 |
+| 1 word in the title | 27 | 23 | 38 |
+| Margin of 1.5 between the first 2 articles | 18 | 16 | 38 |
+| 1 word in the title, and share 0.4 | 15 | 12 | 38 |
+| Score x share with word weights 1.5 | 17 | 14 | 38 |
+| **Score x share 2 (selected)** | **14** | **12** | **39** |
+
+The family "1 word in the title, and share with word weights" has no permitted rule that is better than the rule before.
+The articles have no tags, so no rule uses tags.
+
+The held-out half had 1 measurement, after the commit of the rule. `pnpm -C apps/server help-second-search --held-out` gives it again:
+
+| Held-out half | Before | After | n |
+| --- | --- | --- | --- |
+| Wrong results of the tool | 36 | 15 | 82 pairs |
+| Wrong results, and no article answers | 33 | 13 | 40 pairs |
+| Good results of the tool | 38 | 37 | 42 pairs |
+| Wrong results of the second search only | 26 | 5 | 46 pairs |
+| Good results of the second search only | 12 | 11 | 14 pairs |
+| Wrong results of each user text alone | 36 | 11 | 82 pairs |
+| Good results of each user text alone | 38 | 35 | 42 pairs |
+
+The rows for the second search have only the pairs for which the first search finds nothing.
+The rows for each user text alone show the second search for all pairs, as if the first search always finds nothing.
+
+These are the limits of the measurement:
+
+- An agent wrote the pairs, not a real caller. The query of the LLM in each pair is also a text of the agent, not the output of an LLM.
+- The first count was for each user text alone. With that count, no rule of the first list kept 19 of 20 good pairs.
+- Then the count changed to the full tool, and the 2 families with "score x share" came into the list. The held-out half had no run at that time.
+- The limit of 1 lost pair in 20 is for the full tool. Only 8 pairs with an article come to the second search in the first half, and 14 in the held-out half.
+- For the second search only, the loss is larger: 1 of 8 good pairs in the first half, and 1 of 12 in the held-out half.
+- With no lost pair of the second search, the selection gives "score x share 1.5": 20 wrong results in place of 14 (n = 82 pairs).
+- For each user text alone in the first half, 40 good pairs become 33 (n = 42 pairs).
+- The query set has 42 queries that expect an article. With each query as the user text, 30 good results become 23 (n = 42 queries).
+- A long text with many other words has a small share, so the rule can remove the correct article.
+  An example is "I have tried three times now and I cannot log in to my account, what do I do?" (n = 1 pair).
+- The pairs have no contractions. A test changes the pairs to contractions such as "don't" and gets the same articles.
+- After the change, most wrong results come from the first search: 10 of 15 in the held-out half (n = 82 pairs). This change does not repair them.
+
+The rule is for the lexical retriever. The embeddings retriever does not use the option `userText`, so it keeps the minimum cosine score of 0.36.
+Its score is not a sum of words, so a long text does not add to the score. No measurement with the pairs exists, because the model file was not on the disk.
+
+The test `apps/server/scripts/help-second-search.test.ts` keeps the selected rule and the counts for the rule before and after.
+It also makes sure that the tool gives the same articles as the command for each of the 164 pairs.
 
 ## Config
 
@@ -280,7 +358,10 @@ The task uses only the dependencies that the repo already has. It adds no new de
 - A change of the default retriever. The default stays `lexical` until helpemb-3 and helpemb-4 are done.
 - A CI step that downloads the model. The CI tests use a fake runner and need no model file.
 - A recording of the eval set `agent-tools`, which has turns that need `search_help`. The live record run waits for Vipin. Also not done: scenarios for faithfulness to the articles and for a prompt injection in an article.
-- A stricter rule for an article of the second search. It needs pairs of an LLM query and a user text, also for questions that no article answers.
+- A test of the rule of the second search with pairs from real calls. The present pairs are texts of an agent.
+- A measurement of the second search with the minilm retriever. It needs the model file on the disk.
+- A better rule for a long user text, for example a limit for the number of counted words. It needs new pairs, because the held-out half is no longer new.
+- A stronger rule for the first search. In the 2 halves, the first search gives a wrong article for 15 of 80 pairs that no article answers (n = 80 pairs).
 - A second live call with the tool, after the repair of the search miss of 2026-12-28. It is a human step.
 - A recording of the eval scenarios with `PROMPT_VERSION=voice-v4` and the help search on. The live record run waits for Vipin.
 - The tool `search_help` with the fake LLM. With the fake LLM, the help search stays off.
@@ -297,9 +378,10 @@ Steps of the live call:
 1. Set `VOICE_ADAPTERS=real` in `.env` at the repo root. With `PROMPT_VERSION=voice-v3.3`, also set `HELP_SEARCH=on`.
 2. From the repo root, start the app with pnpm dev.
 3. Open the web client and start a call.
-4. Ask "How long does delivery take?". Then ask 1 more question that an article answers, and 1 question that no article answers.
-5. Listen to each answer. Make sure that each answer agrees with the articles.
-6. Read `GET /sessions/<session id>`. Find the `search_help` tool calls and their results.
+4. Ask "How long does delivery take?". Then ask 1 more question that an article answers.
+5. Ask 1 question that no article answers, for example "Do I get points when I order items with my account?". The agent must say that it does not have the information.
+6. Listen to each answer. Make sure that each answer agrees with the articles.
+7. Read `GET /sessions/<session id>`. Find the `search_help` tool calls and their results.
 
 The measurement on the CPU of the deploy host is a human step (helpemb-3). Reason: an agent has no access to the deploy host.
 

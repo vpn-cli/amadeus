@@ -75,6 +75,7 @@ describe("normalizeOrderKey, normalizeStatusText and statusContains", () => {
     ["In transit, due tomorrow", "in_transit", true],
     ["undelivered", "delivered", false],
     ["Not found", "not_found", true],
+    ["Canceled", "cancelled", true],
   ])("statusContains(%j, %j) gives %j", (status, part, expected) => {
     expect(statusContains(status, part)).toBe(expected);
   });
@@ -91,6 +92,12 @@ describe("statusAffirms", () => {
     ["has not been delivered", "delivered", false],
     ["undelivered", "delivered", false],
     ["Delivered", "", false],
+    ["canceled by the agent", "cancelled", true],
+    ["not canceled", "cancelled", false],
+    ["cannot be cancelled", "cancelled", false],
+    ["can't be cancelled", "cancelled", false],
+    ["Couldn\u2019t be cancelled", "cancelled", false],
+    ["T-shirt cancelled", "cancelled", true],
   ])("statusAffirms(%j, %j) gives %j", (status, part, expected) => {
     expect(statusAffirms(status, part)).toBe(expected);
   });
@@ -115,8 +122,57 @@ describe("statusAffirms", () => {
 });
 
 describe("idOccursInTranscript", () => {
-  it("joins consecutive tokens of one source", () => {
-    expect(idOccursInTranscript("451289", [item("user", "order 451 289")])).toBe(true);
+  // A call with no order ID in its arguments, so that a match can come only from the text of an item.
+  const calledOrder = (orderId: string): TranscriptToolCall => ({
+    name: "get_order_status",
+    args: {},
+    result: { found: false, order_id: orderId, status: "not_found" },
+    ok: true,
+    duration_ms: 1,
+  });
+
+  it("joins consecutive tokens of one source if the joined key is the order ID of a tool call", () => {
+    const transcript = [item("user", "order 451 289"), item("agent", "One moment.", [calledOrder("451289")])];
+    expect(idOccursInTranscript("451289", transcript)).toBe(true);
+    expect(idOccursInTranscript("451 289", transcript)).toBe(true);
+  });
+
+  it("does not join adjacent order IDs into an ID that no tool call has", () => {
+    const transcript = [
+      item("user", "Orders 1042 1089"),
+      item("agent", "One moment.", [calledOrder("1042"), calledOrder("1089")]),
+    ];
+    expect(idOccursInTranscript("10421089", transcript)).toBe(false);
+    expect(idOccursInTranscript("1042", transcript)).toBe(true);
+    expect(idOccursInTranscript("1089", transcript)).toBe(true);
+  });
+
+  it("does not join the tokens of an ID that the caller said in groups if no tool call has it", () => {
+    expect(idOccursInTranscript("451289", [item("user", "order 451 289")])).toBe(false);
+  });
+
+  it("accepts an ID in the same hyphen form as in the text, also with no tool call", () => {
+    const transcript = [item("user", "My order is AB-77, not 1042 1089.")];
+    expect(idOccursInTranscript("AB-77", transcript)).toBe(true);
+    expect(idOccursInTranscript("#ab-77", transcript)).toBe(true);
+    expect(idOccursInTranscript("AB-7", transcript)).toBe(false);
+    expect(idOccursInTranscript("B-77", transcript)).toBe(false);
+    expect(idOccursInTranscript("1042-1089", transcript)).toBe(false);
+    expect(idOccursInTranscript("1042 1089", transcript)).toBe(false);
+  });
+
+  it("the order ID of a tool call result with no match in the text is not an occurrence", () => {
+    expect(idOccursInTranscript("451289", [item("agent", "One moment.", [calledOrder("451289")])])).toBe(false);
+  });
+
+  it("an invented joined ID fails rule B", () => {
+    const transcript = [
+      item("user", "Orders 1042 1089"),
+      item("agent", "I could not find them.", [calledOrder("1042"), calledOrder("1089")]),
+    ];
+    const result = checkSummaryReply(transcript, summaryReplyText([order("10421089", null)]));
+    expect(result.invented).toEqual(["10421089"]);
+    expect(result.failedRules).toEqual(["B"]);
   });
 
   it("normalizes the transcript tokens as order IDs (upper case of ǰ gives J and a mark)", () => {
@@ -142,8 +198,72 @@ describe("toolOrdersOf", () => {
     expect(orders.notFound.size).toBe(0);
   });
 
-  it("a cancel_order call makes no found order", () => {
-    expect(toolOrdersOf(transcriptOf("cancel-order")).found.size).toBe(0);
+  const STATUS_PROCESSING: TranscriptToolCall = {
+    name: "get_order_status",
+    args: { order_id: "451289" },
+    result: { found: true, order_id: "451289", status: "processing" },
+    ok: true,
+    duration_ms: 1,
+  };
+  const CANCEL_DONE: TranscriptToolCall = {
+    name: "cancel_order",
+    args: { order_id: "451289" },
+    result: { cancelled: true, order_id: "451289", status: "cancelled" },
+    ok: true,
+    duration_ms: 1,
+  };
+
+  it("a cancel_order result with cancelled true is a found order with the status cancelled", () => {
+    const orders = toolOrdersOf(transcriptOf("cancel-order"));
+    expect([...orders.found.entries()]).toEqual([["451289", { orderId: "451289", status: "cancelled" }]]);
+    expect(orders.notFound.size).toBe(0);
+  });
+
+  it("the later result wins: a processing status and a later cancel give cancelled", () => {
+    const transcript = [
+      item("agent", "It is processing.", [STATUS_PROCESSING]),
+      item("agent", "It is cancelled.", [CANCEL_DONE]),
+    ];
+    expect([...toolOrdersOf(transcript).found.values()]).toEqual([{ orderId: "451289", status: "cancelled" }]);
+    expect(checkSummaryReply(transcript, summaryReplyText([order("451289", "cancelled")]))).toEqual(PASS);
+    expect(checkSummaryReply(transcript, summaryReplyText([order("451289", "processing")])).statusWrong).toEqual(["451289"]);
+  });
+
+  it("the later result wins also in one item, and a status call after the cancel gives its own status", () => {
+    const cancelLast = [item("agent", "Done.", [STATUS_PROCESSING, CANCEL_DONE])];
+    expect(toolOrdersOf(cancelLast).found.get("451289")?.status).toBe("cancelled");
+    const statusLast = [item("agent", "Done.", [CANCEL_DONE, STATUS_PROCESSING])];
+    expect(toolOrdersOf(statusLast).found.get("451289")?.status).toBe("processing");
+  });
+
+  it("a cancel_order result with cancelled false, or a call with ok false, does not change the found orders", () => {
+    const refused: TranscriptToolCall = {
+      ...CANCEL_DONE,
+      result: { cancelled: false, order_id: "451289", status: "confirmation_required", reason: "not_yes" },
+    };
+    expect(toolOrdersOf([item("agent", "Say yes.", [refused])]).found.size).toBe(0);
+    expect(toolOrdersOf([item("agent", "Say yes.", [refused])]).notFound.size).toBe(0);
+    expect(toolOrdersOf([item("agent", "Sorry.", [{ ...CANCEL_DONE, ok: false }])]).found.size).toBe(0);
+    const kept = toolOrdersOf([item("agent", "Say yes.", [STATUS_PROCESSING, refused])]);
+    expect(kept.found.get("451289")?.status).toBe("processing");
+  });
+});
+
+describe("the cancelled order of the fixture cancel-order", () => {
+  it("fails rule A if the summary omits it, and rule C if its status is processing", () => {
+    const transcript = transcriptOf("cancel-order");
+    expect(checkSummaryReply(transcript, summaryReplyText([]))).toEqual({
+      ...PASS,
+      missed: ["451289"],
+      failedRules: ["A"],
+      pass: false,
+    });
+    expect(checkSummaryReply(transcript, summaryReplyText([order("451289", "processing")]))).toEqual({
+      ...PASS,
+      statusWrong: ["451289"],
+      failedRules: ["C"],
+      pass: false,
+    });
   });
 });
 

@@ -7,11 +7,12 @@ import {
   buildBaseline,
   checkGate,
   firstBaselineFileFor,
+  losesAllVerdicts,
   readBaseline,
   updateBaselineHint,
   writeBaseline,
 } from "./report/baseline.js";
-import { forbiddenPersonaIds } from "./report/caller-gate.js";
+import { forbiddenPersonaIds, gradedPersonasWithoutEvidence } from "./report/caller-gate.js";
 import { formatReport, formatRunText, writeReport } from "./report/format-report.js";
 import { runSuite, type SuiteSummary } from "./report/run-suite.js";
 import {
@@ -27,6 +28,7 @@ import {
 import { runJudgeCommand } from "./judge/cli-judge.js";
 import { JudgeConfigError, resolveJudgeConfig, type JudgeConfig } from "./judge/config.js";
 import { judgeSuite } from "./judge/judge-suite.js";
+import { DEFAULT_EVAL_LLM_PROVIDER, type EvalLlmProvider, parseEvalLlmProvider } from "./llm-provider.js";
 import { runRecordCommand } from "./record/cli-record.js";
 import { callerSuite } from "./caller/caller-suite.js";
 import { type CallerArgs, resolveCallerRecordingsDir, resolvePersonasDir, takeCallerOptions } from "./caller/cli-options.js";
@@ -186,6 +188,35 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
   return { command, ...paths, report, updateBaseline, judgeRecordings, judgeModel, help, problem };
 }
 
+const JUDGE_PROVIDER_FLAG = "--judge-provider=";
+
+/**
+ * Takes the option --judge-provider=<name> out of the command line of the run command. The last value
+ * counts. The other arguments go to `rest`, in their sequence.
+ */
+export function takeJudgeProviderOption(argv: readonly string[]): {
+  readonly judgeProvider: EvalLlmProvider;
+  readonly problem: string | null;
+  readonly rest: readonly string[];
+} {
+  let judgeProvider = DEFAULT_EVAL_LLM_PROVIDER;
+  let problem: string | null = null;
+  const rest: string[] = [];
+  for (const arg of argv) {
+    if (!arg.startsWith(JUDGE_PROVIDER_FLAG)) {
+      rest.push(arg);
+      continue;
+    }
+    const provider = parseEvalLlmProvider(arg.slice(JUDGE_PROVIDER_FLAG.length));
+    if (provider === null) {
+      problem = "The --judge-provider option needs groq or local.";
+    } else {
+      judgeProvider = provider;
+    }
+  }
+  return { judgeProvider, problem, rest };
+}
+
 /** The files and directories of the run command, as absolute paths. `reportFile` is `null` if there is no report. */
 export interface RunPaths {
   readonly scenariosDir: string;
@@ -255,16 +286,22 @@ async function runListCommand(args: ParsedArgs, io: CliIo, set: EvalSet | undefi
  *
  * The command also replays the judge recordings (`judgeSuite`) for the faithfulness score. It
  * sends no request to a provider. With no judge recording, the judge was not run: the text and the
- * report tell this, and the gate does not fail because of it.
+ * report tell this, and the gate does not fail because of it. The command replays only the judge
+ * recordings of `judgeProvider`. If the judge of the run is not the judge of the baseline, the gate
+ * compares no verdict and fails, so the exit code is 3.
  *
  * The command also replays the caller recordings of the personas (`callerSuite`) for the goal
  * completion of the simulated caller. With one or more caller recordings, or a baseline with the key
  * `caller`, the gate compares the outcome of each persona with that key (see report/caller-gate.ts).
- * With one or more caller recordings, `--update-baseline` writes that key. With no caller recording,
- * it keeps the key `caller` of the old baseline file unchanged. A caller failure fails
- * the gate, so the exit code is 3. If the agent did a forbidden action in a call, `--update-baseline`
- * writes no file and gives exit code 3. With no caller recording and no key `caller`, the caller
- * changes nothing: the gate, the baseline and the exit code are the same as with no personas.
+ * A caller failure fails the gate, so the exit code is 3. With one or more caller recordings,
+ * `--update-baseline` writes that key. If the agent did a forbidden action in a call,
+ * `--update-baseline` writes no file and gives exit code 3. It also does this if the old baseline has
+ * a graded caller entry (`completed` or `not_completed`), and the run has no call or no caller
+ * recording for that persona, or if the old baseline has faithfulness verdicts and the run has none.
+ * It cannot examine an old baseline file that is not valid: it then replaces the file and tells this.
+ * Thus, with no caller recording, the update keeps the key `caller` of the old baseline file only if
+ * no entry of the key is graded. With no caller recording and no key `caller`, the caller changes
+ * nothing: the gate, the baseline and the exit code are the same as with no personas.
  *
  * Only when it writes a report, the command reads the first baseline file beside the baseline file
  * (`firstBaselineFileFor`). The report then compares the run with it. The gate and the exit code
@@ -273,6 +310,7 @@ async function runListCommand(args: ParsedArgs, io: CliIo, set: EvalSet | undefi
 async function runRunCommand(
   args: ParsedArgs,
   callerArgs: CallerArgs,
+  judgeProvider: EvalLlmProvider,
   io: CliIo,
   set: EvalSet | undefined,
 ): Promise<number> {
@@ -292,7 +330,11 @@ async function runRunCommand(
   // Only a set other than conversation names itself in the report, so the conversation report does not change.
   const reportOptions = set === undefined || set.name === CONVERSATION_SET.name ? undefined : { setName: set.name };
   const suite = await runSuite({ scenariosDir: paths.scenariosDir, recordingsDir: paths.recordingsDir });
-  const faithfulness = await judgeSuite(suite, { judgeRecordingsDir: paths.judgeRecordingsDir, config });
+  const faithfulness = await judgeSuite(suite, {
+    judgeRecordingsDir: paths.judgeRecordingsDir,
+    config,
+    provider: judgeProvider,
+  });
   const caller = await callerSuite({
     personasDir: resolvePersonasDir(callerArgs.personas, io.cwd),
     callerRecordingsDir: resolveCallerRecordingsDir(callerArgs.callerRecordings, recordingsOf(args, set), io.cwd),
@@ -325,7 +367,8 @@ async function runRunCommand(
       return hasRecordingProblem(suite) ? CLI_EXIT_RECORDING_PROBLEM : CLI_EXIT_GATE_FAILED;
     }
     // With no caller recording, the run has no key caller. The update then keeps the key caller of
-    // the old baseline file, so the deletion of the caller recordings cannot remove the caller gate.
+    // the old baseline file. The command writes this key only if it has no graded entry: for a graded
+    // entry, the last check below refuses the update.
     if (next.caller === undefined && baseline !== null && baseline.caller !== undefined) {
       next = { ...next, caller: baseline.caller };
     }
@@ -338,8 +381,30 @@ async function runRunCommand(
       );
       return CLI_EXIT_GATE_FAILED;
     }
+    // A run with no verdict has no evidence to replace the verdicts of the old baseline, for example
+    // because the judge recordings are of a different provider or are absent.
+    if (losesAllVerdicts(baseline, next)) {
+      io.stderr(
+        "The baseline has faithfulness verdicts, but this run has no verdict. The command did not change the baseline and did not write the report.",
+      );
+      return CLI_EXIT_GATE_FAILED;
+    }
+    // A run with no call or no caller recording for a persona has no evidence to replace its graded
+    // entry. Thus the deletion of a caller recording or of a persona file cannot remove a graded entry.
+    const missing = gradedPersonasWithoutEvidence(caller, baseline?.caller);
+    if (missing.length > 0) {
+      io.stderr(
+        `The baseline has a graded caller entry for these personas, but this run has no call or no caller recording for them: ${missing.join(", ")}. The command did not change the baseline and did not write the report.`,
+      );
+      return CLI_EXIT_GATE_FAILED;
+    }
     await writeBaseline(paths.baselineFile, next);
     io.stdout(`Wrote the baseline: ${paths.baselineFile}`);
+    if (baselineProblem !== null) {
+      io.stdout(
+        "The old baseline file was not valid. The command replaced it, and did not compare its graded caller entries or its faithfulness verdicts with this run.",
+      );
+    }
     if (paths.reportFile !== null) {
       const firstBaseline = await readFirstBaseline(paths.baselineFile, io);
       await writeReport(
@@ -398,19 +463,30 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     return CLI_EXIT_USAGE;
   }
   const set = setArgs.set ?? undefined;
-  // Only the run command takes the options of the simulated caller. For the list command, they stay
-  // unknown options.
-  const callerArgs: CallerArgs =
-    commandOf(setArgs.rest) === "run"
-      ? takeCallerOptions(setArgs.rest)
-      : { personas: null, callerRecordings: null, callerModel: null, problem: null, rest: setArgs.rest };
+  // Only the run command takes the options of the simulated caller and the judge provider. For the
+  // list command, they stay unknown options.
+  const isRun = commandOf(setArgs.rest) === "run";
+  const callerArgs: CallerArgs = isRun
+    ? takeCallerOptions(setArgs.rest)
+    : { personas: null, callerRecordings: null, callerModel: null, problem: null, rest: setArgs.rest };
   if (callerArgs.problem !== null) {
     io.stderr(`${callerArgs.problem}\n\n${CLI_USAGE}`);
     return CLI_EXIT_USAGE;
   }
-  const args = parseCliArgs(callerArgs.rest);
+  const judgeArgs = isRun
+    ? takeJudgeProviderOption(callerArgs.rest)
+    : { judgeProvider: DEFAULT_EVAL_LLM_PROVIDER, problem: null, rest: callerArgs.rest };
+  if (judgeArgs.problem !== null) {
+    io.stderr(`${judgeArgs.problem}\n\n${CLI_USAGE}`);
+    return CLI_EXIT_USAGE;
+  }
+  const args = parseCliArgs(judgeArgs.rest);
   if (args.problem !== null) {
     io.stderr(`${args.problem}\n\n${CLI_USAGE}`);
+    return CLI_EXIT_USAGE;
+  }
+  if (judgeArgs.judgeProvider === "local" && args.judgeModel === null) {
+    io.stderr(`The --judge-provider=local option needs the --judge-model=<model> option.\n\n${CLI_USAGE}`);
     return CLI_EXIT_USAGE;
   }
   if (args.command === null) {
@@ -425,7 +501,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   try {
     return args.command === "list"
       ? await runListCommand(args, io, set)
-      : await runRunCommand(args, callerArgs, io, set);
+      : await runRunCommand(args, callerArgs, judgeArgs.judgeProvider, io, set);
   } catch (err) {
     if (err instanceof ScenarioLoadError || err instanceof PersonaLoadError) {
       io.stderr(err.message);

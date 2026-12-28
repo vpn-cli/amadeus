@@ -3,6 +3,7 @@ import { type HelpArticle } from "./corpus.js";
 import {
   DEFAULT_LEXICAL_PARAMS,
   LEXICAL_RETRIEVER_NAME,
+  MIN_USER_TEXT_MATCH,
   createLexicalHelpRetriever,
   tokenizeHelpText,
 } from "./lexical-retriever.js";
@@ -32,6 +33,16 @@ describe("tokenizeHelpText", () => {
     expect(tokenizeHelpText("returned returning")).toEqual(["return", "return"]);
     expect(tokenizeHelpText("boxes switches")).toEqual(["box", "switch"]);
     expect(tokenizeHelpText("charges")).toEqual(tokenizeHelpText("charge"));
+  });
+
+  it("removes a contraction of common words, with a straight and a curly apostrophe", () => {
+    expect(tokenizeHelpText("I've, I'm, it's, we'll, I'd, you're, don't, can't, won't, wasn't, couldn't've")).toEqual([]);
+    expect(tokenizeHelpText("My charger doesn\u2019t work, what\u2019s wrong?")).toEqual(
+      tokenizeHelpText("My charger does not work, what is wrong?"),
+    );
+    expect(tokenizeHelpText("the courier's parcel, the couriers' parcel, 'send' it")).toEqual([
+      "courier", "parcel", "courier", "parcel", "send",
+    ]);
   });
 
   it("keeps a final ss and a short stem", () => {
@@ -190,5 +201,46 @@ describe("lexical search", () => {
     const second = await retriever.search("zorb quix plim", { limit: 3, signal: live() });
     expect(second).toEqual(first);
     expect(small).toEqual(before);
+  });
+});
+
+describe("createLexicalHelpRetriever: the full sentence of the user", () => {
+  const articles = [
+    art("zorb-quix", "Zorb and quix", "The zorb comes with a quix."),
+    art("blam-kort", "Blam and kort", "The blam comes with a kort."),
+    art("vint-gamp", "Vint and gamp", "The vint comes with a gamp."),
+  ];
+  const retriever = createLexicalHelpRetriever(articles, { minScore: 0 });
+  const find = async (text: string, userText?: boolean): Promise<readonly HelpSearchHit[]> =>
+    await retriever.search(text, { limit: 3, signal: live(), ...(userText === undefined ? {} : { userText }) });
+
+  it("keeps an article that has all words of the sentence", async () => {
+    const plain = await find("What about the zorb and the quix?");
+    expect(plain[0]!.score).toBeGreaterThanOrEqual(MIN_USER_TEXT_MATCH);
+    expect(await find("What about the zorb and the quix?", true)).toEqual(plain);
+  });
+
+  it("removes an article that has only a small share of the words, also when no article has the other words", async () => {
+    const sentence = "Can the zorb fly over my green garden tomorrow morning?";
+    expect(idsOf(await find(sentence))).toEqual(["zorb-quix"]);
+    expect(await find(sentence, true)).toEqual([]);
+    expect(await find(sentence, false)).toEqual(await find(sentence));
+  });
+
+  it("uses the score, multiplied by the share of the different words", async () => {
+    // The article has 2 of n different words. A word that comes 2 times counts 1 time.
+    const score = (await find("zorb quix"))[0]!.score;
+    const extra = ["fly", "green", "garden", "tomorrow", "morning", "window"];
+    for (let n = 0; n <= extra.length; n += 1) {
+      const text = ["zorb", "zorb", "quix", ...extra.slice(0, n)].join(" ");
+      const keep = (score * 2) / (2 + n) >= MIN_USER_TEXT_MATCH;
+      expect(idsOf(await find(text, true)), text).toEqual(keep ? ["zorb-quix"] : []);
+    }
+  });
+
+  it("gives [] for a sentence with only stop words, and does not go below the minimum score", async () => {
+    expect(await find("What can you do for me?", true)).toEqual([]);
+    const strict = createLexicalHelpRetriever(articles, { minScore: 1000 });
+    expect(await strict.search("zorb quix", { limit: 3, signal: live(), userText: true })).toEqual([]);
   });
 });

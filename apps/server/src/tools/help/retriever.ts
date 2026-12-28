@@ -17,6 +17,11 @@ export interface HelpSearchOptions {
   readonly limit: number;
   /** The AbortSignal of the turn. The search stops when it is aborted. */
   readonly signal: AbortSignal;
+  /**
+   * true: the text is the full sentence of the user, not a search query of the model. The retriever can
+   * then ask for a stronger match. Not given: the text is a search query.
+   */
+  readonly userText?: boolean;
 }
 
 export interface HelpRetriever {

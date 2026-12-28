@@ -1,6 +1,13 @@
 import { fileURLToPath } from "node:url";
 import type { LlmAdapter } from "@amadeus/server/src/adapters/types.js";
-import { readRecording, type Recording, RecordingFileError, recordingFileFor } from "../replay/recording-store.js";
+import type { EvalLlmProvider } from "../llm-provider.js";
+import {
+  readRecording,
+  type Recording,
+  RecordingFileError,
+  recordingFileFor,
+  recordingProviderOf,
+} from "../replay/recording-store.js";
 import { LlmReplayer, ReplayMissError } from "../replay/replay-llm.js";
 import { buildLlmRequest, type LlmRequest } from "../replay/request-key.js";
 import { scenarioRan, type ScenarioSummary, type SuiteSummary } from "../report/run-suite.js";
@@ -22,6 +29,12 @@ export interface JudgeSuiteOptions {
   readonly judgeRecordingsDir?: string;
   /** Default: `resolveJudgeConfig()`. */
   readonly config?: JudgeConfig;
+  /**
+   * The judge provider of the run. Default: groq. `planJudge` and `recordJudge` reuse a recorded
+   * response only from a judge recording of this provider, and `judgeSuite` replays only such a
+   * recording.
+   */
+  readonly provider?: EvalLlmProvider;
 }
 
 /**
@@ -117,9 +130,14 @@ async function replayTurn(
  * its request. Else it is not judged, with a cause: "no_recording", "bad_recording",
  * "stale_recording" or "bad_output". A turn that is not judged is never a pass. The function sends
  * no request to a provider: it replays the judge recordings with `LlmReplayer`.
+ *
+ * It replays only a judge recording of the judge provider of the run. The verdicts of a different
+ * provider are not the verdicts of this judge, also with an equal model name. The turns of such a
+ * recording get the cause "stale_recording".
  */
 export async function judgeSuite(suite: SuiteSummary, options: JudgeSuiteOptions = {}): Promise<FaithfulnessSummary> {
   const config = options.config ?? resolveJudgeConfig();
+  const provider = options.provider ?? "groq";
   const turns: TurnFaithfulness[] = [];
   let judgeRan = false;
 
@@ -138,8 +156,9 @@ export async function judgeSuite(suite: SuiteSummary, options: JudgeSuiteOptions
     if (state.kind !== "missing") {
       judgeRan = true;
     }
+    const recordingProvider = state.kind === "valid" ? recordingProviderOf(state.recording) : null;
     const adapter =
-      state.kind === "valid"
+      state.kind === "valid" && recordingProvider === provider
         ? new LlmReplayer({ recording: state.recording }).adapter({ name: "replay", model: config.model })
         : null;
 
@@ -158,11 +177,18 @@ export async function judgeSuite(suite: SuiteSummary, options: JudgeSuiteOptions
           notJudged: "bad_recording",
           detail: `The judge recording file is not valid: ${state.problems.join("; ")}`,
         });
+      } else if (recordingProvider !== null) {
+        turns.push({
+          ...base,
+          verdict: null,
+          notJudged: "stale_recording",
+          detail: `The judge recording was made by the provider ${recordingProvider}, not by the judge provider ${provider} of this run. Record the judge again.`,
+        });
       } else {
         turns.push({ ...base, verdict: null, notJudged: "no_recording", detail: "The scenario has no judge recording file." });
       }
     }
   }
 
-  return { model: config.model, promptVersion: JUDGE_PROMPT_VERSION, judgeRan, turns };
+  return { model: config.model, provider, promptVersion: JUDGE_PROMPT_VERSION, judgeRan, turns };
 }
