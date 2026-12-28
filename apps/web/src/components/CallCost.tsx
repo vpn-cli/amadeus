@@ -10,8 +10,12 @@ const LABEL = "shrink-0 text-xs text-muted sm:w-32 sm:pt-0.5";
 const AMOUNT_KNOWN = "min-w-0 font-mono text-sm text-text tabular-nums";
 const AMOUNT_UNKNOWN = "min-w-0 text-sm text-muted";
 
-const CELL = "px-3 py-2 align-baseline first:pl-4 last:pr-4";
-const HEAD_CELL = `${CELL} text-left font-normal`;
+const HEAD_CELL = "px-3 py-2 align-baseline font-normal first:pl-4 last:pr-4";
+// On narrow screens a row is a stack: the stage beside the name, then the usage and the cost below the name.
+// Thus the cost is in view with no sideways scroll. On wide screens the row is a table row.
+const LINE = "flex flex-wrap items-baseline gap-y-1 py-3 sm:table-row sm:py-0";
+const CELL = "align-baseline sm:px-3 sm:py-2 sm:first:pl-4 sm:last:pr-4";
+const STACKED_CELL = `${CELL} w-full pr-4 pl-14 sm:w-auto`;
 
 /**
  * Shows the cost of a saved call: the total, the cost for each minute and one row for each usage line.
@@ -58,18 +62,18 @@ export function CallCost({ cost }: CallCostProps) {
         <div className="mt-3 overflow-x-auto rounded-md border border-line">
           <table data-testid="call-cost-lines" className="w-full border-collapse text-sm">
             <caption className="sr-only">Cost of each stage of the call</caption>
-            <thead>
+            <thead className="sr-only sm:not-sr-only">
               <tr className="border-b border-line bg-raised text-xs text-muted">
-                <th scope="col" className={HEAD_CELL}>
+                <th scope="col" className={`${HEAD_CELL} text-left`}>
                   Stage
                 </th>
-                <th scope="col" className={HEAD_CELL}>
+                <th scope="col" className={`${HEAD_CELL} text-left`}>
                   Adapter
                 </th>
-                <th scope="col" className={HEAD_CELL}>
+                <th scope="col" className={`${HEAD_CELL} text-left`}>
                   Usage
                 </th>
-                <th scope="col" className={`${CELL} text-right font-normal`}>
+                <th scope="col" className={`${HEAD_CELL} text-right`}>
                   Cost
                 </th>
               </tr>
@@ -81,23 +85,24 @@ export function CallCost({ cost }: CallCostProps) {
                   data-testid="call-cost-line"
                   data-stage={line.stage.toLowerCase()}
                   data-known={line.known ? "true" : "false"}
+                  className={LINE}
                 >
                   <th
                     scope="row"
                     data-testid="call-cost-line-stage"
-                    className={`${CELL} text-left font-mono text-xs font-normal whitespace-nowrap text-muted`}
+                    className={`${CELL} w-14 pl-4 text-left font-mono text-xs font-normal whitespace-nowrap text-muted sm:w-auto`}
                   >
                     {line.stage}
                   </th>
-                  <td data-testid="call-cost-line-name" className={`${CELL} font-mono text-xs text-text`}>
+                  <td data-testid="call-cost-line-name" className={`${CELL} min-w-0 flex-1 pr-4 font-mono text-xs text-text`}>
                     {line.name}
                   </td>
-                  <td data-testid="call-cost-line-quantity" className={`${CELL} text-muted tabular-nums`}>
+                  <td data-testid="call-cost-line-quantity" className={`${STACKED_CELL} text-muted tabular-nums`}>
                     {line.quantity}
                   </td>
                   <td
                     data-testid="call-cost-line-cost"
-                    className={`${CELL} text-right ${line.known ? "font-mono whitespace-nowrap text-text tabular-nums" : "text-muted"}`}
+                    className={`${STACKED_CELL} sm:text-right ${line.known ? "font-mono whitespace-nowrap text-text tabular-nums" : "text-muted"}`}
                   >
                     {line.cost}
                   </td>

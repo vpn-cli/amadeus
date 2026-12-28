@@ -1320,6 +1320,23 @@ async function main(): Promise<void> {
         inspectorCostLines === costLineCount,
         `Expected ${costLineCount} cost lines in the inspector (the lines of GET ${sessionPath}/cost), got ${inspectorCostLines}`,
       );
+      // On a phone, each cost is in view: the box of the cost lines has no sideways scroll.
+      const wideViewport = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 844 });
+      const costBox = await page
+        .getByTestId("inspector-cost")
+        .getByTestId("call-cost-lines")
+        .evaluate((table) => ({
+          scroll: table.parentElement?.scrollWidth ?? -1,
+          client: table.parentElement?.clientWidth ?? -2,
+        }));
+      if (wideViewport !== null) {
+        await page.setViewportSize(wideViewport);
+      }
+      assert(
+        costBox.scroll === costBox.client,
+        `Expected no sideways scroll of the cost lines at 390 x 844, got ${JSON.stringify(costBox)}`,
+      );
       const inspectorCostTotal =
         (
           await page
