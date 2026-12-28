@@ -84,7 +84,12 @@ function setupMocks(): { nodes: Array<{ name: string; port: FakePort }>; sockets
   );
   Object.defineProperty(navigator, "mediaDevices", {
     configurable: true,
-    value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: vi.fn() }] })) },
+    value: {
+      getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: vi.fn() }] })),
+      enumerateDevices: vi.fn(async () => [
+        { kind: "audiooutput", deviceId: "default", label: "Speakers (Room box) (Bluetooth)" },
+      ]),
+    },
   });
   return { nodes, sockets };
 }
@@ -214,7 +219,9 @@ describe("VoiceCallController echo guard", () => {
       bargeInCount: 0,
       echoOnsetCount: 1,
       lastEchoDelayMs: 700,
+      outputDeviceType: "bluetooth",
     });
+    expect(JSON.stringify(call.ctrl.getSnapshot())).not.toContain("Room box");
   });
 
   it("stops the agent at once for a caller, also with an echo earlier in the reply", async () => {

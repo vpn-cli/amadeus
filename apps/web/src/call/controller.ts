@@ -24,6 +24,7 @@ import {
   SampleHistory,
 } from "../audio/echo-reference.js";
 import { createLevelTap, type LevelTap } from "../audio/level-tap.js";
+import { readOutputDeviceType, type OutputDeviceType } from "../audio/output-device.js";
 import captureWorkletUrl from "../audio/capture.worklet.js?worker&url";
 import {
   PLAYBACK_SAMPLE_RATE,
@@ -156,6 +157,8 @@ export interface CallTelemetry {
   readonly echoOnsetCount: number;
   /** The delay of the last echo, from the playback worklet to the microphone. */
   readonly lastEchoDelayMs: number | null;
+  /** The type of the default audio output at the start of the call. It never holds the device name. */
+  readonly outputDeviceType: OutputDeviceType | null;
 }
 
 export interface VoiceCallSnapshot {
@@ -230,6 +233,7 @@ export const INITIAL_TELEMETRY: CallTelemetry = {
   lastDetectToStopMs: null,
   echoOnsetCount: 0,
   lastEchoDelayMs: null,
+  outputDeviceType: null,
 };
 
 export function resolveInitialMode(
@@ -525,6 +529,7 @@ interface MutableRuntime {
   lastDetectToStopMs: number | null;
   echoOnsetCount: number;
   lastEchoDelayMs: number | null;
+  outputDeviceType: OutputDeviceType | null;
 }
 
 function createInitialRuntime(): MutableRuntime {
@@ -590,6 +595,7 @@ function createInitialRuntime(): MutableRuntime {
     lastDetectToStopMs: null,
     echoOnsetCount: 0,
     lastEchoDelayMs: null,
+    outputDeviceType: null,
   };
 }
 
@@ -895,6 +901,10 @@ export class VoiceCallController {
       return;
     }
     rt.mediaStream = stream;
+    // The microphone permission also gives the names of the outputs, so this asks for nothing.
+    void readOutputDeviceType(navigator.mediaDevices).then((type) => {
+      rt.outputDeviceType = type;
+    });
 
     // F6: Call resume() after getUserMedia; fail cleanly if a context stays suspended.
     try {
@@ -2111,6 +2121,7 @@ export class VoiceCallController {
       lastDetectToStopMs: rt.lastDetectToStopMs,
       echoOnsetCount: rt.echoOnsetCount,
       lastEchoDelayMs: rt.lastEchoDelayMs,
+      outputDeviceType: rt.outputDeviceType,
     };
     this.#snapshot = {
       ...this.#snapshot,
