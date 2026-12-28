@@ -130,6 +130,15 @@ describe("search_help: the second search with the user text", () => {
     expect(retriever.queries).toEqual([LIVE_QUERY, LIVE_USER_TEXT]);
   });
 
+  it("gives the not_found result of the first search when the second search fails", async () => {
+    const retriever = recordingRetriever((query) =>
+      query === LIVE_QUERY ? Promise.resolve([]) : Promise.reject(new Error("model run failed")),
+    );
+    const result = await createSearchHelpTool(retriever).run({ query: LIVE_QUERY }, toolCtx(), LIVE_USER_TEXT);
+    expect(retriever.queries).toEqual([LIVE_QUERY, LIVE_USER_TEXT]);
+    expect(result).toEqual(notFound(LIVE_QUERY));
+  });
+
   it.each([
     ["an empty user text", ""],
     ["a user text of spaces", "   "],

@@ -174,7 +174,15 @@ export function createSearchHelpTool(retriever: HelpRetriever): UserTextTool<Sea
       }
       const spoken = userText.trim();
       if (spoken !== "" && spoken !== args.query) {
-        const spokenHits = await search(spoken);
+        let spokenHits: readonly HelpSearchHit[] = [];
+        try {
+          spokenHits = await search(spoken);
+        } catch (err) {
+          // The first search already gave a valid answer: no article. Only an abort replaces it.
+          if (signal.aborted) {
+            throw err;
+          }
+        }
         if (spokenHits.length > 0) {
           return foundResult(boundHelpText(spoken, SEARCH_HELP_MAX_QUERY_CHARS), spokenHits);
         }
