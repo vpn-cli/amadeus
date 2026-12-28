@@ -80,6 +80,7 @@ const RECORD_POLL_TIMEOUT_MS = 10000;
 const CLICK_TIMEOUT_MS = 30000;
 const STABLE_TIMEOUT_MS = 5000;
 const STABLE_GAP_MS = 100;
+const EXIT_FLUSH_TIMEOUT_MS = 5000;
 // The space between the bottom of the fixed page header and the top of the subject (px).
 const SUBJECT_MARGIN_PX = 16;
 
@@ -942,10 +943,14 @@ async function main(): Promise<number> {
 }
 
 // Exits after stdout is written: a pipe on Windows can write asynchronously.
+// The wait has a limit, because the reader of the pipe can stop to read.
 async function exitWith(code: number): Promise<never> {
-  await new Promise<void>((resolve) => {
-    process.stdout.write("", () => resolve());
-  });
+  await Promise.race([
+    new Promise<void>((resolve) => {
+      process.stdout.write("", () => resolve());
+    }),
+    new Promise<void>((resolve) => setTimeout(resolve, EXIT_FLUSH_TIMEOUT_MS)),
+  ]);
   process.exit(code);
 }
 
