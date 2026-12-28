@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import type { GetSessionResponse } from "@amadeus/protocol";
+import { CallCost } from "../components/CallCost.js";
+import { CallSummary } from "../components/CallSummary.js";
 import { buttonQuiet, buttonSecondary, eyebrow, panel } from "../components/ui.js";
 import type { SessionDataFetcher } from "../call/session-data.js";
 import { buildTurnReplay } from "./call-record.js";
@@ -8,7 +11,12 @@ import { formatClock, formatIsoTime } from "./format.js";
 import { playTurnTimeline, seekAndPlay } from "./replay-control.js";
 import { TurnCard } from "./TurnCard.js";
 import { buildTurnTimeline, type TurnTimeline } from "./turn-timeline.js";
-import { useInspectorData, type InspectorRecordState, type ObjectUrlPort } from "./useInspectorData.js";
+import {
+  useInspectorData,
+  type InspectorCostState,
+  type InspectorRecordState,
+  type ObjectUrlPort,
+} from "./useInspectorData.js";
 
 export interface InspectorPageProps {
   readonly sessionId: string;
@@ -75,23 +83,82 @@ function ReplayError({ record }: { readonly record: InspectorRecordState }) {
   );
 }
 
+/** The quiet line of a part that has no value: the form of the status line of CallSummary. */
+const QUIET_LINE = "rounded-md border border-line px-4 py-2 text-xs text-muted";
+
+/**
+ * The stored summary and the cost of the call. The summary comes from the key summary of
+ * GET /sessions/:id (no extra request). The cost comes from the cost state of useInspectorData.
+ * A missing part shows one quiet line, and the rest of the page does not wait for the cost.
+ */
+function SummaryAndCost({
+  summary,
+  cost,
+}: {
+  readonly summary: GetSessionResponse["summary"];
+  readonly cost: InspectorCostState;
+}) {
+  return (
+    <section
+      data-testid="inspector-summary-cost"
+      aria-labelledby="inspector-summary-cost-heading"
+      className={`${panel} space-y-4 p-5`}
+    >
+      <h2 id="inspector-summary-cost-heading" className={eyebrow}>
+        Summary and cost
+      </h2>
+      <div className="grid gap-8 lg:grid-cols-2 lg:items-start">
+        <div data-testid="inspector-summary" className="min-w-0">
+          {summary === null || summary === undefined ? (
+            <p data-testid="inspector-summary-none" className={QUIET_LINE}>
+              No summary is stored for this call
+            </p>
+          ) : (
+            <CallSummary summary={summary} />
+          )}
+        </div>
+        <div data-testid="inspector-cost" data-cost-state={cost.kind} className="min-w-0">
+          {cost.kind === "pending" && (
+            <p data-testid="inspector-cost-loading" role="status" className={QUIET_LINE}>
+              Loading the cost
+            </p>
+          )}
+          {cost.kind === "ready" && <CallCost cost={cost.cost} />}
+          {cost.kind === "none" && (
+            <p data-testid="inspector-cost-none" className={QUIET_LINE}>
+              The server has no cost for this call
+            </p>
+          )}
+          {cost.kind === "failed" && (
+            <p data-testid="inspector-cost-error" className={QUIET_LINE}>
+              {`No cost. ${cost.message}`}
+            </p>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 /**
  * The call inspector: the saved data of one call, turn by turn. It shows the transcript,
  * the tool calls, the errors and the stage times of each turn, and it plays the audio
  * record of the call when the server has one. Each value is text; the page sets no HTML.
  *
- * - Data: useInspectorData (GET /sessions/:id and the 3 record routes, through the fetcher).
- *   The fetcher holds the session token, so the token is in no prop and no text of the page.
- * - Layout: the call facts and the players come first (the players stick to the top on wide
- *   screens), then the turns as an ordered list on a rail. A turn shows what was said on the
- *   left, and the stage times and its replay buttons on the right.
+ * - Data: useInspectorData (GET /sessions/:id, the cost route and the 3 record routes, through
+ *   the fetcher). The fetcher holds the session token, so the token is in no prop and no text of the page.
+ * - Layout: the call facts, then the summary and the cost (side by side on wide screens, stacked
+ *   on narrow screens), then the players (they stick to the top on wide screens), then the turns
+ *   as an ordered list on a rail. A turn shows what was said on the left, and the stage times
+ *   and its replay buttons on the right.
  * - Only the tokens of src/styles/tokens.css and the class names of components/ui.ts.
  *   No motion: the stage times use WaterfallTable with reducedMotion true.
  *
  * Design pass: frontend-design (2026-12-26)
+ * Design pass: frontend-design (2026-12-28), the summary and the cost
  */
 export function InspectorPage({ sessionId, fetcher, onClose, closeLabel, objectUrls }: InspectorPageProps) {
-  const { session, record, reload } = useInspectorData(sessionId, fetcher, objectUrls);
+  const { session, record, cost, reload } = useInspectorData(sessionId, fetcher, objectUrls);
   const micRef = useRef<HTMLAudioElement>(null);
   const agentRef = useRef<HTMLAudioElement>(null);
 
@@ -199,6 +266,8 @@ export function InspectorPage({ sessionId, fetcher, onClose, closeLabel, objectU
             <Fact label="Turns" testId="inspector-turn-count" value={String(call.turns.length)} />
           </dl>
         </section>
+
+        <SummaryAndCost summary={session.data.summary} cost={cost} />
 
         {ready !== null && (
           <CallReplay

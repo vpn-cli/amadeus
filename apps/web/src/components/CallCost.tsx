@@ -89,7 +89,7 @@ export function CallCost({ cost }: CallCostProps) {
                   >
                     {line.stage}
                   </th>
-                  <td data-testid="call-cost-line-name" className={`${CELL} min-w-0 font-mono text-xs text-text`}>
+                  <td data-testid="call-cost-line-name" className={`${CELL} font-mono text-xs text-text`}>
                     {line.name}
                   </td>
                   <td data-testid="call-cost-line-quantity" className={`${CELL} text-muted tabular-nums`}>
