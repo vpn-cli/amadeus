@@ -5,6 +5,7 @@ import { FakeTtsAdapter } from "@amadeus/server/src/adapters/fakes/fake-tts.js";
 import { FakeVadAdapter } from "@amadeus/server/src/adapters/fakes/fake-vad.js";
 import type { LlmAdapter } from "@amadeus/server/src/adapters/types.js";
 import { TurnTimer } from "@amadeus/server/src/metrics/turn-timer.js";
+import { isCutReply } from "@amadeus/server/src/pipeline/cut-reply.js";
 import {
   SessionRuntime,
   type SessionRuntimeOptions,
@@ -168,8 +169,38 @@ function isCompleteRequest(request: TappedLlmRequest): boolean {
   return request.error === null && request.finishReason !== null && request.finishReason !== "abort";
 }
 
+/**
+ * Rule G34 of the server: a cut reply is sent again one time, and its text does not go to the caller.
+ * Only this rule sends a request after a complete reply with no tool call in the same turn.
+ */
+function wasSentAgain(requests: readonly TappedLlmRequest[], index: number): boolean {
+  const request = requests[index];
+  return (
+    request !== undefined &&
+    index < requests.length - 1 &&
+    isCompleteRequest(request) &&
+    request.toolCalls.length === 0
+  );
+}
+
+/** True for a cut reply that the runtime did not use: the first one, and also the second one (G34). */
+function isUnusedCutReply(requests: readonly TappedLlmRequest[], index: number): boolean {
+  if (wasSentAgain(requests, index)) {
+    return true;
+  }
+  const request = requests[index];
+  return (
+    request !== undefined &&
+    request.toolCalls.length === 0 &&
+    wasSentAgain(requests, index - 1) &&
+    isCutReply(request.text)
+  );
+}
+
 function toTurnResult(requests: readonly TappedLlmRequest[]): TurnResult {
-  const complete = requests.filter(isCompleteRequest);
+  const complete = requests.filter(
+    (request, index) => isCompleteRequest(request) && !isUnusedCutReply(requests, index),
+  );
   return {
     reply: complete
       .map((request) => request.text.trim())
@@ -182,12 +213,16 @@ function toTurnResult(requests: readonly TappedLlmRequest[]): TurnResult {
 /**
  * The final reply of a turn, from the LLM requests of the turn: the text of the last request, only if
  * that request is complete, has no tool call, and has text that is not only white space. Else `null`.
+ * It is also `null` when the last request is a second cut reply (G34), because the caller got the error clip.
  * It is the text that the confirmation guard of the server reads as the agent reply of the turn
  * before (`previousAgentReplyOf`): the last message of the history, not the joined text of the turn.
  */
 export function finalReplyOf(requests: readonly TappedLlmRequest[]): string | null {
   const last = requests[requests.length - 1];
   if (last === undefined || !isCompleteRequest(last) || last.toolCalls.length > 0) {
+    return null;
+  }
+  if (isUnusedCutReply(requests, requests.length - 1)) {
     return null;
   }
   return last.text.trim() === "" ? null : last.text;

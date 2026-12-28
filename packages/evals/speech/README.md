@@ -9,9 +9,9 @@ Do not move this folder below `packages/evals/scenarios/`. The scenario loader r
 The speech set measures the STT part of the agent. For each clip and each audio condition, a live run gets one transcript. The code then gives two outcomes:
 
 1. The transcript outcome: the word error rate (WER) and the order-ID outcome of the transcript. These numbers measure the STT.
-2. The app outcome: the order IDs that the server code gets from the same transcript (`extractOrderIdsFromUserText`, rules G20 and G21). This number measures what the agent can use.
+2. The app outcome: the order IDs that the server code gets from the same transcript (`extractOrderIdsFromUserText`, rules G20, G27 and G33). This number measures what the agent can use.
 
-The two outcomes can be different. For example, the transcript "1042" has the correct ID for the transcript outcome. It has no word "order", so the server extractor gets no ID. Thus the app outcome is not correct.
+The two outcomes can be different. For example, the transcript "I meant 1042" has the correct ID for the transcript outcome. It has no word "order", and it is not only a number (rule G33). Thus the server extractor gets no ID. The app outcome is then not correct.
 
 The TTS round trip uses the same scores. The TTS speaks an agent reply, and the STT writes it again. A WER above 0 can come from the TTS or from the STT. The round trip cannot separate the two.
 

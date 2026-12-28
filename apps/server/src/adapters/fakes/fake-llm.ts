@@ -17,6 +17,8 @@ export type ScriptedLlmResponse =
   | {
       readonly kind: "reply";
       readonly text: string;
+      /** If given, one `token` event for each entry; `text` is then not used. */
+      readonly tokens?: readonly string[];
       readonly latencyMs?: number;
     }
   | {
@@ -175,8 +177,10 @@ export class FakeLlmAdapter implements LlmAdapter {
         }
 
         if (script.kind === "reply") {
-          if (script.text.length > 0) {
-            yield { type: "token", text: script.text };
+          for (const text of script.tokens ?? [script.text]) {
+            if (text.length > 0) {
+              yield { type: "token", text };
+            }
           }
           yield {
             type: "done",

@@ -4,6 +4,7 @@ import type {
   ToolDefinition,
 } from "../../adapters/types.js";
 import { detectClosingTurn } from "../../pipeline/closing-turn.js";
+import { isCutReply } from "../../pipeline/cut-reply.js";
 import { G16bLookahead } from "../../pipeline/lookahead.js";
 import {
   detectOrderIntent,
@@ -32,6 +33,9 @@ interface LlmStreamRequestMeta {
   readonly purpose: LlmRequestPurpose;
   readonly toolChoice: "auto" | "required";
 }
+
+/** The `llm_cut_reply` log holds only the end of the text, with the limit of the request previews. */
+const CUT_TEXT_LOG_CHARS = 80;
 
 type StreamWithMeta = (
   messages: readonly LlmMessage[],
@@ -190,6 +194,9 @@ function abortPriorTurnRequests(
 
 /**
  * Starts streaming an LLM completion for `(turnId, reqGen)` using the exact `modelIndex`.
+ * G34: if the reply is cut (see `isCutReply`) and no text of it went to the TTS, the same request
+ * is sent again one time, with the same abort signal and the same running timers. If the second
+ * reply is also cut, the turn ends as an empty reply (row 22), so the fallback clip plays.
  */
 export function runStartLlm(
   ctx: RuntimeExecutorContext,
@@ -229,13 +236,15 @@ export function runStartLlm(
   const messages = buildLlmMessages(ctx, turnId);
   const providerLabel = `${adapter.name}:${adapter.model}`;
 
-  const lookahead = new G16bLookahead();
-  let releasedFirstToken = false;
-  let speakableChars = 0;
-  let visibleContentChars = 0;
-  let lastFinishReason: string | null = null;
-
-  void (async () => {
+  /** Reads one response. Gives true only when the reply is cut and the request can go again (G34). */
+  const runAttempt = async (attemptPurpose: LlmRequestPurpose, isRetry: boolean): Promise<boolean> => {
+    const lookahead = new G16bLookahead();
+    let releasedFirstToken = false;
+    let speakableChars = 0;
+    let visibleContentChars = 0;
+    let lastFinishReason: string | null = null;
+    let completionTokens: number | null = null;
+    let cutText = null as string | null;
     let reportedUsage = false;
     try {
       let preToolText = "";
@@ -252,12 +261,49 @@ export function runStartLlm(
         messages,
         ctx.toolExecutor.definitions,
         ac.signal,
-        { turnId, reqGen, purpose, toolChoice },
+        { turnId, reqGen, purpose: attemptPurpose, toolChoice },
       );
+
+      /** Gives the last sentences of the reply to the TTS, or keeps them back if the reply is cut. */
+      const releaseFinalSentences = (): void => {
+        const finalSentences = lookahead.finish();
+        if (finalSentences.length === 0) {
+          return;
+        }
+        const finalText = finalSentences.join(" ");
+        if (!releasedFirstToken && isCutReply(finalText)) {
+          cutText = finalText;
+          return;
+        }
+        const stream = getOrCreateReplyStream(ctx, key);
+        for (const s of finalSentences) {
+          speakableChars += s.length;
+          stream.bufferedSentences.push(s);
+        }
+        if (!releasedFirstToken) {
+          releasedFirstToken = true;
+          const tokenAt = ctx.clock.now();
+          markConsumerEmit(iterable);
+          ctx.turnTimer.recordLlmFirstToken(
+            turnId,
+            tokenAt,
+            isFollowUp,
+            providerLabel,
+          );
+          ctx.enqueue({
+            type: "LLM_FIRST_TOKEN",
+            at: tokenAt,
+            turnId,
+            reqGen,
+          });
+        }
+        flushReplyBufferedSentences(ctx, turnId, reqGen, stream);
+      };
 
       for await (const ev of iterable) {
         if (ev.type === "done" && ev.usage) {
           reportedUsage = true;
+          completionTokens = ev.usage.completionTokens;
           ctx.turnStore.addUsage({
             turnId,
             stage: "llm",
@@ -268,7 +314,7 @@ export function runStartLlm(
           });
         }
         if (ctx.isClosed() || ac.signal.aborted) {
-          return;
+          return false;
         }
         if (ev.type === "token") {
           visibleContentChars += ev.text.length;
@@ -314,45 +360,20 @@ export function runStartLlm(
         } else if (ev.type === "done") {
           lastFinishReason = ev.finishReason;
           if (ev.finishReason === "abort") {
-            return;
+            return false;
           }
           if (
             !ctx.isClosed() &&
             !ac.signal.aborted &&
             toolCalls.length === 0
           ) {
-            const finalSentences = lookahead.finish();
-            if (finalSentences.length > 0) {
-              const stream = getOrCreateReplyStream(ctx, key);
-              for (const s of finalSentences) {
-                speakableChars += s.length;
-                stream.bufferedSentences.push(s);
-              }
-              if (!releasedFirstToken) {
-                releasedFirstToken = true;
-                const doneTokenAt = ctx.clock.now();
-                markConsumerEmit(iterable);
-                ctx.turnTimer.recordLlmFirstToken(
-                  turnId,
-                  doneTokenAt,
-                  isFollowUp,
-                  providerLabel,
-                );
-                ctx.enqueue({
-                  type: "LLM_FIRST_TOKEN",
-                  at: doneTokenAt,
-                  turnId,
-                  reqGen,
-                });
-              }
-              flushReplyBufferedSentences(ctx, turnId, reqGen, stream);
-            }
+            releaseFinalSentences();
           }
         }
       }
 
       if (ctx.isClosed() || ac.signal.aborted) {
-        return;
+        return false;
       }
 
       const now = ctx.clock.now();
@@ -393,27 +414,28 @@ export function runStartLlm(
         if (lateToolAfterReply) {
           runFlushChunker(ctx, turnId, reqGen);
         }
-        return;
+        return false;
       }
 
-      const finalSentences = lookahead.finish();
-      if (finalSentences.length > 0) {
-        const stream = getOrCreateReplyStream(ctx, key);
-        for (const s of finalSentences) {
-          speakableChars += s.length;
-          stream.bufferedSentences.push(s);
-        }
-        if (!releasedFirstToken) {
-          releasedFirstToken = true;
-          ctx.turnTimer.recordLlmFirstToken(
+      releaseFinalSentences();
+      if (cutText !== null) {
+        ctx.log.warn(
+          {
+            event: "llm_cut_reply",
             turnId,
-            now,
-            isFollowUp,
-            providerLabel,
-          );
-          ctx.enqueue({ type: "LLM_FIRST_TOKEN", at: now, turnId, reqGen });
+            reqGen,
+            model: adapter.model,
+            action: isRetry ? "fallback" : "retry",
+            finishReason: lastFinishReason,
+            completionTokens,
+            textChars: cutText.length,
+            textTail: cutText.slice(-CUT_TEXT_LOG_CHARS),
+          },
+          "llm_cut_reply",
+        );
+        if (!isRetry) {
+          return true;
         }
-        flushReplyBufferedSentences(ctx, turnId, reqGen, stream);
       }
 
       if (speakableChars === 0) {
@@ -447,15 +469,17 @@ export function runStartLlm(
         speakableChars,
         hasToolCall: false,
       });
+      return false;
     } catch (err) {
       if (ctx.isClosed() || ac.signal.aborted) {
-        return;
+        return false;
       }
       emitStageError(ctx, "llm", err, {
         turnId,
         reqGen,
         preFirstToken: !releasedFirstToken,
       });
+      return false;
     } finally {
       // One count for each request that ends: stream end, early return or error.
       ctx.turnStore.addUsage({
@@ -466,6 +490,12 @@ export function runStartLlm(
         llmRequests: 1,
         llmRequestsWithoutUsage: reportedUsage ? 0 : 1,
       });
+    }
+  };
+
+  void (async () => {
+    if (await runAttempt(purpose, false)) {
+      await runAttempt("retry", true);
     }
   })();
 }
