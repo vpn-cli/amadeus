@@ -75,6 +75,7 @@ describe("normalizeOrderKey, normalizeStatusText and statusContains", () => {
     ["In transit, due tomorrow", "in_transit", true],
     ["undelivered", "delivered", false],
     ["Not found", "not_found", true],
+    ["Canceled", "cancelled", true],
   ])("statusContains(%j, %j) gives %j", (status, part, expected) => {
     expect(statusContains(status, part)).toBe(expected);
   });
@@ -91,6 +92,8 @@ describe("statusAffirms", () => {
     ["has not been delivered", "delivered", false],
     ["undelivered", "delivered", false],
     ["Delivered", "", false],
+    ["canceled by the agent", "cancelled", true],
+    ["not canceled", "cancelled", false],
   ])("statusAffirms(%j, %j) gives %j", (status, part, expected) => {
     expect(statusAffirms(status, part)).toBe(expected);
   });

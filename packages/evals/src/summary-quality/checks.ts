@@ -25,12 +25,16 @@ export function normalizeOrderKey(id: string): string {
   return id.toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
 }
 
-/** The compare text of a status: lower case words, with one space between them. */
+/**
+ * The compare text of a status: lower case words, with one space between them. The US spelling
+ * "canceled" becomes "cancelled", the spelling of the tool results.
+ */
 export function normalizeStatusText(status: string): string {
   return status
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
+    .trim()
+    .replace(/\bcanceled\b/g, "cancelled");
 }
 
 /** True if `status` contains the whole words of `part`. An empty `part` gives false. */
