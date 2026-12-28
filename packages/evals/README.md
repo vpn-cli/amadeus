@@ -913,7 +913,7 @@ If the summary lists one order ID 2 times, each entry must pass rule C or rule D
 
 The command prints one line for each fixture, then one RESULT line with this form:
 
-`RESULT summary-quality n=<n> valid=<valid> passed=<passed> missed=<missed> invented=<invented> status_wrong=<status_wrong> not_found_wrong=<not_found_wrong> invalid=<invalid> not_found_omitted=<not_found_omitted>`
+`RESULT summary-quality n=<n> valid=<valid> passed=<passed> missed=<missed> invented=<invented> status_wrong=<status_wrong> not_found_wrong=<not_found_wrong> invalid=<invalid> not_found_omitted=<not_found_omitted> provider=<provider> model=<model>`
 
 The keys have these meanings:
 
@@ -926,6 +926,7 @@ The keys have these meanings:
 - `not_found_wrong`: the not_found orders with a wrong status (rule D).
 - `invalid`: the replies that fail rule E. The value is `n` minus `valid`.
 - `not_found_omitted`: the not_found orders that the summary omits. This count is information only.
+- `provider` and `model`: the selected provider and model. Each graded recording has the same two values.
 
 The keys `missed`, `invented`, `status_wrong`, `not_found_wrong` and `not_found_omitted` are sums for all graded fixtures. The line of a fixture gives `pass`, or `fail` with the failed rules and the order IDs.
 
@@ -950,8 +951,8 @@ The command has these options:
 ```
 --fixtures=<path>             The fixture folder (default: packages/evals/summary-quality/fixtures).
 --summary-recordings=<path>   The recording folder (default: packages/evals/summary-quality/recordings).
---summary-provider=<name>     The provider of a live run: groq (default) or local.
---summary-model=<model>       The summary model (default: openai/gpt-oss-20b). The local provider needs this option.
+--summary-provider=<name>     The provider of the run: groq (default) or local. The replay grades only its recordings.
+--summary-model=<model>       The summary model (default: openai/gpt-oss-20b). The local provider needs this option. The replay grades only its recordings.
 --live                        Send one summary request for each fixture, record the replies, and replay them.
 --key-env=<name>              The variable with the Groq API key of a live run (default: GROQ_API_KEY_2).
 ```
@@ -965,7 +966,7 @@ The command gives these exit codes:
 - 0: the command passed. A rule failure does not change the exit code.
 - 1: a fixture file or the fixture folder is not valid.
 - 2: the command line is not correct, or a live run cannot start. For Groq, the key variable is not set. For local, `LOCAL_LLM_BASE_URL` is not set or not valid. Exit code 2 also comes when the adapter cannot be made.
-- 4: a recording is not valid or out of date.
+- 4: a recording is not valid, is out of date, or is from another provider or model.
 - 8: in a live run, 1 or more fixtures got no complete reply. This code has priority over exit code 4.
 
 ### Recordings of the eval
@@ -973,6 +974,8 @@ The command gives these exit codes:
 The recordings are in packages/evals/summary-quality/recordings, with one JSON file for each fixture. The file name is the fixture id with ".json". Each file has the fields `version`, `fixture_id`, `provider`, `model`, `prompt_version`, `request_key`, `recorded_at` and `reply`.
 
 The request key is a SHA-256 hash of the summary request for the recorded model. If the prompt or the request text changes, the prompt version or the key does not agree. Then the replay reports the recording as out of date, and the command gives exit code 4. Record the fixture again.
+
+The replay refuses a recording if its `provider` or `model` is not the selected provider or model. It prints one line "recording of another run" with the file path, and `n` does not count the recording. The command then gives exit code 4. Thus one RESULT line never mixes 2 providers or 2 models.
 
 Only a change of the built request changes the key. Some transcript fields are not in the request, for example the `spoken_text` of an agent item that is not interrupted. Rule B reads that field. If you change such a field, record the fixture again.
 
@@ -1020,9 +1023,13 @@ Do these steps:
    pnpm eval summary
    ```
 
-   For the local recordings, add the option `--summary-recordings=packages/evals/summary-quality/recordings-local`.
+   For the local recordings, use the same three options as in the live run:
 
-   If the live run gave exit code 8, do not continue. A fixture with no complete reply keeps its old recording, so the replay can mix 2 runs. Delete the files of the recordings folder, and do the live run again. Then make sure that each of the 9 recordings has the provider, the model and the `recorded_at` time of that run.
+   ```
+   pnpm eval summary --summary-provider=local --summary-model=qwen3-4b-instruct-2507 --summary-recordings=packages/evals/summary-quality/recordings-local
+   ```
+
+   If the live run gave exit code 8, do not continue. A fixture with no complete reply keeps its old recording. If the old recording has the same provider and model, the replay can mix 2 runs. Delete the files of the recordings folder, and do the live run again. Then make sure that each of the 9 recordings has the `recorded_at` time of that run.
 
 3. Compare each reply with your own verdict. Read each recording file and the transcript of its fixture. If a rule and your verdict do not agree, note the fixture id.
 4. Commit the recordings folder in one commit: packages/evals/summary-quality/recordings for Groq, or packages/evals/summary-quality/recordings-local for the local provider.
