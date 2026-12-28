@@ -13,6 +13,8 @@ import { SessionRuntime } from "../runtime/session-runtime.js";
 import { VirtualTimerScheduler } from "../runtime/timers.js";
 import { InMemoryTurnStore } from "../runtime/turn-store.js";
 import { DEFAULT_SESSION_CONFIG } from "../session/config.js";
+import { loadHelpCorpus } from "./help/corpus.js";
+import { createLexicalHelpRetriever } from "./help/lexical-retriever.js";
 import type { HelpRetriever } from "./help/retriever.js";
 import { AppToolExecutor } from "./registry.js";
 
@@ -45,8 +47,16 @@ const silentLogger = (): FastifyBaseLogger => {
   return logger as unknown as FastifyBaseLogger;
 };
 
+interface SearchHelpTurnOptions {
+  /** The final text of the user turn. */
+  readonly userText?: string;
+  readonly makeRetriever?: (scheduler: VirtualTimerScheduler) => HelpRetriever;
+  /** The virtual time after the user turn, in steps of 10 ms. */
+  readonly steps?: number;
+}
+
 /** Runs 1 turn in which the fake LLM calls search_help, then replies. */
-async function runSearchHelpTurn(callId: string, argumentsJson: string) {
+async function runSearchHelpTurn(callId: string, argumentsJson: string, options: SearchHelpTurnOptions = {}) {
   const clock = new VirtualClock(1000);
   const scheduler = new VirtualTimerScheduler(clock);
   const turnStore = new InMemoryTurnStore();
@@ -81,14 +91,16 @@ async function runSearchHelpTurn(callId: string, argumentsJson: string) {
     }),
     sttAdapter: new FakeSttAdapter({
       scheduler,
-      turns: [{ text: "How do I return an item?", latencyMs: 5 }],
+      turns: [{ text: options.userText ?? "How do I return an item?", latencyMs: 5 }],
     }),
     llmAdapters: [llm],
     ttsAdapter: new FakeTtsAdapter({
       scheduler,
       turns: [{ durationMs: 40, firstAudioLatencyMs: 5 }],
     }),
-    toolExecutor: new AppToolExecutor({ helpRetriever }),
+    toolExecutor: new AppToolExecutor({
+      helpRetriever: options.makeRetriever?.(scheduler) ?? helpRetriever,
+    }),
     systemPrompt: helpSystemPrompt,
     clipSource: new ToneClipSource(config.clips),
     turnStore,
@@ -110,7 +122,7 @@ async function runSearchHelpTurn(callId: string, argumentsJson: string) {
     clock.advance(20);
     runtime.handleMicFrame(frame);
   }
-  for (let step = 0; step < 20; step += 1) {
+  for (let step = 0; step < (options.steps ?? 20); step += 1) {
     scheduler.advanceBy(10);
     for (let i = 0; i < 20; i += 1) {
       await Promise.resolve();
@@ -176,6 +188,7 @@ describe("search_help in a SessionRuntime turn", () => {
     const { llm, turnStore, sentJson, runtime, scheduler } = await runSearchHelpTurn(
       "call_help_2",
       JSON.stringify({ query: "gift cards" }),
+      { userText: "Do you sell gift cards?" },
     );
 
     expect(llm.recordedCalls).toHaveLength(2);
@@ -195,5 +208,58 @@ describe("search_help in a SessionRuntime turn", () => {
     expect(turnStore.toolCalls[0]?.ok).toBe(true);
     runtime.close();
     expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("finds the article of the live call of 2026-12-28 with the final text of the user turn", async () => {
+    const { llm, turnStore, runtime, scheduler } = await runSearchHelpTurn(
+      "call_help_3",
+      JSON.stringify({ query: "delivery time" }),
+      {
+        userText: "How long does delivery take?",
+        makeRetriever: () => createLexicalHelpRetriever(loadHelpCorpus().articles),
+      },
+    );
+
+    expect(llm.recordedCalls).toHaveLength(2);
+    const toolMessage = llm.recordedCalls[1]!.messages.find((m) => m.tool_call_id === "call_help_3");
+    expect(JSON.parse(toolMessage?.content ?? "null")).toMatchObject({
+      found: true,
+      query: "How long does delivery take?",
+      articles: [{ ref: "delivery-time" }],
+    });
+    // The stored row shows the 2 texts: the query of the model, and the text that matched.
+    expect(turnStore.toolCalls).toHaveLength(1);
+    expect(turnStore.toolCalls[0]!.argsJson).toBe('{"query":"delivery time"}');
+    expect(turnStore.toolCalls[0]!.resultJson).toBe(toolMessage?.content);
+    expect(turnStore.toolCalls[0]!.ok).toBe(true);
+    expect(turnStore.errors).toEqual([]);
+    runtime.close();
+    expect(scheduler.liveCount).toBe(0);
+  });
+
+  it("gives the 2 searches the one time limit of the tool", async () => {
+    // Each search takes 2 s, and the limit of the tool is 3 s.
+    const queries: string[] = [];
+    const makeRetriever = (scheduler: VirtualTimerScheduler): HelpRetriever => ({
+      name: "slow",
+      search(query) {
+        queries.push(query);
+        return new Promise((resolve) => {
+          scheduler.schedule(2000, () => resolve([]));
+        });
+      },
+    });
+    const { turnStore, runtime } = await runSearchHelpTurn(
+      "call_help_4",
+      JSON.stringify({ query: "delivery time" }),
+      { userText: "How long does delivery take?", makeRetriever, steps: 350 },
+    );
+
+    expect(DEFAULT_SESSION_CONFIG.toolMs).toBe(3000);
+    expect(queries).toEqual(["delivery time", "How long does delivery take?"]);
+    expect(turnStore.toolCalls).toHaveLength(1);
+    expect(turnStore.toolCalls[0]!.ok).toBe(false);
+    expect(turnStore.toolCalls[0]!.durationMs).toBe(3000);
+    runtime.close();
   });
 });
