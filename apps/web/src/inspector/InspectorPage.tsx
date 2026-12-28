@@ -88,7 +88,8 @@ const QUIET_LINE = "rounded-md border border-line px-4 py-2 text-xs text-muted";
 
 /**
  * The stored summary and the cost of the call. The summary comes from the key summary of
- * GET /sessions/:id (no extra request). The cost comes from the cost state of useInspectorData.
+ * GET /sessions/:id. For a null summary, useInspectorData sends that request one more time.
+ * The cost comes from the cost state of useInspectorData.
  * A missing part shows one quiet line, and the rest of the page does not wait for the cost.
  */
 function SummaryAndCost({

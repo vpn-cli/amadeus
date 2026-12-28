@@ -23,6 +23,14 @@ export const SESSION_DATA_PATHS: readonly SessionDataPath[] = Object.freeze([
   "/cost",
 ] as const);
 
+/**
+ * The delay of the one automatic second GET /sessions/:id after a load that gave
+ * `summary: null`, in ms. The server can store the call summary after the first load.
+ * The controller uses it after a manual load, and the call inspector uses it in each run.
+ * This is a design value: no live summary request was measured.
+ */
+export const SUMMARY_REFETCH_DELAY_MS = 3000;
+
 /** The part of a fetch Response that the load functions read. A test can give a plain object. */
 export type SessionDataResponse = Pick<Response, "status" | "json" | "blob">;
 

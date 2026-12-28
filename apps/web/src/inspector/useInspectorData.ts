@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { CallRecordManifest } from "./call-record.js";
-import type { SessionDataFetcher } from "../call/session-data.js";
+import { SUMMARY_REFETCH_DELAY_MS, type SessionDataFetcher } from "../call/session-data.js";
 import { loadCallCost, loadCallRecord, loadSession, type CallCostLoadResult, type SessionLoadResult } from "./load.js";
 
 /** Makes and revokes object URLs. jsdom has no URL.createObjectURL, so tests give a fake port. */
@@ -61,6 +61,11 @@ interface RunState {
  * The cleanup of a run aborts its requests and revokes each object URL that the run made.
  * For a loaded session, the cost request starts before the record requests. The cost and the
  * record are published separately, each one when its result comes.
+ *
+ * The server can store the call summary after the first load. If the summary of the loaded session
+ * is null, the run sends one second session request after SUMMARY_REFETCH_DELAY_MS. Only a result
+ * with a summary object changes the session state. The run sends no third session request and no
+ * second cost or record request, and its cleanup clears the timer.
  */
 export function useInspectorData(
   sessionId: string,
@@ -78,6 +83,7 @@ export function useInspectorData(
     const controller = new AbortController();
     const { signal } = controller;
     const madeUrls: string[] = [];
+    let summaryTimer: ReturnType<typeof setTimeout> | undefined;
     let session: InspectorSessionState = LOADING;
     let record: InspectorRecordState = PENDING;
     let cost: InspectorCostState = COST_PENDING;
@@ -97,6 +103,20 @@ export function useInspectorData(
       publish();
     };
 
+    /** The one second session request. A result with no summary object changes nothing. */
+    const refetchSummary = async (): Promise<void> => {
+      const result = await loadSession(sessionId, fetcher, signal);
+      if (signal.aborted || result.kind !== "loaded") {
+        return;
+      }
+      const { summary } = result.data;
+      if (summary === null || summary === undefined) {
+        return;
+      }
+      session = result;
+      publish();
+    };
+
     const start = async (): Promise<void> => {
       const loaded = await loadSession(sessionId, fetcher, signal);
       if (signal.aborted) {
@@ -112,6 +132,10 @@ export function useInspectorData(
       publish();
       // The cost request starts here, before the record request, with no await between the 2 calls.
       void loadCost();
+      // Strict null, as in the controller: a body with no key summary starts no second request.
+      if (loaded.data.summary === null) {
+        summaryTimer = setTimeout(() => void refetchSummary(), SUMMARY_REFETCH_DELAY_MS);
+      }
       const loadedRecord = await loadCallRecord(sessionId, fetcher, signal);
       if (signal.aborted) {
         return;
@@ -138,6 +162,7 @@ export function useInspectorData(
 
     return () => {
       controller.abort();
+      clearTimeout(summaryTimer);
       for (const url of madeUrls.splice(0)) {
         objectUrls.revoke(url);
       }

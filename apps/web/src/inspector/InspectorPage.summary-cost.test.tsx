@@ -2,8 +2,10 @@
 // so the tests make no network request.
 import type { GetSessionResponse } from "@amadeus/protocol";
 import { cleanup, render, waitFor } from "@testing-library/react";
+import { act } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionDataFetcher, SessionDataPath, SessionDataResponse } from "../call/session-data.js";
+import { SUMMARY_REFETCH_DELAY_MS } from "../call/session-data.js";
 import { COST_KNOWN, COST_UNKNOWN } from "../components/CallCost.fixtures.js";
 import { OK_SUMMARY } from "../components/CallSummary.fixtures.js";
 import { INSPECTOR_RECORD, INSPECTOR_SESSION, INSPECTOR_SESSION_ID } from "./fixtures.js";
@@ -171,5 +173,42 @@ describe("InspectorPage: the summary and the cost", () => {
     const replay = single(document, "call-replay");
     expect(info.compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(part.compareDocumentPosition(replay) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  });
+});
+
+describe("InspectorPage: a summary that the server stores after the first load", () => {
+  /** Moves the fake time, and lets the pending promises and the React updates run. */
+  async function advance(ms: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("changes the line of no summary to the summary after the second body", async () => {
+    vi.useFakeTimers();
+    const answers = routes(null, reply(200, COST_KNOWN));
+    const fetcher = fakeFetcher(answers);
+    show(fetcher);
+    await advance(0);
+    const part = single(document, "inspector-summary");
+    expect(textOf(single(part, "inspector-summary-none"))).toBe("No summary is stored for this call");
+    expect(byTestId(document, "call-summary")).toHaveLength(0);
+
+    answers[""] = reply(200, sessionWith(OK_SUMMARY));
+    await advance(SUMMARY_REFETCH_DELAY_MS - 1);
+    expect(byTestId(document, "inspector-summary-none")).toHaveLength(1);
+    await advance(1);
+    const view = single(single(document, "inspector-summary"), "call-summary");
+    expect(view.getAttribute("data-status")).toBe("ok");
+    expect(textOf(single(view, "call-summary-intent"))).toBe(OK_SUMMARY.intent);
+    expect(byTestId(document, "inspector-summary-none")).toHaveLength(0);
+    // The cost and the turns stay, and the page sent no second cost request.
+    expect(textOf(single(document, "call-cost-total"))).toBe("0.002229 USD");
+    expect(byTestId(document, "inspector-turn")).toHaveLength(6);
+    expect(fetcher.mock.calls.map((call) => call[0])).toEqual(["", "/cost", "/record", ""]);
   });
 });

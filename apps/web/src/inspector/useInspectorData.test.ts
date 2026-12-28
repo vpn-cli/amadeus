@@ -1,7 +1,10 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach } from "vitest";
 import type { SessionDataFetcher, SessionDataPath, SessionDataResponse } from "../call/session-data.js";
+import { SUMMARY_REFETCH_DELAY_MS } from "../call/session-data.js";
 import { COST_KNOWN } from "../components/CallCost.fixtures.js";
+import { FAILED_SUMMARY, OK_SUMMARY, SKIPPED_SUMMARY } from "../components/CallSummary.fixtures.js";
 import { INSPECTOR_RECORD, INSPECTOR_SESSION, INSPECTOR_SESSION_ID } from "./fixtures.js";
 import { browserObjectUrls, useInspectorData, type ObjectUrlPort } from "./useInspectorData.js";
 
@@ -354,5 +357,177 @@ describe("useInspectorData: the cost", () => {
     expect(result.current.cost).toEqual({ kind: "pending" });
     await waitFor(() => expect(result.current.cost).toEqual({ kind: "ready", cost: COST_KNOWN }));
     expect(paths().filter((p) => p === "/cost")).toHaveLength(2);
+  });
+});
+
+describe("useInspectorData: the second session request for a null summary", () => {
+  const LONG_MS = 60_000;
+  const costJson = (): unknown => JSON.parse(JSON.stringify(COST_KNOWN)) as unknown;
+  const sessionWith = (summary: typeof OK_SUMMARY | null): SessionDataResponse =>
+    response(200, { ...INSPECTOR_SESSION, summary });
+  /** An answer that rejects, as a fetch with no connection does. */
+  const rejected = (): Deferred => {
+    const promise = Promise.reject<SessionDataResponse>(new TypeError("Failed to fetch"));
+    promise.catch(() => {});
+    return { promise, resolve: () => {} };
+  };
+  /** The full record, the cost, and the given answers of the session route in sequence. */
+  const answersWith = (...sessions: Answer[]): Partial<Record<SessionDataPath, Answer[]>> => ({
+    ...FULL_RECORD,
+    "/cost": [response(200, costJson())],
+    "": sessions,
+  });
+  const count = (paths: readonly SessionDataPath[], path: SessionDataPath): number =>
+    paths.filter((p) => p === path).length;
+
+  /** Moves the fake time, and lets the pending promises and the React updates run. */
+  async function advance(ms: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("sends one second session request at 3000 ms, no third request and one cost request in all", async () => {
+    const { fetcher, paths, calls } = fakeFetcher(answersWith(sessionWith(null)));
+    const { port } = fakePort();
+    const { result } = renderHook(() => useInspectorData(ID, fetcher, port));
+    await advance(0);
+    expect(SUMMARY_REFETCH_DELAY_MS).toBe(3000);
+    expect(result.current.session.kind).toBe("loaded");
+    expect(result.current.cost.kind).toBe("ready");
+    expect(result.current.record.kind).toBe("ready");
+    expect(count(paths(), "")).toBe(1);
+
+    await advance(2999);
+    expect(count(paths(), "")).toBe(1);
+    await advance(1);
+    expect(count(paths(), "")).toBe(2);
+
+    await advance(LONG_MS);
+    expect(count(paths(), "")).toBe(2);
+    expect(count(paths(), "/cost")).toBe(1);
+    expect(count(paths(), "/record")).toBe(1);
+    expect(calls.every((c) => c.signal === calls[0]!.signal)).toBe(true);
+  });
+
+  it.each([
+    ["ok", OK_SUMMARY],
+    ["failed", FAILED_SUMMARY],
+    ["skipped", SKIPPED_SUMMARY],
+  ])("replaces the session state by a second body with a summary %s, and keeps the record and the cost", async (_status, summary) => {
+    const { fetcher } = fakeFetcher(answersWith(sessionWith(null), sessionWith(summary)));
+    const { port, create, revoke } = fakePort();
+    const { result } = renderHook(() => useInspectorData(ID, fetcher, port));
+    await advance(0);
+    const before = result.current;
+    expect(before.session).toEqual({ kind: "loaded", data: { ...INSPECTOR_SESSION, summary: null } });
+
+    await advance(SUMMARY_REFETCH_DELAY_MS);
+    expect(result.current.session).toEqual({ kind: "loaded", data: { ...INSPECTOR_SESSION, summary } });
+    expect(result.current.record).toBe(before.record);
+    expect(result.current.cost).toBe(before.cost);
+    // The players keep their files: no new object URL, and no revoked one.
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(revoke).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => Answer]>([
+    ["HTTP 500", () => response(500, { error: "internal" })],
+    ["HTTP 404", () => response(404, { error: "not_found" })],
+    ["a rejected request", rejected],
+    ["a body that the schema rejects", () => response(200, { session: "x" })],
+    ["a body with summary null", () => sessionWith(null)],
+    ["a body with no key summary", () => response(200, INSPECTOR_SESSION)],
+  ])("keeps the same state when the second request gives %s", async (_label, second) => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { fetcher, paths } = fakeFetcher(answersWith(sessionWith(null), second()));
+    const { port } = fakePort();
+    const { result } = renderHook(() => useInspectorData(ID, fetcher, port));
+    await advance(0);
+    const before = result.current;
+    expect(before.session.kind).toBe("loaded");
+
+    await advance(SUMMARY_REFETCH_DELAY_MS + LONG_MS);
+    expect(count(paths(), "")).toBe(2);
+    expect(result.current).toBe(before);
+    expect(result.current.session.kind).toBe("loaded");
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => Answer]>([
+    ["a summary ok", () => sessionWith(OK_SUMMARY)],
+    ["a summary failed", () => sessionWith(FAILED_SUMMARY)],
+    ["a summary skipped", () => sessionWith(SKIPPED_SUMMARY)],
+    ["a body with no key summary", () => response(200, INSPECTOR_SESSION)],
+    ["HTTP 404", () => response(404, { error: "not_found" })],
+    ["HTTP 500", () => response(500, { error: "internal" })],
+  ])("sends no second request when the first request gives %s", async (_label, first) => {
+    const { fetcher, paths } = fakeFetcher(answersWith(first()));
+    const { port } = fakePort();
+    const { result } = renderHook(() => useInspectorData(ID, fetcher, port));
+    await advance(0);
+    expect(result.current.session.kind).not.toBe("loading");
+    expect(vi.getTimerCount()).toBe(0);
+    await advance(LONG_MS);
+    expect(count(paths(), "")).toBe(1);
+  });
+
+  it("sends no second request after an unmount before 3000 ms", async () => {
+    const { fetcher, paths } = fakeFetcher(answersWith(sessionWith(null)));
+    const { port } = fakePort();
+    const { unmount } = renderHook(() => useInspectorData(ID, fetcher, port));
+    await advance(2999);
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    await advance(LONG_MS);
+    expect(count(paths(), "")).toBe(1);
+  });
+
+  it("aborts the signal of an open second request at unmount, and its late result changes no state", async () => {
+    const gate = deferred();
+    const { fetcher, calls, paths } = fakeFetcher(answersWith(sessionWith(null), gate));
+    const { port } = fakePort();
+    const { result, unmount } = renderHook(() => useInspectorData(ID, fetcher, port));
+    await advance(SUMMARY_REFETCH_DELAY_MS);
+    expect(count(paths(), "")).toBe(2);
+    const second = calls.filter((c) => c.path === "")[1]!;
+    expect(second.signal.aborted).toBe(false);
+    const before = result.current;
+
+    unmount();
+    expect(second.signal.aborted).toBe(true);
+    gate.resolve(sessionWith(OK_SUMMARY));
+    await advance(LONG_MS);
+    expect(result.current).toBe(before);
+  });
+
+  it("clears the timer of the old run at a reload before 3000 ms, and the new run sends one second request at most", async () => {
+    const { fetcher, paths } = fakeFetcher(answersWith(sessionWith(null)));
+    const { port } = fakePort();
+    const { result } = renderHook(() => useInspectorData(ID, fetcher, port));
+    await advance(2000);
+    act(() => {
+      result.current.reload();
+    });
+    await advance(0);
+    // The first request of the old run and the first request of the new run.
+    expect(count(paths(), "")).toBe(2);
+
+    // The time of the old timer goes by: 2000 + 2999 ms after the first load.
+    await advance(2999);
+    expect(count(paths(), "")).toBe(2);
+    await advance(1);
+    expect(count(paths(), "")).toBe(3);
+    await advance(LONG_MS);
+    expect(count(paths(), "")).toBe(3);
   });
 });

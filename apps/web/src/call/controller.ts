@@ -39,9 +39,12 @@ import {
   type BargeInState,
 } from "./barge-in.js";
 import {
+  SUMMARY_REFETCH_DELAY_MS,
   createSessionDataFetcher,
   type SessionDataFetcher,
 } from "./session-data.js";
+
+export { SUMMARY_REFETCH_DELAY_MS } from "./session-data.js";
 
 export type ConnectionStatus =
   | "idle"
@@ -167,13 +170,6 @@ const END_CALL_CLOSE_TIMEOUT_MS = 300;
 const MAX_SENT_TIMESTAMPS = 2048;
 const BARGE_IN_GAIN_RAMP_SEC = 0.005;
 const INTERRUPT_PLAYED_SAMPLES_WAIT_MS = 20;
-
-/**
- * The delay of the one automatic second GET /sessions/:id after a manual load
- * that gave `summary: null`, in ms. The server can store the call summary
- * after the first load. This is a design value: no live summary request was measured.
- */
-export const SUMMARY_REFETCH_DELAY_MS = 3000;
 
 export const INITIAL_TELEMETRY: CallTelemetry = {
   captureSampleRate: null,
