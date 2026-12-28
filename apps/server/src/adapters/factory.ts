@@ -70,7 +70,12 @@ import {
   type TurnDetectorConfig,
   type TurnDetectorName,
 } from "./turn-detector/config.js";
-import { resolveSmartTurnModelPath } from "./turn-detector/smart-turn-files.js";
+import { SmartTurnWorkerHost } from "./turn-detector/smart-turn-host.js";
+import {
+  resolveSmartTurnModelPath,
+  SMART_TURN_DOWNLOAD_COMMAND,
+} from "./turn-detector/smart-turn-files.js";
+import { SmartTurnTurnDetectorAdapter } from "./turn-detector/smart-turn.js";
 import { TextRuleTurnDetectorAdapter } from "./turn-detector/text-rule.js";
 import {
   preloadSileroModel,
@@ -249,11 +254,14 @@ export interface PreparedAgentAdapters {
    */
   readonly vadWorkers: number;
   /**
-   * The active turn detector of each call: "text-rule" only when the detector
-   * selection is "text-rule" and the VAD is Silero. Else "off" (the fixed wait of the VAD).
+   * The active turn detector of each call: "text-rule" or "smart-turn" only when the
+   * detector selection has that value and the VAD is Silero. Else "off" (the fixed wait of the VAD).
    */
   readonly turnDetector: TurnDetectorName;
-  /** Stops the workers of the Silero pool, if one is in use. A second call resolves. */
+  /**
+   * Stops the workers of the Silero pool and the Smart Turn worker, if they are in use.
+   * A second call gives the same result.
+   */
   readonly close: () => Promise<void>;
 }
 
@@ -318,7 +326,7 @@ export function resolveTtsVoice(
   return TtsVoiceSchema.parse(voice);
 }
 
-const TURN_DETECTOR_NAMES: readonly TurnDetectorName[] = ["off", "text-rule"];
+const TURN_DETECTOR_NAMES: readonly TurnDetectorName[] = ["off", "text-rule", "smart-turn"];
 
 /** A time in ms from min to max, written with digits only. No value: the default. */
 function parseTurnMs(
@@ -356,7 +364,7 @@ function parseTurnThreshold(name: string, raw: string | undefined, fallback: num
  * Reads the turn detector config (docs/turn-policy.md). Only this file reads the
  * selection of the detector.
  *
- * TURN_DETECTOR: "off" or "text-rule". Default "off". The 4 policy variables and
+ * TURN_DETECTOR: "off", "text-rule" or "smart-turn". Default "off". The 4 policy variables and
  * TURN_DETECTOR_TIMEOUT_MS have the defaults of DEFAULT_TURN_POLICY_CONFIG and
  * DEFAULT_TURN_DETECTOR_TIMEOUT_MS. No variable changes endSilenceMs. No value, an
  * empty value or spaces only give the default. The loader examines each variable,
@@ -370,7 +378,7 @@ export function loadTurnDetectorConfig(
   const detectorValue = emptyToUndefined(env.TURN_DETECTOR) ?? "off";
   const detector = TURN_DETECTOR_NAMES.find((name) => name === detectorValue);
   if (detector === undefined) {
-    throw new Error(`TURN_DETECTOR must be "off" or "text-rule", or no value. Got ${JSON.stringify(detectorValue)}.`);
+    throw new Error(`TURN_DETECTOR must be "off", "text-rule" or "smart-turn", or no value. Got ${JSON.stringify(detectorValue)}.`);
   }
   const defaults = DEFAULT_TURN_POLICY_CONFIG;
   const policy: TurnPolicyConfig = {
@@ -595,6 +603,12 @@ export function prepareAgentAdapters(options: {
    * thread. Default: (size) => new SileroWorkerPool({ size }).
    */
   readonly createSileroPool?: (size: number) => SileroWorkerPool;
+  /**
+   * Makes the shared host of the Smart Turn worker thread. The factory calls it 1 time,
+   * only for TURN_DETECTOR=smart-turn with the Silero VAD. It must start no thread: the
+   * worker starts at the first open. Default: (modelPath) => new SmartTurnWorkerHost({ modelPath }).
+   */
+  readonly createSmartTurnHost?: (modelPath: string) => SmartTurnWorkerHost;
   /** The demo script file of VOICE_ADAPTERS=demo. Default: DEMO_SCRIPT_PATH. */
   readonly demoScriptPath?: string;
   /**
@@ -785,17 +799,29 @@ export function prepareAgentAdapters(options: {
     options.logger?.info({ workers: vadWorkers }, "vad_worker_pool_on");
   }
   let poolClose: Promise<void> | null = null;
+  let smartTurnClose: Promise<void> | null = null;
 
   // The turn detector applies the policy at each Silero window, so it is active
   // only with the Silero VAD. With the fake VAD, the fixed wait stays.
   const turnDetectorOn =
-    turnDetectorConfig.detector === "text-rule" && selection.vad === "silero";
+    turnDetectorConfig.detector !== "off" && selection.vad === "silero";
   if (turnDetectorConfig.detector !== "off" && !turnDetectorOn) {
     options.logger?.warn(
       { detector: turnDetectorConfig.detector, vad: selection.vad },
       "turn_detector_needs_silero",
     );
   }
+  // Smart Turn: 1 host for the process. The calls share its worker thread, which starts at
+  // the first open, not here. With TURN_DETECTOR off or text-rule, no Smart Turn file is read.
+  const smartTurnModelPath =
+    turnDetectorOn && turnDetectorConfig.detector === "smart-turn"
+      ? loadSmartTurnModelPath(env)
+      : null;
+  const smartTurnHost =
+    smartTurnModelPath !== null
+      ? (options.createSmartTurnHost ??
+          ((modelPath: string) => new SmartTurnWorkerHost({ modelPath })))(smartTurnModelPath)
+      : null;
   if (turnDetectorOn) {
     const policy = turnDetectorConfig.policy;
     options.logger?.info(
@@ -807,8 +833,16 @@ export function prepareAgentAdapters(options: {
         complete_threshold: policy.completeThreshold,
         incomplete_threshold: policy.incompleteThreshold,
         score_timeout_ms: turnDetectorConfig.scoreTimeoutMs,
+        ...(smartTurnModelPath !== null ? { model_path: smartTurnModelPath } : {}),
       },
       "turn_detector_on",
+    );
+  }
+  if (smartTurnHost !== null && !smartTurnHost.modelFileExists()) {
+    // The server still starts: each call gets 1 turn_detector_error and uses the fixed wait.
+    options.logger?.warn(
+      { model_path: smartTurnHost.modelPath, download_command: SMART_TURN_DOWNLOAD_COMMAND },
+      "smart_turn_model_missing",
     );
   }
 
@@ -956,7 +990,7 @@ export function prepareAgentAdapters(options: {
     systemPrompt,
     promptVersion,
     vadWorkers,
-    turnDetector: turnDetectorOn ? "text-rule" : "off",
+    turnDetector: turnDetectorOn ? turnDetectorConfig.detector : "off",
     createAdapters: (ctx: AdapterFactoryContext): AgentAdaptersBundle => {
       const vadAdapter: VadSegmenterAdapter =
         selection.vad === "fake"
@@ -1040,7 +1074,10 @@ export function prepareAgentAdapters(options: {
               turnDetection: {
                 // The same model as the VAD of the call: the pool, or the model of preloadModels.
                 vadAdapter: sileroPool ?? new SileroVadAdapter(sileroOptions),
-                detector: new TextRuleTurnDetectorAdapter(),
+                detector:
+                  smartTurnHost !== null
+                    ? new SmartTurnTurnDetectorAdapter({ host: smartTurnHost })
+                    : new TextRuleTurnDetectorAdapter(),
                 policy: turnDetectorConfig.policy,
                 scoreTimeoutMs: turnDetectorConfig.scoreTimeoutMs,
               },
@@ -1067,13 +1104,14 @@ export function prepareAgentAdapters(options: {
       return loadedModels;
     },
     close: (): Promise<void> => {
-      if (sileroPool === null) {
-        return Promise.resolve();
+      // Idempotent: each stop starts 1 time, and a second call waits for the same stops.
+      if (sileroPool !== null) {
+        poolClose ??= sileroPool.close().then(() => {
+          options.logger?.info({ workers: vadWorkers }, "vad_worker_pool_closed");
+        });
       }
-      poolClose ??= sileroPool.close().then(() => {
-        options.logger?.info({ workers: vadWorkers }, "vad_worker_pool_closed");
-      });
-      return poolClose;
+      smartTurnClose ??= smartTurnHost !== null ? smartTurnHost.close() : null;
+      return Promise.all([poolClose, smartTurnClose]).then(() => undefined);
     },
   };
 }

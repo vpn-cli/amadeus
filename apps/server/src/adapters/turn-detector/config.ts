@@ -8,7 +8,7 @@ import type { TurnPolicyConfig } from "../../vad/turn-policy.js";
  */
 
 /** The detector of the call. "off" gives the fixed wait of the VAD segmenter. */
-export type TurnDetectorName = "off" | "text-rule";
+export type TurnDetectorName = "off" | "text-rule" | "smart-turn";
 
 export interface TurnDetectorConfig {
   readonly detector: TurnDetectorName;
