@@ -13,7 +13,9 @@ import {
   cancelToolTimers,
   clearActiveTurnFields,
   clearCaptureFields,
+  continuesField,
   endAgentAudio,
+  endCaptureWithoutText,
   enterFallbackClip,
   gateListeningFallback,
   ignored,
@@ -27,6 +29,7 @@ import {
   startGoodbyeClip,
   startTurn,
   startTurnUnlessEcho,
+  unfinishedReplyOf,
 } from "./reducer-helpers.js";
 import type {
   Effect,
@@ -35,6 +38,7 @@ import type {
   SessionConfig,
   SessionContext,
   TimeoutKey,
+  UnfinishedReply,
 } from "./types.js";
 
 const TURN_TIMER_KEYS: ReadonlySet<TimeoutKey> = new Set([
@@ -955,22 +959,7 @@ function handleSttFinal(
     const combined = joinTextParts(prefix, state.captureFinalText, event.text);
 
     if (combined === "") {
-      return {
-        state: {
-          ...state,
-          captureTurnId: null,
-          captureOrigin: null,
-          finalizeAt: null,
-          turnUserText: "",
-          captureFinalText: "",
-          heldFinalText: "",
-          lastInterimText: "",
-          bufferedPartials: [],
-          sttTurnOpen: false,
-          echoSuspect: false,
-        },
-        effects: preEffects,
-      };
+      return endCaptureWithoutText(state, preEffects);
     }
 
     // [PROPOSED G32] Only this path can end the call after the turn: the text comes from real STT
@@ -1585,6 +1574,7 @@ function handlePlaybackDone(
         playedMs: event.playedMs,
         interrupted: false,
         heardEstimated: false,
+        ...continuesField(state),
       },
       {
         type: "flush_turn_metrics",
@@ -1775,6 +1765,7 @@ function handleInterrupt(
     const nextReqGen = state.reqGen + 1;
     const isReply = state.activeTurnKind === "reply";
     let heardText: string | null = null;
+    let unfinished: UnfinishedReply | null = null;
     const preEffects: Effect[] = [
       { type: "abort_turn", turnId, reqGen: nextReqGen, clearTts: isReply },
     ];
@@ -1784,11 +1775,12 @@ function handleInterrupt(
         preEffects.push(effect);
         if (effect.type === "commit_agent_turn") {
           heardText = effect.text;
+          unfinished = unfinishedReplyOf(state, effect);
         }
       }
     }
     const cleared: SessionContext = {
-      ...endAgentAudio(clearActiveTurnFields(state), heardText, event.at),
+      ...endAgentAudio(clearActiveTurnFields(state), heardText, event.at, unfinished),
       reqGen: nextReqGen,
     };
     return promoteOrContinueCapture(cleared, event.at, config, preEffects);

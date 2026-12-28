@@ -2,6 +2,7 @@ import { endsWithGoodbye, isGoodbyeOnly } from "../pipeline/closing-turn.js";
 import { isEchoText, isInEchoWindow } from "../pipeline/echo-text.js";
 import { computeHeardPrefix } from "./heard.js";
 import type {
+  ContinuedReply,
   Effect,
   EndReason,
   FallbackCause,
@@ -11,6 +12,7 @@ import type {
   SessionConfig,
   SessionContext,
   TimeoutKey,
+  UnfinishedReply,
 } from "./types.js";
 
 export const THINKING_TURN_TIMER_KEYS: readonly TimeoutKey[] = [
@@ -269,6 +271,7 @@ export function clearActiveTurnFields(state: SessionContext): SessionContext {
     sentences: [],
     sentence1AudioMs: null,
     replyAudioMsTotal: null,
+    continues: null,
     closeAfterPlayback: false,
   };
 }
@@ -397,6 +400,7 @@ export function startTurn(
     sentences: [],
     sentence1AudioMs: null,
     replyAudioMsTotal: null,
+    continues: null,
     closeAfterPlayback: closeEligible && endsWithGoodbye(text),
   };
 
@@ -430,40 +434,147 @@ export function startTurn(
   };
 }
 
-/** Sets the end of the agent audio. `replyText` is the heard text of a reply, or null for a clip. */
+/**
+ * Sets the end of the agent audio. `replyText` is the heard text of a reply, or null for a clip.
+ * `unfinished` is the rest of a reply that an INTERRUPT stopped (unfinishedReplyOf).
+ */
 export function endAgentAudio(
   state: SessionContext,
   replyText: string | null,
   at: number,
+  unfinished: UnfinishedReply | null = null,
 ): SessionContext {
   const text = replyText ?? state.lastAgentAudio?.text;
   return {
     ...state,
-    lastAgentAudio: text === undefined ? null : { text, endedAt: at },
+    lastAgentAudio: 
+      text === undefined
+        ? null
+        : { text, endedAt: at, ...(unfinished !== null ? { unfinished } : {}) },
   };
+}
+
+/** True when the speech of the open capture started in the last agent audio or directly after it. */
+function isCaptureAtAgentAudio(state: SessionContext): boolean {
+  const endedAt = state.lastAgentAudio?.endedAt ?? null;
+  if (endedAt === null) {
+    return false;
+  }
+  return (
+    state.captureOrigin === "playback" ||
+    (state.turnUserText === "" &&
+      state.captureStartedAt !== null &&
+      isInEchoWindow(state.captureStartedAt, endedAt))
+  );
 }
 
 /** True when the text of the open capture is the echo of the last agent audio. */
 function isAgentEcho(state: SessionContext, text: string): boolean {
-  const audio = state.lastAgentAudio;
-  if (audio === null || audio.endedAt === null) {
-    return false;
-  }
-  if (state.captureOrigin !== "playback") {
-    const inWindow =
-      state.turnUserText === "" &&
-      state.captureStartedAt !== null &&
-      isInEchoWindow(state.captureStartedAt, audio.endedAt);
-    if (!inWindow) {
-      return false;
-    }
-  }
-  return isEchoText(text, audio.text);
+  return (
+    state.lastAgentAudio !== null &&
+    isCaptureAtAgentAudio(state) &&
+    isEchoText(text, state.lastAgentAudio.text)
+  );
 }
 
 /**
- * startTurn for a text of the STT. The echo of the agent gives no turn: the capture ends, the
- * client removes its partial text, and the state is LISTENING.
+ * The rest of the active reply at an INTERRUPT ([PROPOSED G37]): from the first sentence that the
+ * caller did not hear in full. Null if the LLM text is not complete, if the caller heard each
+ * sentence, or if the reply is itself a continuation (a reply continues a maximum of 1 time).
+ */
+export function unfinishedReplyOf(
+  state: SessionContext,
+  heard: { readonly ackText: string; readonly replyText: string },
+): UnfinishedReply | null {
+  if (state.speakableChars === 0 || state.continues !== null) {
+    return null;
+  }
+  const texts = state.sentences.map((sentence) => sentence.text);
+  const firstUnheard = texts.findIndex((_text, idx) => {
+    const spoken = texts.slice(0, idx + 1).join(" ");
+    return heard.replyText !== spoken && !heard.replyText.startsWith(`${spoken} `);
+  });
+  if (firstUnheard === -1) {
+    return null;
+  }
+  const isAckHeard = heard.ackText === state.modelAckText;
+  return {
+    turnId: state.activeTurnId!,
+    heardText: joinTextParts(isAckHeard ? heard.ackText : "", ...texts.slice(0, firstUnheard)),
+    sentences: texts.slice(firstUnheard),
+  };
+}
+
+/**
+ * Ends an open capture that gave no user text. If the capture belongs to an INTERRUPT of a reply,
+ * the interruption was false, and a new turn says the rest of the reply.
+ */
+export function endCaptureWithoutText(
+  state: SessionContext,
+  effects: readonly Effect[],
+): ReduceResult {
+  const unfinished = state.lastAgentAudio?.unfinished;
+  const listening: SessionContext = {
+    ...clearCaptureFields(state),
+    state: "LISTENING",
+    turnUserText: "",
+  };
+  return unfinished !== undefined && isCaptureAtAgentAudio(state)
+    ? startReplyContinuation(listening, unfinished, effects)
+    : { state: listening, effects };
+}
+
+/** Starts the turn that says the rest of a reply, with no LLM request and no user text ([PROPOSED G37]). */
+function startReplyContinuation(
+  state: SessionContext,
+  unfinished: UnfinishedReply,
+  effects: readonly Effect[],
+): ReduceResult {
+  const turnId = state.nextTurnId;
+  const reqGen = state.reqGen + 1;
+  return {
+    state: {
+      ...clearActiveTurnFields(state),
+      state: "THINKING",
+      activeTurnId: turnId,
+      activeTurnKind: "reply",
+      nextTurnId: turnId + 1,
+      reqGen,
+      speakableChars: unfinished.sentences.join(" ").length,
+      continues: { turnId: unfinished.turnId, heardText: unfinished.heardText },
+      lastAgentAudio: null,
+    },
+    effects: [
+      ...effects,
+      {
+        type: "log",
+        level: "info",
+        event: "reply_continued",
+        turnId,
+        details: { continuesTurnId: unfinished.turnId, sentences: unfinished.sentences.length },
+      },
+      { type: "create_turn_abort", turnId, reqGen },
+      {
+        type: "queue_reply_sentences",
+        turnId,
+        reqGen,
+        continuesTurnId: unfinished.turnId,
+        sentences: unfinished.sentences,
+      },
+      { type: "stream_llm_tokens", turnId, reqGen },
+      { type: "flush_chunker", turnId, reqGen },
+    ],
+  };
+}
+
+/** The `continues` field of commit_agent_turn for the active turn. */
+export function continuesField(state: SessionContext): { readonly continues?: ContinuedReply } {
+  return state.continues === null ? {} : { continues: state.continues };
+}
+
+/**
+ * startTurn for a text of the STT. The echo of the agent gives no user turn: the client removes
+ * its partial text, and the capture ends as a capture with no text (endCaptureWithoutText).
  */
 export function startTurnUnlessEcho(
   state: SessionContext,
@@ -477,14 +588,11 @@ export function startTurnUnlessEcho(
     return startTurn(state, text, at, config, preEffects, options);
   }
   const turnId = state.captureTurnId!;
-  return {
-    state: { ...clearCaptureFields(state), state: "LISTENING" },
-    effects: [
-      ...preEffects,
-      { type: "send_transcript_partial", turnId, text: "" },
-      { type: "log", level: "info", event: "echo_text_discarded", turnId },
-    ],
-  };
+  return endCaptureWithoutText(state, [
+    ...preEffects,
+    { type: "send_transcript_partial", turnId, text: "" },
+    { type: "log", level: "info", event: "echo_text_discarded", turnId },
+  ]);
 }
 
 /**
@@ -849,6 +957,7 @@ export function buildSpeakingInterruptEffects(
       playedMs,
       interrupted: true,
       heardEstimated: heard.heardEstimated,
+      ...continuesField(state),
     },
     {
       type: "flush_turn_metrics",

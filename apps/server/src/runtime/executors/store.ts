@@ -60,6 +60,7 @@ export function executeStoreEffect(
         interrupted: effect.interrupted,
         heardEstimated: effect.heardEstimated,
         createdAt: ctx.clock.wallNow(),
+        ...(effect.continues !== undefined ? { continues: effect.continues } : {}),
       });
       return;
     }

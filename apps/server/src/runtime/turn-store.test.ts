@@ -527,6 +527,32 @@ describe("InMemoryTurnStore LLM history of interrupted replies (G35)", () => {
     ]);
   });
 
+  it("joins a heard text and its continuation into one reply (G37)", () => {
+    for (const [interrupted, text, expected] of [
+      [false, "it should arrive tomorrow. Bye.", "Your order has shipped, it should arrive tomorrow. Bye."],
+      [true, "it should arrive tomorrow. B...", "Your order has shipped, it should arrive tomorrow."],
+    ] as const) {
+      const store = new InMemoryTurnStore();
+      store.upsertUserTurn(1, "Where is it?", 100);
+      commit(store, 1, "Your order has shipped, it sh...", true);
+      store.commitAgentTurn({
+        turnId: 3,
+        text,
+        ackText: "",
+        replyText: text,
+        playedMs: 900,
+        interrupted,
+        heardEstimated: false,
+        createdAt: 200,
+        continues: { turnId: 1, heardText: "Your order has shipped," },
+      });
+      expect(store.getLlmHistory()).toEqual([
+        { role: "user", content: "Where is it?" },
+        { role: "assistant", content: expected },
+      ]);
+    }
+  });
+
   describe("the confirmation question of cancel_order", () => {
     const QUESTION_HEARD = "You want to cancel order 451289. Say yes to...";
 

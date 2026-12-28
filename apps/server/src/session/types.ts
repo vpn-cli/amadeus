@@ -109,6 +109,22 @@ export interface AgentAudioText {
   readonly text: string;
   /** The end of the playback, or null while a clip plays. */
   readonly endedAt: number | null;
+  /** The rest of a reply that an INTERRUPT stopped. A reply that is a continuation has no rest. */
+  readonly unfinished?: UnfinishedReply;
+}
+
+/** An interrupted reply that a new turn continues ([PROPOSED G37]). */
+export interface ContinuedReply {
+  /** The turn of the user text that the reply answers. */
+  readonly turnId: number;
+  /** The text of the reply before the continuation. The caller heard all of it. */
+  readonly heardText: string;
+}
+
+/** The part of an interrupted reply that the caller did not hear in full ([PROPOSED G37]). */
+export interface UnfinishedReply extends ContinuedReply {
+  /** From the first sentence that the caller did not hear in full. Never empty. */
+  readonly sentences: readonly string[];
 }
 
 export interface ToolCallRef {
@@ -162,6 +178,8 @@ export interface SessionContext {
   readonly sentences: readonly SentenceRecord[];
   readonly sentence1AudioMs: number | null;
   readonly replyAudioMsTotal: number | null;
+  /** The interrupted reply that the active turn continues ([PROPOSED G37]), or null. */
+  readonly continues: ContinuedReply | null;
   readonly goodbyeTurnId: number | null;
   readonly goodbyeEndReason: EndReason | null;
   /**
@@ -480,6 +498,14 @@ export type Effect =
       readonly reqGen: number;
       readonly modelIndex: number;
     }
+  /** The reply text of a turn with no LLM request ([PROPOSED G37]). stream_llm_tokens comes after it. */
+  | {
+      readonly type: "queue_reply_sentences";
+      readonly turnId: number;
+      readonly reqGen: number;
+      readonly continuesTurnId: number;
+      readonly sentences: readonly string[];
+    }
   | {
       readonly type: "stream_llm_tokens";
       readonly turnId: number;
@@ -532,6 +558,8 @@ export type Effect =
       readonly playedMs: number;
       readonly interrupted: boolean;
       readonly heardEstimated: boolean;
+      /** The interrupted reply that this text continues ([PROPOSED G37]). */
+      readonly continues?: ContinuedReply;
     }
   | {
       readonly type: "store_clip_turn";

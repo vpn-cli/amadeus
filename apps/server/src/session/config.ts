@@ -161,6 +161,7 @@ export function createInitialContext(
     sentences: [],
     sentence1AudioMs: null,
     replyAudioMsTotal: null,
+    continues: null,
     goodbyeTurnId: null,
     goodbyeEndReason: null,
     closeAfterPlayback: false,
