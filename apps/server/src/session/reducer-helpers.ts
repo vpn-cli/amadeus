@@ -444,14 +444,13 @@ export function endAgentAudio(
   at: number,
   unfinished: UnfinishedReply | null = null,
 ): SessionContext {
-  const text = replyText ?? state.lastAgentAudio?.text;
-  return {
-    ...state,
-    lastAgentAudio: 
-      text === undefined
-        ? null
-        : { text, endedAt: at, ...(unfinished !== null ? { unfinished } : {}) },
-  };
+  let audio = state.lastAgentAudio;
+  if (replyText !== null) {
+    audio = { text: replyText, endedAt: at, ...(unfinished !== null ? { unfinished } : {}) };
+  } else if (audio !== null) {
+    audio = { ...audio, endedAt: at };
+  }
+  return { ...state, lastAgentAudio: audio };
 }
 
 /** True when the speech of the open capture started in the last agent audio or directly after it. */
@@ -470,11 +469,15 @@ function isCaptureAtAgentAudio(state: SessionContext): boolean {
 
 /** True when the text of the open capture is the echo of the last agent audio. */
 function isAgentEcho(state: SessionContext, text: string): boolean {
-  return (
-    state.lastAgentAudio !== null &&
-    isCaptureAtAgentAudio(state) &&
-    isEchoText(text, state.lastAgentAudio.text)
-  );
+  const audio = state.lastAgentAudio;
+  if (audio === null || !isCaptureAtAgentAudio(state)) {
+    return false;
+  }
+  // If the goodbye of the agent did not end the call, a second goodbye of the caller must end it (G32).
+  if (isGoodbyeOnly(text) && state.captureOrigin === "listening" && !state.closeRequested) {
+    return false;
+  }
+  return isEchoText(text, audio.text);
 }
 
 /**

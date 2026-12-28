@@ -168,6 +168,26 @@ describe("reducer text guard for the echo of the agent", () => {
       expect(types(effects)).not.toContain("send_clip");
     });
 
+    it("ends the call at a second 'Bye.' when the first one interrupted a reply", () => {
+      const clip = run(speaking({ captureTurnId: 3, captureOrigin: "playback", nextTurnId: 4, heldFinalText: "Bye." }), [
+        { type: "INTERRUPT", at: 9_000, turnId: 2, playedMs: 500, detectToStopMs: 5 },
+      ]);
+      expect(clip.state).toMatchObject({ state: "SPEAKING", activeTurnId: 4, closeAfterPlayback: false });
+      const second = run(clip.state, [playbackDone(10_000, 4), ...speech(10_700, 5, "Bye.")]);
+      expect(second.state).toMatchObject({ state: "SPEAKING", closeAfterPlayback: true });
+
+      // The echo of the clip starts during the clip. It gives no second clip.
+      const echo = run(clip.state, [
+        ev.vadSpeechConfirm({ at: 9_900 }),
+        playbackDone(10_000, 4),
+        ev.voicedAfterRef({ captureTurnId: 5, voicedAfterMs: 300, at: 10_300 }),
+        ev.vadEnd({ turnId: 5, at: 11_000 }),
+        ev.sttFinal({ turnId: 5, text: "Goodbye.", at: 11_100 }),
+      ]);
+      expect(echo.state).toMatchObject({ state: "LISTENING", captureTurnId: null });
+      expect(types(echo.effects)).not.toContain("send_clip");
+    });
+
     it("keeps a request of the caller and a later 'Bye.'", () => {
       const clip = goodbye();
       const request = run(clip.state, [
