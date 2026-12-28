@@ -150,6 +150,7 @@ describe("server config and /ws/voice echo integration", () => {
       logLevel: "info",
       sessionConnectTtlMs: 60_000,
       sessionDataTtlMs: 86_400_000,
+      dataRetentionDays: 0,
     });
   });
 

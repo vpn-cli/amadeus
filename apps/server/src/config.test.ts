@@ -4,7 +4,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  DATA_RETENTION_DAYS_MESSAGE,
+  DEFAULT_DATA_RETENTION_DAYS,
   DEFAULT_SESSION_DATA_TTL_MS,
+  assertDataRetentionDays,
   assertSessionDataTtl,
   loadConfig,
   loadWebClientDir,
@@ -132,6 +135,63 @@ describe("assertSessionDataTtl", () => {
       expect(() => assertSessionDataTtl(60_000, data), String(data)).toThrow(
         "SESSION_DATA_TTL_MS must be an integer in ms, written with digits only, or no value.",
       );
+    }
+  });
+});
+
+describe("loadConfig: DATA_RETENTION_DAYS", () => {
+  /** The message of the error that fn throws, or "" when it does not throw. */
+  function messageOf(fn: () => unknown): string {
+    try {
+      fn();
+    } catch (error) {
+      expect(error).toBeInstanceOf(Error);
+      return (error as Error).message;
+    }
+    return "";
+  }
+
+  it("gives 0 (off) for no value, an empty value and spaces only", () => {
+    expect(loadConfig({}).dataRetentionDays).toBe(0);
+    expect(loadConfig({ DATA_RETENTION_DAYS: "" }).dataRetentionDays).toBe(0);
+    expect(loadConfig({ DATA_RETENTION_DAYS: "   " }).dataRetentionDays).toBe(0);
+    expect(loadConfig({ DATA_RETENTION_DAYS: "\t \n" }).dataRetentionDays).toBe(0);
+  });
+
+  it("reads an integer of 0 or more, with no spaces at the start and the end", () => {
+    expect(loadConfig({ DATA_RETENTION_DAYS: "0" }).dataRetentionDays).toBe(0);
+    expect(loadConfig({ DATA_RETENTION_DAYS: "7" }).dataRetentionDays).toBe(7);
+    expect(loadConfig({ DATA_RETENTION_DAYS: " 30 " }).dataRetentionDays).toBe(30);
+    expect(loadConfig({ DATA_RETENTION_DAYS: "3650" }).dataRetentionDays).toBe(3650);
+  });
+
+  it("throws an Error with the message for a value that is not an integer of 0 or more", () => {
+    for (const raw of ["-1", "1.5", "abc", "1e2", "+3", "0x10", "7days", "9007199254740993"]) {
+      const message = messageOf(() => loadConfig({ DATA_RETENTION_DAYS: raw }));
+      expect(message, raw).toContain(DATA_RETENTION_DAYS_MESSAGE);
+    }
+  });
+});
+
+describe("assertDataRetentionDays", () => {
+  it("has the default 0", () => {
+    expect(DEFAULT_DATA_RETENTION_DAYS).toBe(0);
+  });
+
+  it("accepts an integer of 0 or more", () => {
+    expect(() => assertDataRetentionDays(0)).not.toThrow();
+    expect(() => assertDataRetentionDays(7)).not.toThrow();
+    expect(() => assertDataRetentionDays(3650)).not.toThrow();
+  });
+
+  it("throws exactly the message for a value that is not an integer of 0 or more", () => {
+    for (const days of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 2]) {
+      expect(() => assertDataRetentionDays(days), String(days)).toThrow(DATA_RETENTION_DAYS_MESSAGE);
+      try {
+        assertDataRetentionDays(days);
+      } catch (error) {
+        expect((error as Error).message, String(days)).toBe(DATA_RETENTION_DAYS_MESSAGE);
+      }
     }
   });
 });
