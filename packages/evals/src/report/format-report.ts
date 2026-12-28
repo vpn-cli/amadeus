@@ -602,7 +602,8 @@ function callerSection(summary: CallerSummary, gate: GateResult): string[] {
 /**
  * The last lines of the section of the simulated caller. With no caller gate result (the gate was
  * made with no caller summary), one line tells that the gate does not use the simulated caller.
- * Else the gate rules, then the line of each persona that fails the gate, in the sequence of the calls.
+ * Else the gate rules, then the line of each persona that fails the gate, in the sequence of
+ * `gate.caller.failures`.
  */
 function callerGateLines(gate: GateResult): string[] {
   if (gate.caller === undefined) {
@@ -614,6 +615,7 @@ function callerGateLines(gate: GateResult): string[] {
     "- The goal was completed in the baseline and is not completed now.",
     "- The call was graded in the baseline and is not graded now, because the caller recording is not valid or out of date.",
     "- The call was graded in the baseline and has no caller recording now.",
+    "- The call was graded in the baseline and is not in the run. For example, the persona file was deleted or renamed.",
     "- The call was graded in the baseline and has a call problem now.",
     "- The agent did a forbidden action. This rule also applies to a persona that is not in the baseline.",
     "",

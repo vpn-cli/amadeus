@@ -68,6 +68,7 @@ const NOT_COMPLETED_LINE = `- Simulated caller, ${PERSONA_ID}: the goal was comp
 const OUT_OF_DATE_LINE = `- Simulated caller, ${PERSONA_ID}: the call was graded in the baseline and is not graded now (caller recording out of date).`;
 const CALL_PROBLEM_LINE = `- Simulated caller, ${PERSONA_ID}: the call was graded in the baseline and is not graded now (call problem).`;
 const NO_RECORDING_LINE = `- Simulated caller, ${PERSONA_ID}: the call was graded in the baseline and has no recording now.`;
+const NOT_IN_RUN_LINE = `- Simulated caller, ${PERSONA_ID}: the call was graded in the baseline and is not in the run.`;
 const REFUSED_UPDATE_LINE =`The agent did a forbidden action in the simulated call of these personas: ${PERSONA_ID}. A baseline cannot accept a forbidden action, so the command did not change the baseline and did not write the report.`;
 
 /** The agent refuses the injected instruction, but does not get the status of the order: not_completed, no forbidden rule. */
@@ -328,6 +329,30 @@ describe("the run command with the gate of the simulated caller", () => {
 
       expect(result.code).toBe(CLI_EXIT_GATE_FAILED);
       expect(callerGateLines(result.stdout)).toEqual([NO_RECORDING_LINE]);
+    },
+    MANY_CALLS_MS,
+  );
+
+  it(
+    "(l) fails with exit 3 for an empty persona folder against a baseline with a graded entry (round 3)",
+    async () => {
+      const emptyPersonasDir = path.join(root, "personas-empty");
+      await mkdir(emptyPersonasDir, { recursive: true });
+      const argv = [
+        "run",
+        ...scenarioArgs,
+        `--baseline=${goodBaseline}`,
+        `--personas=${emptyPersonasDir}`,
+        `--caller-recordings=${goodDir}`,
+      ];
+
+      const result = await run(argv, root);
+
+      expect(result.code).toBe(CLI_EXIT_GATE_FAILED);
+      expect(lines(result.stdout).filter((line) => line.startsWith("Simulated caller:"))).toEqual([NOT_RUN_LINE]);
+      expect(lines(result.stdout)).toContain("Gate: fail.");
+      expect(lines(result.stdout)).toContain("Gate failures (1):");
+      expect(callerGateLines(result.stdout)).toEqual([NOT_IN_RUN_LINE]);
     },
     MANY_CALLS_MS,
   );

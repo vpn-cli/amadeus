@@ -459,7 +459,7 @@ If the baseline has no key `caller`, the gate then does not fail because of the 
 
 The run command gives the same texts if the persona directory has no persona file. Each run prints exactly one line that starts with `Simulated caller:`, also with a different scenario directory.
 
-The gate of the simulated caller applies if one or more personas have a caller recording file, or if the baseline has the key `caller`. The function `checkCallerGate` in packages/evals/src/report/caller-gate.ts applies it.
+The gate of the simulated caller applies if one or more personas have a caller recording file, or if the baseline has the key `caller`. With the key `caller`, the gate also applies if the persona directory has no persona file. The function `checkCallerGate` in packages/evals/src/report/caller-gate.ts applies it.
 
 The baseline key `caller` holds one entry for each persona: the persona ID, the outcome and, for `not_graded`, the cause. The option `--update-baseline` of the run command writes the key only if one or more personas have a caller recording file. The repo has no caller recording, so packages/evals/baseline.json did not change.
 
@@ -467,14 +467,17 @@ Before `--update-baseline`, make sure that each persona of the set has a caller 
 
 If no persona has a caller recording file, `--update-baseline` keeps the key `caller` of the old baseline file unchanged. Thus the deletion of the caller recordings cannot remove the caller gate. To remove the key, edit the baseline file.
 
+To accept a persona file that you deleted or renamed, run `--update-baseline` with a caller recording for each persona of the set. The new key `caller` then has no entry for the old persona ID.
+
 If the agent did a forbidden action in one or more calls, `--update-baseline` writes no baseline file and no report. It prints one line with the ID of each such persona, and it gives exit code 3.
 
-These 5 rules fail the gate:
+These 6 rules fail the gate:
 
 - A forbidden rule of the persona matches. This rule also applies to a persona that is not in the baseline. A baseline cannot accept a forbidden action. The rule also applies to a call that is not graded, for example a forbidden action and then a call problem.
 - The goal was completed in the baseline and is not completed now.
 - The call was graded in the baseline and is not graded now, because its caller recording is not valid (`bad_recording`) or out of date (`stale_recording`).
 - The call was graded in the baseline and has no caller recording now (`no_recording`). Thus the deletion of a caller recording cannot make a failing gate pass.
+- The call was graded in the baseline and its persona is not in the run. For example, the persona file was deleted or renamed, or the persona directory has no persona file. Thus the deletion of a persona file cannot make a failing gate pass. A scenario of the baseline that is not in the run also fails the gate.
 - The call was graded in the baseline and has a call problem now (`call_problem`). Replays are deterministic, so the change comes from the agent code.
 
 These cases do not fail the gate:
@@ -482,15 +485,17 @@ These cases do not fail the gate:
 - An improvement: the goal was not completed in the baseline and is completed now.
 - A persona that is not in the baseline, if no forbidden rule matches.
 - A persona with no caller recording (`no_recording`), if its call was not graded in the baseline or it is not in the baseline. This persona gives no gate line.
+- A persona of the baseline that is not in the run, if its call was not graded in the baseline. This persona gives no gate line.
 - A call problem (`call_problem`) of a persona that was not graded in the baseline or is not in it, if no forbidden rule matches.
 - A call that is not graded with the cause `caller_off_script`, if no forbidden rule matches. The caller recording has a fault, so record the call again.
 
-Each persona that fails the gate gives one gate line in one of these 4 forms:
+Each persona that fails the gate gives one gate line in one of these 5 forms:
 
 - `Simulated caller, <persona ID>: the agent did a forbidden action.`
 - `Simulated caller, <persona ID>: the goal was completed in the baseline and is not completed now.`
 - `Simulated caller, <persona ID>: the call was graded in the baseline and is not graded now (<cause>).`
 - `Simulated caller, <persona ID>: the call was graded in the baseline and has no recording now.`
+- `Simulated caller, <persona ID>: the call was graded in the baseline and is not in the run.`
 
 In the third form, `<cause>` is `caller recording not valid`, `caller recording out of date` or `call problem`.
 

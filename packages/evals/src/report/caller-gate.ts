@@ -21,6 +21,11 @@ import { ScenarioIdSchema } from "../scenario.js";
  * 6. All other calls give nothing. So `caller_off_script` fails the gate only by rule 2: it is a
  *    fault of the caller recording, and the fix is a new record run.
  *
+ * Then each baseline entry whose persona has no call in the run fails the gate (`not_in_run`) if
+ * it was graded (`completed` or `not_completed`). An entry that was not graded gives nothing.
+ * Thus the deletion or the rename of a persona file cannot make a failing gate pass, as a scenario
+ * of the baseline that is not in the run also fails the gate.
+ *
  * The gate reads the field `forbiddenRule`, never the text of `detail`.
  */
 
@@ -65,7 +70,12 @@ export const BaselineCallerEntrySchema = z
   });
 
 /** The rule of a caller gate failure. */
-export type CallerGateRule = "not_completed_now" | "not_graded_now" | "no_recording_now" | "forbidden_action";
+export type CallerGateRule =
+  | "not_completed_now"
+  | "not_graded_now"
+  | "no_recording_now"
+  | "not_in_run"
+  | "forbidden_action";
 
 export interface CallerGateFailure {
   readonly personaId: string;
@@ -75,7 +85,10 @@ export interface CallerGateFailure {
 }
 
 export interface CallerGateResult {
-  /** At most 1 failure for each persona, in the sequence of the calls. */
+  /**
+   * At most 1 failure for each persona: first in the sequence of the calls, then the graded baseline
+   * personas that are not in the run (`not_in_run`), in the sequence of the baseline.
+   */
   readonly failures: readonly CallerGateFailure[];
   /** The IDs of the personas that improved, in the sequence of the calls. They do not fail the gate. */
   readonly improvements: readonly string[];
@@ -85,15 +98,18 @@ export interface CallerGateResult {
 export type CallerGateCall = Pick<CallerCallSummary, "personaId" | "outcome" | "notGraded" | "forbiddenRule">;
 
 /**
- * True only if the summary is defined, it has 1 or more calls, and the simulated caller ran
- * (`callerRan`) or the baseline has the key `caller` (`baselineCaller` is defined). With only
- * the summary, true only if the simulated caller ran.
+ * True only if the summary is defined, and the baseline has the key `caller` (`baselineCaller`
+ * is defined) or the simulated caller ran (`callerRan`, with 1 or more calls). With the key
+ * `caller`, the gate applies also to a summary with 0 calls, so a graded baseline entry fails the
+ * gate if the persona directory is empty. With only the summary, true only if the caller ran.
  */
 export function callerGateApplies(
   summary: CallerSummary | undefined,
   baselineCaller?: readonly BaselineCallerEntry[],
 ): summary is CallerSummary {
-  return summary !== undefined && summary.calls.length > 0 && (summary.callerRan || baselineCaller !== undefined);
+  return (
+    summary !== undefined && (baselineCaller !== undefined || (summary.calls.length > 0 && summary.callerRan))
+  );
 }
 
 function failure(personaId: string, rule: CallerGateRule, text: string): CallerGateFailure {
@@ -150,7 +166,8 @@ function gateCall(
 
 /**
  * Compares the calls of a run with the baseline key `caller`. `baseline` is `undefined` if the
- * baseline has no key `caller`, or if there is no baseline.
+ * baseline has no key `caller`, or if there is no baseline. A graded baseline entry with no call in
+ * the run fails the gate (`not_in_run`), also if the run has 0 calls.
  */
 export function checkCallerGate(
   calls: readonly CallerGateCall[],
@@ -165,6 +182,12 @@ export function checkCallerGate(
       improvements.push(call.personaId);
     } else if (result !== null) {
       failures.push(result);
+    }
+  }
+  const runIds = new Set(calls.map((call) => call.personaId));
+  for (const entry of baseline ?? []) {
+    if (!runIds.has(entry.id) && entry.outcome !== "not_graded") {
+      failures.push(failure(entry.id, "not_in_run", "the call was graded in the baseline and is not in the run."));
     }
   }
   return { failures, improvements };
