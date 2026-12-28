@@ -115,7 +115,7 @@ The function `runTools` in `apps/server/src/runtime/executors/tools.ts` does the
 
 1. It examines the tool executor. A confirming tool executor has the methods `requiresConfirmation` and `executeWithConfirmation`.
 2. If a tool call of the turn needs a confirmation, it reads the 2 texts of the turn 1 time.
-3. The agent reply is the last message of `ctx.turnStore.getLlmHistory()`. It counts only if it is an assistant message with text and with no tool calls.
+3. The agent reply is the last message of `ctx.turnStore.getHeardHistory()`. It counts only if it is an assistant message with text and with no tool calls. This history has the heard text of an interrupted reply. The LLM history can have a note in its place (rule G35 in [DESIGN.md](DESIGN.md#9-provider-connection-lifecycle-decided)).
 4. The user text is `turnUserText` of the session state.
 5. For a call of `cancel_order`, it calls `executeWithConfirmation` with the tool context and the 2 texts.
 6. For a call of `search_help`, it calls `executeWithUserText` with the tool context and the user text. See [help-search.md](help-search.md).

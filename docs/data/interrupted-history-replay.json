@@ -65,7 +65,7 @@
       "promptTokens": 1288
     },
     "B": {
-      "description": "No assistant message for an interrupted reply. A system message gives the heard words: `The caller interrupted your reply to the message above. The caller heard only these words: \"<heard words>\"`.",
+      "description": "No assistant message for an interrupted reply. A system message gives the heard words: `The caller interrupted your reply to the message above. The caller heard only these words: \"<heard words>\"`. This is rule G35.",
       "n": 10,
       "cutReplies": 0,
       "toolCalls": 0,
@@ -73,13 +73,18 @@
       "promptTokens": 1345
     },
     "C": {
-      "description": "No assistant message for an interrupted reply, because no complete sentence was heard. No note. This is rule G35.",
+      "description": "No assistant message for an interrupted reply, because no complete sentence was heard. No note.",
       "n": 10,
       "cutReplies": 0,
       "toolCalls": 0,
       "repliesWithNoteWords": 0,
       "promptTokens": 1277
     }
+  },
+  "decision": {
+    "selectedByRule": "C",
+    "implemented": "B",
+    "reason": "The code review of pull request #119 found that form C hides the heard words from the model. After an interrupted confirmation question of cancel_order, the model then does not see its question. Form B also passed the rule, and it keeps the heard words."
   },
   "samples": [
     {
