@@ -11,6 +11,7 @@ This doc describes the Smart Turn v3.2 turn detector in the server runtime. It i
 - The detector is on only with `TURN_DETECTOR=smart-turn` and the Silero VAD.
 - No production value is selected. The values of the policy are decision eot-3, and only Vipin can make it.
 - The default policy has 3 waits of 550 ms. Thus with the default policy, each score gives the same end of turn as the fixed wait.
+- 1 worker serves a maximum of 3 sessions that score at the same time, not 4. See [Capacity of 1 worker](#capacity-of-1-worker).
 - The tests use a fake ONNX runner or a fake worker, and they need no API key. CI runs them with no model file.
 - The tests that need the real model file skip if the file is absent. The skip reason names the path and the download command.
 
@@ -59,9 +60,9 @@ Rules of the download:
 - The audio preparation and the inference run in 1 worker thread of `node:worker_threads`. They do not run on the main event loop.
 - The worker file is `apps/server/src/adapters/turn-detector/smart-turn-worker.ts`. It follows the pattern of `apps/server/src/adapters/vad/silero-worker.ts`.
 - The host `SmartTurnWorkerHost` (`apps/server/src/adapters/turn-detector/smart-turn-host.ts`) is on the main thread. The factory makes 1 host for the process.
-- The worker starts at the first `open`, not at the server start. The calls share the worker.
+- The first worker starts at the first `open`, not at the server start. The calls share the worker.
 - Before the first start, the host examines the size and the SHA-256 of the model file 1 time. It keeps the result.
-- The host calls `disableOrtTelemetry` before each worker start. The worker loads the model 1 time.
+- The host calls `disableOrtTelemetry` before each worker start. Each worker loads the model 1 time.
 - The worker uses the session options of the reference code: sequential execution, 1 inter-op thread, 1 intra-op thread and the graph optimization level `all`.
 - The worker does a maximum of 1 run at a time. The queue keeps the sequence of arrival.
 - Each session has a maximum of 1 queued request. A new request of a session replaces its older queued request, which rejects as aborted.
@@ -70,13 +71,76 @@ Rules of the download:
 - The host keeps a reference to the worker only while the worker loads the model or does a run. Thus an idle worker does not keep the process alive.
 - The close of the app stops the worker, and the process exits.
 
+The time limit of `open`:
+
+- `open` waits for a maximum of 5000 ms. The limit is the constant `SMART_TURN_OPEN_TIMEOUT_MS` in `apps/server/src/adapters/turn-detector/smart-turn.ts`.
+- The limit is not an environment variable.
+- The limit includes the check of the model file and the model load.
+- At the limit, `open` rejects with `turn_detector_error`. Then the call has no detector and uses the fixed wait.
+- Thus the detector does not hold `session_ready` longer than the limit.
+- The limit does not stop the load. If the load ends later with no error, a later `open` uses the same worker.
+
+An exit of the worker below the restart limit:
+
+- An exit during a run rejects only the running request, with the code `turn_detector_error`.
+- An exit during the model load rejects each `open` that waits for this load, also with `turn_detector_error`.
+- The queued requests stay in the queue. The host starts a new worker for them at once.
+- If no request is in the queue, the next `open` or `score` starts the new worker.
+- A kept request can reach the time limit of 300 ms while the new worker loads the model. This abort is not an error.
+
+The restart limit:
+
+- A restart is each worker start after the first one. The host permits a maximum of 3 restarts in 60 s.
+- If the last 60 s had 3 restarts and the worker stops again, the host starts no new worker. The queued requests then reject with `turn_detector_error`.
+- After this limit, `open` and `score` reject with `turn_detector_error`. A new start is possible when the oldest of the 3 restarts is 60 s old.
+- A load error of the model gives no restart. After it, `open` and `score` reject with `turn_detector_error`.
+
+The close of the host:
+
+- A close rejects the running request and the queued requests. After a close, no new worker starts.
+- A close during the model load waits for the end of the load, for a maximum of 2000 ms. Then the worker stops.
+- After 2000 ms with no exit, the host calls `terminate()` to stop the worker.
+
 The session of a call:
 
-- It keeps the last 128000 samples (8 s at 16 kHz) of the turn, from the pre-roll frames of `startTurn` and from `push`.
-- `startTurn` of a new turn clears the samples.
+- It keeps the last 128000 samples (8 s at 16 kHz) in a ring, from the pre-roll frames of `startTurn` and from `push`.
+- Each `startTurn` clears the samples, also for the same turn ID.
+- After each `startTurn`, the pre-roll goes into the ring 1 time. Thus the model input has no repeated frames.
 - `push` only copies samples. It does no feature work and no inference.
-- `score` gives element 0 of the output `logits` for the samples of the turn at the time of the call. It does not read the transcript or `silenceMs`.
+- `score` gives element 0 of the output `logits` for the samples in the ring at the time of the call. It does not read the transcript or `silenceMs`.
 - The features are a pure port of the spike, `apps/server/src/adapters/turn-detector/smart-turn-features.ts`. A test compares them with the reference features of the spike within 1e-4.
+
+## Capacity of 1 worker
+
+The worker does 1 run at a time. Thus a score request waits for the end of the runs before it. A maximum of 3 sessions that score at the same time get a result inside 300 ms (n = 1 run for each row).
+
+| Sessions at the same time | Results inside 300 ms | Time of each result (ms) |
+|---|---|---|
+| 1 | 1 of 1 | 94 |
+| 2 | 2 of 2 | 94, 188 |
+| 3 | 3 of 3 | 94, 188, 282 |
+| 4 | 3 of 4 | 94, 188, 282, none |
+
+The basis of the table:
+
+- Each score is a fake run of 94 ms in virtual time (n = 1 run for each row). The real model did not run.
+- The value 94 ms comes from the median score call of 94.3 ms (n = 140 score calls) in the section [Time](#time).
+- Each session makes its first score call at the same virtual time.
+- The limit of 300 ms is the default of `TURN_DETECTOR_TIMEOUT_MS`.
+- The test is `apps/server/src/runtime/smart-turn-capacity.test.ts`. The host, the sessions and the controllers of the test are the server code.
+
+The result for 4 sessions:
+
+- 4 runs of 94 ms need 376 ms (n = 1 run with a time limit of 400 ms). Thus the target of 4 sessions is not met with 1 worker.
+- The score call of the fourth session has no result at 300 ms, and it aborts. This abort is not an error.
+- The policy then uses no score. With no score, the user turn ends after the fixed wait.
+- In a silence of 1056 ms, the first 3 of 4 sessions each got 2 results from 4 score calls (n = 1 run).
+- In the same silence, the fourth session got 0 results from 4 score calls (n = 1 run).
+
+The margin for 3 sessions:
+
+- 3 score calls at the p90 time of 100.3 ms (n = 140 score calls) need 300.9 ms. This is more than the limit of 300 ms.
+- Thus 3 sessions have no margin at the p90 time.
 
 ## Fallbacks
 
@@ -85,14 +149,17 @@ These failures give a rejected `open` or `score` with the code `turn_detector_er
 - an absent model file;
 - a wrong size or a wrong SHA-256 of the model file;
 - other tensor names than `input_features` and `logits`;
+- an `open` that does not end in 5000 ms;
 - an inference error;
-- an exit of the worker.
+- a worker that does not start;
+- an exit of the worker, for the running request or for each `open` that waits for the model load;
+- a stop of the worker at the limit of 3 restarts in 60 s, also for the queued requests and for later calls.
 
 The runtime then uses the present fallback of [turn-policy.md](turn-policy.md#fallbacks):
 
 - The call stores 1 error with the stage `vad` and the code `turn_detector_error`. The server writes 1 warn line `turn_detector_error`.
 - The call continues with the fixed wait. The call does not stop.
-- After an exit of the worker, a later call can start a new worker.
+- Below the restart limit, an exit of the worker during a run stops the detector of a maximum of 1 call. The queued requests of the other calls stay for the new worker.
 - With `TURN_DETECTOR=smart-turn` and no model file, the server starts. It writes 1 warn line `smart_turn_model_missing` with the path and the download command.
 - Then each call gets 1 `turn_detector_error` and uses the fixed wait.
 - The time limit `TURN_DETECTOR_TIMEOUT_MS` (default 300 ms) aborts a score call. Then the policy uses no score, and the abort is not an error.
@@ -112,6 +179,8 @@ The runtime then uses the present fallback of [turn-policy.md](turn-policy.md#fa
 | Runtime | `onnxruntime-node` of `apps/server`. The change adds no npm dependency. |
 
 The pins are in `apps/server/src/adapters/turn-detector/smart-turn-files.ts`. A test compares each pin with `spikes/smart-turn/model.ts`. The model and the runtime are free and open source.
+
+The time limits and the restarts of the worker add no dependency, no model and no paid service.
 
 ## Measurement
 
@@ -270,17 +339,21 @@ The result of the sweep for the scores file:
 - The load of the machine changes the times. 1 other live run of the orchestrate workflow was on the machine at the start (n = 1 reading).
 - No live call with `TURN_DETECTOR=smart-turn` was done. The measurement used WAV files, no live STT and no live network.
 - No production value is selected. The sweep values are examples, not proposals.
-- The first `open` of the process starts the worker and loads the model. The VAD session of that call waits for this `open`. This task did not measure the load time.
+- The first `open` of the process starts the worker and loads the model. The VAD segmenter of that call waits for this `open`, for a maximum of 5000 ms. The time of the model load is not measured.
+- A worker that never ends its model load stays until the close of the host. Each later call then waits 5000 ms for its `open`.
+- The capacity numbers come from fake runs in virtual time, not from the real model.
+- No test of this change closed a host during the load of the real model. The close tests use a fake model load.
 - `onnxruntime-node` cannot stop a started run. After an abort, a run in the worker continues to its end, and the next request waits for it.
 - The adapter examines the model file 1 time for each process and keeps the result. Thus a server restart is necessary after a download.
-- The measured windows have a pre-roll of 100 ms and a tail of 0 ms. In a live call, the runtime gives the frames of the full turn.
+- The measured windows have a pre-roll of 100 ms and a tail of 0 ms. In a live call, the model input starts at the pre-roll of the last speech start of the turn. It has a maximum of 8 s.
 
 ## Human steps
 
 1. Select the production values of the policy and of the time limit (decision eot-3). Only Vipin can make this decision.
-2. Record and label about 30 labeled turns for this decision. The present set has 6 turn ends and 1 labeled pause.
-3. Do a live call with `TURN_DETECTOR=smart-turn` and real keys. Only Vipin can do this call.
-4. Build the image with `TURN_DETECTOR_MODEL=smart-turn`. The Docker engine did not run on this machine on 2026-12-28. Run this command from the repo root: `docker build --build-arg TURN_DETECTOR_MODEL=smart-turn --tag amadeus:smart-turn .`
+2. Decide about the capacity of 1 worker: accept 3 sessions, select a longer `TURN_DETECTOR_TIMEOUT_MS` in decision eot-3, or approve a task with more workers. The section [Capacity of 1 worker](#capacity-of-1-worker) gives the numbers.
+3. Record and label about 30 labeled turns for decision eot-3. The present set has 6 turn ends and 1 labeled pause.
+4. Do a live call with `TURN_DETECTOR=smart-turn` and real keys. Only Vipin can do this call.
+5. Build the image with `TURN_DETECTOR_MODEL=smart-turn`. The Docker engine did not run on this machine on 2026-12-28. Run this command from the repo root: `docker build --build-arg TURN_DETECTOR_MODEL=smart-turn --tag amadeus:smart-turn .`
 
 ## Check
 
@@ -289,10 +362,19 @@ Run these commands from the repo root:
 1. `pnpm -C apps/server model:smart-turn`
 2. `pnpm -C apps/server measure:smart-turn`
 3. `pnpm eval:turn-taking --detector-scores docs/data/smart-turn-adapter-scores.json`
-4. `pnpm -C apps/server exec vitest run src/adapters/turn-detector src/runtime/smart-turn.int.test.ts src/adapters/factory.smart-turn.test.ts`
+4. `pnpm -C apps/server exec vitest run src/adapters/turn-detector src/runtime/smart-turn.int.test.ts src/adapters/factory.smart-turn.test.ts src/runtime/smart-turn-capacity.test.ts src/runtime/turn-detector-controller.smart-turn.test.ts src/runtime/turn-detection.test.ts`
 5. `pnpm -C apps/server exec tsx scripts/smart-turn-exit-check.ts --mode=close`
 6. `pnpm -C apps/server exec tsx scripts/smart-turn-exit-check.ts --mode=no-close`
 
 Command 2 writes no file. Command 5 and command 6 show that the process exits with and without a close of the host. They exit 3 if the model file is absent.
+
+Command 4 includes these tests of the limits:
+
+- `apps/server/src/adapters/turn-detector/smart-turn.open-limit.locked.test.ts`: the time limit of `open`.
+- `apps/server/src/runtime/turn-detection.test.ts`: `session_ready` with a worker that never loads.
+- `apps/server/src/adapters/turn-detector/smart-turn-host.restart.test.ts`: the kept requests and the restart limit.
+- `apps/server/src/adapters/turn-detector/smart-turn-host.close.test.ts`: the close during the model load.
+- `apps/server/src/runtime/turn-detector-controller.smart-turn.test.ts`: the model input after a second speech start of the same turn.
+- `apps/server/src/runtime/smart-turn-capacity.test.ts`: the capacity of 1 worker.
 
 To see the detector in the server, set `TURN_DETECTOR=smart-turn` and start the server. Then find the info line `turn_detector_on` with `detector: "smart-turn"` and `model_path`.
