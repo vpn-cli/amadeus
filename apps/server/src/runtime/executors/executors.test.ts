@@ -429,6 +429,29 @@ describe("runtime/executors branch coverage", () => {
     expect(h.closedCalls).toEqual([{ code: 1000, reason: "closed" }]);
   });
 
+  it("sends the request again one time when the stream ends in a sentence with no done event (G34)", async () => {
+    let requests = 0;
+    const h = createExecutorHarness({
+      state: { activeTurnId: 1, reqGen: 1, turnUserText: "hello" },
+      llmAdapters: [
+        {
+          name: "fake",
+          model: "m1",
+          async *stream() {
+            requests += 1;
+            yield { type: "token", text: "Trailing fragment" };
+          },
+        },
+      ],
+    });
+
+    runStartLlm(h.ctx, 1, 1, 0);
+    await flushMicrotasks();
+    expect(requests).toBe(2);
+    expect(h.enqueued.some((e) => e.type === "LLM_FIRST_TOKEN")).toBe(false);
+    expect(h.enqueued.filter((e) => e.type === "LLM_DONE")).toMatchObject([{ speakableChars: 0 }]);
+  });
+
   it("llm, tools, store, and tts executors cover remaining edge and abort branches", async () => {
     // 1. llm: stream ends without done while lookahead buffers text, and stream throws after abort
     const h = createExecutorHarness({
@@ -438,7 +461,7 @@ describe("runtime/executors branch coverage", () => {
           name: "fake",
           model: "m1",
           async *stream() {
-            yield { type: "token", text: "Trailing fragment" };
+            yield { type: "token", text: "Trailing sentence." };
           },
         },
         {

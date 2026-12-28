@@ -582,6 +582,8 @@ describe("GroqLlmAdapter", () => {
       purpose: null,
       reasoning_chars: 0,
       content_chars: 11,
+      finish_reason: "stop",
+      completion_tokens: 6,
       completion_time: 0.056,
       message_count: 2,
       roles: ["system", "user"],
@@ -607,6 +609,38 @@ describe("GroqLlmAdapter", () => {
       dns_ms: null,
       tcp_ms: expect.any(Number),
       tls_ms: null,
+    });
+  });
+
+  it.each([
+    { name: "a reply that stops at the token limit", finishReason: "length", usage: { prompt_tokens: 9, completion_tokens: 5 } },
+    { name: "a stream that ends with no finish reason and no usage", finishReason: null, usage: undefined },
+  ])("logs the raw finish reason and the completion tokens of $name", async ({ finishReason, usage }) => {
+    const srv = await startMockGroqServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "That's" }, finish_reason: finishReason }], usage })}\n\n`);
+      res.end();
+    });
+    servers.push(srv);
+    const summaries: Array<Record<string, unknown>> = [];
+    const dispatcher = new Agent({ allowH2: false });
+    agents.push(dispatcher);
+    const adapter = new GroqLlmAdapter({
+      apiKey: "groq-secret",
+      model: "qwen/qwen3.8-27b",
+      baseUrl: srv.baseUrl,
+      dispatcher,
+      logger: { warn: () => {}, info: (obj) => summaries.push(obj) },
+    });
+    for await (const ev of adapter.stream([{ role: "user", content: "451289." }], [], new AbortController().signal)) {
+      void ev;
+    }
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]).toMatchObject({
+      event: "llm_request_summary",
+      content_chars: 6,
+      finish_reason: finishReason,
+      completion_tokens: usage?.completion_tokens ?? null,
     });
   });
 
