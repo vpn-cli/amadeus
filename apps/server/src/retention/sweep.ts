@@ -89,6 +89,13 @@ export interface RetentionSweepOptions {
   readonly batchSize?: number;
   /** Runs before each delete batch. Default: yieldToEventLoop. */
   readonly yieldToEventLoop?: () => Promise<void>;
+  /**
+   * True while a voice call is open. A batch that also runs the automatic WAL checkpoint of SQLite
+   * stops the event loop for more than 20 ms. So, while a call is open, the sweep deletes no more
+   * rows, and its summary line has rows_postponed: true. The next sweep deletes the rows. File
+   * deletes continue, because they do not stop the event loop. Default: no call is open.
+   */
+  readonly callOpen?: () => boolean;
 }
 
 export interface RetentionSweepResult {
@@ -173,6 +180,7 @@ export async function runRetentionSweep(
   const pause = options.yieldToEventLoop ?? yieldToEventLoop;
   let deletedSessions = 0;
   let deletedFiles = 0;
+  let rowsPostponed = false;
 
   if (days > 0) {
     const limit = retentionLimitMs(nowMs, days);
@@ -199,6 +207,10 @@ export async function runRetentionSweep(
     for (let start = 0; start < ids.length; start += batchSize) {
       await pause();
       if (signal?.aborted === true) {
+        break;
+      }
+      if (options.callOpen?.() === true) {
+        rowsPostponed = true;
         break;
       }
       try {
@@ -228,6 +240,13 @@ export async function runRetentionSweep(
     }
   }
 
-  log.info({ deleted_sessions: deletedSessions, deleted_files: deletedFiles }, "data_retention_sweep");
+  log.info(
+    {
+      deleted_sessions: deletedSessions,
+      deleted_files: deletedFiles,
+      ...(rowsPostponed ? { rows_postponed: true } : {}),
+    },
+    "data_retention_sweep",
+  );
   return { deletedSessions, deletedFiles };
 }

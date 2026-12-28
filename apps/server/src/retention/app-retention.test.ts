@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,7 @@ import { buildApp, getDataRetentionJob, type BuildAppOptions } from "../app.js";
 import { DATA_RETENTION_DAYS_MESSAGE } from "../config.js";
 import { openDatabase } from "../db/client.js";
 import { TurnRepository } from "../db/repo.js";
+import { ConnectionDrainer } from "../lifecycle/drain.js";
 import { VirtualClock } from "../runtime/clock.js";
 import { VirtualTimerScheduler } from "../runtime/timers.js";
 
@@ -380,6 +382,53 @@ describe("data retention in buildApp", { timeout: 15_000 }, () => {
     } finally {
       check.close();
     }
+  });
+
+  it("open call: while a /ws/voice socket is open, the sweep deletes no row; after the close, the next sweep deletes it", async () => {
+    const { dbPath, recDir } = await makeDirs();
+    const oldId = randomUUID();
+    seedSessions(dbPath, [{ id: oldId, startedAt: WALL0 - 8 * DAY - 60_000, endedAt: WALL0 - 8 * DAY }]);
+    const clock = new VirtualClock();
+    const scheduler = new VirtualTimerScheduler(clock);
+    const drainer = new ConnectionDrainer({ scheduler, clock });
+    // A socket of the drainer is an open call (readyState 1 = OPEN).
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: 1,
+      send: () => undefined,
+      close: () => undefined,
+      terminate: () => undefined,
+    });
+    drainer.track(socket);
+    const log = makeLogger();
+    const app = await makeApp({
+      logger: log.logger,
+      databasePath: dbPath,
+      callRecord: { enabled: false, dir: recDir },
+      clock,
+      retentionScheduler: scheduler,
+      drainer,
+      config: { dataRetentionDays: 7 },
+    });
+    await app.ready();
+    scheduler.advanceBy(0);
+    const job = getDataRetentionJob(app)!;
+    await job.idle();
+    let sweeps = log.linesWith("data_retention_sweep");
+    expect(sweeps).toHaveLength(1);
+    expect(sweeps[0]!.deleted_sessions).toBe(0);
+    expect(sweeps[0]!.rows_postponed).toBe(true);
+    expect(await statusOf(app, oldId)).toBe(200);
+
+    socket.emit("close");
+    expect(drainer.openCount).toBe(0);
+    scheduler.advanceBy(3_600_000);
+    await job.idle();
+    sweeps = log.linesWith("data_retention_sweep");
+    expect(sweeps).toHaveLength(2);
+    expect(sweeps[1]!.deleted_sessions).toBe(1);
+    expect(sweeps[1]!.rows_postponed).toBeUndefined();
+    expect(await statusOf(app, oldId)).toBe(404);
+    expect(log.errorLines()).toEqual([]);
   });
 
   it("default scheduler: with no retentionScheduler option, the first sweep runs after ready and close resolves", async () => {

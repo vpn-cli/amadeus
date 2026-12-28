@@ -994,7 +994,89 @@ describe("runRetentionSweep delete batches", { timeout: 15_000 }, () => {
     expectOneSummaryLine(log, 50, 0, ids);
   });
 
-  it("uses RETENTION_DELETE_BATCH_SIZE for a batchSize that is not a positive integer", async () => {
+  it("while a call is open, deletes no row, still deletes the expired files, and logs rows_postponed: true", async () => {
+    const { recDir } = await makeBase();
+    const { handle, repo } = openDb();
+    const ids = insertExpired(handle.client, 3);
+    const files = await writeRecord(recDir, ids[0]!, OLD);
+    const deleteSpy = vi.spyOn(repo, "deleteSessions");
+    const callOpen = vi.fn(() => true);
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: recDir,
+      openSessionIds: new Set<string>(),
+      log,
+      callOpen,
+    });
+
+    expect(result).toEqual({ deletedSessions: 0, deletedFiles: 3 });
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(callOpen).toHaveBeenCalledTimes(1);
+    expect(sessionCount(handle.client)).toBe(3);
+    expect(await existing(files)).toEqual([]);
+    expect(log.info).toHaveBeenCalledTimes(1);
+    expect(log.info).toHaveBeenCalledWith(
+      { deleted_sessions: 0, deleted_files: 3, rows_postponed: true },
+      "data_retention_sweep",
+    );
+  });
+
+  it("a call that opens after batch 1 stops the row deletes before batch 2", async () => {
+    const { handle, repo } = openDb();
+    insertExpired(handle.client, 120);
+    let checks = 0;
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: null,
+      openSessionIds: new Set<string>(),
+      log,
+      batchSize: 50,
+      callOpen: () => {
+        checks += 1;
+        return checks >= 2;
+      },
+    });
+
+    expect(result).toEqual({ deletedSessions: 50, deletedFiles: 0 });
+    expect(checks).toBe(2);
+    expect(sessionCount(handle.client)).toBe(70);
+    expect(log.info).toHaveBeenCalledWith(
+      { deleted_sessions: 50, deleted_files: 0, rows_postponed: true },
+      "data_retention_sweep",
+    );
+  });
+
+  it("with no open call, callOpen is asked before each batch and the summary line has no rows_postponed field", async () => {
+    const { handle, repo } = openDb();
+    const ids = insertExpired(handle.client, 120);
+    const callOpen = vi.fn(() => false);
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: null,
+      openSessionIds: new Set<string>(),
+      log,
+      batchSize: 50,
+      callOpen,
+    });
+
+    expect(result).toEqual({ deletedSessions: 120, deletedFiles: 0 });
+    expect(callOpen).toHaveBeenCalledTimes(3);
+    expectOneSummaryLine(log, 120, 0, ids);
+  });
+
+    it("uses RETENTION_DELETE_BATCH_SIZE for a batchSize that is not a positive integer", async () => {
     const { handle, repo } = openDb();
     insertExpired(handle.client, RETENTION_DELETE_BATCH_SIZE + 1);
     for (const batchSize of [0, -1, 2.5]) {

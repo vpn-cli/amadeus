@@ -449,6 +449,8 @@ export async function buildApp(
           ]),
           log: app.log,
           signal,
+          // A delete batch stops the event loop, so the sweep deletes no rows while a call is open.
+          callOpen: () => drainer.openCount > 0,
         }),
     });
     retentionJob = job;
