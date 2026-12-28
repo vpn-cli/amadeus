@@ -191,9 +191,19 @@ The config value `DATA_RETENTION_DAYS` gives the count of days that the server k
 
 The value must be an integer of 0 or more, written with digits only. An empty value gives the default. A wrong value stops the server start with a config error. `.env.example` lists the variable.
 
-When the value is more than 0, the server runs the first sweep after the server is ready. Then it runs one sweep each hour (3600000 ms) after the end of the sweep before. A sweep never runs in the audio path of a call.
+When the value is more than 0, the server runs the first sweep after the server is ready. Then it runs one sweep each hour (3600000 ms) after the end of the sweep before.
 
-At a server shutdown, the server stops the timer of the sweep and waits for the end of a sweep that runs. Then it closes the database.
+A sweep runs on the main thread of the server, also during a live call. A delete transaction of SQLite is synchronous, so it stops the event loop for its full time. Thus the sweep deletes the rows in short batches of 10 sessions (`RETENTION_DELETE_BATCH_SIZE`). Before each batch, the sweep gives one turn to the event loop.
+
+The batch time was measured on the development laptop, with a file database in WAL mode and 500 calls of 20 turns in each sweep:
+
+- The median batch time was 5.3 ms (n = 150 batches in 3 sweeps).
+- 25 batches took more than 20 ms, with a maximum of 149.6 ms (n = 150 batches). These batches also ran the automatic WAL checkpoint of SQLite.
+- A test run without the automatic checkpoint gave a maximum batch time of 18.1 ms (n = 150 batches in 3 sweeps).
+- A full sweep took 750 to 822 ms (n = 3 sweeps).
+- Before the batches, one transaction deleted the 500 sessions and took 505 to 579 ms (n = 3 sweeps).
+
+At a server shutdown, the server stops the timer of the sweep. It also stops a sweep that runs: that sweep deletes no more rows or files after its current batch. The server waits for the end of that sweep. Then it closes the database.
 
 The limit of a sweep is the wall time of the sweep minus `DATA_RETENTION_DAYS` multiplied by 86400000 ms. An item is expired when its time is older than the limit. An item with a time exactly at the limit is not expired.
 
@@ -215,7 +225,7 @@ The session ID in the name must be a UUID in lower case. The sweep never deletes
 
 When `CALL_RECORD` is off, the sweep deletes no file and deletes only database rows. When the record folder is not there, the sweep also deletes only database rows and gives no error.
 
-The sweep deletes the expired `sessions` rows in one transaction. One sweep deletes a maximum of 500 sessions, the oldest first. The next sweep deletes the rest. This maximum does not apply to the files.
+The sweep deletes the expired `sessions` rows in batches, with one transaction for each batch. One sweep deletes a maximum of 500 sessions, the oldest first. The select of the expired rows has a LIMIT of 500 plus the count of open sessions. The next sweep deletes the rest. This maximum does not apply to the files.
 
 The child tables `turns`, `tool_calls`, `turn_metrics`, `errors`, `turn_usage` and `call_summaries` lose the rows of a deleted session. Their foreign keys have `ON DELETE CASCADE`. The table `daily_call_counts` has no reference to `sessions`, so it keeps its rows.
 
@@ -223,7 +233,7 @@ After the delete, `GET /sessions/:id` gives 404 for a deleted session. The cost 
 
 At start, the server logs `data_retention_on` with the count of days. Each sweep logs one info line `data_retention_sweep` with the fields `deleted_sessions` and `deleted_files`. This line has no session ID and no transcript text.
 
-An error of the folder read or of one file delete gives one error line `data_retention_file_failed`. An error of the database gives one error line `data_retention_db_failed`. Then the sweep and the server continue. A file that is already gone gives no error line.
+An error of the folder read or of one file delete gives one error line `data_retention_file_failed`. An error of the database gives one error line `data_retention_db_failed`, and the sweep deletes no more rows. Then the sweep and the server continue. A file that is already gone gives no error line.
 
 The read of the modification time of a record file can fail with an error other than `ENOENT`. Then the age of the record is not known, so the sweep keeps all files of that record. For each such record, it logs one warning line `data_retention_record_kept` with the fields `sessionId` and `code`. This line has no file content and no transcript text. The next sweep examines the record again.
 

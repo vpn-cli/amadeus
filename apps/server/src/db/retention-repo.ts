@@ -17,11 +17,12 @@ export class SessionRetentionRepository {
   }
 
   /**
-   * The sessions rows that can be expired at `limitMs`: ended_at < limitMs, or no ended_at and
-   * started_at < limitMs. Ordered by COALESCE(ended_at, started_at), then by id (oldest first).
-   * The policy makes the final decision (for example, it keeps an open session).
+   * The oldest `maxRows` sessions rows that can be expired at `limitMs`: ended_at < limitMs, or no
+   * ended_at and started_at < limitMs. Ordered by COALESCE(ended_at, started_at), then by id
+   * (oldest first). The policy makes the final decision (for example, it keeps an open session).
+   * `maxRows` is a positive integer: the select has a LIMIT, so it never reads the full table.
    */
-  listSessionTimesBefore(limitMs: number): SessionTimes[] {
+  listSessionTimesBefore(limitMs: number, maxRows: number): SessionTimes[] {
     return this.#db
       .select({ id: sessions.id, startedAt: sessions.startedAt, endedAt: sessions.endedAt })
       .from(sessions)
@@ -32,12 +33,14 @@ export class SessionRetentionRepository {
         ),
       )
       .orderBy(asc(sql`COALESCE(${sessions.endedAt}, ${sessions.startedAt})`), asc(sessions.id))
+      .limit(maxRows)
       .all();
   }
 
   /**
    * Deletes the sessions rows of `ids` in one transaction. Returns the count of deleted rows.
-   * An empty list returns 0, and an unknown ID counts 0.
+   * An empty list returns 0, and an unknown ID counts 0. The sweep gives a short list (one
+   * batch), because the transaction and its cascade run synchronously on the main thread.
    */
   deleteSessions(ids: readonly string[]): number {
     if (ids.length === 0) {

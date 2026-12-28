@@ -3,7 +3,8 @@ import type { TimerScheduler } from "../runtime/timers.js";
 /**
  * The timer part of the data retention rule (DATA_RETENTION_DAYS). The job runs one sweep at
  * delay 0 after start(), then one sweep each `intervalMs` after the end of the sweep before.
- * Two sweeps never run at the same time. The job is not in the audio path of a call.
+ * Two sweeps never run at the same time. The sweep runs on the main thread in short batches,
+ * and stop() aborts the signal of a running sweep, so the sweep stops before its next batch.
  */
 
 /** The time between the end of one sweep and the start of the next sweep: 1 hour. */
@@ -12,16 +13,20 @@ export const RETENTION_SWEEP_INTERVAL_MS = 3_600_000;
 export interface DataRetentionJobOptions {
   /** Gives the timers. The default scheduler of buildApp has unref'd Node timers. */
   readonly scheduler: Pick<TimerScheduler, "schedule">;
-  /** Runs one sweep. A rejected sweep does not stop the job. */
-  readonly sweep: () => Promise<unknown>;
+  /**
+   * Runs one sweep. A rejected sweep does not stop the job. The signal aborts when stop() is
+   * called: the sweep must then stop at its next check.
+   */
+  readonly sweep: (signal: AbortSignal) => Promise<unknown>;
   /** Default: RETENTION_SWEEP_INTERVAL_MS. */
   readonly intervalMs?: number;
 }
 
 export class DataRetentionJob {
   readonly #scheduler: Pick<TimerScheduler, "schedule">;
-  readonly #sweep: () => Promise<unknown>;
+  readonly #sweep: (signal: AbortSignal) => Promise<unknown>;
   readonly #intervalMs: number;
+  readonly #abort = new AbortController();
   #started = false;
   #stopped = false;
   #cancelTimer: (() => void) | null = null;
@@ -54,11 +59,12 @@ export class DataRetentionJob {
   }
 
   /**
-   * Cancels the scheduled timer and waits for the end of a running sweep. It never rejects.
-   * After stop, no sweep starts and no timer is scheduled.
+   * Cancels the scheduled timer, aborts the signal of a running sweep and waits for the end of
+   * that sweep. It never rejects. After stop, no sweep starts and no timer is scheduled.
    */
   async stop(): Promise<void> {
     this.#stopped = true;
+    this.#abort.abort();
     this.#cancelTimer?.();
     this.#cancelTimer = null;
     if (this.#running !== null) {
@@ -79,7 +85,7 @@ export class DataRetentionJob {
     }
     let result: Promise<unknown>;
     try {
-      result = Promise.resolve(this.#sweep());
+      result = Promise.resolve(this.#sweep(this.#abort.signal));
     } catch (err) {
       result = Promise.reject(err);
     }

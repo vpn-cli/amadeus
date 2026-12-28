@@ -26,7 +26,7 @@ async function flush(rounds = 5): Promise<void> {
   }
 }
 
-function setup(sweep: () => Promise<unknown>, intervalMs?: number) {
+function setup(sweep: (signal: AbortSignal) => Promise<unknown>, intervalMs?: number) {
   const clock = new VirtualClock();
   const scheduler = new VirtualTimerScheduler(clock);
   const job = new DataRetentionJob({
@@ -178,7 +178,44 @@ describe("DataRetentionJob", () => {
     expect(other.scheduler.liveCount).toBe(0);
   });
 
-  it("idle() resolves at once when no sweep runs", async () => {
+  it("gives each sweep a signal that is not aborted, and stop() during a sweep aborts it before the sweep ends", async () => {
+    const pending = deferred();
+    const signals: AbortSignal[] = [];
+    const sweep = vi.fn((signal: AbortSignal) => {
+      signals.push(signal);
+      return pending.promise;
+    });
+    const { scheduler, job } = setup(sweep);
+    job.start();
+    scheduler.advanceBy(0);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+
+    const stopping = job.stop();
+    expect(signals[0]!.aborted).toBe(true);
+    pending.resolve();
+    await stopping;
+    expect(job.completedSweeps).toBe(1);
+  });
+
+  it("the signal stays not aborted over 2 sweeps when stop() is not called", async () => {
+    const signals: AbortSignal[] = [];
+    const sweep = vi.fn(async (signal: AbortSignal) => {
+      signals.push(signal);
+    });
+    const { scheduler, job } = setup(sweep);
+    job.start();
+    scheduler.advanceBy(0);
+    await job.idle();
+    scheduler.advanceBy(3_600_000);
+    await job.idle();
+    expect(signals).toHaveLength(2);
+    expect(signals.every((signal) => !signal.aborted)).toBe(true);
+    await job.stop();
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+    it("idle() resolves at once when no sweep runs", async () => {
     const sweep = vi.fn(async () => undefined);
     const { job } = setup(sweep);
     await expect(job.idle()).resolves.toBeUndefined();

@@ -337,12 +337,14 @@ describe("data retention in buildApp", { timeout: 15_000 }, () => {
     expect(log.errorLines()).toEqual([]);
   });
 
-  it("close waits for the sweep: app.close() during a sweep resolves after the sweep line, with no error line", async () => {
+  it("close stops the sweep: app.close() during a sweep stops it before its first delete batch and resolves after the sweep line, with no error line", async () => {
     const { dbPath, recDir } = await makeDirs();
     const oldId = randomUUID();
     seedSessions(dbPath, [{ id: oldId, startedAt: WALL0 - 8 * DAY - 60_000, endedAt: WALL0 - 8 * DAY }]);
-    await writeRecord(recDir, oldId, WALL0 - 8 * DAY);
-    await writeRecord(recDir, randomUUID(), WALL0 - 8 * DAY);
+    const files = [
+      ...(await writeRecord(recDir, oldId, WALL0 - 8 * DAY)),
+      ...(await writeRecord(recDir, randomUUID(), WALL0 - 8 * DAY)),
+    ];
     const clock = new VirtualClock();
     const scheduler = new VirtualTimerScheduler(clock);
     const log = makeLogger();
@@ -361,12 +363,23 @@ describe("data retention in buildApp", { timeout: 15_000 }, () => {
 
     await closeApp(app);
 
+    // onClose aborts the signal of the sweep, so the sweep deletes no row and no file.
     const sweeps = log.linesWith("data_retention_sweep");
     expect(sweeps).toHaveLength(1);
-    expect(sweeps[0]!.deleted_sessions).toBe(1);
-    expect(sweeps[0]!.deleted_files).toBe(6);
+    expect(sweeps[0]!.deleted_sessions).toBe(0);
+    expect(sweeps[0]!.deleted_files).toBe(0);
     expect(log.errorLines()).toEqual([]);
     expect(scheduler.liveCount).toBe(0);
+    expect(await existing(files)).toEqual(files.map((p) => path.basename(p)));
+    const check = openDatabase(dbPath);
+    try {
+      const row = check.client.prepare("SELECT COUNT(*) AS n FROM sessions WHERE id = ?").get(oldId) as {
+        n: number;
+      };
+      expect(Number(row.n)).toBe(1);
+    } finally {
+      check.close();
+    }
   });
 
   it("default scheduler: with no retentionScheduler option, the first sweep runs after ready and close resolves", async () => {

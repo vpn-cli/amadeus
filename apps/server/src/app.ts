@@ -428,14 +428,15 @@ export async function buildApp(
   }
 
   // The data retention rule (DATA_RETENTION_DAYS). 0: no job, no timer and no log line.
-  // The sweep runs on its own timer after the app is ready, never in the audio path of a call.
+  // The sweep runs on its own timer after the app is ready. It runs on the main thread in short
+  // delete batches, with one event loop turn before each batch (see RETENTION_DELETE_BATCH_SIZE).
   let retentionJob: DataRetentionJob | null = null;
   if (config.dataRetentionDays > 0) {
     const days = config.dataRetentionDays;
     const retentionRepo = new SessionRetentionRepository(dbHandle.db);
     const job = new DataRetentionJob({
       scheduler: options.retentionScheduler ?? new NodeTimerScheduler(),
-      sweep: () =>
+      sweep: (signal) =>
         runRetentionSweep({
           days,
           nowMs: clock.wallNow(),
@@ -447,6 +448,7 @@ export async function buildApp(
             ...(callRecordRegistry?.openSessionIds() ?? []),
           ]),
           log: app.log,
+          signal,
         }),
     });
     retentionJob = job;

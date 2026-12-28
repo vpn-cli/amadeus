@@ -9,8 +9,10 @@ import { SessionRetentionRepository } from "../db/retention-repo.js";
 import {
   MAX_SESSIONS_PER_SWEEP,
   NODE_RETENTION_FS,
+  RETENTION_DELETE_BATCH_SIZE,
   recordFileSessionId,
   runRetentionSweep,
+  yieldToEventLoop,
   type RetentionFs,
 } from "./sweep.js";
 
@@ -311,7 +313,7 @@ describe("runRetentionSweep", { timeout: 15_000 }, () => {
     expectOneSummaryLine(log, 1, 0, [id]);
   });
 
-  it("deletes a maximum of 500 sessions in one sweep, oldest first, with 1 call of deleteSessions", async () => {
+  it("deletes a maximum of 500 sessions in one sweep, oldest first, in batches of RETENTION_DELETE_BATCH_SIZE", async () => {
     const { handle, repo } = openDb();
     const ids: string[] = [];
     handle.client.exec("BEGIN");
@@ -333,8 +335,16 @@ describe("runRetentionSweep", { timeout: 15_000 }, () => {
       log: log1,
     });
     expect(first).toEqual({ deletedSessions: 500, deletedFiles: 0 });
-    expect(deleteSpy).toHaveBeenCalledTimes(1);
-    expect(deleteSpy.mock.calls[0]![0]).toHaveLength(500);
+    const batches = Math.ceil(500 / RETENTION_DELETE_BATCH_SIZE);
+    expect(deleteSpy).toHaveBeenCalledTimes(batches);
+    const sent = deleteSpy.mock.calls.map((call) => call[0]);
+    expect(sent.flat()).toHaveLength(500);
+    expect(new Set(sent.flat()).size).toBe(500);
+    for (const batch of sent) {
+      expect(batch.length).toBeLessThanOrEqual(RETENTION_DELETE_BATCH_SIZE);
+    }
+    // Oldest first: ids[500] has the oldest ended_at.
+    expect(sent[0]![0]).toBe(ids[500]);
     expect(sessionCount(handle.client)).toBe(1);
     // The newest expired row (ended_at = limit - 1 ms) is the one that stays.
     expect(sessionCount(handle.client, ids[0]!)).toBe(1);
@@ -350,7 +360,7 @@ describe("runRetentionSweep", { timeout: 15_000 }, () => {
       log: log2,
     });
     expect(second).toEqual({ deletedSessions: 1, deletedFiles: 0 });
-    expect(deleteSpy).toHaveBeenCalledTimes(2);
+    expect(deleteSpy).toHaveBeenCalledTimes(batches + 1);
     expect(sessionCount(handle.client)).toBe(0);
     expectOneSummaryLine(log2, 1, 0, ids);
   });
@@ -736,5 +746,270 @@ describe("runRetentionSweep", { timeout: 15_000 }, () => {
     expect(await existing(files)).toEqual(files.map((p) => path.basename(p)));
     expect(log.error).not.toHaveBeenCalled();
     expectOneSummaryLine(log, 0, 0, [id]);
+  });
+});
+
+/** Inserts `n` expired sessions rows. The result is oldest first (ended_at OLD, OLD + 1, ...). */
+function insertExpired(client: DatabaseSync, n: number): string[] {
+  const ids: string[] = [];
+  client.exec("BEGIN");
+  for (let i = 0; i < n; i += 1) {
+    const id = randomUUID();
+    ids.push(id);
+    insertSession(client, id, OLD + i - 60_000, OLD + i);
+  }
+  client.exec("COMMIT");
+  return ids;
+}
+
+describe("runRetentionSweep delete batches", { timeout: 15_000 }, () => {
+  it("120 expired rows with batchSize 50 give 3 delete transactions of 50, 50 and 20 rows, oldest first", async () => {
+    const { handle, repo } = openDb();
+    const ids = insertExpired(handle.client, 120);
+    const deleteSpy = vi.spyOn(repo, "deleteSessions");
+    const transactionSpy = vi.spyOn(handle.db, "transaction");
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: null,
+      openSessionIds: new Set<string>(),
+      log,
+      batchSize: 50,
+    });
+
+    expect(result).toEqual({ deletedSessions: 120, deletedFiles: 0 });
+    expect(deleteSpy.mock.calls.map((call) => call[0])).toEqual([
+      ids.slice(0, 50),
+      ids.slice(50, 100),
+      ids.slice(100, 120),
+    ]);
+    expect(transactionSpy).toHaveBeenCalledTimes(3);
+    expect(sessionCount(handle.client)).toBe(0);
+    expect(log.error).not.toHaveBeenCalled();
+    expectOneSummaryLine(log, 120, 0, ids);
+  });
+
+  it("asks listSessionTimesBefore for a maximum of 500 rows plus the count of open sessions (the LIMIT)", async () => {
+    const { handle, repo } = openDb();
+    insertExpired(handle.client, 3);
+    const listSpy = vi.spyOn(repo, "listSessionTimesBefore");
+    const open = new Set([randomUUID(), randomUUID()]);
+
+    await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: null,
+      openSessionIds: open,
+      log: makeLog(),
+    });
+
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    expect(listSpy).toHaveBeenCalledWith(LIMIT, MAX_SESSIONS_PER_SWEEP + 2);
+  });
+
+  it("open sessions in the oldest rows do not lower the cap: 500 expired rows are deleted", async () => {
+    const { handle, repo } = openDb();
+    const openIds = [randomUUID(), randomUUID()];
+    for (const id of openIds) {
+      insertSession(handle.client, id, OLD - DAY, null);
+    }
+    insertExpired(handle.client, 501);
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: null,
+      openSessionIds: new Set(openIds),
+      log,
+      batchSize: 100,
+    });
+
+    expect(result).toEqual({ deletedSessions: 500, deletedFiles: 0 });
+    expect(sessionCount(handle.client)).toBe(3);
+    for (const id of openIds) {
+      expect(sessionCount(handle.client, id)).toBe(1);
+    }
+  });
+
+  it("yields to the event loop before each batch", async () => {
+    const { handle, repo } = openDb();
+    insertExpired(handle.client, 120);
+    const events: string[] = [];
+    vi.spyOn(repo, "deleteSessions").mockImplementation(function (this: SessionRetentionRepository, batch) {
+      events.push(`delete ${batch.length}`);
+      return SessionRetentionRepository.prototype.deleteSessions.call(this, batch);
+    });
+
+    await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: null,
+      openSessionIds: new Set<string>(),
+      log: makeLog(),
+      batchSize: 50,
+      yieldToEventLoop: async () => {
+        events.push("yield");
+      },
+    });
+
+    expect(events).toEqual(["yield", "delete 50", "yield", "delete 50", "yield", "delete 20"]);
+  });
+
+  it("the default yield lets a setImmediate callback of batch 1 run before batch 2", async () => {
+    const { handle, repo } = openDb();
+    insertExpired(handle.client, 60);
+    const events: string[] = [];
+    vi.spyOn(repo, "deleteSessions").mockImplementation(function (this: SessionRetentionRepository, batch) {
+      events.push(`delete ${batch.length}`);
+      if (events.length === 1) {
+        setImmediate(() => events.push("io callback"));
+      }
+      return SessionRetentionRepository.prototype.deleteSessions.call(this, batch);
+    });
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: null,
+      openSessionIds: new Set<string>(),
+      log: makeLog(),
+      batchSize: 50,
+    });
+
+    expect(result).toEqual({ deletedSessions: 60, deletedFiles: 0 });
+    expect(events).toEqual(["delete 50", "io callback", "delete 10"]);
+  });
+
+  it("yieldToEventLoop resolves after one setImmediate turn", async () => {
+    const events: string[] = [];
+    setImmediate(() => events.push("immediate"));
+    await yieldToEventLoop();
+    events.push("after yield");
+    expect(events).toEqual(["immediate", "after yield"]);
+  });
+
+  it("stops between batches when the signal aborts, deletes no file and logs its summary line", async () => {
+    const { recDir } = await makeBase();
+    const { handle, repo } = openDb();
+    const ids = insertExpired(handle.client, 120);
+    const files = await writeRecord(recDir, ids[0]!, OLD);
+    const deleteSpy = vi.spyOn(repo, "deleteSessions");
+    const spies = makeFs();
+    const controller = new AbortController();
+    let yields = 0;
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: recDir,
+      openSessionIds: new Set<string>(),
+      log,
+      fs: spies.fs,
+      signal: controller.signal,
+      batchSize: 50,
+      yieldToEventLoop: async () => {
+        yields += 1;
+        // onClose aborts the signal while batch 1 is done and batch 2 waits.
+        if (yields === 2) controller.abort();
+      },
+    });
+
+    expect(result).toEqual({ deletedSessions: 50, deletedFiles: 0 });
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(sessionCount(handle.client)).toBe(70);
+    expect(spies.unlink).not.toHaveBeenCalled();
+    expect(await existing(files)).toEqual(files.map((p) => path.basename(p)));
+    expectOneSummaryLine(log, 50, 0, ids);
+  });
+
+  it("with a signal that is aborted before the first batch, deletes no row and no file", async () => {
+    const { recDir } = await makeBase();
+    const { handle, repo } = openDb();
+    const ids = insertExpired(handle.client, 3);
+    const files = await writeRecord(recDir, ids[0]!, OLD);
+    const deleteSpy = vi.spyOn(repo, "deleteSessions");
+    const spies = makeFs();
+    const controller = new AbortController();
+    controller.abort();
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: recDir,
+      openSessionIds: new Set<string>(),
+      log,
+      fs: spies.fs,
+      signal: controller.signal,
+    });
+
+    expect(result).toEqual({ deletedSessions: 0, deletedFiles: 0 });
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(spies.unlink).not.toHaveBeenCalled();
+    expect(sessionCount(handle.client)).toBe(3);
+    expect(await existing(files)).toEqual(files.map((p) => path.basename(p)));
+    expectOneSummaryLine(log, 0, 0, ids);
+  });
+
+  it("a database error in batch 2 keeps the count of batch 1, stops the row deletes and logs 1 error line", async () => {
+    const { handle, repo } = openDb();
+    const ids = insertExpired(handle.client, 120);
+    let calls = 0;
+    vi.spyOn(repo, "deleteSessions").mockImplementation(function (this: SessionRetentionRepository, batch) {
+      calls += 1;
+      if (calls === 2) throw new Error("database is locked");
+      return SessionRetentionRepository.prototype.deleteSessions.call(this, batch);
+    });
+    const log = makeLog();
+
+    const result = await runRetentionSweep({
+      days: DAYS,
+      nowMs: NOW,
+      repo,
+      recordDir: null,
+      openSessionIds: new Set<string>(),
+      log,
+      batchSize: 50,
+    });
+
+    expect(result).toEqual({ deletedSessions: 50, deletedFiles: 0 });
+    expect(calls).toBe(2);
+    expect(sessionCount(handle.client)).toBe(70);
+    expect(log.error).toHaveBeenCalledTimes(1);
+    expect(log.error).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.anything() }),
+      "data_retention_db_failed",
+    );
+    expectOneSummaryLine(log, 50, 0, ids);
+  });
+
+  it("uses RETENTION_DELETE_BATCH_SIZE for a batchSize that is not a positive integer", async () => {
+    const { handle, repo } = openDb();
+    insertExpired(handle.client, RETENTION_DELETE_BATCH_SIZE + 1);
+    for (const batchSize of [0, -1, 2.5]) {
+      const deleteSpy = vi.spyOn(repo, "deleteSessions").mockImplementation((batch) => batch.length);
+      await runRetentionSweep({
+        days: DAYS,
+        nowMs: NOW,
+        repo,
+        recordDir: null,
+        openSessionIds: new Set<string>(),
+        log: makeLog(),
+        batchSize,
+      });
+      expect(deleteSpy.mock.calls.map((call) => call[0].length)).toEqual([RETENTION_DELETE_BATCH_SIZE, 1]);
+      deleteSpy.mockRestore();
+    }
   });
 });

@@ -22,6 +22,8 @@ const ID_E = "eeeeeeee-5555-4555-8555-eeeeeeeeeeee";
 const UNKNOWN = "ffffffff-6666-4666-8666-ffffffffffff";
 
 const LIMIT = 1_699_395_200_000;
+/** A maxRows value that is larger than each row count of these tests. */
+const ALL = 1000;
 
 const handles: DatabaseHandle[] = [];
 
@@ -133,7 +135,7 @@ describe("SessionRetentionRepository", () => {
     insertSession(handle.client, ID_D, LIMIT, null); // no end, started exactly at the limit: not listed
     insertSession(handle.client, ID_E, LIMIT - 10 * 86_400_000, LIMIT + 1); // old start, recent end: not listed
     const repo = new SessionRetentionRepository(handle.db);
-    const rows = repo.listSessionTimesBefore(LIMIT);
+    const rows = repo.listSessionTimesBefore(LIMIT, ALL);
     expect(rows.map((row) => row.id).sort()).toEqual([ID_B, ID_C].sort());
     expect(rows.find((row) => row.id === ID_B)).toEqual({
       id: ID_B,
@@ -150,11 +152,39 @@ describe("SessionRetentionRepository", () => {
     insertSession(handle.client, ID_A, LIMIT - 5, null);
     insertSession(handle.client, ID_D, LIMIT - 200, LIMIT - 100);
     const repo = new SessionRetentionRepository(handle.db);
-    expect(repo.listSessionTimesBefore(LIMIT).map((row) => row.id)).toEqual([ID_D, ID_A, ID_B, ID_C]);
+    expect(repo.listSessionTimesBefore(LIMIT, ALL).map((row) => row.id)).toEqual([ID_D, ID_A, ID_B, ID_C]);
   });
 
   it("listSessionTimesBefore returns an empty list for an empty table", () => {
     const handle = open();
-    expect(new SessionRetentionRepository(handle.db).listSessionTimesBefore(LIMIT)).toEqual([]);
+    expect(new SessionRetentionRepository(handle.db).listSessionTimesBefore(LIMIT, ALL)).toEqual([]);
+  });
+
+  it("listSessionTimesBefore gives only the oldest maxRows rows (a LIMIT in the select)", () => {
+    const handle = open();
+    insertSession(handle.client, ID_C, LIMIT - 60_000, LIMIT - 1);
+    insertSession(handle.client, ID_B, LIMIT - 10 * 86_400_000, LIMIT - 5);
+    insertSession(handle.client, ID_A, LIMIT - 5, null);
+    insertSession(handle.client, ID_D, LIMIT - 200, LIMIT - 100);
+    insertSession(handle.client, ID_E, LIMIT, null); // started exactly at the limit: not listed
+    const repo = new SessionRetentionRepository(handle.db);
+    expect(repo.listSessionTimesBefore(LIMIT, 2).map((row) => row.id)).toEqual([ID_D, ID_A]);
+    expect(repo.listSessionTimesBefore(LIMIT, 1).map((row) => row.id)).toEqual([ID_D]);
+    expect(repo.listSessionTimesBefore(LIMIT, 4).map((row) => row.id)).toEqual([ID_D, ID_A, ID_B, ID_C]);
+    expect(repo.listSessionTimesBefore(LIMIT, 5)).toHaveLength(4);
+  });
+
+  it("listSessionTimesBefore sends the LIMIT to SQLite", () => {
+    const handle = open();
+    const statements: string[] = [];
+    const prepare = handle.client.prepare.bind(handle.client);
+    handle.client.prepare = ((sqlText: string) => {
+      statements.push(sqlText);
+      return prepare(sqlText);
+    }) as typeof handle.client.prepare;
+    new SessionRetentionRepository(handle.db).listSessionTimesBefore(LIMIT, 3);
+    const select = statements.find((text) => text.includes("from \"sessions\""));
+    expect(select).toBeDefined();
+    expect(select!).toMatch(/limit \?$/i);
   });
 });
