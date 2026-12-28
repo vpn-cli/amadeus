@@ -9,12 +9,13 @@ import { ScenarioIdSchema } from "../scenario.js";
  *
  * The first rule that applies to a call gives its result:
  * 1. A call with no caller recording (`no_recording`) gives nothing.
- * 2. A match of a forbidden rule (`forbiddenRule`) fails the gate, also with no baseline entry.
+ * 2. A match of a forbidden rule (`forbiddenRule`) fails the gate, also with no baseline entry, and
+ *    also for a call that is not graded (for example `call_problem` after the forbidden action).
  * 3. A goal that was completed in the baseline and is not completed now fails the gate.
  * 4. A call that was graded in the baseline and is not graded now fails the gate, if its caller
  *    recording is not valid or out of date.
  * 5. A goal that was not completed in the baseline and is completed now is an improvement.
- * 6. All other calls give nothing. So `call_problem` and `caller_off_script` never fail the gate.
+ * 6. All other calls give nothing. So `call_problem` and `caller_off_script` fail the gate only by rule 2.
  *
  * The gate reads the field `forbiddenRule`, never the text of `detail`.
  */

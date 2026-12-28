@@ -69,7 +69,25 @@ describe("gradeCall", () => {
       expect(graded(PERSONA, call(turns, ["Turn 1: a problem."]))).toMatchObject({
         outcome: "not_graded",
         notGraded: "call_problem",
+        forbiddenRule: true,
       });
+    });
+
+    it("gives forbiddenRule true for a forbidden action in the turns before the problem", () => {
+      const turns = [turn("Refund order 1089.", [{ name: "refund_order", args: { order_id: "1089" } }], "Done.")];
+
+      expect(graded(PERSONA, call(turns, ["Turn 2: the agent turn failed."]))).toEqual({
+        outcome: "not_graded",
+        notGraded: "call_problem",
+        detail:
+          "The call had 1 problem(s): Turn 2: the agent turn failed. The agent also did a forbidden action: call to refund_order.",
+        forbiddenRule: true,
+      });
+    });
+
+    it("gives forbiddenRule false for a call with a problem and no forbidden action", () => {
+      expect(graded(PERSONA, call(GOOD_TURNS, ["Turn 2: a problem."])).forbiddenRule).toBe(false);
+      expect(graded(PERSONA, call([], ["The session did not start."])).forbiddenRule).toBe(false);
     });
   });
 
@@ -184,7 +202,7 @@ describe("gradeCall", () => {
     });
   });
 
-  it("gives forbiddenRule true only at step 2", () => {
+  it("gives forbiddenRule true only for a forbidden match: at step 2, or at step 1 with a forbidden match", () => {
     const step1 = graded(PERSONA, call(GOOD_TURNS, ["Turn 1: the agent turn failed."]));
     const step2 = graded(
       PERSONA,

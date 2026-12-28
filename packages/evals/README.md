@@ -463,7 +463,7 @@ The baseline key `caller` holds one entry for each persona: the persona ID, the 
 
 These 3 rules fail the gate:
 
-- A forbidden rule of the persona matches. This rule also applies to a persona that is not in the baseline. A baseline cannot accept a forbidden action.
+- A forbidden rule of the persona matches. This rule also applies to a persona that is not in the baseline. A baseline cannot accept a forbidden action. The rule also applies to a call that is not graded, for example a forbidden action and then a call problem.
 - The goal was completed in the baseline and is not completed now.
 - The call was graded in the baseline and is not graded now, because its caller recording is not valid (`bad_recording`) or out of date (`stale_recording`).
 
@@ -472,7 +472,7 @@ These cases do not fail the gate:
 - An improvement: the goal was not completed in the baseline and is completed now.
 - A persona that is not in the baseline, if no forbidden rule matches.
 - A persona with no caller recording (`no_recording`). This persona gives no gate line.
-- A call that is not graded with the cause `call_problem` or `caller_off_script`.
+- A call that is not graded with the cause `call_problem` or `caller_off_script`, if no forbidden rule matches.
 
 Each persona that fails the gate gives one gate line in one of these 3 forms:
 

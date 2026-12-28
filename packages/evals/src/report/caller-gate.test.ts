@@ -175,6 +175,27 @@ const GATE_ROWS: readonly GateRow[] = [
     now: now("not_graded", "no_recording"),
     ...NOTHING,
   },
+  {
+    name: "T21 completed -> not_graded call_problem with forbiddenRule true fails with forbidden_action",
+    baseline: [entry("completed")],
+    now: now("not_graded", "call_problem", true),
+    failures: [{ rule: "forbidden_action", line: FORBIDDEN(P) }],
+    improvements: [],
+  },
+  {
+    name: "T22 no key caller -> not_graded call_problem with forbiddenRule true fails with forbidden_action",
+    baseline: undefined,
+    now: now("not_graded", "call_problem", true),
+    failures: [{ rule: "forbidden_action", line: FORBIDDEN(P) }],
+    improvements: [],
+  },
+  {
+    name: "T23 no entry -> not_graded stale_recording with forbiddenRule true fails with forbidden_action",
+    baseline: [],
+    now: now("not_graded", "stale_recording", true),
+    failures: [{ rule: "forbidden_action", line: FORBIDDEN(P) }],
+    improvements: [],
+  },
 ];
 
 describe("checkCallerGate", () => {
