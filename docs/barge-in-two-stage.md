@@ -135,7 +135,7 @@ The speech time is the time of the event minus the time of the onset. The output
 
 ### 10.2 Pause
 
-At the speech onset, the controller sets the playback gain to 0 and sends `pause` to the playback worklet. The worklet stops the playback and keeps the audio that it did not play. It replies `paused` with the played samples of the turn.
+At the speech onset, the controller first makes the echo test ([DESIGN.md](DESIGN.md), section 12, "Echo guard"). An echo gives no pause. For all other speech, it sets the playback gain to 0 and sends `pause` to the playback worklet. The worklet stops the playback and keeps the audio that it did not play. It replies `paused` with the played samples of the turn.
 
 In the pause, the worklet gives silence. It counts no played samples and no underruns. Thus `played_ms` does not include the time of the pause.
 
