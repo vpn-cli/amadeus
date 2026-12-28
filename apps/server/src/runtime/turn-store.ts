@@ -4,7 +4,7 @@ import type {
   TurnMetricsEvent,
 } from "@amadeus/protocol";
 import type { LlmMessage } from "../adapters/types.js";
-import { completeHeardSentences } from "../pipeline/heard-history.js";
+import { cutHeardWords, interruptedReplyNote } from "../pipeline/heard-history.js";
 import { UsageAccumulator } from "../usage/accumulator.js";
 import type { TurnUsageRow, UsageDelta } from "../usage/types.js";
 
@@ -94,8 +94,8 @@ export interface TurnStore {
   persistError(error: StoredError): void;
   persistSessionEnd(reason: EndReason, at: number): void;
   /**
-   * The history of an LLM request. An interrupted reply gives only the complete sentences that
-   * the caller heard (G35), so no assistant message stops in the middle of a sentence.
+   * The history of an LLM request. An interrupted reply that stops in a sentence gives a system
+   * note with the heard words (G35), so no assistant message stops in the middle of a sentence.
    */
   getLlmHistory(maxTokens?: number): readonly LlmMessage[];
   /**
@@ -179,7 +179,7 @@ interface HistoryPair {
   readonly interrupted: boolean;
 }
 
-/** Which text of an interrupted reply a history gives: the G35 text for the LLM, or the heard text. */
+/** Which form of an interrupted reply a history gives: the G35 note for the LLM, or the heard text. */
 type HistoryForm = "llm" | "heard";
 
 /**
@@ -385,10 +385,11 @@ export class InMemoryTurnStore implements TurnStore {
 
   /**
    * LLM history (DESIGN §7.2, G25, G35): for each completed turn, the user message, then the tool
-   * exchange (when the turn has stored tool calls), then the assistant text message (when it is
-   * not empty). The text is `heardCaptionText`. For an interrupted reply it is only the complete
-   * sentences of `heardCaptionText` (G35). The token cap drops whole turns, oldest first, so a
-   * `tool` message never stays without its `tool_calls` message.
+   * exchange (when the turn has stored tool calls), then the assistant message with
+   * `heardCaptionText` (when it is not empty). For an interrupted reply that stops in a sentence,
+   * a system note with the heard words takes the place of the assistant message (G35). The token
+   * cap drops whole turns, oldest first, so a `tool` message never stays without its `tool_calls`
+   * message.
    */
   getLlmHistory(maxTokens = DEFAULT_HISTORY_TOKEN_CAP): readonly LlmMessage[] {
     return this.#history(maxTokens, "llm");
@@ -412,12 +413,16 @@ export class InMemoryTurnStore implements TurnStore {
             this.toolCalls.filter((tc) => tc.turnId === pair.turnId),
           ),
         ];
-        const assistantText =
-          form === "llm" && pair.interrupted
-            ? completeHeardSentences(pair.assistantText!)
-            : pair.assistantText!;
-        if (assistantText.trim() !== "") {
-          msgs.push({ role: "assistant", content: assistantText });
+        const heardText = pair.assistantText!;
+        const cutWords =
+          form === "llm" && pair.interrupted ? cutHeardWords(heardText) : null;
+        if (cutWords !== null) {
+          // G35: no assistant message stops in a sentence. No heard word gives no message.
+          if (cutWords !== "") {
+            msgs.push({ role: "system", content: interruptedReplyNote(cutWords) });
+          }
+        } else if (heardText.trim() !== "") {
+          msgs.push({ role: "assistant", content: heardText });
         }
         const tokens = msgs.reduce(
           (sum, m) => sum + estimateMessageTokens(m),

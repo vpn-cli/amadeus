@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ScriptedLlmResponse } from "../adapters/fakes/fake-llm.js";
 import type { LlmMessage } from "../adapters/types.js";
 import { isCutReply } from "../pipeline/cut-reply.js";
+import { interruptedReplyNote } from "../pipeline/heard-history.js";
 import { AppToolExecutor } from "../tools/registry.js";
 import {
   scriptedReply,
@@ -19,6 +20,8 @@ const ORDER_REPLY =
 const ARRIVAL_REPLY = "It should arrive tomorrow by 6 PM.";
 /** The text that the caller heard of ARRIVAL_REPLY before each interrupt. */
 const ARRIVAL_HEARD = "It should arrive...";
+/** The G35 note that the LLM gets in place of ARRIVAL_HEARD. */
+const ARRIVAL_NOTE = interruptedReplyNote("It should arrive");
 const USERS = ["1042.", "When will it arrive?", "Mhmm.", "Which courier has it?"];
 
 /** The assistant text messages of one request. A `tool_calls` message has no text. */
@@ -72,7 +75,7 @@ describe("LLM history after interrupted replies in SessionRuntime (G35)", () => 
     const requests = call.llms[0]!.recordedCalls;
     expect(requests).toHaveLength(5);
     const lastRequest = requests[4]!.messages;
-    // The 2 interrupted replies had no complete heard sentence, so they give no assistant message.
+    // Each of the 2 interrupted replies gives a system note, and no assistant message.
     expect(lastRequest.map((message) => message.role)).toEqual([
       "system",
       "user",
@@ -80,10 +83,14 @@ describe("LLM history after interrupted replies in SessionRuntime (G35)", () => 
       "tool",
       "assistant",
       "user",
+      "system",
       "user",
+      "system",
       "system",
       "user",
     ]);
+    expect(lastRequest[6]).toEqual({ role: "system", content: ARRIVAL_NOTE });
+    expect(lastRequest[8]).toEqual({ role: "system", content: ARRIVAL_NOTE });
     expect(
       lastRequest.flatMap((message) => (message.role === "user" ? [message.content] : [])),
     ).toEqual(USERS);
@@ -158,12 +165,18 @@ describe("spoken-confirmation guard after an interrupted question (G35)", () => 
     });
   }
 
-  it("reads the heard text of the question, which is not in the LLM history", async () => {
+  it("reads the heard text of the question, which the LLM gets as a note", async () => {
     const call = await interruptQuestion(880);
 
     expect(agentTurns(call)[0]).toBe("Say yes to cancel order 451289, and I...");
-    // The question has no complete heard sentence, so the request of the next turn does not have it.
-    expect(assistantTexts(call.llms[0]!.recordedCalls[2]!.messages)).toEqual([]);
+    // The request of the next turn has the heard words of the question in a system note, and no
+    // assistant text. Thus the model sees the question that the caller answered.
+    const nextRequest = call.llms[0]!.recordedCalls[2]!.messages;
+    expect(assistantTexts(nextRequest)).toEqual([]);
+    expect(nextRequest).toContainEqual({
+      role: "system",
+      content: interruptedReplyNote("Say yes to cancel order 451289, and I"),
+    });
     // The caller heard "yes", "cancel" and the order number, so the guard permits the cancel.
     expect(toolResults(call)).toEqual([
       ["confirmation_required", "no_question"],
@@ -175,7 +188,12 @@ describe("spoken-confirmation guard after an interrupted question (G35)", () => 
     const call = await interruptQuestion(850);
 
     expect(agentTurns(call)[0]).toBe("Say yes to cancel order...");
-    expect(assistantTexts(call.llms[0]!.recordedCalls[2]!.messages)).toEqual([]);
+    const nextRequest = call.llms[0]!.recordedCalls[2]!.messages;
+    expect(assistantTexts(nextRequest)).toEqual([]);
+    expect(nextRequest).toContainEqual({
+      role: "system",
+      content: interruptedReplyNote("Say yes to cancel order"),
+    });
     // The reason shows that the guard got the heard text: with no text, the reason is no_question.
     expect(toolResults(call)).toEqual([
       ["confirmation_required", "no_question"],
