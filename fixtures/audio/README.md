@@ -44,6 +44,25 @@ This runs Silero VAD across every `fixtures/audio/*.wav` paired with its `<name>
   - `noise-only.wav`: `1` segment (`6592–7008 ms`, throat clear), `0` splits, `1` false positive, `0` missed labels (accepted false positive; handled by STT empty-final path).
   - `echo-speakers.wav`: `1` segment (`10592–11648 ms`, two speaker playbacks of `spikes/deepgram-tts/out/long-20w-in-ws.wav` with no audible playback), `0` splits, `1` false positive, `0` missed labels (open item: possible AEC residual at second playback start).
 
+## Raw room clip (2026-12-26)
+
+`room-quiet-then-typing.wav` is the only mic recording of this folder with the Chromium audio processing off. It is room noise for the room-noise agent e2e. The command `pnpm -C apps/web test:e2e:agent:noise:raw` plays it.
+
+- **Recorded by:** Vipin, on 2026-12-26.
+- **Capture path:** `spikes/browser-capture` at `?processing=off` in Chrome, with the same laptop mic as the other clips. The clip was saved with "Download WAV".
+- **Processing:** off. The clip has no echo cancellation, no noise suppression and no gain control. Thus a test that sends it through the Chromium processing of the call gives it one processing pass, as from a real mic.
+- **Format:** RIFF WAV, `PCM16LE`, mono, `16,000 Hz`, `1,219,840` data bytes (`609,920` samples, `38.12 s`).
+- **Contents:** no speech. `room-quiet-then-typing.labels.txt` is empty on purpose (0 labels).
+
+The peak level of each second of the clip (dBFS, n = 1 clip):
+
+| Time in the clip | Sound | Peak level |
+| --- | --- | --- |
+| 0–2 s | button clicks at the start of the recording | −35 and −30 dBFS |
+| 2–15 s | quiet room | −50 to −60 dBFS |
+| 15–36 s | typing, with the fan on | −43 to −53 dBFS |
+| 36–38.12 s | quiet room | −58 to −62 dBFS |
+
 ## Turn-taking eval labels
 
 The turn-taking eval uses the clips of `packages/evals/turn-taking/clips.json`. The command `pnpm eval:turn-taking --write` runs Silero VAD on each clip and writes `docs/turn-taking-report.md`. The command needs no API key.
