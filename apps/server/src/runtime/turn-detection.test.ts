@@ -1,8 +1,13 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { ServerJsonEvent } from "@amadeus/protocol";
 import type { FastifyBaseLogger } from "fastify";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ToneClipSource } from "../adapters/fakes/clip-source.js";
 import { FakeLlmAdapter } from "../adapters/fakes/fake-llm.js";
+import { createFakeSmartTurnWorkers } from "../adapters/fakes/fake-smart-turn-worker.js";
 import { FakeSttAdapter } from "../adapters/fakes/fake-stt.js";
 import { FakeToolExecutor } from "../adapters/fakes/fake-tools.js";
 import {
@@ -11,6 +16,8 @@ import {
 } from "../adapters/fakes/fake-turn-detector.js";
 import { FakeTtsAdapter } from "../adapters/fakes/fake-tts.js";
 import { turnDetectorError } from "../adapters/turn-detector/errors.js";
+import { SmartTurnWorkerHost } from "../adapters/turn-detector/smart-turn-host.js";
+import { SmartTurnTurnDetectorAdapter } from "../adapters/turn-detector/smart-turn.js";
 import {
   AdapterError,
   type TurnDetectorAdapter,
@@ -707,5 +714,102 @@ describe("the end-of-turn policy in the runtime", () => {
     expect(invalid.vad.openCount()).toBe(2);
     expect(invalid.vad.closeCount()).toBe(2);
     expect(fakeOf(invalid).sessions[0]!.closeCount).toBe(1);
+  });
+});
+
+/** Lets the microtasks and the I/O callbacks run. It uses no timer. */
+async function flushIo(rounds = 5): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+describe("the open limit of the Smart Turn detector in the runtime", () => {
+  let dir: string | null = null;
+  let host: SmartTurnWorkerHost | null = null;
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await host?.close();
+    host = null;
+    if (dir !== null) {
+      await rm(dir, { recursive: true, force: true });
+      dir = null;
+    }
+  });
+
+  it("a worker that never loads holds session_ready for 5000 ms, then the call has no detector", async () => {
+    dir = await mkdtemp(path.join(tmpdir(), "amadeus-turn-detection-"));
+    const model = new TextEncoder().encode("a fake Smart Turn model file for the runtime test");
+    const modelPath = path.join(dir, "fake-model.onnx");
+    await writeFile(modelPath, model);
+    let endLoad!: () => void;
+    const workers = createFakeSmartTurnWorkers({
+      load: () =>
+        new Promise<void>((resolve) => {
+          endLoad = resolve;
+        }),
+    });
+    const smartTurnHost = new SmartTurnWorkerHost({
+      modelPath,
+      expected: {
+        bytes: model.byteLength,
+        sha256: createHash("sha256").update(model).digest("hex"),
+      },
+      env: {},
+      closeTimeoutMs: 50,
+      createWorker: workers.createWorker,
+    });
+    host = smartTurnHost;
+    const scoreMessages = () =>
+      workers.handles.flatMap((handle) => handle.posted).filter((m) => m.type === "score");
+
+    // The runtime uses the virtual scheduler, so only the limit of open() is a fake timer.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const h = await createHarness({
+      script: SCRIPT_S,
+      detector: () => new SmartTurnTurnDetectorAdapter({ host: smartTurnHost }),
+    });
+    const isReady = () => h.sentJson.some((e) => e.type === "session_ready");
+    // The host examines the model file with real I/O before it starts the worker.
+    for (let i = 0; i < 20_000 && workers.handles.length === 0; i += 1) {
+      await flushIo(1);
+    }
+    expect(workers.handles).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(4999);
+    await flushIo();
+    expect(isReady()).toBe(false);
+    expect(h.turnStore.errors).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await flushIo();
+    expect(isReady()).toBe(true);
+    expect(scoreMessages()).toHaveLength(0);
+
+    // The load ends before the user turn: the worker can score, but this call has no detector.
+    endLoad();
+    await smartTurnHost.ready();
+    await runTurnWithReply(h, 1);
+
+    expect(scoreMessages()).toHaveLength(0);
+    expect(h.turnTimer.getMarks(1)?.turnDetectorCalls ?? 0).toBe(0);
+    expectInRange(vadEndMs(h, 1), 576, 620);
+    expect(turnMetrics(h, 1)?.outcome).toBe("ok");
+    expect(h.turnStore.errors).toHaveLength(1);
+    expect(h.turnStore.errors[0]).toMatchObject({
+      turnId: null,
+      stage: "vad",
+      code: "turn_detector_error",
+      recoverable: true,
+      message: "The Smart Turn detector did not open in 5000 ms.",
+    });
+    expect(clientErrorEvents(h)).toHaveLength(0);
+    expect(
+      h.logs.filter((l) => l.level === "warn" && l.msg === "turn_detector_error"),
+    ).toHaveLength(1);
+    expect(smartTurnHost.stats.workerStarts).toBe(1);
+
+    h.rt.close();
   });
 });

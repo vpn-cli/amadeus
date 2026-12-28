@@ -13,6 +13,9 @@ import type { SmartTurnScoreHost, SmartTurnScoreResult } from "./smart-turn-host
 
 export const SMART_TURN_ADAPTER_NAME = "smart-turn";
 
+/** The maximum time that open() waits for the check of the model file and the model load, in ms. */
+export const SMART_TURN_OPEN_TIMEOUT_MS = 5000;
+
 /** The samples that the model reads: the last 8 s at 16 kHz. */
 const RING_SAMPLES = 128_000;
 /** One mic frame: 640 B PCM16LE mono 16 kHz, 20 ms. */
@@ -33,9 +36,24 @@ export class SmartTurnTurnDetectorAdapter implements TurnDetectorAdapter {
     this.#host = options.host;
   }
 
-  /** Waits for the worker and the model. A failure rejects with turn_detector_error. */
+  /**
+   * Waits for the worker and the model, for a maximum of SMART_TURN_OPEN_TIMEOUT_MS. A failure or the
+   * limit rejects with turn_detector_error. The limit does not stop the load: the shared worker stays,
+   * and a later open() can use it.
+   */
   async open(): Promise<TurnDetectorSession> {
-    await this.#host.ready();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(turnDetectorError(`The Smart Turn detector did not open in ${SMART_TURN_OPEN_TIMEOUT_MS} ms.`));
+      }, SMART_TURN_OPEN_TIMEOUT_MS);
+    });
+    try {
+      // The race also handles a rejection of ready() that comes after the limit.
+      await Promise.race([this.#host.ready(), limit]);
+    } finally {
+      clearTimeout(timer);
+    }
     return new SmartTurnTurnDetectorSession(this.#host);
   }
 }
@@ -46,7 +64,6 @@ export class SmartTurnTurnDetectorSession implements TurnDetectorSession {
   /** The index of the oldest sample in the ring. */
   #start = 0;
   #count = 0;
-  #turnId: number | null = null;
   #lastResult: SmartTurnScoreResult | null = null;
   #closed = false;
 
@@ -64,12 +81,12 @@ export class SmartTurnTurnDetectorSession implements TurnDetectorSession {
     return this.#lastResult;
   }
 
-  /** A new turnId clears the samples. The same turnId keeps them. */
-  startTurn(turnId: number): void {
-    if (turnId === this.#turnId) {
-      return;
-    }
-    this.#turnId = turnId;
+  /**
+   * Clears the samples at each speech start, also for the same turnId. The runtime then pushes the
+   * pre-roll frames again, so samples that stay in the ring would give the model repeated audio.
+   */
+  startTurn(_turnId: number): void {
+    void _turnId;
     this.#start = 0;
     this.#count = 0;
   }

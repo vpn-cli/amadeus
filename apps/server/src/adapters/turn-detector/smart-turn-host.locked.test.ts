@@ -3,6 +3,7 @@
 // the queue with 1 run at a time and 1 queued request for each owner, abort, worker exit and close.
 // Most tests use a manual fake worker handle: the test sends each reply of the worker itself.
 // The last test starts a real worker thread with a garbage model file. No test needs the real model.
+// Run 20261228-2125-stfix, item f3: a queued request now stays for a new worker after an exit (1 test changed).
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -428,24 +429,30 @@ describe("SmartTurnWorkerHost queue", () => {
 });
 
 describe("SmartTurnWorkerHost worker exit", () => {
-  it("an exit rejects the running and the queued requests; a later ready() starts a new worker with no new check", async () => {
+  it("an exit rejects the running request; the queued request stays and runs in a new worker with no new check", async () => {
     const { host, workers } = makeHost();
     const first = await startWorker(host, workers);
     const running = track(host.score({ id: 1 }, samples(1), signal()));
     const queued = track(host.score({ id: 2 }, samples(2), signal()));
     await vi.waitFor(() => expect(first.scores()).toHaveLength(1));
     first.emitExit(1);
-    await vi.waitFor(() => expect(running.settled && queued.settled).toBe(true));
+    await vi.waitFor(() => expect(running.settled).toBe(true));
     expectDetectorError(running.error, "turn_detector_error");
-    expectDetectorError(queued.error, "turn_detector_error");
-    expect(host.stats).toMatchObject({ workerAlive: false, queued: 0, running: false });
+    await flush();
+    expect(queued.settled).toBe(false);
+    expect(host.stats).toMatchObject({ workerAlive: true, queued: 1, running: false });
 
     const second = await startWorker(host, workers, 2);
     expect(second).not.toBe(first);
     expect(host.stats).toMatchObject({ verifications: 1, workerStarts: 2, workerAlive: true });
-    const after = track(host.score({}, samples(5), signal()));
     await vi.waitFor(() => expect(second.scores()).toHaveLength(1));
-    second.reply(0, 0.55);
+    expect(second.scores()[0]!.samples[0]).toBe(2);
+    second.reply(0, 0.45);
+    await vi.waitFor(() => expect(queued.settled).toBe(true));
+    expect(queued.value?.probability).toBe(0.45);
+    const after = track(host.score({}, samples(5), signal()));
+    await vi.waitFor(() => expect(second.scores()).toHaveLength(2));
+    second.reply(1, 0.55);
     await vi.waitFor(() => expect(after.settled).toBe(true));
     expect(after.value?.probability).toBe(0.55);
   });

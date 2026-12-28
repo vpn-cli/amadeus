@@ -276,7 +276,9 @@ Metrics and trace:
 - With `smart-turn`, an absent model file, a wrong size or a wrong SHA-256 fails the `open` of each call.
 - With `smart-turn`, other tensor names, an inference error and an exit of the worker also give `turn_detector_error`.
 - With `smart-turn` and no model file, the server starts. It writes 1 warn line `smart_turn_model_missing` with the path and the download command.
-- After an exit of the Smart Turn worker, a later call can start a new worker.
+- Below the restart limit, an exit of the Smart Turn worker during a run rejects only the running request. A new worker starts at once for the queued requests.
+- The restart limit is 3 restarts in 60 s. If the worker stops at this limit, the queued requests and later calls give `turn_detector_error`.
+- With `smart-turn`, `open` has a time limit of 5000 ms. At the limit, the call gets `turn_detector_error` and uses the fixed wait.
 
 The tests of the fallbacks:
 

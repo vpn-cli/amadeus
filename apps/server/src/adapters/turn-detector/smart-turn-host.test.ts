@@ -371,7 +371,7 @@ describe("SmartTurnWorkerHost with fake workers: failures give turn_detector_err
     expect(host.stats).toMatchObject({ queued: 0, running: false, workerStarts: 0 });
   });
 
-  it("a worker exit before the request is posted rejects it with turn_detector_error", async () => {
+  it("a worker exit before the request is posted keeps it: a second worker starts and gives its result", async () => {
     const handles: ManualHandle[] = [];
     const host = hostWith({
       createWorker: () => {
@@ -384,12 +384,35 @@ describe("SmartTurnWorkerHost with fake workers: failures give turn_detector_err
     const handle = handles[0]!;
     handle.emit("message", { type: "ready" });
     await ready;
-    const pending = errorOf(host.score({}, Int16Array.of(1), new AbortController().signal));
+    const pending = host.score({}, Int16Array.of(1), new AbortController().signal);
     handle.emit("exit", 3);
-    const error = await pending;
-    expectCode(error, "turn_detector_error");
-    expect((error as Error).message).toBe("The Smart Turn worker stopped with the exit code 3.");
+    expect(handles).toHaveLength(2);
+    const second = handles[1]!;
+    second.emit("message", { type: "ready" });
+    expect(second.posted).toHaveLength(1);
+    const request = second.posted[0] as Extract<SmartTurnWorkerRequest, { type: "score" }>;
+    expect([...request.samples]).toEqual([1]);
+    second.emit("message", { type: "result", requestId: request.requestId, probability: 0.35, preparationMs: 1, inferenceMs: 1 });
+    expect((await pending).probability).toBe(0.35);
     expect(handle.posted).toHaveLength(0);
+    expect(host.stats).toMatchObject({ workerStarts: 2, queued: 0, running: false });
+    await host.close();
+  });
+
+  it("a createWorker that throws at the first start rejects each queued request with turn_detector_error", async () => {
+    const host = hostWith({
+      createWorker: () => {
+        throw new Error("no thread");
+      },
+    });
+    const errors = await Promise.all(
+      [1, 2].map((value) => errorOf(host.score({}, Int16Array.of(value), new AbortController().signal))),
+    );
+    for (const error of errors) {
+      expectCode(error, "turn_detector_error");
+      expect((error as Error).message).toBe("The Smart Turn worker did not start: no thread");
+    }
+    expect(host.stats).toMatchObject({ queued: 0, running: false, workerStarts: 0, workerAlive: false });
     await host.close();
   });
 

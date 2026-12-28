@@ -6,6 +6,15 @@
 // - The queue is FIFO with 1 run at a time. Each owner (a session) has a maximum of 1 queued request.
 // - An abort rejects a request at once. A queued request leaves the queue. A running request is
 //   detached: onnxruntime-node cannot stop a started run, so the next request waits for its end.
+// - A stop of the worker (an exit or an error event) rejects only the running request. If requests are
+//   queued, the host starts a new worker at once, and they run there in their sequence. With no queued
+//   request, the next ready() or score() starts the new worker.
+// - A restart is each worker start after the first one, also a start that fails. The host does a maximum
+//   of 3 restarts in 60 s. At the limit, a stop also rejects the queued requests, and ready() and score()
+//   reject until the oldest of the 3 restarts is 60 s old.
+// - If a worker cannot start, the ready() and score() calls that wait at the same time share the error of
+//   this 1 start. Thus a burst of calls counts as 1 start.
+// - A load error of the model is not a stop: it rejects each request, and the host starts no worker again.
 // - The worker is ref'd while it loads the model or runs a request, and unref'd when it is idle.
 //   Thus an idle worker does not keep the process alive.
 // - close() posts shutdown, waits for the exit, and calls terminate() only after closeTimeoutMs.
@@ -25,6 +34,12 @@ export const SMART_TURN_WORKER_FILE: URL = new URL("./smart-turn-worker.ts", imp
 
 /** The time that close() waits for the exit of the worker before it calls terminate(), in ms. */
 export const DEFAULT_SMART_TURN_CLOSE_TIMEOUT_MS = 2000;
+
+/** The maximum count of worker restarts in SMART_TURN_RESTART_WINDOW_MS. */
+export const SMART_TURN_MAX_RESTARTS = 3;
+
+/** The time that a worker restart counts for the restart limit, in ms. */
+export const SMART_TURN_RESTART_WINDOW_MS = 60_000;
 
 /** The part of a Worker of node:worker_threads that the host uses. A node Worker fits it with no wrapper. */
 export interface SmartTurnWorkerHandle {
@@ -134,6 +149,8 @@ export interface SmartTurnWorkerHostOptions {
   readonly closeTimeoutMs?: number;
   /** The environment that gets ORT_DISABLE_TELEMETRY before each worker start. Default: process.env. */
   readonly env?: Record<string, string | undefined>;
+  /** The clock of the restart limit, in ms. Default: performance.now(). */
+  readonly now?: () => number;
 }
 
 interface ScoreRequest {
@@ -171,10 +188,16 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
   readonly #createWorker: (data: SmartTurnWorkerData) => SmartTurnWorkerHandle;
   readonly #closeTimeoutMs: number;
   readonly #env: Record<string, string | undefined>;
+  readonly #now: () => number;
 
   #verification: Promise<void> | null = null;
   #verifications = 0;
   #workerStarts = 0;
+  #firstStartDone = false;
+  /** The times of the restarts that can count for the limit, oldest first. */
+  #restarts: number[] = [];
+  /** The error of a failed worker start, only until the end of the present turn of the event loop. */
+  #startError: AdapterError | null = null;
   #loadError: AdapterError | null = null;
   #worker: WorkerState | null = null;
   #queue: ScoreRequest[] = [];
@@ -190,6 +213,7 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
     this.#createWorker = options.createWorker ?? createSmartTurnWorker;
     this.#closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_SMART_TURN_CLOSE_TIMEOUT_MS;
     this.#env = options.env ?? process.env;
+    this.#now = options.now ?? (() => performance.now());
   }
 
   /** True if a file is at modelPath. It does not examine the size or the SHA-256. */
@@ -209,7 +233,9 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
 
   /**
    * Resolves when the worker has loaded the model. The first call examines the model file and
-   * starts the worker. After an exit of the worker, the next call starts a new worker.
+   * starts the worker. If the worker stopped and no new worker runs, the next call starts one. A call
+   * that waits for the load of a worker that stops rejects with the error of the stop. At the restart
+   * limit, a call rejects and starts no worker.
    */
   async ready(): Promise<void> {
     if (this.#closed) {
@@ -226,6 +252,14 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
     if (this.#loadError !== null) {
       throw this.#loadError;
     }
+    if (this.#worker === null && this.#startError !== null) {
+      throw this.#startError;
+    }
+    if (this.#worker === null && !this.#takeStart()) {
+      throw turnDetectorError(
+        `The Smart Turn worker had ${SMART_TURN_MAX_RESTARTS} restarts in ${SMART_TURN_RESTART_WINDOW_MS / 1000} s. The host starts no new worker now.`,
+      );
+    }
     const worker = this.#worker ?? this.#startWorker();
     await worker.ready;
   }
@@ -233,6 +267,7 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
   /**
    * Scores a copy of the samples in the worker. A newer request of the same owner replaces its
    * queued request, which rejects with the code aborted. An abort of the signal rejects at once.
+   * A queued request stays over a stop of the worker, up to the restart limit.
    */
   score(owner: object, samples: Int16Array, signal: AbortSignal): Promise<SmartTurnScoreResult> {
     if (signal.aborted) {
@@ -276,6 +311,10 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
       this.ready().then(
         () => this.#pump(),
         (error: unknown) => {
+          // The worker that ready() waited for stopped, and a new worker is there. It runs this request.
+          if (this.#worker !== null) {
+            return;
+          }
           const index = this.#queue.indexOf(request);
           if (index >= 0) {
             this.#queue.splice(index, 1);
@@ -286,7 +325,11 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
     });
   }
 
-  /** Stops the worker. After close, ready() and score() reject with turn_detector_error. It is idempotent. */
+  /**
+   * Rejects the running and the queued requests, then stops the worker, also a new worker that loads the
+   * model. After close, ready() and score() reject with turn_detector_error, and no worker starts: the
+   * queue stays empty, so a stop of the worker gives no restart. It is idempotent.
+   */
   close(): Promise<void> {
     this.#closing ??= this.#close();
     return this.#closing;
@@ -295,9 +338,7 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
   async #close(): Promise<void> {
     this.#closed = true;
     const error = this.#closedError();
-    for (const request of this.#queue.splice(0)) {
-      request.reject(error);
-    }
+    this.#rejectQueue(error);
     this.#running?.request.reject(error);
     this.#running = null;
     const worker = this.#worker;
@@ -332,9 +373,46 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
     return true;
   }
 
+  #rejectQueue(error: AdapterError): void {
+    for (const request of this.#queue.splice(0)) {
+      request.reject(error);
+    }
+  }
+
+  /**
+   * Call it before each #startWorker. It records the time of a restart. It gives false if the restart
+   * limit is full: then the host must not start a worker. The first start is not a restart.
+   */
+  #takeStart(): boolean {
+    if (!this.#firstStartDone) {
+      this.#firstStartDone = true;
+      return true;
+    }
+    const now = this.#now();
+    this.#restarts = this.#restarts.filter((restart) => now - restart < SMART_TURN_RESTART_WINDOW_MS);
+    if (this.#restarts.length >= SMART_TURN_MAX_RESTARTS) {
+      return false;
+    }
+    this.#restarts.push(now);
+    return true;
+  }
+
+  /** Starts a worker. If createWorker throws, it rejects the queued requests and throws turn_detector_error. */
   #startWorker(): WorkerState {
     disableOrtTelemetry(this.#env);
-    const handle = this.#createWorker({ kind: "smart-turn-worker", modelPath: this.modelPath });
+    let handle: SmartTurnWorkerHandle;
+    try {
+      handle = this.#createWorker({ kind: "smart-turn-worker", modelPath: this.modelPath });
+    } catch (cause) {
+      const error = turnDetectorError(`The Smart Turn worker did not start: ${messageOf(cause)}`, cause);
+      // Calls that wait together share this failure. If each one tried again, 1 burst would use all restarts.
+      this.#startError = error;
+      setImmediate(() => {
+        this.#startError = null;
+      });
+      this.#rejectQueue(error);
+      throw error;
+    }
     this.#workerStarts += 1;
     let resolveReady!: () => void;
     let rejectReady!: (error: AdapterError) => void;
@@ -409,7 +487,11 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
     }
   }
 
-  /** The worker cannot run more requests: an exit, an error event or a load error. */
+  /**
+   * The worker cannot run more requests: an exit, an error event or a load error. It rejects the running
+   * request. For the queued requests, it starts a new worker, or it rejects them after a load error and at
+   * the restart limit. The exit event after an error event does nothing: the worker is dead.
+   */
   #failWorker(worker: WorkerState, error: AdapterError): void {
     if (worker.dead) {
       return;
@@ -423,8 +505,17 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
       this.#running.request.reject(error);
       this.#running = null;
     }
-    for (const request of this.#queue.splice(0)) {
-      request.reject(error);
+    if (this.#queue.length === 0) {
+      return;
+    }
+    if (this.#loadError !== null || !this.#takeStart()) {
+      this.#rejectQueue(error);
+      return;
+    }
+    try {
+      this.#startWorker();
+    } catch {
+      // #startWorker rejected the queued requests. The event callback of the worker must not throw.
     }
   }
 

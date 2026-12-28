@@ -4,12 +4,12 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeSmartTurnWorkers, type FakeSmartTurnWorkers } from "../fakes/fake-smart-turn-worker.js";
-import { AdapterError, type TurnDetectorInput } from "../types.js";
+import { AdapterError, type TurnDetectorInput, type TurnDetectorSession } from "../types.js";
 import { SmartTurnWorkerHost } from "./smart-turn-host.js";
 import { createOnnxSmartTurnRunner, type OrtLikeSession, type OrtLikeTensorClass } from "./smart-turn-worker.js";
-import { SMART_TURN_ADAPTER_NAME, SmartTurnTurnDetectorAdapter, SmartTurnTurnDetectorSession } from "./smart-turn.js";
+import { SMART_TURN_ADAPTER_NAME, SMART_TURN_OPEN_TIMEOUT_MS, SmartTurnTurnDetectorAdapter, SmartTurnTurnDetectorSession } from "./smart-turn.js";
 
 let dir: string;
 let modelPath: string;
@@ -94,16 +94,158 @@ describe("SmartTurnTurnDetectorAdapter with fake workers", () => {
   });
 });
 
+/** Lets the microtasks and the I/O callbacks run. It uses no timer, because setTimeout is fake here. */
+async function flush(rounds = 5): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** Waits until the host has examined the model file (real I/O) and started its first worker. */
+async function workerStarted(workers: FakeSmartTurnWorkers): Promise<void> {
+  for (let i = 0; i < 20_000 && workers.handles.length === 0; i += 1) await flush(1);
+  expect(workers.handles).toHaveLength(1);
+}
+
+interface OpenState {
+  state: "pending" | "resolved" | "rejected";
+  session?: TurnDetectorSession;
+  error?: unknown;
+}
+
+/** Starts open() and records its end, so that a test can see that it is pending. */
+function startOpen(host: SmartTurnWorkerHost): OpenState {
+  const opening: OpenState = { state: "pending" };
+  new SmartTurnTurnDetectorAdapter({ host }).open().then(
+    (session) => {
+      opening.state = "resolved";
+      opening.session = session;
+    },
+    (error: unknown) => {
+      opening.state = "rejected";
+      opening.error = error;
+    },
+  );
+  return opening;
+}
+
+describe("SmartTurnTurnDetectorAdapter open limit", () => {
+  let host: SmartTurnWorkerHost | null = null;
+
+  /** The setup of a host that afterEach closes. */
+  function limitSetup(load: () => Promise<void>): { readonly host: SmartTurnWorkerHost; readonly workers: FakeSmartTurnWorkers } {
+    const made = setup({ load });
+    host = made.host;
+    return made;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await host?.close();
+    host = null;
+  });
+
+  it("open waits 5000 ms for a worker that never loads, then rejects with turn_detector_error", async () => {
+    expect(SMART_TURN_OPEN_TIMEOUT_MS).toBe(5000);
+    const { host: hungHost, workers } = limitSetup(() => new Promise<void>(() => undefined));
+    const opening = startOpen(hungHost);
+    await workerStarted(workers);
+
+    await vi.advanceTimersByTimeAsync(4999);
+    await flush();
+    expect(opening.state).toBe("pending");
+
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(opening.state).toBe("rejected");
+    expect(opening.error).toBeInstanceOf(AdapterError);
+    expect(opening.error).toMatchObject({
+      stage: "vad",
+      code: "turn_detector_error",
+      message: "The Smart Turn detector did not open in 5000 ms.",
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("an open that resolves clears its timer", async () => {
+    let endLoad!: () => void;
+    const { host: slowHost, workers } = limitSetup(() => new Promise<void>((resolve) => { endLoad = resolve; }));
+    const opening = startOpen(slowHost);
+    await workerStarted(workers);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(vi.getTimerCount()).toBe(1);
+
+    endLoad();
+    await flush();
+    expect(opening.state).toBe("resolved");
+    expect(opening.session).toBeInstanceOf(SmartTurnTurnDetectorSession);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("an open whose ready() rejects gives the error of the host and clears its timer", async () => {
+    let failLoad!: (error: Error) => void;
+    const { host: failedHost, workers } = limitSetup(() => new Promise<void>((_resolve, reject) => { failLoad = reject; }));
+    const opening = startOpen(failedHost);
+    await workerStarted(workers);
+    expect(vi.getTimerCount()).toBe(1);
+
+    failLoad(new Error("bad model"));
+    await flush();
+    expect(opening.state).toBe("rejected");
+    expect(opening.error).toMatchObject({
+      stage: "vad",
+      code: "turn_detector_error",
+      message: "The Smart Turn model did not load: bad model",
+    });
+    // The same error object as ready() of the host.
+    expect(opening.error).toBe(await errorOf(failedHost.ready()));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a load that ends after the limit serves a later open with the same worker", async () => {
+    let endLoad!: () => void;
+    const { host: lateHost, workers } = limitSetup(() => new Promise<void>((resolve) => { endLoad = resolve; }));
+    const late = startOpen(lateHost);
+    await workerStarted(workers);
+    await vi.advanceTimersByTimeAsync(5000);
+    await flush();
+    expect(late.state).toBe("rejected");
+
+    endLoad();
+    await flush();
+    // The open that failed gets no session.
+    expect(late.state).toBe("rejected");
+    expect(late.session).toBeUndefined();
+
+    const next = startOpen(lateHost);
+    await flush();
+    expect(next.state).toBe("resolved");
+    const session = next.session as SmartTurnTurnDetectorSession;
+    session.startTurn(1);
+    session.push(frame(0));
+    expect(await session.score(input(1), new AbortController().signal)).toBe(0.75);
+    expect(lateHost.stats.workerStarts).toBe(1);
+    expect(workers.handles).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe("SmartTurnTurnDetectorSession samples", () => {
-  it("startTurn of a new turn clears the samples, and the same turnId keeps them", async () => {
+  it("each startTurn clears the samples, also for the same turnId", async () => {
     const { host } = setup();
     const session = await open(host);
     session.startTurn(7);
     session.push(frame(0));
     session.push(frame(320));
-    session.startTurn(7);
     expect(session.sampleCount).toBe(640);
     expect(session.samples()[639]).toBe(639);
+    session.startTurn(7);
+    expect(session.sampleCount).toBe(0);
+    expect(session.samples()).toHaveLength(0);
+    session.push(frame(500));
+    expect(session.sampleCount).toBe(320);
     session.startTurn(8);
     expect(session.sampleCount).toBe(0);
     expect(session.samples()).toHaveLength(0);

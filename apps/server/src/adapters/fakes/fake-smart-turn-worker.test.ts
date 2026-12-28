@@ -162,3 +162,57 @@ describe("createFakeSmartTurnWorkers", () => {
     expect(handles).toHaveLength(2);
   });
 });
+
+describe("the option load of createFakeSmartTurnWorkers", () => {
+  /** Starts 1 worker and records its replies and its exit codes. */
+  function start(load: (worker: number) => Promise<void>) {
+    const { createWorker } = createFakeSmartTurnWorkers({ load });
+    const handle = createWorker(DATA);
+    const replies: SmartTurnWorkerReply[] = [];
+    const exits: number[] = [];
+    handle.on("message", (reply) => replies.push(reply));
+    handle.on("exit", (code) => exits.push(code));
+    return { handle, replies, exits };
+  }
+
+  it("ready comes only after the promise resolves", async () => {
+    let endLoad!: () => void;
+    const { handle, replies } = start(() => new Promise<void>((resolve) => { endLoad = resolve; }));
+    await flush();
+    expect(handle.loads).toEqual(["D:/fake/model.onnx"]);
+    expect(replies).toEqual([]);
+    endLoad();
+    await flush();
+    expect(replies).toEqual([{ type: "ready" }]);
+  });
+
+  it("a promise that never settles gives no ready reply, and a score request gets no result", async () => {
+    const { handle, replies, exits } = start(() => new Promise<void>(() => undefined));
+    handle.postMessage({ type: "score", requestId: 1, samples: new Int16Array(4) });
+    await flush();
+    expect(replies).toEqual([]);
+    expect(exits).toEqual([]);
+  });
+
+  it("a rejection gives the load_error reply of the worker code, then the exit", async () => {
+    const { replies, exits } = start(() => Promise.reject(new Error("bad model")));
+    await flush();
+    expect(replies).toEqual([{ type: "load_error", message: "The Smart Turn model did not load: bad model" }]);
+    expect(exits).toEqual([0]);
+  });
+
+  it("the argument is 1 for the first worker and 2 for the second worker", async () => {
+    const numbers: number[] = [];
+    const { createWorker } = createFakeSmartTurnWorkers({
+      load: (worker) => {
+        numbers.push(worker);
+        return Promise.resolve();
+      },
+    });
+    createWorker(DATA);
+    expect(numbers).toEqual([1]);
+    createWorker(DATA);
+    expect(numbers).toEqual([1, 2]);
+    await flush();
+  });
+});
