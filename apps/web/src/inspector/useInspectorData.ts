@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { CallRecordManifest } from "./call-record.js";
 import type { SessionDataFetcher } from "../call/session-data.js";
-import { loadCallRecord, loadSession, type SessionLoadResult } from "./load.js";
+import { loadCallCost, loadCallRecord, loadSession, type CallCostLoadResult, type SessionLoadResult } from "./load.js";
 
 /** Makes and revokes object URLs. jsdom has no URL.createObjectURL, so tests give a fake port. */
 export interface ObjectUrlPort {
@@ -28,15 +28,21 @@ export type InspectorRecordState =
     }
   | { readonly kind: "failed"; readonly message: string };
 
+/** The state of the cost (GET /sessions/:id/cost). 'pending' until the load of the cost gives its result. */
+export type InspectorCostState = { readonly kind: "pending" } | CallCostLoadResult;
+
 export interface InspectorData {
   readonly session: InspectorSessionState;
   readonly record: InspectorRecordState;
+  readonly cost: InspectorCostState;
   readonly reload: () => void;
 }
 
 const LOADING: InspectorSessionState = Object.freeze({ kind: "loading" });
 const PENDING: InspectorRecordState = Object.freeze({ kind: "pending" });
 const NONE: InspectorRecordState = Object.freeze({ kind: "none" });
+const COST_PENDING: InspectorCostState = Object.freeze({ kind: "pending" });
+const COST_NONE: InspectorCostState = Object.freeze({ kind: "none" });
 
 /** The state of one run, with the arguments of that run. A state of an older run is not shown. */
 interface RunState {
@@ -46,12 +52,15 @@ interface RunState {
   readonly run: number;
   readonly session: InspectorSessionState;
   readonly record: InspectorRecordState;
+  readonly cost: InspectorCostState;
 }
 
 /**
- * Loads the saved session and the audio record of one call for the inspector page.
+ * Loads the saved session, the cost and the audio record of one call for the inspector page.
  * Each set of arguments (and each reload) starts one run with its own AbortController.
  * The cleanup of a run aborts its requests and revokes each object URL that the run made.
+ * For a loaded session, the cost request starts before the record requests. The cost and the
+ * record are published separately, each one when its result comes.
  */
 export function useInspectorData(
   sessionId: string,
@@ -69,8 +78,23 @@ export function useInspectorData(
     const controller = new AbortController();
     const { signal } = controller;
     const madeUrls: string[] = [];
-    const publish = (session: InspectorSessionState, record: InspectorRecordState): void => {
-      setState({ sessionId, fetcher, objectUrls, run, session, record });
+    let session: InspectorSessionState = LOADING;
+    let record: InspectorRecordState = PENDING;
+    let cost: InspectorCostState = COST_PENDING;
+    const publish = (): void => {
+      if (signal.aborted) {
+        return;
+      }
+      setState({ sessionId, fetcher, objectUrls, run, session, record, cost });
+    };
+
+    const loadCost = async (): Promise<void> => {
+      const result = await loadCallCost(sessionId, fetcher, signal);
+      if (signal.aborted) {
+        return;
+      }
+      cost = result;
+      publish();
     };
 
     const start = async (): Promise<void> => {
@@ -78,17 +102,23 @@ export function useInspectorData(
       if (signal.aborted) {
         return;
       }
+      session = loaded;
       if (loaded.kind !== "loaded") {
-        publish(loaded, NONE);
+        record = NONE;
+        cost = COST_NONE;
+        publish();
         return;
       }
-      publish(loaded, PENDING);
-      const record = await loadCallRecord(sessionId, fetcher, signal);
+      publish();
+      // The cost request starts here, before the record request, with no await between the 2 calls.
+      void loadCost();
+      const loadedRecord = await loadCallRecord(sessionId, fetcher, signal);
       if (signal.aborted) {
         return;
       }
-      if (record.kind !== "ready") {
-        publish(loaded, record);
+      if (loadedRecord.kind !== "ready") {
+        record = loadedRecord;
+        publish();
         return;
       }
       const makeUrl = (blob: Blob | null): string | null => {
@@ -99,9 +129,10 @@ export function useInspectorData(
         madeUrls.push(url);
         return url;
       };
-      const micUrl = makeUrl(record.mic);
-      const agentUrl = makeUrl(record.agent);
-      publish(loaded, { kind: "ready", manifest: record.manifest, micUrl, agentUrl });
+      const micUrl = makeUrl(loadedRecord.mic);
+      const agentUrl = makeUrl(loadedRecord.agent);
+      record = { kind: "ready", manifest: loadedRecord.manifest, micUrl, agentUrl };
+      publish();
     };
     void start();
 
@@ -125,6 +156,7 @@ export function useInspectorData(
   return {
     session: current === null ? LOADING : current.session,
     record: current === null ? PENDING : current.record,
+    cost: current === null ? COST_PENDING : current.cost,
     reload,
   };
 }

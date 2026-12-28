@@ -222,6 +222,7 @@ To run the tests of the summary from the repo root, use `pnpm -C apps/server exe
 
 The web client reads the summary only from the key `summary` of `GET /sessions/:id` (`GetSessionResponseSchema`). It does not call `GET /sessions/:id/summary`. The server did not change for the web client.
 The component in `apps/web/src/components/CallSummary.tsx` shows the summary. `apps/web/src/components/TranscriptView.tsx` mounts it above the saved transcript.
+`apps/web/src/inspector/InspectorPage.tsx` also mounts it, in the part 'Summary and cost' of the call inspector. See [call-inspector.md](call-inspector.md).
 The view shows after a click on 'View transcript'. The section "Unslop audit of the web view" gives the design audit of the view.
 
 ### What the view shows
@@ -285,8 +286,8 @@ The e2e job of CI does not run this command. The default agent e2e run (the scri
 
 ## Limits
 
-- The web client shows the summary only in the saved transcript view, after a click on 'View transcript'.
-- The web client sends a maximum of one automatic second request for each call.
+- The web client shows the summary in the saved transcript view, after a click on 'View transcript'. The call inspector also shows the stored summary. See [call-inspector.md](call-inspector.md).
+- The web client sends a maximum of one automatic second request for each call. The call inspector sends no second request.
 - The summary e2e run is not a step of CI.
 - The delay of 3000 ms of the second request is not measured.
 - The eval of the summary quality uses 9 fixtures, not real calls, and it has no recorded reply yet. See [packages/evals/README.md](../packages/evals/README.md), section 'Summary quality'.

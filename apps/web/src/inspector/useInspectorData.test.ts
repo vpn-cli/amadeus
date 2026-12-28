@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionDataFetcher, SessionDataPath, SessionDataResponse } from "../call/session-data.js";
+import { COST_KNOWN } from "../components/CallCost.fixtures.js";
 import { INSPECTOR_RECORD, INSPECTOR_SESSION, INSPECTOR_SESSION_ID } from "./fixtures.js";
 import { browserObjectUrls, useInspectorData, type ObjectUrlPort } from "./useInspectorData.js";
 
@@ -89,7 +90,7 @@ describe("useInspectorData", () => {
       agentUrl: "blob:agent",
     });
     expect(create.mock.calls.map((c) => c[0])).toEqual([MIC, AGENT]);
-    expect(paths()).toEqual(["", "/record", "/record/mic.wav", "/record/agent.wav"]);
+    expect(paths()).toEqual(["", "/cost", "/record", "/record/mic.wav", "/record/agent.wav"]);
     const first = calls[0]!.signal;
     expect(calls.every((c) => c.signal === first)).toBe(true);
     expect(first.aborted).toBe(false);
@@ -228,10 +229,10 @@ describe("useInspectorData", () => {
     const { port } = fakePort();
     const { result, rerender } = renderHook(() => useInspectorData(ID, fetcher, port));
     await waitFor(() => expect(result.current.record.kind).toBe("ready"));
-    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(fetcher).toHaveBeenCalledTimes(5);
     rerender();
     rerender();
-    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(fetcher).toHaveBeenCalledTimes(5);
   });
 
   it("starts a new run and cleans the old run when the fetcher changes", async () => {
@@ -281,5 +282,77 @@ describe("browserObjectUrls", () => {
     await waitFor(() => expect(result.current.record.kind).toBe("ready"));
     expect(result.current.record).toMatchObject({ micUrl: "blob:default-mic", agentUrl: "blob:default-agent" });
     unmount();
+  });
+});
+
+describe("useInspectorData: the cost", () => {
+  const costJson = (): unknown => JSON.parse(JSON.stringify(COST_KNOWN)) as unknown;
+
+  it("gives cost pending at the first render", () => {
+    const gate = deferred();
+    const { fetcher } = fakeFetcher({ "": [gate] });
+    const { port } = fakePort();
+    const { result } = renderHook(() => useInspectorData(ID, fetcher, port));
+    expect(result.current.cost).toEqual({ kind: "pending" });
+  });
+
+  it("gives cost ready for a /cost 200 with the body of the server", async () => {
+    const { fetcher, paths } = fakeFetcher({ ...FULL_RECORD, "/cost": [response(200, costJson())] });
+    const { port } = fakePort();
+    const { result } = renderHook(() => useInspectorData(ID, fetcher, port));
+    await waitFor(() => expect(result.current.cost.kind).toBe("ready"));
+    await waitFor(() => expect(result.current.record.kind).toBe("ready"));
+    expect(result.current.cost).toEqual({ kind: "ready", cost: COST_KNOWN });
+    expect(paths()).toEqual(["", "/cost", "/record", "/record/mic.wav", "/record/agent.wav"]);
+  });
+
+  it("gives cost none for a /cost 404, and the record loads as before", async () => {
+    const { fetcher } = fakeFetcher({ ...FULL_RECORD, "/cost": [response(404, { error: "not_found" })] });
+    const { port } = fakePort();
+    const { result } = renderHook(() => useInspectorData(ID, fetcher, port));
+    await waitFor(() => expect(result.current.record.kind).toBe("ready"));
+    await waitFor(() => expect(result.current.cost).toEqual({ kind: "none" }));
+    expect(result.current.session.kind).toBe("loaded");
+  });
+
+  it("gives cost failed with the message of the load for a /cost 500", async () => {
+    const { fetcher } = fakeFetcher({ ...FULL_RECORD, "/cost": [response(500, { error: "x" })] });
+    const { port } = fakePort();
+    const { result } = renderHook(() => useInspectorData(ID, fetcher, port));
+    await waitFor(() =>
+      expect(result.current.cost).toEqual({ kind: "failed", message: "The cost did not load (HTTP 500)." }),
+    );
+    await waitFor(() => expect(result.current.record.kind).toBe("ready"));
+  });
+
+  it("gives cost none and sends no /cost request when the session is not loaded", async () => {
+    const { fetcher, paths } = fakeFetcher({
+      "": [response(404, { error: "not_found" })],
+      "/cost": [response(200, costJson())],
+    });
+    const { port } = fakePort();
+    const { result } = renderHook(() => useInspectorData(ID, fetcher, port));
+    await waitFor(() => expect(result.current.session.kind).toBe("not_found"));
+    await waitFor(() => expect(result.current.cost).toEqual({ kind: "none" }));
+    expect(paths()).toEqual([""]);
+  });
+
+  it("gives cost pending after reload, and then the cost of the new run", async () => {
+    const { fetcher, paths } = fakeFetcher({
+      "": [response(200, INSPECTOR_SESSION)],
+      "/record": [response(404)],
+      "/cost": [response(404, { error: "not_found" }), response(200, costJson())],
+    });
+    const { port } = fakePort();
+    const { result } = renderHook(() => useInspectorData(ID, fetcher, port));
+    await waitFor(() => expect(result.current.cost).toEqual({ kind: "none" }));
+
+    act(() => {
+      result.current.reload();
+    });
+
+    expect(result.current.cost).toEqual({ kind: "pending" });
+    await waitFor(() => expect(result.current.cost).toEqual({ kind: "ready", cost: COST_KNOWN }));
+    expect(paths().filter((p) => p === "/cost")).toHaveLength(2);
   });
 });

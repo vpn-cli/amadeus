@@ -25,6 +25,7 @@ import {
   FAILED_SUMMARY,
   OK_SUMMARY,
 } from "../src/components/CallSummary.fixtures.js";
+import { COST_KNOWN } from "../src/components/CallCost.fixtures.js";
 import {
   parseCallRecordManifest,
   type CallRecordManifest,
@@ -1259,6 +1260,7 @@ async function main(): Promise<void> {
         `${sessionPath}/record`,
         `${sessionPath}/record/mic.wav`,
         `${sessionPath}/record/agent.wav`,
+        `${sessionPath}/cost`,
       ];
       const inspectorResponsePromises = inspectorPaths.map((dataPath) =>
         page.waitForResponse(
@@ -1294,6 +1296,73 @@ async function main(): Promise<void> {
       }
 
       await waitForInspectorState(page, "loaded");
+
+      // The summary and the cost of the inspector. The summary comes from the
+      // key summary of GET /sessions/:id; the cost comes from GET .../cost.
+      // The fake adapters have no price entry, so no USD number is asserted.
+      const costJson = (await inspectorResponses[
+        inspectorPaths.length - 1
+      ]!.json()) as { lines?: unknown };
+      assert(
+        Array.isArray(costJson.lines),
+        `Expected a lines array in the GET ${sessionPath}/cost body, got ${JSON.stringify(costJson)}`,
+      );
+      const costLineCount = costJson.lines.length;
+      await page.waitForSelector(
+        '[data-testid="inspector-cost"][data-cost-state="ready"]',
+        { timeout: INSPECTOR_TIMEOUT_MS },
+      );
+      const inspectorCostLines = await page
+        .getByTestId("inspector-cost")
+        .getByTestId("call-cost-line")
+        .count();
+      assert(
+        inspectorCostLines === costLineCount,
+        `Expected ${costLineCount} cost lines in the inspector (the lines of GET ${sessionPath}/cost), got ${inspectorCostLines}`,
+      );
+      // On a phone, each cost is in view: the box of the cost lines has no sideways scroll.
+      const wideViewport = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 844 });
+      const costBox = await page
+        .getByTestId("inspector-cost")
+        .getByTestId("call-cost-lines")
+        .evaluate((table) => ({
+          scroll: table.parentElement?.scrollWidth ?? -1,
+          client: table.parentElement?.clientWidth ?? -2,
+        }));
+      if (wideViewport !== null) {
+        await page.setViewportSize(wideViewport);
+      }
+      assert(
+        costBox.scroll === costBox.client,
+        `Expected no sideways scroll of the cost lines at 390 x 844, got ${JSON.stringify(costBox)}`,
+      );
+      const inspectorCostTotal =
+        (
+          await page
+            .getByTestId("inspector-cost")
+            .getByTestId("call-cost-total")
+            .textContent()
+        )?.trim() ?? "";
+      if (SUMMARY_MODE) {
+        const inspectorSummaries = await page
+          .getByTestId("inspector-summary")
+          .getByTestId("call-summary")
+          .count();
+        assert(
+          inspectorSummaries === 1,
+          `Expected 1 call summary in the inspector (CALL_SUMMARY on), got ${inspectorSummaries}`,
+        );
+      } else {
+        const noSummaryLines = await page
+          .getByTestId("inspector-summary-none")
+          .count();
+        assert(
+          noSummaryLines === 1,
+          `Expected 1 no-summary line in the inspector (CALL_SUMMARY off), got ${noSummaryLines}`,
+        );
+      }
+
       const expectedTurnIds = sessionTurnIds(sessionJson);
       const inspectorTurns = await page.evaluate(() =>
         Array.from(
@@ -1467,6 +1536,13 @@ async function main(): Promise<void> {
         browserErrors.length === 0,
         `Browser errors after the inspector:\n${browserErrors.join("\n")}`,
       );
+      const inspectorSummaryRequests = pageRequests.filter((r) =>
+        new URL(r.url).pathname.endsWith("/summary"),
+      );
+      assert(
+        inspectorSummaryRequests.length === 0,
+        `Expected no request of the page to a summary URL after the inspector, got ${JSON.stringify(inspectorSummaryRequests)}`,
+      );
 
       let inspectorShot: string | null = null;
       let inspectorFixtureShot: string | null = null;
@@ -1546,6 +1622,10 @@ async function main(): Promise<void> {
           [`${fixturePath}/record/mic.wav`, { contentType: "audio/wav", body: silentWav(FIXTURE_MIC_WAV.sampleRate, FIXTURE_MIC_WAV.dataBytes) }],
           [`${fixturePath}/record/agent.wav`, { contentType: "audio/wav", body: silentWav(FIXTURE_AGENT_WAV.sampleRate, FIXTURE_AGENT_WAV.dataBytes) }],
         ]);
+        // The fixture image also shows the summary and the cost: the session
+        // body gets OK_SUMMARY, and GET .../cost gets COST_KNOWN.
+        fixtureBodies.set(fixturePath, { contentType: "application/json", body: Buffer.from(JSON.stringify({ ...INSPECTOR_SESSION, summary: OK_SUMMARY })) });
+        fixtureBodies.set(`${fixturePath}/cost`, { contentType: "application/json", body: Buffer.from(JSON.stringify(COST_KNOWN)) });
         await fixture.page.route(
           (url) => fixtureBodies.has(url.pathname),
           async (route) => {
@@ -1609,6 +1689,9 @@ async function main(): Promise<void> {
       );
       console.log(
         `Call inspector:     ${inspectorTurns.length} turns, audio record: mic ${manifest.mic.duration_ms} ms, agent ${manifest.agent.duration_ms} ms`,
+      );
+      console.log(
+        `Inspector cost:     ${inspectorCostLines} lines, total "${inspectorCostTotal}"`,
       );
       if (inspectorShot !== null && inspectorFixtureShot !== null) {
         console.log(`Inspector shots:    ${inspectorShot}, ${inspectorFixtureShot}`);
