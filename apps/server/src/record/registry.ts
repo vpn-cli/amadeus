@@ -31,7 +31,8 @@ export class CallRecordRegistry {
   private readonly log: Pick<FastifyBaseLogger, "error">;
   private readonly createWriter: ((sessionId: string) => RecordWriter) | undefined;
   private readonly maxQueueBytes: number | undefined;
-  private readonly open = new Set<CallRecorder>();
+  /** The open recorders and their session IDs, in create order. */
+  private readonly open = new Map<CallRecorder, string>();
 
   constructor(options: CallRecordRegistryOptions) {
     this.dir = options.dir;
@@ -52,7 +53,7 @@ export class CallRecordRegistry {
       log: this.log,
       ...(this.maxQueueBytes !== undefined ? { maxQueueBytes: this.maxQueueBytes } : {}),
     });
-    this.open.add(recorder);
+    this.open.set(recorder, sessionId);
     void recorder.closed.then(() => {
       this.open.delete(recorder);
     });
@@ -65,11 +66,19 @@ export class CallRecordRegistry {
   }
 
   /**
+   * A new array of the session IDs of the recorders whose files are not complete yet, in
+   * create order. The data retention sweep never deletes the record files of these sessions.
+   */
+  openSessionIds(): string[] {
+    return [...this.open.values()];
+  }
+
+  /**
    * Ends each open recorder with `server_shutdown` (a recorder that has ended keeps its
    * end reason) and waits until the files of each are complete. It never rejects.
    */
   async closeAll(): Promise<void> {
-    const recorders = [...this.open];
+    const recorders = [...this.open.keys()];
     for (const recorder of recorders) {
       try {
         recorder.end("server_shutdown");

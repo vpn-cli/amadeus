@@ -191,4 +191,41 @@ describe("CallRecordRegistry", () => {
     expect(registry.openCount).toBe(0);
     expect(holds[1]!.manifests[0]!.status).toBe("truncated");
   });
+
+  it("openSessionIds lists the open recorders in create order and drops a closed recorder", async () => {
+    const holds: Array<ReturnType<typeof createHoldWriter>> = [];
+    const log = { error: vi.fn() };
+    const registry = new CallRecordRegistry({
+      dir: os.tmpdir(),
+      log,
+      createWriter: () => {
+        const w = createHoldWriter();
+        holds.push(w);
+        return w.writer;
+      },
+    });
+    expect(registry.openSessionIds()).toEqual([]);
+
+    const a = registry.create(ID_A);
+    const b = registry.create(ID_B);
+    expect(registry.openSessionIds()).toEqual([ID_A, ID_B]);
+
+    a.micFrame(0, frame(640, 1));
+    a.end("user_end_call");
+    await flush();
+    // The recorder stays open until its closed promise resolves.
+    expect(registry.openSessionIds()).toEqual([ID_A, ID_B]);
+
+    holds[0]!.release();
+    await a.closed;
+    await flush();
+    expect(registry.openSessionIds()).toEqual([ID_B]);
+
+    holds[1]!.release();
+    b.end(null);
+    await b.closed;
+    await flush();
+    expect(registry.openSessionIds()).toEqual([]);
+    expect(log.error).not.toHaveBeenCalled();
+  });
 });

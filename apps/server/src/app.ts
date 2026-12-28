@@ -38,6 +38,7 @@ import {
   type AgentHandlerOptions,
 } from "./agent/handler.js";
 import {
+  assertDataRetentionDays,
   assertSessionDataTtl,
   loadConfig,
   loadDatabasePath,
@@ -48,11 +49,14 @@ import {
 import { openDatabase, type DatabaseHandle } from "./db/client.js";
 import { DailyCallRepository } from "./db/daily-call-repo.js";
 import { TurnRepository } from "./db/repo.js";
+import { SessionRetentionRepository } from "./db/retention-repo.js";
 import { CallSummaryRepository } from "./db/summary-repo.js";
 import { handleEchoVoiceConnection } from "./echo/handler.js";
 import { ConnectionDrainer } from "./lifecycle/drain.js";
 import { SystemClock, type Clock } from "./runtime/clock.js";
-import { NodeTimerScheduler } from "./runtime/timers.js";
+import { NodeTimerScheduler, type TimerScheduler } from "./runtime/timers.js";
+import { DataRetentionJob } from "./retention/job.js";
+import { runRetentionSweep } from "./retention/sweep.js";
 import { SessionStore } from "./session-store.js";
 import { loadCallRecordConfig } from "./record/config.js";
 import { registerCallRecordRoutes } from "./record/routes.js";
@@ -74,6 +78,14 @@ const summarizers = new WeakMap<FastifyInstance, CallSummarizer>();
 /** The call summarizer of an app from buildApp, or null when the summary is off. */
 export function getCallSummarizer(app: FastifyInstance): CallSummarizer | null {
   return summarizers.get(app) ?? null;
+}
+
+/** The data retention job of each app from buildApp. An app with DATA_RETENTION_DAYS 0 has no entry. */
+const retentionJobs = new WeakMap<FastifyInstance, DataRetentionJob>();
+
+/** The data retention job of an app from buildApp, or null when DATA_RETENTION_DAYS is 0. */
+export function getDataRetentionJob(app: FastifyInstance): DataRetentionJob | null {
+  return retentionJobs.get(app) ?? null;
 }
 
 export interface BuildAppOptions {
@@ -101,6 +113,11 @@ export interface BuildAppOptions {
    * SESSION_TOKEN_SECRET (null = the token is off). A string goes through parseSessionTokenSecret.
    */
   readonly sessionToken?: Partial<SessionTokenConfig>;
+  /**
+   * The scheduler of the data retention job (DATA_RETENTION_DAYS). Default: a new
+   * NodeTimerScheduler, whose timers are unref'd, so they do not keep the process alive.
+   */
+  readonly retentionScheduler?: Pick<TimerScheduler, "schedule">;
 }
 
 type LoggerOption = Exclude<FastifyServerOptions["logger"], undefined>;
@@ -214,6 +231,8 @@ export async function buildApp(
   };
   // The option config can replace a life: examine the pair again before the database opens.
   assertSessionDataTtl(config.sessionConnectTtlMs, config.sessionDataTtlMs);
+  // The option config can replace DATA_RETENTION_DAYS: examine it before the database opens.
+  assertDataRetentionDays(config.dataRetentionDays);
   /**
    * The token check of the /ws/voice upgrade at the wall time of the clock. Token off:
    * always true. Token on: true only for a string token that checkSessionToken accepts.
@@ -408,6 +427,36 @@ export async function buildApp(
     app.log.info({ dir: callRecord.dir }, "call_record_on");
   }
 
+  // The data retention rule (DATA_RETENTION_DAYS). 0: no job, no timer and no log line.
+  // The sweep runs on its own timer after the app is ready, never in the audio path of a call.
+  let retentionJob: DataRetentionJob | null = null;
+  if (config.dataRetentionDays > 0) {
+    const days = config.dataRetentionDays;
+    const retentionRepo = new SessionRetentionRepository(dbHandle.db);
+    const job = new DataRetentionJob({
+      scheduler: options.retentionScheduler ?? new NodeTimerScheduler(),
+      sweep: () =>
+        runRetentionSweep({
+          days,
+          nowMs: clock.wallNow(),
+          repo: retentionRepo,
+          recordDir: callRecord.enabled ? callRecord.dir : null,
+          // The live sessions of the app and the open call records keep their data.
+          openSessionIds: new Set([
+            ...sessions.sessionIds(),
+            ...(callRecordRegistry?.openSessionIds() ?? []),
+          ]),
+          log: app.log,
+        }),
+    });
+    retentionJob = job;
+    retentionJobs.set(app, job);
+    app.log.info({ days }, "data_retention_on");
+    app.addHook("onReady", async () => {
+      job.start();
+    });
+  }
+
   await app.register(websocket, {
     options: {
       maxPayload: MAX_WS_PAYLOAD_BYTES,
@@ -429,6 +478,8 @@ export async function buildApp(
 
   app.addHook("onClose", async () => {
     try {
+      // Stop the retention timer and wait for a running sweep before the database closes.
+      await retentionJob?.stop();
       sessions.clear();
       // Complete the files of each open call record before the server stops.
       await callRecordRegistry?.closeAll();

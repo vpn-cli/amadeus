@@ -85,6 +85,11 @@ export class SessionStore {
     return this.#sessions.size;
   }
 
+  /** A new array of the IDs in the store: created, and not expired or released. */
+  sessionIds(): string[] {
+    return [...this.#sessions.keys()];
+  }
+
   clear(): void {
     for (const record of this.#sessions.values()) {
       if (record.connectTimer !== null) {
