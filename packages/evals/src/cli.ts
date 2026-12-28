@@ -256,7 +256,10 @@ async function runListCommand(args: ParsedArgs, io: CliIo, set: EvalSet | undefi
  * report tell this, and the gate does not fail because of it.
  *
  * The command also replays the caller recordings of the personas (`callerSuite`) for the goal
- * completion of the simulated caller. The gate, the baseline and the exit code do not use it.
+ * completion of the simulated caller. With one or more caller recordings, the gate compares the
+ * outcome of each persona with the baseline key `caller`, and `--update-baseline` writes that key.
+ * A caller failure fails the gate, so the exit code is 3. With no caller recording, the caller
+ * changes nothing: the gate, the baseline and the exit code are the same as with no personas.
  *
  * Only when it writes a report, the command reads the first baseline file beside the baseline file
  * (`firstBaselineFileFor`). The report then compares the run with it. The gate and the exit code
@@ -302,13 +305,13 @@ async function runRunCommand(
     baselineProblem = err.message;
   }
 
-  const gate = checkGate(suite, baseline, faithfulness);
+  const gate = checkGate(suite, baseline, faithfulness, caller);
   io.stdout(formatRunText(suite, gate, faithfulness, caller));
 
   if (args.updateBaseline) {
     let next: Baseline;
     try {
-      next = buildBaseline(suite, faithfulness);
+      next = buildBaseline(suite, faithfulness, caller);
     } catch (err) {
       if (!(err instanceof BaselineBuildError)) {
         throw err;
@@ -322,7 +325,7 @@ async function runRunCommand(
       const firstBaseline = await readFirstBaseline(paths.baselineFile, io);
       await writeReport(
         paths.reportFile,
-        formatReport(suite, checkGate(suite, next, faithfulness), faithfulness, caller, firstBaseline, reportOptions),
+        formatReport(suite, checkGate(suite, next, faithfulness, caller), faithfulness, caller, firstBaseline, reportOptions),
       );
       io.stdout(`Wrote the report: ${paths.reportFile}`);
     }
