@@ -197,7 +197,7 @@ export async function runJudgeCommand(argv: readonly string[], io: CliIo): Promi
 
   try {
     const suite = await runSuite({ scenariosDir, recordingsDir });
-    const plan = await planJudge(suite, { judgeRecordingsDir, config });
+    const plan = await planJudge(suite, { judgeRecordingsDir, config, provider: args.judgeProvider });
     io.stdout(formatJudgePlan(plan));
     const local = args.judgeProvider === "local";
     if (local) {
@@ -263,6 +263,7 @@ export async function runJudgeCommand(argv: readonly string[], io: CliIo): Promi
       recordedAt: (io.now ?? realNow)().toISOString(),
       judgeRecordingsDir,
       config,
+      provider: args.judgeProvider,
       // The wait keeps a Groq run below the rate limit. The local server has no such limit.
       ...(local ? { delayMs: 0 } : {}),
       ...(io.sleep === undefined ? {} : { sleep: io.sleep }),
@@ -271,7 +272,7 @@ export async function runJudgeCommand(argv: readonly string[], io: CliIo): Promi
     for (const file of result.filesWritten) {
       lines.push(`Wrote the judge recording: ${file}`);
     }
-    lines.push(formatFaithfulnessLine(await judgeSuite(suite, { judgeRecordingsDir, config })));
+    lines.push(formatFaithfulnessLine(await judgeSuite(suite, { judgeRecordingsDir, config, provider: args.judgeProvider })));
     io.stdout(withoutKey(lines.join("\n"), apiKey));
     if (result.problems.length > 0) {
       io.stderr(withoutKey(result.problems.join("\n"), apiKey));

@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { LlmAdapter } from "@amadeus/server/src/adapters/types.js";
+import type { EvalLlmProvider } from "../llm-provider.js";
 import { readRecording, type Recording, RecordingFileError, recordingFileFor } from "../replay/recording-store.js";
 import { LlmReplayer, ReplayMissError } from "../replay/replay-llm.js";
 import { buildLlmRequest, type LlmRequest } from "../replay/request-key.js";
@@ -22,6 +23,11 @@ export interface JudgeSuiteOptions {
   readonly judgeRecordingsDir?: string;
   /** Default: `resolveJudgeConfig()`. */
   readonly config?: JudgeConfig;
+  /**
+   * The judge provider of the run. Default: groq. `planJudge` and `recordJudge` reuse a recorded
+   * response only from a judge recording of this provider.
+   */
+  readonly provider?: EvalLlmProvider;
 }
 
 /**
