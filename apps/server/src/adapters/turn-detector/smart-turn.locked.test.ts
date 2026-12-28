@@ -1,5 +1,6 @@
 // Locked test of subtask S3 (run 20261228-1511-smartturn). The verifier wrote it before the code.
 // The Smart Turn adapter and its session with a fake score host: no worker, no model file.
+// Run 20261228-2125-stfix, item f4: a second startTurn of the same turn ID now clears the samples (1 test changed).
 import { describe, expect, it, vi } from "vitest";
 import { AdapterError, type TurnDetectorInput } from "../types.js";
 import { turnDetectorError } from "./errors.js";
@@ -121,12 +122,17 @@ describe("SmartTurnTurnDetectorSession samples", () => {
     expect(samples[127999]).toBe((400 * 7 + 319) % 32768);
   });
 
-  it("startTurn of a new turn clears the samples, and the same turnId keeps them", async () => {
+  it("each startTurn clears the samples, also for the same turnId", async () => {
     const session = await openSession(fakeHost().host);
     session.startTurn(1);
     session.push(frame(0));
-    session.startTurn(1);
     expect(session.sampleCount).toBe(320);
+    session.startTurn(1);
+    expect(session.sampleCount).toBe(0);
+    expect(session.samples()).toHaveLength(0);
+    session.push(frame(25));
+    expect(session.sampleCount).toBe(320);
+    expect(session.samples()[0]).toBe(25);
     session.startTurn(2);
     expect(session.sampleCount).toBe(0);
     session.push(frame(50));

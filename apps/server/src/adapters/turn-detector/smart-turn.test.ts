@@ -233,15 +233,19 @@ describe("SmartTurnTurnDetectorAdapter open limit", () => {
 });
 
 describe("SmartTurnTurnDetectorSession samples", () => {
-  it("startTurn of a new turn clears the samples, and the same turnId keeps them", async () => {
+  it("each startTurn clears the samples, also for the same turnId", async () => {
     const { host } = setup();
     const session = await open(host);
     session.startTurn(7);
     session.push(frame(0));
     session.push(frame(320));
-    session.startTurn(7);
     expect(session.sampleCount).toBe(640);
     expect(session.samples()[639]).toBe(639);
+    session.startTurn(7);
+    expect(session.sampleCount).toBe(0);
+    expect(session.samples()).toHaveLength(0);
+    session.push(frame(500));
+    expect(session.sampleCount).toBe(320);
     session.startTurn(8);
     expect(session.sampleCount).toBe(0);
     expect(session.samples()).toHaveLength(0);

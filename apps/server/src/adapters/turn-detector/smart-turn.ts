@@ -64,7 +64,6 @@ export class SmartTurnTurnDetectorSession implements TurnDetectorSession {
   /** The index of the oldest sample in the ring. */
   #start = 0;
   #count = 0;
-  #turnId: number | null = null;
   #lastResult: SmartTurnScoreResult | null = null;
   #closed = false;
 
@@ -82,12 +81,12 @@ export class SmartTurnTurnDetectorSession implements TurnDetectorSession {
     return this.#lastResult;
   }
 
-  /** A new turnId clears the samples. The same turnId keeps them. */
-  startTurn(turnId: number): void {
-    if (turnId === this.#turnId) {
-      return;
-    }
-    this.#turnId = turnId;
+  /**
+   * Clears the samples at each speech start, also for the same turnId. The runtime then pushes the
+   * pre-roll frames again, so samples that stay in the ring would give the model repeated audio.
+   */
+  startTurn(_turnId: number): void {
+    void _turnId;
     this.#start = 0;
     this.#count = 0;
   }
