@@ -16,10 +16,28 @@ const MIN_AGENT_SHARE_WITH_NUMBER = 0.8;
 /** A goodbye with no other word. "Okay bye" and "thanks bye" are not in the list: the agent does not say them. */
 const PLAIN_GOODBYES: ReadonlySet<string> = new Set(["bye", "goodbye", "good bye"]);
 
+/** The first word of an answer to the agent. */
+const ANSWERS: ReadonlySet<string> = new Set(
+  "yes yeah yep no nope okay ok sure please".split(" "),
+);
+/** The words that say who speaks. The caller changes them: "You want" gives "I want". */
+const PERSONS: ReadonlySet<string> = new Set(
+  "i im ive id ill me my mine you youre youve your yours we our us".split(" "),
+);
+const NEGATIONS: ReadonlySet<string> = new Set(
+  (
+    "no not never none nothing cannot cant dont doesnt didnt isnt arent wasnt werent " +
+    "hasnt havent hadnt couldnt wont wouldnt shouldnt"
+  ).split(" "),
+);
+
+/** The words in lower case. A number in groups of digits ("451 289", "4 5 1, 2 8 9") is one word. */
 function words(text: string): string[] {
   return text
     .toLowerCase()
     .replace(/['\u2018\u2019]/gu, "")
+    .replace(/(\d):00\b/gu, "$1")
+    .replace(/(?<=\d)[\s,-]+(?=\d)/gu, "")
     .split(/[^\p{L}\p{N}]+/u)
     .filter((word) => word !== "");
 }
@@ -39,9 +57,28 @@ function sharedWords(a: readonly string[], b: readonly string[]): number {
   return previous[b.length]!;
 }
 
+/** Each run of consecutive sentences of the text, also 1 sentence and the full text. */
+function sentenceRuns(text: string): string[] {
+  const sentences = text.split(/(?<=[.!?])\s+/u);
+  return sentences.flatMap((_sentence, from) =>
+    sentences.slice(from).map((_last, count) => sentences.slice(from, from + count + 1).join(" ")),
+  );
+}
+
+/** True when the final has a sign that the caller answers with the words of the agent. */
+function isAnswer(user: readonly string[], agent: readonly string[]): boolean {
+  const isNegative = (list: readonly string[]) => list.some((word) => NEGATIONS.has(word));
+  return (
+    (ANSWERS.has(user[0]!) && user[0] !== agent[0]) ||
+    user.some((word) => PERSONS.has(word) && !agent.includes(word)) ||
+    isNegative(user) !== isNegative(agent)
+  );
+}
+
 /**
  * Pure rule: is the user final nearly the text that the agent said directly before?
- * It compares the user final with the full agent text and with each of its sentences.
+ * It compares the user final with each run of consecutive sentences of the agent text.
+ * If the final can also be an answer of the caller, it is no echo: a lost answer is worse.
  * The caller of this function examines the time (isInEchoWindow).
  */
 export function isEchoText(userText: string, agentText: string): boolean {
@@ -51,14 +88,18 @@ export function isEchoText(userText: string, agentText: string): boolean {
   }
   const numbers = user.filter((word) => /\p{N}/u.test(word));
   const minAgentShare = numbers.length > 0 ? MIN_AGENT_SHARE_WITH_NUMBER : MIN_AGENT_SHARE;
-  return [agentText, ...agentText.split(/[.!?]+\s+/u)].some((part) => {
+  if (userText.trimEnd().endsWith("?") && !agentText.includes("?")) {
+    return false;
+  }
+  return sentenceRuns(agentText).some((part) => {
     const agent = words(part);
     const shared = sharedWords(user, agent);
     return (
       shared >= MIN_SHARED_WORDS &&
       shared >= MIN_USER_SHARE * user.length &&
       shared >= minAgentShare * agent.length &&
-      numbers.every((word) => agent.includes(word))
+      numbers.every((word) => agent.includes(word)) &&
+      !isAnswer(user, agent)
     );
   });
 }

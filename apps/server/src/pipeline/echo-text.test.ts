@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { ECHO_TEXT_WINDOW_MS, isEchoText, isInEchoWindow } from "./echo-text.js";
 
 const ORDER = "Order 1042 is in transit with BlueDart. It should arrive tomorrow by 6 PM.";
+const LONG_NO_QUESTION =
+  "Your order 451289 has shipped. It is with BlueDart. It should arrive tomorrow by 6 PM.";
+const LONG = `${LONG_NO_QUESTION} Do you need more help?`;
 const CONFIRM = "You want to cancel order 451289. Say yes to confirm.";
 
 describe("isEchoText", () => {
@@ -18,6 +21,12 @@ describe("isEchoText", () => {
     ["Say yes to confirm.", CONFIRM],
     ["It should arrive.", "It should arrive..."],
     ["Good bye", "Goodbye."],
+    // 2 of 4 sentences.
+    ["It should arrive tomorrow by 6 PM. Do you need more help?", LONG],
+    // The TTS says the digits of an order ID in groups, and the STT writes them in groups.
+    ["Your order 4 5 1 2 8 9 has shipped.", LONG],
+    ["Your order 451 289 has shipped.", LONG],
+    ["It should arrive tomorrow by 6:00 PM.", LONG],
     ["Goodbye!", "Bye!"],
   ])("%j after %j is an echo", (user, agent) => {
     expect(isEchoText(user, agent)).toBe(true);
@@ -39,6 +48,12 @@ describe("isEchoText", () => {
     ["What information do you have?", "I don't have that information."],
     ["When will it arrive?", "It should arrive tomorrow by 6 PM."],
     ["Will it arrive tomorrow by 6 PM or later in the week?", ORDER],
+    // The caller answers with nearly all the words of the agent.
+    ["I want to cancel order 451289.", CONFIRM],
+    ["Yes to confirm.", CONFIRM],
+    ["I want a refund.", "Do you want a refund?"],
+    ["It should not arrive tomorrow.", "It should arrive tomorrow."],
+    ["Should it arrive tomorrow by 6 PM?", LONG_NO_QUESTION],
     // A goodbye of the caller.
     ["Bye.", "It should arrive tomorrow by 6 PM."],
     ["Bye.", "You are welcome. Goodbye."],
