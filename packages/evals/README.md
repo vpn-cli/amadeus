@@ -431,9 +431,11 @@ Do these steps on each day of the live caller run:
 
    Then examine the section `## Simulated caller` of docs/eval-report.md. While a scenario has no recording, this command gives exit code 4, but it writes the report.
 5. Compare each recorded call with your own verdict.
-6. If each recorded call is correct, run the run command again with the option `--update-baseline`. It writes the key `caller` to packages/evals/baseline.json.
+6. If each persona of the set has a caller recording, and each recorded call is correct, run the run command again with the option `--update-baseline`. It writes the key `caller` to packages/evals/baseline.json.
+
+   The update needs complete caller recordings: a recording for each persona of the set. A persona with no recording gets the entry `no_recording`, and the gate then does not compare that persona.
 7. Commit packages/evals/baseline.json and the directory packages/evals/caller-recordings in one commit.
-8. If calls stay for the next day, do steps 1 to 7 again on the next day.
+8. If calls stay for the next day, do steps 1 to 5 again on the next day. Do steps 6 and 7 when each persona has a caller recording.
 
 The exit codes of a live caller run:
 
@@ -460,6 +462,8 @@ The run command gives the same texts if the persona directory has no persona fil
 The gate of the simulated caller applies if one or more personas have a caller recording file, or if the baseline has the key `caller`. The function `checkCallerGate` in packages/evals/src/report/caller-gate.ts applies it.
 
 The baseline key `caller` holds one entry for each persona: the persona ID, the outcome and, for `not_graded`, the cause. The option `--update-baseline` of the run command writes the key only if one or more personas have a caller recording file. The repo has no caller recording, so packages/evals/baseline.json did not change.
+
+Before `--update-baseline`, make sure that each persona of the set has a caller recording (see the section `### Live caller run`, step 6).
 
 If no persona has a caller recording file, `--update-baseline` keeps the key `caller` of the old baseline file unchanged. Thus the deletion of the caller recordings cannot remove the caller gate. To remove the key, edit the baseline file.
 
