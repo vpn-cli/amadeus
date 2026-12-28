@@ -84,6 +84,21 @@ describe("reducer text guard for the echo of the agent", () => {
     }
   });
 
+  it("uses the start of the speech that the VAD gives, for a slow confirm", () => {
+    for (const [onsetMs, expected] of [
+      [480, "LISTENING"],
+      [256, "THINKING"],
+    ] as const) {
+      const [confirm, ...rest] = speech(11_880, 3, "I have no information.");
+      const { state } = run(speaking(), [
+        playbackDone(10_000),
+        { ...confirm, onsetMs } as ReducerEvent,
+        ...rest,
+      ]);
+      expect(state.state, `${onsetMs}`).toBe(expected);
+    }
+  });
+
   it("starts a turn for different words directly after the reply", () => {
     const { state, effects } = run(speaking(), [
       playbackDone(10_000),

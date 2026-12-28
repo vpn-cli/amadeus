@@ -558,7 +558,7 @@ function abortThinkingAndMerge(
   return { state: nextState, effects };
 }
 
-/** VAD_SPEECH_CONFIRM comes this time after the start of the speech (8 windows of 32 ms). */
+/** VAD_SPEECH_CONFIRM comes at the earliest this time after the start of the speech (8 windows of 32 ms). */
 const VAD_ONSET_CONFIRM_MS = 256;
 
 function handleVadSpeechConfirm(
@@ -627,7 +627,7 @@ function handleVadSpeechConfirm(
     captureTurnId = nextTurnId;
     nextTurnId += 1;
     captureOrigin = "listening";
-    captureStartedAt = event.at - VAD_ONSET_CONFIRM_MS;
+    captureStartedAt = event.at - (event.onsetMs ?? VAD_ONSET_CONFIRM_MS);
   }
 
   const effects: Effect[] = [

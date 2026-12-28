@@ -216,7 +216,13 @@ export type ReducerEvent =
       readonly message: string;
     }
   | { readonly type: "MIC_FRAME"; readonly at: number; readonly byteLength: number }
-  | { readonly type: "VAD_SPEECH_CONFIRM"; readonly at: number; readonly turnId?: number }
+  | {
+      readonly type: "VAD_SPEECH_CONFIRM";
+      readonly at: number;
+      readonly turnId?: number;
+      /** The time from the start of the speech to this event. Absent: the shortest confirm time. */
+      readonly onsetMs?: number;
+    }
   | {
       readonly type: "VOICED_AFTER_REF";
       readonly at: number;
