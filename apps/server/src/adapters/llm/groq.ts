@@ -1114,6 +1114,9 @@ export class GroqLlmAdapter implements LlmAdapter {
             purpose: meta?.purpose ?? null,
             reasoning_chars: reasoningChars,
             content_chars: rawContentChars,
+            // The value of the provider. null: the stream ended with no finish reason.
+            finish_reason: rawFinishReason,
+            completion_tokens: completionTokens ?? null,
             completion_time: completionTimeSec ?? null,
             message_count: messages.length,
             roles: messages.map((m) => m.role),
