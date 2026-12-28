@@ -122,6 +122,7 @@ The tool gives a maximum of 3 articles, with the best article first.
 The text of each article has a maximum of 500 characters. A longer body is cut at the last space, and the tool adds "...".
 
 The found result has the keys `found` (true), `query` and `articles`. Each article has the keys `ref`, `title` and `text`.
+The `query` of a found result is the text that matched.
 The not_found result has the keys `found` (false), `query`, `status` and `message`.
 The `status` is `not_found`, and the `message` is "No help article matches this question."
 
@@ -143,6 +144,41 @@ No new mark in `apps/server/src/metrics/turn-timer.ts` is necessary.
 
 The test `apps/server/src/tools/search-help.turn.test.ts` uses `FakeLlmAdapter`. It runs a turn that calls `search_help`.
 The test shows that the tool result is in the next LLM request. It needs no API key.
+
+### Second search with the user text
+
+The LLM writes the query of the first search. If this search finds no article, the tool searches 1 more time.
+The second search uses the final text of the user turn.
+Reason: the LLM can write the question in other words, and the new words can match no article.
+
+The live call of 2026-12-28 showed this fault. The user said "How long does delivery take?", and the LLM searched for "delivery time".
+With the lexical retriever, the best score of "delivery time" is 1.84, and it is for a wrong article (n = 1 query).
+The minimum score is 2.75, so the search found nothing. The agent said that it did not have the information.
+The words of the user give the article `delivery-time` the score 8.17 (n = 1 query).
+
+These are the rules of the second search:
+
+- It runs only if the first search finds no article.
+- It does not run if the user text is empty or is equal to the query of the LLM.
+- It has the same retriever, the same limit of 3 articles and the same minimum score as the first search.
+- It has the same AbortSignal. If the signal is aborted between the 2 searches, the second search does not run.
+- The 2 searches are 1 tool call. Thus the time limit of the tool (3000 ms) applies to the 2 searches together.
+
+The form of the result does not change. If the second search finds an article, the `query` of the result is the user text.
+This `query` has a maximum of 300 characters. The tool cuts a longer text, but it searches with the full text.
+If no search finds an article, the `query` of the not_found result is the query of the LLM.
+Thus a stored tool call shows which text matched: compare the `query` of the arguments with the `query` of the result.
+
+The function `runTools` in `apps/server/src/runtime/executors/tools.ts` reads the user text from the session state.
+It gives the text to the method `executeWithUserText` of the tool executor. The interface is in `apps/server/src/tools/user-text.ts`.
+`ToolContext` does not change. A plain `execute` call gives no user text, so it does not do a second search.
+
+The test `apps/server/src/tools/search-help.user-text.test.ts` uses the lexical retriever and the 50 queries of the query set.
+With each query as the user text, the tool gives the same result as before (n = 50 queries).
+If the first search finds an article, the user text of a different query does not change the result.
+
+The second search has a limit. If the user asks 2 questions in 1 turn, it can find the article of the other question.
+Then the LLM must see that the article does not answer the question. No measurement of this case exists.
 
 ## Config
 
@@ -238,7 +274,7 @@ The task uses only the dependencies that the repo already has. It adds no new de
 - A change of the default retriever. The default stays `lexical` until helpemb-3 and helpemb-4 are done.
 - A CI step that downloads the model. The CI tests use a fake runner and need no model file.
 - A recording of the eval set `agent-tools`, which has turns that need `search_help`. The live record run waits for Vipin. Also not done: scenarios for faithfulness to the articles and for a prompt injection in an article.
-- A live call with the tool. It is a human step.
+- A second live call with the tool, after the repair of the search miss of 2026-12-28. It is a human step.
 - A recording of the eval scenarios with `PROMPT_VERSION=voice-v4` and the help search on. The live record run waits for Vipin.
 - The tool `search_help` with the fake LLM. With the fake LLM, the help search stays off.
 
@@ -247,14 +283,14 @@ The task uses only the dependencies that the repo already has. It adds no new de
 These steps need a person. An agent must not do them.
 
 The live call with `HELP_SEARCH=on` is a human step. Reason: it needs real keys, and a person must listen to each answer.
-No live call with the tool was done for this task.
+A live call on 2026-12-28 showed the search miss of the section "Second search with the user text". No live call was done after the repair.
 
 Steps of the live call:
 
 1. Set `VOICE_ADAPTERS=real` in `.env` at the repo root. With `PROMPT_VERSION=voice-v3.3`, also set `HELP_SEARCH=on`.
 2. From the repo root, start the app with pnpm dev.
 3. Open the web client and start a call.
-4. Ask 2 questions that an article answers. Ask 1 question that no article answers.
+4. Ask "How long does delivery take?". Then ask 1 more question that an article answers, and 1 question that no article answers.
 5. Listen to each answer. Make sure that each answer agrees with the articles.
 6. Read `GET /sessions/<session id>`. Find the `search_help` tool calls and their results.
 
