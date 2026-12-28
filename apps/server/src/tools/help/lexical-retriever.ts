@@ -29,6 +29,14 @@ export const DEFAULT_LEXICAL_PARAMS: LexicalRetrieverParams = {
   minScore: 2.75,
 };
 
+/**
+ * The stronger rule for the full sentence of the user: the score, multiplied by the share of the words of
+ * the user that the article has, must be this value or more. Reason: the score is a sum, so a long sentence
+ * gets a sufficient score from 1 common word such as "items". The share makes such a match weak.
+ * Selected with the half `select` of user-text-pairs.json. See docs/help-search.md.
+ */
+export const MIN_USER_TEXT_MATCH = 2;
+
 export interface LexicalHelpRetriever extends HelpRetriever {
   readonly params: LexicalRetrieverParams;
 }
@@ -160,17 +168,23 @@ export function createLexicalHelpRetriever(
     params: p,
     // async by the HelpRetriever interface: a later retriever runs a model. This search has no wait.
     async search(query: string, options: HelpSearchOptions): Promise<readonly HelpSearchHit[]> {
-      const { limit, signal } = options;
+      const { limit, signal, userText = false } = options;
       if (signal.aborted) throw new Error("help search aborted", { cause: signal.reason });
       if (!Number.isInteger(limit) || limit < 1) {
         throw new RangeError(`limit must be a whole number of 1 or more, not ${limit}`);
       }
-      const queryTokens = [...new Set(tokenizeHelpText(query))].filter((t) => idf.has(t));
+      const words = new Set(tokenizeHelpText(query));
+      const queryTokens = [...words].filter((t) => idf.has(t));
       if (queryTokens.length === 0) return [];
       const hits: HelpSearchHit[] = [];
       for (const entry of index) {
         const s = score(queryTokens, entry);
-        if (s > 0 && s >= p.minScore) hits.push({ article: entry.article, score: s });
+        if (!(s > 0 && s >= p.minScore)) continue;
+        if (userText) {
+          const share = queryTokens.filter((t) => entry.tf.has(t)).length / words.size;
+          if (s * share < MIN_USER_TEXT_MATCH) continue;
+        }
+        hits.push({ article: entry.article, score: s });
       }
       return hits.sort(compareHits).slice(0, limit);
     },
