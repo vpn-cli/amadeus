@@ -179,11 +179,57 @@ When the server has no token secret, the routes have no authentication. Then eac
 ## Limits
 
 - Only agent-mode calls get a record. Echo-mode calls get no record.
-- The server does not delete records. You must delete them yourself.
+- The server deletes old records only when `DATA_RETENTION_DAYS` is more than 0. The default is 0. See [Delete the records](#delete-the-records).
 - The record has no database table, and `GET /sessions/:id` does not show it.
 - The inspector page in `apps/web` is not part of this work. [call-inspector.md](call-inspector.md) describes that page.
 
 ## Delete the records
+
+### Automatic delete rule
+
+The config value `DATA_RETENTION_DAYS` gives the count of days that the server keeps the data of a call. The default is 0, and 0 is off. With 0, the server deletes nothing.
+
+The value must be an integer of 0 or more, written with digits only. An empty value gives the default. A wrong value stops the server start with a config error. `.env.example` lists the variable.
+
+When the value is more than 0, the server runs the first sweep after the server is ready. Then it runs one sweep each hour (3600000 ms) after the end of the sweep before. A sweep never runs in the audio path of a call.
+
+At a server shutdown, the server stops the timer of the sweep and waits for the end of a sweep that runs. Then it closes the database.
+
+The limit of a sweep is the wall time of the sweep minus `DATA_RETENTION_DAYS` multiplied by 86400000 ms. An item is expired when its time is older than the limit. An item with a time exactly at the limit is not expired.
+
+The sweep uses these rules:
+
+- A `sessions` row with a value in `ended_at` is expired when `ended_at` is older than the limit.
+- A `sessions` row with no value in `ended_at` is expired when `started_at` is older than the limit and the session is not open.
+- An open session stays. A session is open when it is a live session of the server, or when its record is not complete.
+- The record files of one session ID are expired when the newest modification time of these files is older than the limit. The files of an open session stay.
+- A record with no `sessions` row follows the same rule.
+- The rule of the `sessions` row and the rule of the record files are separate. Thus one sweep can delete the row of a session and keep its files, or the reverse.
+
+The sweep deletes only plain files at the top level of the record folder. The name of each file must be one of these names:
+
+- `<session ID>.mic.wav`, `<session ID>.agent.wav` or `<session ID>.json`;
+- one of these 3 names with `.tmp` at the end.
+
+The session ID in the name must be a UUID in lower case. The sweep never deletes a folder, a symbolic link or a file with a different name. It does not read the subfolders of the record folder.
+
+When `CALL_RECORD` is off, the sweep deletes no file and deletes only database rows. When the record folder is not there, the sweep also deletes only database rows and gives no error.
+
+The sweep deletes the expired `sessions` rows in one transaction. One sweep deletes a maximum of 500 sessions, the oldest first. The next sweep deletes the rest. This maximum does not apply to the files.
+
+The child tables `turns`, `tool_calls`, `turn_metrics`, `errors`, `turn_usage` and `call_summaries` lose the rows of a deleted session. Their foreign keys have `ON DELETE CASCADE`. The table `daily_call_counts` has no reference to `sessions`, so it keeps its rows.
+
+After the delete, `GET /sessions/:id` gives 404 for a deleted session. The cost script `apps/server/scripts/call-cost.ts` cannot read a deleted session. It prints `Session not found` and the session ID. The record routes give 404 when the JSON file is deleted.
+
+At start, the server logs `data_retention_on` with the count of days. Each sweep logs one info line `data_retention_sweep` with the fields `deleted_sessions` and `deleted_files`. This line has no session ID and no transcript text.
+
+An error of one file gives one error line `data_retention_file_failed`. An error of the database gives one error line `data_retention_db_failed`. Then the sweep and the server continue. A file that is already gone gives no error line.
+
+The rule adds no npm dependency and no paid service. It uses only Node.js and SQLite through the present database code. Node.js has the MIT licence, and SQLite is in the public domain.
+
+No production value is selected yet. Vipin selects the production value of `DATA_RETENTION_DAYS` for the public demo. This is a human step. Until then, the default 0 stays.
+
+### Manual delete
 
 The commands below use the default folder `apps/server/data/call-records` and run from the repo root. If you set `CALL_RECORD_DIR`, use that folder.
 
@@ -217,7 +263,7 @@ In PowerShell:
 Remove-Item -Recurse apps/server/data/call-records
 ```
 
-The deletion of the files does not change the database. The database keeps the session and the turns of the call.
+A manual deletion of the files does not change the database. The database keeps the session and the turns of the call.
 
 ## Decisions (2026-12-26)
 
