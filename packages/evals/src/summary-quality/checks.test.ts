@@ -94,6 +94,10 @@ describe("statusAffirms", () => {
     ["Delivered", "", false],
     ["canceled by the agent", "cancelled", true],
     ["not canceled", "cancelled", false],
+    ["cannot be cancelled", "cancelled", false],
+    ["can't be cancelled", "cancelled", false],
+    ["Couldn\u2019t be cancelled", "cancelled", false],
+    ["T-shirt cancelled", "cancelled", true],
   ])("statusAffirms(%j, %j) gives %j", (status, part, expected) => {
     expect(statusAffirms(status, part)).toBe(expected);
   });

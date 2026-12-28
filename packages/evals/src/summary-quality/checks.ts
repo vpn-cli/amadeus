@@ -44,17 +44,30 @@ export function statusContains(status: string, part: string): boolean {
   return ` ${normalizeStatusText(status)} `.includes(` ${needle} `);
 }
 
-/** The words that negate a status, after normalizeStatusText ("isn't" gives "isn t"). */
-const NEGATION_WORDS: ReadonlySet<string> = new Set(["not", "no", "never", "isn", "isnt", "wasn", "wasnt", "hasn", "hasnt"]);
+/** The words that negate a status. statusAffirms first changes the ending "n't" to the word "not". */
+const NEGATION_WORDS: ReadonlySet<string> = new Set([
+  "not",
+  "no",
+  "never",
+  "cannot",
+  "isn",
+  "isnt",
+  "wasn",
+  "wasnt",
+  "hasn",
+  "hasnt",
+]);
+const NEGATION_ENDING = /n['\u2019]t\b/giu;
 
 /**
  * True if `status` contains the whole words of `part`, and no negation word is in the 2 words before
- * that match. Thus "not delivered" and "not yet delivered" do not affirm "delivered". Rule C uses it.
+ * that match. Thus "not delivered" and "not yet delivered" do not affirm "delivered", and "can't be
+ * cancelled" does not affirm "cancelled". Rule C uses it.
  */
 export function statusAffirms(status: string, part: string): boolean {
   const needle = normalizeStatusText(part).split(" ").filter((word) => word !== "");
   if (needle.length === 0) return false;
-  const words = normalizeStatusText(status).split(" ").filter((word) => word !== "");
+  const words = normalizeStatusText(status.replace(NEGATION_ENDING, " not")).split(" ").filter((word) => word !== "");
   for (let start = 0; start + needle.length <= words.length; start += 1) {
     if (!needle.every((word, offset) => words[start + offset] === word)) continue;
     const before = words.slice(Math.max(0, start - 2), start);
