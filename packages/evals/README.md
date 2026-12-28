@@ -258,6 +258,16 @@ The judge of this run is provider <provider>, model <model>, but the judge of th
 
 The gate still compares the checks of the scenarios. Exit code 4 has priority over exit code 3. If the baseline has no verdict, or if the judge was not run, the gate does not compare the judges. To accept the new judge, use the option `--update-baseline`. The new baseline then holds the verdicts of that run and their judge.
 
+If the old baseline has verdicts and the run has none, `--update-baseline` refuses the update. Examples are judge recordings of a different provider and a directory with no judge recording. The command writes no baseline file and no report. It prints this line, and it gives exit code 3:
+
+```
+The baseline has faithfulness verdicts, but this run has no verdict. The command did not change the baseline and did not write the report.
+```
+
+To remove the verdicts, first remove the key `judge` and each key `faithfulness` from the baseline file.
+
+If the old baseline file is not valid, `--update-baseline` replaces it. It cannot compare the old verdicts or the old graded caller entries, and it prints 1 line that tells this. Thus, after you edit the file, first run the command without `--update-baseline`. That run tells if the file is not valid.
+
 ### Limits
 
 - No live judge run is done. The repo has no judge recording, so the run command reports that the judge was not run.

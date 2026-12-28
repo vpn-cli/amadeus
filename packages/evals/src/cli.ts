@@ -7,6 +7,7 @@ import {
   buildBaseline,
   checkGate,
   firstBaselineFileFor,
+  losesAllVerdicts,
   readBaseline,
   updateBaselineHint,
   writeBaseline,
@@ -296,10 +297,11 @@ async function runListCommand(args: ParsedArgs, io: CliIo, set: EvalSet | undefi
  * `--update-baseline` writes that key. If the agent did a forbidden action in a call,
  * `--update-baseline` writes no file and gives exit code 3. It also does this if the old baseline has
  * a graded caller entry (`completed` or `not_completed`), and the run has no call or no caller
- * recording for that persona. Thus, with no caller recording, the update keeps the key `caller` of
- * the old baseline file only if no entry of the key is graded. With no caller recording and no key
- * `caller`, the caller changes nothing: the gate, the baseline and the exit code are the same as with
- * no personas.
+ * recording for that persona, or if the old baseline has faithfulness verdicts and the run has none.
+ * It cannot examine an old baseline file that is not valid: it then replaces the file and tells this.
+ * Thus, with no caller recording, the update keeps the key `caller` of the old baseline file only if
+ * no entry of the key is graded. With no caller recording and no key `caller`, the caller changes
+ * nothing: the gate, the baseline and the exit code are the same as with no personas.
  *
  * Only when it writes a report, the command reads the first baseline file beside the baseline file
  * (`firstBaselineFileFor`). The report then compares the run with it. The gate and the exit code
@@ -379,6 +381,14 @@ async function runRunCommand(
       );
       return CLI_EXIT_GATE_FAILED;
     }
+    // A run with no verdict has no evidence to replace the verdicts of the old baseline, for example
+    // because the judge recordings are of a different provider or are absent.
+    if (losesAllVerdicts(baseline, next)) {
+      io.stderr(
+        "The baseline has faithfulness verdicts, but this run has no verdict. The command did not change the baseline and did not write the report.",
+      );
+      return CLI_EXIT_GATE_FAILED;
+    }
     // A run with no call or no caller recording for a persona has no evidence to replace its graded
     // entry. Thus the deletion of a caller recording or of a persona file cannot remove a graded entry.
     const missing = gradedPersonasWithoutEvidence(caller, baseline?.caller);
@@ -390,6 +400,11 @@ async function runRunCommand(
     }
     await writeBaseline(paths.baselineFile, next);
     io.stdout(`Wrote the baseline: ${paths.baselineFile}`);
+    if (baselineProblem !== null) {
+      io.stdout(
+        "The old baseline file was not valid. The command replaced it, and did not compare its graded caller entries or its faithfulness verdicts with this run.",
+      );
+    }
     if (paths.reportFile !== null) {
       const firstBaseline = await readFirstBaseline(paths.baselineFile, io);
       await writeReport(

@@ -269,6 +269,14 @@ export function judgeMismatchLine(baseline: Baseline, faithfulness: Faithfulness
 }
 
 /**
+ * True if the old baseline has one or more faithfulness verdicts and the new baseline has none. An
+ * update with such a baseline has no evidence to replace the verdicts, and it stops their comparison.
+ */
+export function losesAllVerdicts(old: Baseline | null, next: Baseline): boolean {
+  return old !== null && hasVerdict(old.scenarios) && !hasVerdict(next.scenarios);
+}
+
+/**
  * Makes a baseline from a suite run. A failed check is permitted: the baseline then records that
  * the check fails. Throws `BaselineBuildError` if a scenario did not run to its end.
  *
