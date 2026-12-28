@@ -910,7 +910,9 @@ The command gives these exit codes:
 
 The recordings are in packages/evals/summary-quality/recordings, with one JSON file for each fixture. The file name is the fixture id with ".json". Each file has the fields `version`, `fixture_id`, `provider`, `model`, `prompt_version`, `request_key`, `recorded_at` and `reply`.
 
-The request key is a SHA-256 hash of the summary request for the recorded model. If the prompt or the transcript changes, the prompt version or the key does not agree. Then the replay reports the recording as out of date, and the command gives exit code 4. Record the fixture again.
+The request key is a SHA-256 hash of the summary request for the recorded model. If the prompt or the request text changes, the prompt version or the key does not agree. Then the replay reports the recording as out of date, and the command gives exit code 4. Record the fixture again.
+
+Only a change of the built request changes the key. Some transcript fields are not in the request, for example the `spoken_text` of an agent item that is not interrupted. Rule B reads that field. If you change such a field, record the fixture again.
 
 A fixture with no recording gets the line "not recorded", and `n` does not count it. The repo has no recording yet, so the command prints the not-run line.
 
@@ -957,6 +959,8 @@ Do these steps:
    ```
 
    For the local recordings, add the option `--summary-recordings=packages/evals/summary-quality/recordings-local`.
+
+   If the live run gave exit code 8, do not continue. A fixture with no complete reply keeps its old recording, so the replay can mix 2 runs. Delete the files of the recordings folder, and do the live run again. Then make sure that each of the 9 recordings has the provider, the model and the `recorded_at` time of that run.
 
 3. Compare each reply with your own verdict. Read each recording file and the transcript of its fixture. If a rule and your verdict do not agree, note the fixture id.
 4. Commit the recordings folder in one commit: packages/evals/summary-quality/recordings for Groq, or packages/evals/summary-quality/recordings-local for the local provider.
