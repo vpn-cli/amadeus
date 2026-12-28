@@ -251,18 +251,28 @@ describe("VoiceCallController echo guard", () => {
     expect(call.interrupts()).toHaveLength(1);
   });
 
-  it("does not examine the sound after the end of the speech or in a different reply", async () => {
-    for (const end of ["speech end", "misfire", "new reply"]) {
+  it("stops the next reply when the speech that started as an echo goes on into it", async () => {
+    const call = await startCall();
+    call.startReply(1);
+    call.run(60, "echo");
+    call.vad.onSpeechRealStart();
+    call.startReply(3);
+    call.run(10, "echo");
+    expect(call.posts("interrupt")).toBe(0);
+    call.run(25, "caller");
+    expect(call.interrupts()).toMatchObject([{ turn_id: 3 }]);
+  });
+
+  it("does not examine the sound after the end of the speech", async () => {
+    for (const end of ["speech end", "misfire"]) {
       const call = await startCall();
       call.startReply(1);
       call.run(60, "echo");
       call.vad.onSpeechRealStart();
       if (end === "speech end") {
         call.vad.onSpeechEnd?.();
-      } else if (end === "misfire") {
-        call.vad.onVADMisfire();
       } else {
-        call.startReply(3);
+        call.vad.onVADMisfire();
       }
       call.run(40, "caller");
       expect(call.posts("interrupt"), end).toBe(0);

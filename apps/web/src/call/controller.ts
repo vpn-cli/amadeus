@@ -461,7 +461,6 @@ interface BargeInPause {
 
 /** The speech that started as an echo. It is examined until its end (see EchoFollower). */
 interface EchoSpeech {
-  readonly turnId: number;
   readonly follower: EchoFollower;
   framesSinceTest: number;
 }
@@ -1628,8 +1627,7 @@ export class VoiceCallController {
   #isEchoAtSpeechStart(): boolean {
     const rt = this.#runtime;
     rt.echoSpeech = null;
-    const turnId = this.#getArmedTurnId();
-    if (turnId === null || rt.bargeInPause !== null) {
+    if (this.#getArmedTurnId() === null || rt.bargeInPause !== null) {
       return false;
     }
     const match = detectEcho(
@@ -1641,7 +1639,6 @@ export class VoiceCallController {
       return false;
     }
     rt.echoSpeech = {
-      turnId,
       follower: new EchoFollower(match.delayMs),
       framesSinceTest: 0,
     };
@@ -1658,8 +1655,8 @@ export class VoiceCallController {
     if (speech === null) {
       return;
     }
-    if (this.#getArmedTurnId() !== speech.turnId) {
-      rt.echoSpeech = null;
+    // The caller can speak on into the next reply, and the client VAD gives no new speech start then.
+    if (this.#getArmedTurnId() === null) {
       return;
     }
     speech.framesSinceTest += 1;
