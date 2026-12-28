@@ -514,6 +514,14 @@ The gate of the simulated caller applies if one or more personas have a caller r
 
 The baseline key `caller` holds one entry for each persona: the persona ID, the outcome and, for `not_graded`, the cause. The option `--update-baseline` of the run command writes the key only if one or more personas have a caller recording file. The repo has no caller recording, so packages/evals/baseline.json did not change.
 
+A baseline with the key `caller` keeps `"version": 1`. A runner from before commit `98f7a95` (pull request #111) does not know the key. It reads the full baseline as not valid, so the scenario gate fails with exit code 3. Before a rollback of the runner past that commit, do these steps:
+
+1. Keep a copy of the baseline file with the key `caller` for a later upgrade.
+2. Restore a baseline file with no key `caller`.
+3. Do the run command of the old runner on that file, and make sure that it exits 0.
+
+A rollback past commit `3b49384` has more steps (see the section `### Rollback of the evals`).
+
 Before `--update-baseline`, make sure that each persona of the set has a caller recording (see the section `### Live caller run`, step 6).
 
 A graded entry is an entry with the outcome `completed` or `not_completed`. If the old baseline has a graded entry for a persona with no call or no caller recording in the run, `--update-baseline` refuses the update. It writes no baseline file and no report. It prints this line, and it gives exit code 3:
