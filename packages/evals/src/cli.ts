@@ -33,6 +33,7 @@ import { type CallerArgs, resolveCallerRecordingsDir, resolvePersonasDir, takeCa
 import { type CallerConfig, CallerConfigError, resolveCallerConfig } from "./caller/config.js";
 import { PersonaLoadError } from "./caller/persona-loader.js";
 import { CONVERSATION_SET, type EvalSet, takeSetOption } from "./sets.js";
+import { runSummaryCommand } from "./summary-quality/cli-summary.js";
 
 // The shared parts of the command line are in cli-shared.ts. This module exports them again, so an
 // import from "./cli.js" stays valid.
@@ -386,6 +387,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   }
   if (commandOf(argv) === "record") {
     return runRecordCommand(argv, io);
+  }
+  if (commandOf(argv) === "summary") {
+    return runSummaryCommand(argv, io);
   }
   // The list and run commands take the option --set=<name>.
   const setArgs = takeSetOption(argv);

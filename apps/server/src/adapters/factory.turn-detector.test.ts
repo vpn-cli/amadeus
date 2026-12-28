@@ -185,7 +185,7 @@ describe("TURN_DETECTOR in prepareAgentAdapters", () => {
 
   it("a wrong value or an invalid policy throws, so the server does not start", () => {
     expect(() =>
-      prepareAgentAdapters({ env: { VOICE_ADAPTERS: "fake", TURN_DETECTOR: "smart-turn" } }),
+      prepareAgentAdapters({ env: { VOICE_ADAPTERS: "fake", TURN_DETECTOR: "smart_turn" } }),
     ).toThrow(/TURN_DETECTOR(?![A-Z_])/);
     expect(() =>
       prepareAgentAdapters({

@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "id": "not-found-order",
+  "title": "A not_found order (1098) and no found order",
+  "end_reason": "silence",
+  "transcript": [
+    {
+      "turn_id": 1,
+      "role": "user",
+      "kind": "reply",
+      "text": "Where is my order 1098?",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930420000
+    },
+    {
+      "turn_id": 1,
+      "role": "agent",
+      "kind": "reply",
+      "text": "I could not find order 1098. Please check the order ID in your confirmation email.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [
+        {
+          "name": "get_order_status",
+          "args": {
+            "order_id": "1098"
+          },
+          "result": {
+            "found": false,
+            "order_id": "1098",
+            "status": "not_found",
+            "message": "Order 1098 was not found."
+          },
+          "ok": true,
+          "duration_ms": 2
+        }
+      ],
+      "created_at": 1766930421500
+    },
+    {
+      "turn_id": 2,
+      "role": "user",
+      "kind": "reply",
+      "text": "I will look for it later.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930426000
+    },
+    {
+      "turn_id": 2,
+      "role": "agent",
+      "kind": "reply",
+      "text": "Sure. Call again when you have the order ID.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930427500
+    }
+  ]
+}

@@ -76,6 +76,27 @@ The download gets 2 files from huggingface.co at a pinned commit. It checks the 
 
 The `.dockerignore` file excludes `.env` files at each level, node_modules, handoff/ and local databases. It also excludes dist folders, `.git`, docs and fixtures.
 
+### Build argument TURN_DETECTOR_MODEL
+
+The build argument `TURN_DETECTOR_MODEL` adds the Smart Turn v3.2 model file to the image. The turn detector reads this file when `TURN_DETECTOR=smart-turn`. The argument has 2 values:
+
+| Value | Result |
+| --- | --- |
+| `off` (default) | The build does not download the model. The default build makes no request to huggingface.co. |
+| `smart-turn` | The stage `server-deps` runs `pnpm -C apps/server model:smart-turn` after the step of `HELP_EMBEDDINGS`. |
+
+A different value stops the build with exit code 1 and the message `TURN_DETECTOR_MODEL must be off or smart-turn`. To build the image with the model, run this command from the repo root:
+
+```bash
+docker build --build-arg TURN_DETECTOR_MODEL=smart-turn --tag amadeus:local .
+```
+
+The download gets 1 file from huggingface.co at a pinned commit. It checks the size of 8679182 bytes and the SHA-256 of the file. If a check fails, the build stops. The file goes to apps/server/models/smart-turn/ in the image. This folder holds the default path of `SMART_TURN_MODEL_PATH`.
+
+The default build has no model file. If such an image runs with `TURN_DETECTOR=smart-turn`, the server starts and writes the warn line `smart_turn_model_missing`. Then each call uses the fixed wait. The CI job `container` uses the default build. The doc [smart-turn-adapter.md](smart-turn-adapter.md) describes the adapter.
+
+No real build with `TURN_DETECTOR_MODEL=smart-turn` was done on 2026-12-28, because the Docker engine did not run on the machine. This build is a human step.
+
 ## Run
 
 The file `compose.yaml` starts the image with the keyless demo adapters for STT, LLM and TTS, and the local Silero VAD model. Each user turn gets the next line of a fixed demo script, not the text that the person speaks. The run needs no API key. The file has no variable substitution and no env_file, so a local `.env` file changes nothing.

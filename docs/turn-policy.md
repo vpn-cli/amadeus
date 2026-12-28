@@ -146,11 +146,12 @@ The tests of the option:
 
 ## Turn detectors
 
-The interfaces are `TurnDetectorAdapter`, `TurnDetectorSession`, `TurnDetectorInput` and `TurnDetectorCapabilities` in `apps/server/src/adapters/types.ts`. Two detectors implement them. If `TURN_DETECTOR` is `text-rule`, the runtime uses the text-rule detector. The fake detector is only for tests.
+The interfaces are `TurnDetectorAdapter`, `TurnDetectorSession`, `TurnDetectorInput` and `TurnDetectorCapabilities` in `apps/server/src/adapters/types.ts`. Three detectors implement them. If `TURN_DETECTOR` is `text-rule`, the runtime uses the text-rule detector. If `TURN_DETECTOR` is `smart-turn`, the runtime uses the Smart Turn detector. The fake detector is only for tests.
 
 | Detector | File | `capabilities.audio` | Score |
 |---|---|---|---|
 | `text-rule` | `apps/server/src/adapters/turn-detector/text-rule.ts` | false | The score of `scoreTurnText` for the `transcript` of the input. |
+| `smart-turn` | `apps/server/src/adapters/turn-detector/smart-turn.ts` | true | The probability of the Smart Turn v3.2 model that the turn is complete, for the audio of the turn. |
 | `fake-turn-detector` | `apps/server/src/adapters/fakes/fake-turn-detector.ts` | The option `audio`. The default is false. | The next step of the script `scores`. |
 
 Rules of the text-rule detector:
@@ -158,6 +159,15 @@ Rules of the text-rule detector:
 - It does not read `silenceMs` or `turnId`. The same transcript always gives the same score.
 - It has no `push` method, because it reads no audio.
 - It uses no model and no network. It imports only the text rule, the contract and the error functions. A test examines the imports.
+
+Rules of the Smart Turn detector (`smart-turn`):
+
+- It reads only the audio of the turn. It does not read `transcript` or `silenceMs`.
+- `startTurn` clears the samples of the session. `push` copies the samples of each frame into a ring of the last 8 s (128000 samples).
+- `push` does no feature work and no inference.
+- The audio preparation and the inference run in 1 worker thread of the process. The worker starts at the first `open`, and the calls share it.
+- An absent model file, a wrong size or SHA-256, other tensor names, an inference error and an exit of the worker give `turn_detector_error`.
+- [smart-turn-adapter.md](smart-turn-adapter.md) gives the config, the download, the worker, the fallbacks and the measured numbers.
 
 Rules of the fake detector:
 
@@ -177,22 +187,25 @@ The tests of the detectors:
 
 - `pnpm -C apps/server exec vitest run src/adapters/turn-detector src/adapters/fakes`
 
+This command also runs the tests of the Smart Turn detector. The tests that need the real model file skip if the file is absent.
+
 ## Policy in the runtime
 
 This section describes part 3 of roadmap Phase 3: the end-of-turn policy in the runtime. No production value is selected.
 
 ### Config
 
-The server reads 6 variables at the start. Only `loadTurnDetectorConfig` in `apps/server/src/adapters/factory.ts` reads them. `.env.example` lists each variable with no value.
+The server reads 7 variables at the start. Only `apps/server/src/adapters/factory.ts` reads them. `loadTurnDetectorConfig` reads 6 variables, and `loadSmartTurnModelPath` reads `SMART_TURN_MODEL_PATH`. `.env.example` lists each variable with no value.
 
 | Variable | Permitted values | Default |
 |---|---|---|
-| `TURN_DETECTOR` | `off` or `text-rule` | `off` |
+| `TURN_DETECTOR` | `off`, `text-rule` or `smart-turn` | `off` |
 | `TURN_COMPLETE_SILENCE_MS` | An integer in ms from 0 to 550, with digits only. It is the wait after a complete score. | 550 |
 | `TURN_INCOMPLETE_SILENCE_MS` | An integer in ms of 550 or more, with digits only. It is the wait after an incomplete score. | 550 |
 | `TURN_COMPLETE_THRESHOLD` | A decimal number from 0 to 1. It must be more than `TURN_INCOMPLETE_THRESHOLD`. | 0.7 |
 | `TURN_INCOMPLETE_THRESHOLD` | A decimal number from 0 to 1. It must be less than `TURN_COMPLETE_THRESHOLD`. | 0.3 |
 | `TURN_DETECTOR_TIMEOUT_MS` | An integer in ms from 1 to 10000. It is the time limit of one score call. | 300 |
+| `SMART_TURN_MODEL_PATH` | The path of the Smart Turn model file. A relative path resolves from the repo root. The server reads it only for `smart-turn` with the Silero VAD. | `apps/server/models/smart-turn/smart-turn-v3.2-cpu.onnx` |
 
 Rules of the config:
 
@@ -204,6 +217,8 @@ Rules of the config:
 - The default time limit of 300 ms is only a safe default.
 - No production value is selected. The selection is decision eot-3, and only Vipin can make it.
 - The tests are in `apps/server/src/adapters/turn-detector/config.test.ts` and `apps/server/src/adapters/factory.turn-detector.test.ts`.
+- An absent or bad model file at `SMART_TURN_MODEL_PATH` does not stop the server start. The section Fallbacks gives the result for `smart-turn`.
+- The tests of `smart-turn` in the factory are in `apps/server/src/adapters/factory.smart-turn.test.ts` and `apps/server/src/adapters/factory.smart-turn-path.test.ts`.
 
 ### Default
 
@@ -258,12 +273,18 @@ Metrics and trace:
 - The time limit `TURN_DETECTOR_TIMEOUT_MS` aborts the open score call. A voiced window also aborts it. Then the policy uses no score, and the abort is not an error.
 - A null score gives the fixed wait of 550 ms.
 - If the VAD is not Silero, the server writes the warn line `turn_detector_needs_silero`. Then no detector is on, and the end of turn is the fixed wait.
+- With `smart-turn`, an absent model file, a wrong size or a wrong SHA-256 fails the `open` of each call.
+- With `smart-turn`, other tensor names, an inference error and an exit of the worker also give `turn_detector_error`.
+- With `smart-turn` and no model file, the server starts. It writes 1 warn line `smart_turn_model_missing` with the path and the download command.
+- After an exit of the Smart Turn worker, a later call can start a new worker.
 
 The tests of the fallbacks:
 
 - `apps/server/src/runtime/turn-detection.test.ts`: a failed open, a rejected score, a score call that throws, a slow detector and a null score.
 - `apps/server/src/runtime/turn-detector-controller.test.ts`: an invalid score, the time limit and the abort by a voiced window.
 - `apps/server/src/adapters/factory.turn-detector.test.ts`: a VAD that is not Silero.
+- `apps/server/src/runtime/smart-turn.int.test.ts`: `smart-turn` with a worker that stops, and with no model file.
+- `apps/server/src/adapters/factory.smart-turn.test.ts` and `apps/server/src/app.smart-turn.test.ts`: the warn line `smart_turn_model_missing` for `smart-turn`.
 
 ### Limits in the runtime
 
@@ -280,21 +301,24 @@ The tests of the fallbacks:
 
 Two human steps are open:
 
-1. Select the production values of the policy and of the time limit (decision eot-3). Only Vipin can make this decision.
-2. Do a live call with `TURN_DETECTOR=text-rule` and real keys. Only Vipin can do this call.
+1. Select the production values of the policy and of the time limit (decision eot-3) for `text-rule` and `smart-turn`. The decision needs about 30 labeled turns. Only Vipin can make this decision.
+2. Do a live call with `TURN_DETECTOR=text-rule` and a live call with `TURN_DETECTOR=smart-turn`, with real keys. Only Vipin can do these calls.
 
 ### Check
 
-1. Set `TURN_DETECTOR` to `text-rule` in the environment of the server.
+1. Set `TURN_DETECTOR` to `text-rule` or `smart-turn` in the environment of the server.
 2. Use the Silero VAD. It is the default with `VOICE_ADAPTERS=real` and with `VOICE_ADAPTERS=demo`.
 3. Start the server.
 4. Find the info log line `turn_detector_on` in the log of the server start.
 
 The line `turn_detector_on` has the detector name and the policy values: `detector`, `end_silence_ms`, `complete_silence_ms`, `incomplete_silence_ms`, `complete_threshold`, `incomplete_threshold` and `score_timeout_ms`.
 
+With `smart-turn`, the line `turn_detector_on` also has the field `model_path`. Before the server start, download the model file with `pnpm -C apps/server model:smart-turn`.
+
 The tests of the policy in the runtime use fake adapters and need no API key. Run this command from the repo root:
 
 - `pnpm -C apps/server exec vitest run src/runtime/turn-detection.test.ts src/adapters/factory.turn-detector.test.ts`
+- `pnpm -C apps/server exec vitest run src/runtime/smart-turn.int.test.ts src/adapters/factory.smart-turn.test.ts` (the tests of `smart-turn`)
 
 ## Limits
 

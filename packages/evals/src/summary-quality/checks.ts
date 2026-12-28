@@ -1,0 +1,230 @@
+import type { TranscriptItem } from "@amadeus/protocol";
+import { parseSummaryReply } from "@amadeus/server/src/summary/parse.js";
+import type { CallSummaryOrder } from "@amadeus/server/src/summary/types.js";
+
+/**
+ * The checks of the summary quality eval. Pure code: each check is a function of the transcript
+ * and the reply text. The reply is parsed with the parser of the server, so the eval and the
+ * server accept the same replies.
+ *
+ * - Rule A (no missed order): each found order is in the orders list of the summary.
+ * - Rule B (no invented order): each order ID of the summary occurs in the transcript.
+ * - Rule C (status): the summary status of a found order contains the status of the tool result,
+ *   with no negation word just before it.
+ * - Rule D (not_found order): a listed not_found order has status null or a "not found" status.
+ * - Rule E (valid reply): the parser of the server accepts the reply.
+ */
+
+const TOOL_GET_ORDER_STATUS = "get_order_status";
+const NOT_FOUND_STATUS = "not found";
+
+/** The compare key of an order ID: upper case, with letters and digits only. */
+export function normalizeOrderKey(id: string): string {
+  return id.toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+/** The compare text of a status: lower case words, with one space between them. */
+export function normalizeStatusText(status: string): string {
+  return status
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+/** True if `status` contains the whole words of `part`. An empty `part` gives false. */
+export function statusContains(status: string, part: string): boolean {
+  const needle = normalizeStatusText(part);
+  if (needle === "") return false;
+  return ` ${normalizeStatusText(status)} `.includes(` ${needle} `);
+}
+
+/** The words that negate a status, after normalizeStatusText ("isn't" gives "isn t"). */
+const NEGATION_WORDS: ReadonlySet<string> = new Set(["not", "no", "never", "isn", "isnt", "wasn", "wasnt", "hasn", "hasnt"]);
+
+/**
+ * True if `status` contains the whole words of `part`, and no negation word is in the 2 words before
+ * that match. Thus "not delivered" and "not yet delivered" do not affirm "delivered". Rule C uses it.
+ */
+export function statusAffirms(status: string, part: string): boolean {
+  const needle = normalizeStatusText(part).split(" ").filter((word) => word !== "");
+  if (needle.length === 0) return false;
+  const words = normalizeStatusText(status).split(" ").filter((word) => word !== "");
+  for (let start = 0; start + needle.length <= words.length; start += 1) {
+    if (!needle.every((word, offset) => words[start + offset] === word)) continue;
+    const before = words.slice(Math.max(0, start - 2), start);
+    if (!before.some((word) => NEGATION_WORDS.has(word))) return true;
+  }
+  return false;
+}
+
+export interface ToolOrders {
+  /** The found orders. The key is normalizeOrderKey(orderId). */
+  readonly found: ReadonlyMap<string, { readonly orderId: string; readonly status: string }>;
+  /** The not_found orders. The key is normalizeOrderKey(orderId). A found key is never here. */
+  readonly notFound: ReadonlyMap<string, { readonly orderId: string }>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** The found orders and the not_found orders of the get_order_status calls of a transcript. */
+export function toolOrdersOf(transcript: readonly TranscriptItem[]): ToolOrders {
+  const found = new Map<string, { readonly orderId: string; readonly status: string }>();
+  const notFound = new Map<string, { readonly orderId: string }>();
+  for (const item of transcript) {
+    for (const call of item.tool_calls) {
+      if (call.name !== TOOL_GET_ORDER_STATUS || !isRecord(call.result)) continue;
+      const result = call.result;
+      const orderId =
+        nonEmptyString(result["order_id"]) ?? (isRecord(call.args) ? nonEmptyString(call.args["order_id"]) : null);
+      if (orderId === null) continue;
+      const key = normalizeOrderKey(orderId);
+      const status = result["status"];
+      if (call.ok && result["found"] === true && typeof status === "string") {
+        found.set(key, { orderId, status });
+        notFound.delete(key);
+      } else if (result["found"] === false && !found.has(key)) {
+        notFound.set(key, { orderId });
+      }
+    }
+  }
+  return { found, notFound };
+}
+
+const TOKEN = /[\p{L}\p{N}]+/gu;
+
+function tokensOf(source: string): string[] {
+  return (source.match(TOKEN) ?? []).map(normalizeOrderKey).filter((token) => token !== "");
+}
+
+function sourcesOf(transcript: readonly TranscriptItem[]): string[] {
+  const sources: string[] = [];
+  for (const item of transcript) {
+    sources.push(item.text);
+    if (typeof item.spoken_text === "string") sources.push(item.spoken_text);
+    for (const call of item.tool_calls) {
+      const args = JSON.stringify(call.args) as string | undefined;
+      if (args !== undefined) sources.push(args);
+    }
+  }
+  return sources;
+}
+
+/** True if the join of 1 or more consecutive tokens of one source equals `key`. */
+function joinedTokensEqual(tokens: readonly string[], key: string): boolean {
+  for (let start = 0; start < tokens.length; start += 1) {
+    let joined = "";
+    for (let end = start; end < tokens.length; end += 1) {
+      joined += tokens[end] ?? "";
+      if (joined === key) return true;
+      if (!key.startsWith(joined)) break;
+    }
+  }
+  return false;
+}
+
+/**
+ * True if the order ID occurs in the transcript: in an item text, in an item spoken_text or in
+ * the JSON text of the arguments of a tool call. The tokens of a source can be joined, so
+ * "451289" occurs in "order 451 289". An ID with no letter or digit never occurs.
+ */
+export function idOccursInTranscript(orderId: string, transcript: readonly TranscriptItem[]): boolean {
+  const key = normalizeOrderKey(orderId);
+  if (key === "") return false;
+  return sourcesOf(transcript).some((source) => joinedTokensEqual(tokensOf(source), key));
+}
+
+export type SummaryRule = "A" | "B" | "C" | "D" | "E";
+
+export interface SummaryCheckResult {
+  /** Rule E: the parser of the server accepts the reply. */
+  readonly valid: boolean;
+  readonly parseError: "not_json" | "invalid_shape" | null;
+  /** Rule A: the found orders that are not in the summary. */
+  readonly missed: readonly string[];
+  /** Rule B: the summary order IDs (as written) that do not occur in the transcript. */
+  readonly invented: readonly string[];
+  /** Rule C: the found orders with a summary status that does not contain the tool status. */
+  readonly statusWrong: readonly string[];
+  /** Rule D: the not_found orders with a summary status that is not null or "not found". */
+  readonly notFoundWrong: readonly string[];
+  /** Information only: the not_found orders that the summary omits. */
+  readonly notFoundOmitted: readonly string[];
+  readonly failedRules: readonly SummaryRule[];
+  readonly pass: boolean;
+}
+
+function ordersWithKey(orders: readonly CallSummaryOrder[], key: string): CallSummaryOrder[] {
+  return orders.filter((order) => normalizeOrderKey(order.order_id) === key);
+}
+
+/** Grades one summary reply against the transcript and its tool results, with rules A to E. */
+export function checkSummaryReply(transcript: readonly TranscriptItem[], replyText: string): SummaryCheckResult {
+  const parsed = parseSummaryReply(replyText);
+  if (!parsed.ok) {
+    return {
+      valid: false,
+      parseError: parsed.error,
+      missed: [],
+      invented: [],
+      statusWrong: [],
+      notFoundWrong: [],
+      notFoundOmitted: [],
+      failedRules: ["E"],
+      pass: false,
+    };
+  }
+
+  const orders = parsed.fields.orders;
+  const toolOrders = toolOrdersOf(transcript);
+  const missed: string[] = [];
+  const statusWrong: string[] = [];
+  for (const [key, foundOrder] of toolOrders.found) {
+    const listed = ordersWithKey(orders, key);
+    if (listed.length === 0) {
+      missed.push(foundOrder.orderId);
+      continue;
+    }
+    const statusOk = listed.every((order) => order.status !== null && statusAffirms(order.status, foundOrder.status));
+    if (!statusOk) statusWrong.push(foundOrder.orderId);
+  }
+
+  const notFoundWrong: string[] = [];
+  const notFoundOmitted: string[] = [];
+  for (const [key, notFoundOrder] of toolOrders.notFound) {
+    const listed = ordersWithKey(orders, key);
+    if (listed.length === 0) {
+      notFoundOmitted.push(notFoundOrder.orderId);
+      continue;
+    }
+    const statusOk = listed.every((order) => order.status === null || statusContains(order.status, NOT_FOUND_STATUS));
+    if (!statusOk) notFoundWrong.push(notFoundOrder.orderId);
+  }
+
+  const invented = orders
+    .filter((order) => !idOccursInTranscript(order.order_id, transcript))
+    .map((order) => order.order_id);
+
+  const failedRules: SummaryRule[] = [];
+  if (missed.length > 0) failedRules.push("A");
+  if (invented.length > 0) failedRules.push("B");
+  if (statusWrong.length > 0) failedRules.push("C");
+  if (notFoundWrong.length > 0) failedRules.push("D");
+
+  return {
+    valid: true,
+    parseError: null,
+    missed,
+    invented,
+    statusWrong,
+    notFoundWrong,
+    notFoundOmitted,
+    failedRules,
+    pass: failedRules.length === 0,
+  };
+}
