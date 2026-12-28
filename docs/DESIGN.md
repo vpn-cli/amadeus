@@ -1245,6 +1245,9 @@ On `session_start`, `src/runtime/` pre-warms all providers in parallel while sta
      - The warn log `llm_cut_reply` has the action (`retry` or `fallback`), the finish reason, the completion tokens and the last 80 characters of the cut text. The log `llm_request_summary` now also has `finish_reason` and `completion_tokens`.
      - The cause of the cut replies in the live call of 2026-12-28 is not known. The two new log fields will show the finish reason of a subsequent cut reply.
      - **Change of 2026-12-29:** The cause is known. See rule G35.
+     - **Change of 2026-12-29 (log field):** `llm_cut_reply` has one more field, `afterInterruptedReply`. It is `true` if the caller interrupted a reply of this call before the request. If not, it is `false`.
+     - The field is for the full call. It stays `true` when the token cap removes the interrupted turn from the LLM history. An interrupted reply of which the caller heard no word also counts.
+     - The field adds no text of the caller to the log. With it, the logs of live calls can show if G35 stops the cut replies after an interruption.
    - **`[PROPOSED G35 amends §7.2]`** (interrupted reply in the LLM history): For an interrupted reply, the LLM history keeps only the complete sentences of `heardCaptionText`. It does not keep the cut words and the `...` at the end.
      - Example: `Your order 1042 has shipped. It...` gives the assistant message `Your order 1042 has shipped.`. The text `It should arrive...` gives no assistant text message.
      - The pure function `completeHeardSentences` in `pipeline/heard-history.ts` makes this text. It uses the sentence boundaries of `SentenceSplitter`.
