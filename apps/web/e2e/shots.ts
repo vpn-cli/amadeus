@@ -18,6 +18,10 @@
  *
  * The film grain overlay stays on. The run reads its computed style before each
  * shot and fails if a locked value changed. The run hides no element.
+ *
+ * SIGINT and SIGTERM stop the run: it prints "SHOTS-CHECK FAIL signal <name>",
+ * stops the browser, the server and the preview, removes its temporary folder
+ * and exits with code 1. The folder of shots:check stays for a review.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -32,12 +36,13 @@ import {
   int16ToFloat32,
   parseWav,
 } from "@amadeus/audio";
-import { chromium, type Page } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 import { endCallSafely } from "./call-end.js";
 import { shrinkPng } from "./png-shrink.js";
 import {
   SHOT_VIEWPORTS,
   checkShotFiles,
+  runOnce,
   shotCheckLines,
   shotFileName,
   type ShotState,
@@ -118,6 +123,8 @@ interface RunState {
   readonly previewUrl: string;
   readonly micWav: string;
   readonly waited: Record<string, string>;
+  /** The open browser, for the cleanup after a signal. */
+  browser: Browser | null;
   written: number;
   totalBytes: number;
 }
@@ -198,7 +205,7 @@ async function waitForHttpOk(url: string, timeoutMs: number, child: ChildStatus)
 }
 
 async function stopProcess(proc: ChildProcess | null): Promise<void> {
-  if (!proc || proc.exitCode !== null || proc.killed) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null || proc.killed) {
     return;
   }
   const exited = new Promise<void>((resolve) => {
@@ -209,6 +216,19 @@ async function stopProcess(proc: ChildProcess | null): Promise<void> {
   if (proc.exitCode === null) {
     proc.kill("SIGKILL");
   }
+}
+
+/** Closes the browser, in 3 s at most. The exit of Node kills a browser that is still open. */
+async function closeBrowser(browser: Browser | null): Promise<void> {
+  if (!browser) {
+    return;
+  }
+  await Promise.race([
+    browser.close().catch((err: unknown) => {
+      console.error("shots: could not close the browser:", err);
+    }),
+    new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+  ]);
 }
 
 /** Builds the fake mic WAV: the first CLIP_COUNT labeled clips, at 48 kHz mono PCM16. */
@@ -519,6 +539,9 @@ async function runViewport(run: RunState, viewport: ShotViewport): Promise<void>
   const browser = await step(`${viewport.tag}: chromium.launch`, async () =>
     chromium.launch({
       headless: true,
+      // main() handles these signals. The handler of Playwright exits before the cleanup ends.
+      handleSIGINT: false,
+      handleSIGTERM: false,
       args: [
         "--use-fake-ui-for-media-stream",
         "--use-fake-device-for-media-stream",
@@ -526,6 +549,7 @@ async function runViewport(run: RunState, viewport: ShotViewport): Promise<void>
       ],
     }),
   );
+  run.browser = browser;
   const browserErrors: string[] = [];
   try {
     const context = await browser.newContext({
@@ -743,6 +767,7 @@ async function runViewport(run: RunState, viewport: ShotViewport): Promise<void>
       console.error(`shots: ${viewport.tag}: browser errors:\n  ${browserErrors.join("\n  ")}`);
     }
     await browser.close();
+    run.browser = null;
   }
 }
 
@@ -769,6 +794,39 @@ async function main(): Promise<number> {
   let serverStderr = "";
   let previewStderr = "";
   const waited: Record<string, string> = {};
+  let run: RunState | null = null;
+
+  // The finally block and a signal share this cleanup. It runs one time only.
+  const cleanUp = runOnce(async () => {
+    // The browser first: it can hold the fake mic file of the temporary folder open.
+    await closeBrowser(run?.browser ?? null);
+    await Promise.all([stopProcess(previewProc), stopProcess(serverProc)]);
+    await rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((err: unknown) => {
+      console.error(`shots: could not remove ${tempDir}:`, err);
+    });
+  });
+  let stoppedBySignal = false;
+  const isStopped = (): boolean => stoppedBySignal;
+  // After a signal, the run must start no process: the cleanup does not see it.
+  const failIfStopped = (): void => {
+    if (isStopped()) {
+      throw new ShotsFail("a signal stopped the run");
+    }
+  };
+  const onSignal = (signal: NodeJS.Signals): void => {
+    if (isStopped()) {
+      return;
+    }
+    stoppedBySignal = true;
+    console.log(`SHOTS-CHECK FAIL signal ${signal}`);
+    if (mode === "check") {
+      console.error(`shots: the check folder stays for a review: ${outDir}`);
+    }
+    void cleanUp().finally(() => exitWith(1));
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+
   let runFailed = true;
   try {
     const micWav = await prepareFakeMicWav(tempDir);
@@ -780,6 +838,7 @@ async function main(): Promise<number> {
     await mkdir(callRecordDir, { recursive: true });
     const baseEnv = keylessEnv();
 
+    failIfStopped();
     const tsxCli = path.join(WEB_ROOT, "node_modules/tsx/dist/cli.mjs");
     serverProc = spawn(process.execPath, [tsxCli, "src/main.ts"], {
       cwd: SERVER_ROOT,
@@ -806,6 +865,7 @@ async function main(): Promise<number> {
     });
     await waitForHttpOk(`${serverUrl}/healthz`, START_TIMEOUT_MS, serverStatus);
 
+    failIfStopped();
     const viteBin = path.join(WEB_ROOT, "node_modules/vite/bin/vite.js");
     previewProc = spawn(
       process.execPath,
@@ -822,8 +882,9 @@ async function main(): Promise<number> {
     });
     await waitForHttpOk(`${previewUrl}/`, START_TIMEOUT_MS, previewStatus);
 
-    const run: RunState = { outDir, serverUrl, previewUrl, micWav, waited, written: 0, totalBytes: 0 };
+    run = { outDir, serverUrl, previewUrl, micWav, waited, browser: null, written: 0, totalBytes: 0 };
     for (const viewport of SHOT_VIEWPORTS) {
+      failIfStopped();
       await runViewport(run, viewport);
     }
     console.log(
@@ -831,6 +892,10 @@ async function main(): Promise<number> {
     );
     runFailed = false;
   } catch (err) {
+    if (isStopped()) {
+      // onSignal printed the FAIL line. This failure is only an effect of the cleanup.
+      return 1;
+    }
     const message =
       err instanceof ShotsFail ? err.message : (err instanceof Error ? err.message : String(err)).split(/\r?\n/)[0];
     if (!(err instanceof ShotsFail)) {
@@ -844,10 +909,7 @@ async function main(): Promise<number> {
     }
     console.log(`SHOTS-CHECK FAIL ${message}`);
   } finally {
-    await Promise.all([stopProcess(previewProc), stopProcess(serverProc)]);
-    await rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((err: unknown) => {
-      console.error(`shots: could not remove ${tempDir}:`, err);
-    });
+    await cleanUp();
   }
   if (runFailed) {
     if (mode === "check") {
@@ -856,7 +918,14 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  const { pass, lines } = shotCheckLines(await checkShotFiles(outDir), waited);
+  const results = await checkShotFiles(outDir);
+  if (isStopped()) {
+    return 1;
+  }
+  // The result is known and the cleanup is done, so a signal can stop Node at once.
+  process.off("SIGINT", onSignal);
+  process.off("SIGTERM", onSignal);
+  const { pass, lines } = shotCheckLines(results, waited);
   for (const line of lines) {
     console.log(line);
   }

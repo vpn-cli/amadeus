@@ -1,5 +1,6 @@
-// The names and the file check of the README screenshots (docs/media/).
-// The runner e2e/shots.ts writes the files; this module only reads them.
+// The names and the file check of the README screenshots (docs/media/), and the
+// run-once helper of the cleanup. The runner e2e/shots.ts writes the files; this
+// module only reads them.
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { MAX_SHOT_BYTES, readPngSize } from "./png-shrink.js";
@@ -23,6 +24,15 @@ export const SHOT_STATES = [
 
 export type ShotState = (typeof SHOT_STATES)[number];
 export type ShotViewport = (typeof SHOT_VIEWPORTS)[number];
+
+/**
+ * Wraps work so that it runs one time only. The first call starts it. Each later
+ * call gets the promise of that run, so it waits for its end.
+ */
+export function runOnce<T>(work: () => Promise<T>): () => Promise<T> {
+  let run: Promise<T> | null = null;
+  return () => (run ??= work());
+}
 
 /** The file name of one shot: `<state>-<tag>.png`. */
 export function shotFileName(state: ShotState, viewport: ShotViewport): string {
