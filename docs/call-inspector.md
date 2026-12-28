@@ -302,8 +302,12 @@ The verdict is light slop. The part uses only tokens, with no glow, no gradient,
 | W4 | Type | InspectorPage.tsx, inspector-summary-cost | The h2 "Summary and cost" sits above the h3 "Call summary" and the h3 "Call cost", so the part has 3 labels. | not fixed: CallSummary.tsx is locked, and the h3 of CallCost is in the DOM contract of S2 |
 | W5 | Details | InspectorPage.tsx, inspector-summary-cost | The inner boxes use the radius md (12 px) inside a panel with the radius lg (20 px) and a padding of 20 px. | not fixed: the panel of the call facts uses the same radius tokens, and docs/design-system.md sets them |
 | W6 | Layout | InspectorPage.tsx, inspector-summary | With no stored summary, the short line has no h3. On wide screens, its top is 24 px above the top of the cost box. | not fixed: the DOM contract permits only the short line in this state |
+| W7 | Layout | CallCost.tsx, call-cost-lines | At 390 x 844, the box of the cost lines had a sideways scroll, and the cost column was out of view. | fixed |
 
-Findings: 6. Fixed: 2. Not fixed: 4.
+Findings: 7. Fixed: 3. Not fixed: 4.
+
+A second audit, before the merge, gave W7. On narrow screens, each cost line is now a stack: the stage and the adapter, then the usage, then the cost.
+The agent e2e sets the page to 390 x 844 and requires that the box of the cost lines has no sideways scroll.
 
 ## Human steps
 
