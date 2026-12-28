@@ -198,8 +198,17 @@ function runParent(
       clearTimeout(killTimer);
       reject(error);
     });
-    child.once("exit", (code, signal) => {
-      const exitMs = endAt === null ? null : performance.now() - endAt;
+    // "exit" can come before the last stdout data, so the result waits for "close" (the end of the
+    // stdio streams). The exit time comes from "exit". An end line that is read after the exit gives 0 ms.
+    let exitAt: number | null = null;
+    child.once("exit", () => {
+      exitAt = performance.now();
+      clearTimeout(startTimer);
+      clearTimeout(killTimer);
+    });
+    child.once("close", (code, signal) => {
+      const exitedAt = exitAt ?? performance.now();
+      const exitMs = endAt === null ? null : Math.max(0, exitedAt - endAt);
       clearTimeout(startTimer);
       clearTimeout(killTimer);
       resolve({ code, signal, exitMs, killed });
