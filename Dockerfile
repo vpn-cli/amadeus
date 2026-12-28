@@ -27,6 +27,10 @@ RUN pnpm install --frozen-lockfile --filter "@amadeus/server..."
 # no request to huggingface.co. The ARG comes after the install, so the install layer stays in the cache.
 ARG HELP_EMBEDDINGS=off
 RUN case "$HELP_EMBEDDINGS" in off) ;; minilm) pnpm -C apps/server model:embeddings ;; *) echo "HELP_EMBEDDINGS must be off or minilm" >&2; exit 1 ;; esac
+# Optional: the Smart Turn model of the turn detector (docs/container.md). The default "off" makes
+# no request to huggingface.co. TURN_DETECTOR=smart-turn at run time reads this file.
+ARG TURN_DETECTOR_MODEL=off
+RUN case "$TURN_DETECTOR_MODEL" in off) ;; smart-turn) pnpm -C apps/server model:smart-turn ;; *) echo "TURN_DETECTOR_MODEL must be off or smart-turn" >&2; exit 1 ;; esac
 
 # Stage runtime: no pnpm, no source of apps/web and no file from the build context.
 FROM node:${NODE_VERSION}-bookworm-slim AS runtime

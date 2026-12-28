@@ -652,16 +652,17 @@ describe("InspectorPage: close, token and safe text", () => {
     expect(textOf(document, "inspector-close-btn")).toBe(CLOSE_LABEL);
   });
 
-  it("sends the token in each of the 4 requests and does not show it", async () => {
+  it("sends the token in each of the 5 requests and does not show it", async () => {
     const { urls } = stubFetch(FULL_RECORD);
     renderPage(ID, { token: TOKEN });
     await waitFor(() => expect(all(document, "call-replay")).toHaveLength(1));
-    expect(urls()).toHaveLength(4);
+    expect(urls()).toHaveLength(5);
     for (const url of urls()) {
       expect(url.endsWith(`?token=${ENCODED_TOKEN}`), url).toBe(true);
     }
     expect(urls().map((u) => u.split("?")[0])).toEqual([
       `/sessions/${ID}`,
+      `/sessions/${ID}/cost`,
       `/sessions/${ID}/record`,
       `/sessions/${ID}/record/mic.wav`,
       `/sessions/${ID}/record/agent.wav`,

@@ -2,7 +2,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SessionDataFetcher, SessionDataPath, SessionDataResponse } from "../call/session-data.js";
 import { INSPECTOR_RECORD, INSPECTOR_SESSION, INSPECTOR_SESSION_ID } from "./fixtures.js";
+import { COST_KNOWN } from "../components/CallCost.fixtures.js";
 import { loadCallRecord, loadSession } from "./load.js";
+import { loadCallCost } from "./load.js";
 
 type Answer = SessionDataResponse | Error;
 
@@ -264,5 +266,83 @@ describe("loadCallRecord", () => {
       kind: "failed",
       message: "The audio record did not load.",
     });
+  });
+});
+
+describe("loadCallCost", () => {
+  const COST_NO_ANSWER = "The cost did not load.";
+  const COST_UNREADABLE = "The page cannot read the cost.";
+  const costJson = (): Record<string, unknown> => JSON.parse(JSON.stringify(COST_KNOWN)) as Record<string, unknown>;
+
+  it("gives none for a malformed ID and does not call the fetcher", async () => {
+    const { fetcher } = fakeFetcher({ "/cost": response(200, costJson()) });
+    await expect(loadCallCost("abc", fetcher, signal())).resolves.toEqual({ kind: "none" });
+    expect(fetcher).toHaveBeenCalledTimes(0);
+  });
+
+  it("calls the fetcher one time with the path '/cost' and the given signal", async () => {
+    const { fetcher, calls, signals } = fakeFetcher({ "/cost": response(200, costJson()) });
+    const given = signal();
+    await loadCallCost(ID, fetcher, given);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual(["/cost"]);
+    expect(signals[0]).toBe(given);
+  });
+
+  it("gives ready with the parsed body for 200", async () => {
+    const { fetcher } = fakeFetcher({ "/cost": response(200, costJson()) });
+    await expect(loadCallCost(ID, fetcher, signal())).resolves.toEqual({ kind: "ready", cost: COST_KNOWN });
+  });
+
+  it("gives the failed result for 200 with a body that the parser rejects", async () => {
+    const { fetcher, calls } = fakeFetcher({ "/cost": response(200, { ...costJson(), lines: "none" }) });
+    await expect(loadCallCost(ID, fetcher, signal())).resolves.toEqual({ kind: "failed", message: COST_UNREADABLE });
+    expect(calls).toEqual(["/cost"]);
+  });
+
+  it("gives the failed result for 200 when json() rejects", async () => {
+    const { fetcher, calls } = fakeFetcher({ "/cost": badJson(200) });
+    await expect(loadCallCost(ID, fetcher, signal())).resolves.toEqual({ kind: "failed", message: COST_UNREADABLE });
+    expect(calls).toEqual(["/cost"]);
+  });
+
+  it("gives the failed result for 200 with the session_id of a different call", async () => {
+    const { fetcher } = fakeFetcher({
+      "/cost": response(200, { ...costJson(), session_id: "22222222-2222-4222-8222-222222222222" }),
+    });
+    await expect(loadCallCost(ID, fetcher, signal())).resolves.toEqual({ kind: "failed", message: COST_UNREADABLE });
+  });
+
+  it("compares the session_id of the body in lower case", async () => {
+    const upperBody = fakeFetcher({ "/cost": response(200, { ...costJson(), session_id: ID.toUpperCase() }) });
+    await expect(loadCallCost(ID, upperBody.fetcher, signal())).resolves.toEqual({
+      kind: "ready",
+      cost: { ...COST_KNOWN, session_id: ID.toUpperCase() },
+    });
+    const upperId = fakeFetcher({ "/cost": response(200, costJson()) });
+    await expect(loadCallCost(ID.toUpperCase(), upperId.fetcher, signal())).resolves.toEqual({
+      kind: "ready",
+      cost: COST_KNOWN,
+    });
+  });
+
+  it("gives none for 404 after exactly 1 call", async () => {
+    const { fetcher, calls } = fakeFetcher({ "/cost": response(404, { error: "not_found" }) });
+    await expect(loadCallCost(ID, fetcher, signal())).resolves.toEqual({ kind: "none" });
+    expect(calls).toEqual(["/cost"]);
+  });
+
+  it.each([500, 503])("gives the failed result with the HTTP status for %d", async (status) => {
+    const { fetcher, calls } = fakeFetcher({ "/cost": response(status, { error: "x" }) });
+    await expect(loadCallCost(ID, fetcher, signal())).resolves.toEqual({
+      kind: "failed",
+      message: `The cost did not load (HTTP ${status}).`,
+    });
+    expect(calls).toEqual(["/cost"]);
+  });
+
+  it("gives 'The cost did not load.' when the fetcher rejects", async () => {
+    const { fetcher } = fakeFetcher({ "/cost": new TypeError("Failed to fetch") });
+    await expect(loadCallCost(ID, fetcher, signal())).resolves.toEqual({ kind: "failed", message: COST_NO_ANSWER });
   });
 });

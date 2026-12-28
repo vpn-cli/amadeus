@@ -47,8 +47,15 @@ describe("scoreOrderId", () => {
     expect(score.appCorrect).toBe(true);
   });
 
-  it("gives correct for an ID with no word 'order', but the app gets no ID", () => {
+  it("gives correct for a transcript that is only the ID, and the app gets the ID too (G33)", () => {
     const score = scoreOrderId("1042", "1042");
+    expect(score.outcome).toBe("correct");
+    expect(score.appIds).toEqual(["1042"]);
+    expect(score.appCorrect).toBe(true);
+  });
+
+  it("gives correct for an ID after other words with no word 'order', but the app gets no ID", () => {
+    const score = scoreOrderId("1042", "I meant 1042");
     expect(score.outcome).toBe("correct");
     expect(score.appIds).toEqual([]);
     expect(score.appCorrect).toBe(false);

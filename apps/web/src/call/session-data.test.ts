@@ -12,8 +12,13 @@ const TOKEN = "v1.1767225600000.Ab+c/d=e&f?g#h";
 const ENCODED_TOKEN = "v1.1767225600000.Ab%2Bc%2Fd%3De%26f%3Fg%23h";
 
 describe("buildSessionDataUrl", () => {
-  it("has the 4 data paths in the order of the plan", () => {
-    expect(SESSION_DATA_PATHS).toEqual(["", "/record", "/record/mic.wav", "/record/agent.wav"]);
+  it("has the 5 data paths in the order of the plan", () => {
+    expect(SESSION_DATA_PATHS).toEqual(["", "/record", "/record/mic.wav", "/record/agent.wav", "/cost"]);
+  });
+
+  it("gives the URL of the cost path with no token and with the encoded token", () => {
+    expect(buildSessionDataUrl(ID, "/cost", null)).toBe(`/sessions/${ID}/cost`);
+    expect(buildSessionDataUrl(ID, "/cost", TOKEN)).toBe(`/sessions/${ID}/cost?token=${ENCODED_TOKEN}`);
   });
 
   it.each([
@@ -62,7 +67,7 @@ describe("createSessionDataFetcher", () => {
     expect((args[1] as { signal: AbortSignal }).signal).toBe(signal);
   });
 
-  it("sends each of the 4 paths with no query when the token is null", async () => {
+  it("sends each of the 5 paths with no query when the token is null", async () => {
     const fetchMock = vi.fn(async () => ({ status: 404 }));
     vi.stubGlobal("fetch", fetchMock);
     const fetcher = createSessionDataFetcher(ID, null);
@@ -73,6 +78,19 @@ describe("createSessionDataFetcher", () => {
     expect(fetchMock.mock.calls.map((c) => (c as unknown[])[0])).toEqual(
       SESSION_DATA_PATHS.map((p: SessionDataPath) => `/sessions/${ID}${p}`),
     );
+  });
+
+  it("sends the cost path with the encoded token and the given signal", async () => {
+    const fetchMock = vi.fn(async () => ({ status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const signal = new AbortController().signal;
+
+    await createSessionDataFetcher(ID, TOKEN)("/cost", signal);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const args = fetchMock.mock.calls[0] as unknown[];
+    expect(args[0]).toBe(`/sessions/${ID}/cost?token=${ENCODED_TOKEN}`);
+    expect((args[1] as { signal: AbortSignal }).signal).toBe(signal);
   });
 
   it("reads the global fetch at the time of each call", async () => {

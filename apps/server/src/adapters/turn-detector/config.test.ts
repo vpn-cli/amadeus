@@ -60,6 +60,26 @@ describe("loadTurnDetectorConfig", () => {
     expect(loadTurnDetectorConfig({ TURN_DETECTOR: "off" }).detector).toBe("off");
   });
 
+  it("selects the Smart Turn detector with the default policy", () => {
+    expect(loadTurnDetectorConfig({ TURN_DETECTOR: "smart-turn" })).toEqual({
+      detector: "smart-turn",
+      policy: DEFAULT_TURN_POLICY_CONFIG,
+      scoreTimeoutMs: 300,
+    });
+    expect(loadTurnDetectorConfig({ TURN_DETECTOR: " smart-turn " }).detector).toBe("smart-turn");
+  });
+
+  it("the default stays off when TURN_DETECTOR has no value", () => {
+    expect(loadTurnDetectorConfig({}).detector).toBe("off");
+    expect(loadTurnDetectorConfig({ TURN_DETECTOR: undefined }).detector).toBe("off");
+  });
+
+  it("the error text of a wrong TURN_DETECTOR value names off, text-rule and smart-turn", () => {
+    expect(() => loadTurnDetectorConfig({ TURN_DETECTOR: "banana" })).toThrow(
+      'TURN_DETECTOR must be "off", "text-rule" or "smart-turn", or no value. Got "banana".',
+    );
+  });
+
   it("reads the 5 values of the policy and the time limit", () => {
     const config = loadTurnDetectorConfig({
       TURN_DETECTOR: "text-rule",
@@ -100,7 +120,7 @@ describe("loadTurnDetectorConfig", () => {
   });
 
   it.each<[string, string]>([
-    ["TURN_DETECTOR", "smart-turn"],
+    ["TURN_DETECTOR", "smart_turn"],
     ["TURN_DETECTOR", "on"],
     ["TURN_DETECTOR", "Text-Rule"],
     ["TURN_DETECTOR", "banana"],

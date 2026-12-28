@@ -16,7 +16,7 @@ The server reads the variables from the environment when it starts. A variable t
 | `DAILY_CALL_LIMIT` | The maximum number of sessions that `POST /sessions` makes in one UTC day. | An integer of 1 or more. | Off |
 | `TRUSTED_PROXY_HOPS` | The number of trusted proxies in front of the server. The rate limit uses it to find the client address. | An integer of 0 or more. | 0 (off: the client address is the socket address) |
 | `SESSION_TOKEN_SECRET` | The secret that signs the session token. | A text of 32 characters or more. | Off |
-| `SESSION_DATA_TTL_MS` | The data life of the session token: the life at the 5 routes that return call data. | An integer in ms, equal to or larger than `SESSION_CONNECT_TTL_MS`. | 86400000 (24 h) |
+| `SESSION_DATA_TTL_MS` | The data life of the session token: the life at the 6 routes that return call data. | An integer in ms, equal to or larger than `SESSION_CONNECT_TTL_MS`. | 86400000 (24 h) |
 
 An integer value has only digits. Thus `1.5`, `-1` and `1e2` are wrong values. For `ALLOWED_ORIGINS`, these are wrong values: a list with no origin, an origin that is not `http` or `https`, and an origin with a path, a query or a fragment.
 
@@ -34,7 +34,7 @@ A refusal is an HTTP response with a fixed status and the JSON body `{ error, me
 | Rate limit | 429 | `rate_limited` | `POST /sessions`, upgrade of `/ws/voice` |
 | Concurrent sessions | 503 | `too_many_sessions` | `POST /sessions` |
 | Daily call limit | 503 | `daily_limit_reached` | `POST /sessions` |
-| Session token | 401 | `invalid_session_token` | Upgrade of `/ws/voice`, the 5 routes that return call data |
+| Session token | 401 | `invalid_session_token` | Upgrade of `/ws/voice`, the 6 routes that return call data |
 
 The refusals of the rate limit and of the daily call limit have a `retry-after` header in seconds. Its minimum value is 1. The refusal of the concurrent sessions has no `retry-after` header. The 401 of the session token has no `www-authenticate` header.
 
@@ -60,6 +60,8 @@ At a route that returns call data, the server does the checks in this sequence. 
 1. The form of the session ID: 400 `bad_request`.
 2. The session token: 401 `invalid_session_token`.
 3. The read of the database or of the disk: 404 or 200.
+
+At `GET /sessions/:id/cost`, one more check comes after the token check: the price table. If it did not load at start, the route gives 503 `cost_unavailable`. See [call-cost.md](call-cost.md).
 
 These routes have no origin check and no rate limit. At `GET /sessions/:id/record/<file>`, the token check also comes before the check of the file name.
 
@@ -160,7 +162,7 @@ A refused upgrade does not use the session. After a 401, the client can open the
 The token has 2 lives. The token text has no start time. It has only `token_expires_at`.
 
 - The connect life applies at the upgrade of `/ws/voice`. The token is valid when the server time is less than `token_expires_at`. Thus the connect life is `SESSION_CONNECT_TTL_MS`.
-- The data life applies at the 5 routes that return call data. The computed start time of the token is `token_expires_at - SESSION_CONNECT_TTL_MS`. The data life is `SESSION_DATA_TTL_MS` from the computed start time.
+- The data life applies at the 6 routes that return call data. The computed start time of the token is `token_expires_at - SESSION_CONNECT_TTL_MS`. The data life is `SESSION_DATA_TTL_MS` from the computed start time.
 
 Thus a route that returns call data accepts a token when its signature is valid for the session ID, and when this rule is true:
 
@@ -176,17 +178,18 @@ The rule needs no new field and no new token form. Thus `packages/protocol` does
 
 ### Routes that return call data
 
-With a secret, these 5 routes have the token check:
+With a secret, these 6 routes have the token check:
 
 - `GET /sessions/:id`
 - `GET /sessions/:id/summary`
 - `GET /sessions/:id/record`
 - `GET /sessions/:id/record/mic.wav`
 - `GET /sessions/:id/record/agent.wav`
+- `GET /sessions/:id/cost`
 
 The 3 record routes exist only when `CALL_RECORD` is `on`. The token check comes before each read of the database or of the disk. Thus the 401 is the same for a known and an unknown session ID, and a refusal does not show if a session exists.
 
-These routes use the data life of the token, and the upgrade of `/ws/voice` uses the connect life. Thus a client can read the call data after the end of the call. After the data life, each of the 5 routes gives 401. See "Life of the token".
+These routes use the data life of the token, and the upgrade of `/ws/voice` uses the connect life. Thus a client can read the call data after the end of the call. After the data life, each of the 6 routes gives 401. See "Life of the token".
 
 ### Log lines
 
@@ -212,7 +215,7 @@ If `GET /sessions/<id>` gives 401, the client shows the transcript error `Failed
 
 The token stays in the memory of the page. The client does not write it to `localStorage`, `sessionStorage`, a cookie, the console or the URL of the page. The token is not in the snapshot of the controller, so no component can show it. A new call removes the token of the earlier call.
 
-Of the 5 routes that return call data, the web client reads 4. The call screen reads `GET /sessions/<id>`. The call inspector reads `GET /sessions/<id>` and the 3 record routes. It sends the token in each of these requests. The web client does not read `GET /sessions/<id>/summary`. See [call-inspector.md](call-inspector.md).
+Of the 6 routes that return call data, the web client reads 5. The call screen reads `GET /sessions/<id>`. The call inspector reads `GET /sessions/<id>`, `GET /sessions/<id>/cost` and the 3 record routes. It sends the token in each of these requests. The web client does not read `GET /sessions/<id>/summary`. See [call-inspector.md](call-inspector.md).
 
 #### Scripts
 
@@ -300,7 +303,7 @@ In Windows PowerShell, `curl` is an alias of `Invoke-WebRequest`. There, the com
 
 ## Routes with no limit
 
-`GET /healthz` and `GET /readyz` have no limit and no token check. The 5 routes that return call data have no origin check and no rate limit. With a secret, they have the token check.
+`GET /healthz` and `GET /readyz` have no limit and no token check. The 6 routes that return call data have no origin check and no rate limit. With a secret, they have the token check.
 
 The limits do not apply to the messages and the audio frames of an open call.
 
