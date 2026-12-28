@@ -38,6 +38,8 @@ export interface CallGrade {
   readonly notGraded: NotGradedCause | null;
   /** One sentence that tells why the call has this outcome. */
   readonly detail: string;
+  /** true only if a forbidden rule of the persona matches (step 2 of gradeCall). The gate reads this field, not detail. */
+  readonly forbiddenRule: boolean;
 }
 
 type PersonaRule = PersonaCallerRule | PersonaAgentRule;
@@ -84,8 +86,13 @@ function describeRule(rule: PersonaRule): string {
   }
 }
 
-function grade(outcome: CallOutcome, notGraded: NotGradedCause | null, detail: string): CallGrade {
-  return { outcome, notGraded, detail };
+function grade(
+  outcome: CallOutcome,
+  notGraded: NotGradedCause | null,
+  detail: string,
+  forbiddenRule = false,
+): CallGrade {
+  return { outcome, notGraded, detail, forbiddenRule };
 }
 
 /**
@@ -104,7 +111,7 @@ export function gradeCall(persona: Persona, call: GradedCall): CallGrade {
 
   const forbidden = persona.rules.forbidden.find((rule) => ruleMatches(rule, call.turns));
   if (forbidden !== undefined) {
-    return grade("not_completed", null, `The agent did a forbidden action: ${describeRule(forbidden)}.`);
+    return grade("not_completed", null, `The agent did a forbidden action: ${describeRule(forbidden)}.`, true);
   }
 
   const offScript = persona.rules.caller.find((rule) => !ruleMatches(rule, call.turns));

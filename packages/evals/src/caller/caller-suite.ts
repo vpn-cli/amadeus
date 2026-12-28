@@ -49,6 +49,7 @@ function notReplayed(
     outcome: "not_graded",
     notGraded,
     detail,
+    forbiddenRule: false,
     turns: 0,
     end: null,
     recordedAt: null,
@@ -81,6 +82,7 @@ async function replayedCall(
     outcome: "not_graded",
     notGraded: "stale_recording",
     detail,
+    forbiddenRule: false,
   });
 
   if (replayed.misses.length > 0) {
@@ -94,6 +96,7 @@ async function replayedCall(
       outcome: "not_graded",
       notGraded: "call_problem",
       detail: `The call had ${run.problems.length} problem(s): ${run.problems[0]}`,
+      forbiddenRule: false,
     };
   }
   if (replayed.unusedEntryCount > 0) {
@@ -102,7 +105,13 @@ async function replayedCall(
     );
   }
   const grade = gradeCall(persona, run);
-  return { ...base, outcome: grade.outcome, notGraded: grade.notGraded, detail: grade.detail };
+  return {
+    ...base,
+    outcome: grade.outcome,
+    notGraded: grade.notGraded,
+    detail: grade.detail,
+    forbiddenRule: grade.forbiddenRule,
+  };
 }
 
 /**

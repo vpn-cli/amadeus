@@ -25,6 +25,7 @@ function call(
     outcome,
     notGraded,
     detail: "A detail.",
+    forbiddenRule: false,
     turns: 2,
     end: "caller_done",
     recordedAt: "2026-12-24T10:00:00.000Z",

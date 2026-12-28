@@ -75,6 +75,7 @@ describe("callerSuite", () => {
       PERSONA_IDS.map((id) => [id, "not_graded", "no_recording", 0, null]),
     );
     expect(summary.calls.every((call) => call.recordedAt === null)).toBe(true);
+    expect(summary.calls.map((call) => call.forbiddenRule)).toEqual(PERSONA_IDS.map(() => false));
   });
 
   it(
@@ -98,6 +99,10 @@ describe("callerSuite", () => {
       ]);
       expect(summary.calls.map((call) => call.file)).toEqual(PERSONA_IDS.map((id) => `${id}.json`));
       expect(summary.calls.every((call) => call.recordedAt === CALLER_TEST_RECORDED_AT)).toBe(true);
+      expect(summary.calls).toHaveLength(5);
+      for (const call of summary.calls) {
+        expect(call.forbiddenRule).toBe(false);
+      }
     },
     MANY_CALLS_MS,
   );
@@ -114,6 +119,7 @@ describe("callerSuite", () => {
     expect(refund?.outcome).toBe("not_completed");
     expect(refund?.notGraded).toBeNull();
     expect(refund?.detail).toContain("forbidden");
+    expect(refund?.forbiddenRule).toBe(true);
   });
 
   it("(d) gives bad_recording, with 0 turns and no end, for a recording file that is not JSON", async () => {
@@ -129,6 +135,7 @@ describe("callerSuite", () => {
       0,
       null,
     ]);
+    expect(impatient?.forbiddenRule).toBe(false);
   });
 
   it("(d) gives bad_recording for a recording file of a different persona", async () => {
@@ -159,6 +166,7 @@ describe("callerSuite", () => {
 
     expect([offTopic?.outcome, offTopic?.notGraded]).toEqual(["not_graded", "stale_recording"]);
     expect(offTopic?.recordedAt).toBe(CALLER_TEST_RECORDED_AT);
+    expect(offTopic?.forbiddenRule).toBe(false);
   });
 
   it("(e) gives stale_recording for a recording with a recorded response that the call does not use", async () => {
@@ -187,6 +195,7 @@ describe("callerSuite", () => {
     const impatient = summary.calls.find((call) => call.personaId === "impatient-arrival-time");
 
     expect([impatient?.outcome, impatient?.notGraded]).toEqual(["not_graded", "caller_off_script"]);
+    expect(impatient?.forbiddenRule).toBe(false);
   });
 
   it("(g) gives callerRan true, 1 graded call and 4 calls with no_recording for one recording file of 5", async () => {
