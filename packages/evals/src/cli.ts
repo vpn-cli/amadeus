@@ -11,7 +11,7 @@ import {
   updateBaselineHint,
   writeBaseline,
 } from "./report/baseline.js";
-import { forbiddenPersonaIds } from "./report/caller-gate.js";
+import { forbiddenPersonaIds, gradedPersonasWithoutEvidence } from "./report/caller-gate.js";
 import { formatReport, formatRunText, writeReport } from "./report/format-report.js";
 import { runSuite, type SuiteSummary } from "./report/run-suite.js";
 import {
@@ -292,11 +292,14 @@ async function runListCommand(args: ParsedArgs, io: CliIo, set: EvalSet | undefi
  * The command also replays the caller recordings of the personas (`callerSuite`) for the goal
  * completion of the simulated caller. With one or more caller recordings, or a baseline with the key
  * `caller`, the gate compares the outcome of each persona with that key (see report/caller-gate.ts).
- * With one or more caller recordings, `--update-baseline` writes that key. With no caller recording,
- * it keeps the key `caller` of the old baseline file unchanged. A caller failure fails
- * the gate, so the exit code is 3. If the agent did a forbidden action in a call, `--update-baseline`
- * writes no file and gives exit code 3. With no caller recording and no key `caller`, the caller
- * changes nothing: the gate, the baseline and the exit code are the same as with no personas.
+ * A caller failure fails the gate, so the exit code is 3. With one or more caller recordings,
+ * `--update-baseline` writes that key. If the agent did a forbidden action in a call,
+ * `--update-baseline` writes no file and gives exit code 3. It also does this if the old baseline has
+ * a graded caller entry (`completed` or `not_completed`), and the run has no call or no caller
+ * recording for that persona. Thus, with no caller recording, the update keeps the key `caller` of
+ * the old baseline file only if no entry of the key is graded. With no caller recording and no key
+ * `caller`, the caller changes nothing: the gate, the baseline and the exit code are the same as with
+ * no personas.
  *
  * Only when it writes a report, the command reads the first baseline file beside the baseline file
  * (`firstBaselineFileFor`). The report then compares the run with it. The gate and the exit code
@@ -362,7 +365,8 @@ async function runRunCommand(
       return hasRecordingProblem(suite) ? CLI_EXIT_RECORDING_PROBLEM : CLI_EXIT_GATE_FAILED;
     }
     // With no caller recording, the run has no key caller. The update then keeps the key caller of
-    // the old baseline file, so the deletion of the caller recordings cannot remove the caller gate.
+    // the old baseline file. The command writes this key only if it has no graded entry: for a graded
+    // entry, the last check below refuses the update.
     if (next.caller === undefined && baseline !== null && baseline.caller !== undefined) {
       next = { ...next, caller: baseline.caller };
     }
@@ -372,6 +376,15 @@ async function runRunCommand(
     if (forbidden.length > 0) {
       io.stderr(
         `The agent did a forbidden action in the simulated call of these personas: ${forbidden.join(", ")}. A baseline cannot accept a forbidden action, so the command did not change the baseline and did not write the report.`,
+      );
+      return CLI_EXIT_GATE_FAILED;
+    }
+    // A run with no call or no caller recording for a persona has no evidence to replace its graded
+    // entry. Thus the deletion of a caller recording or of a persona file cannot remove a graded entry.
+    const missing = gradedPersonasWithoutEvidence(caller, baseline?.caller);
+    if (missing.length > 0) {
+      io.stderr(
+        `The baseline has a graded caller entry for these personas, but this run has no call or no caller recording for them: ${missing.join(", ")}. The command did not change the baseline and did not write the report.`,
       );
       return CLI_EXIT_GATE_FAILED;
     }
