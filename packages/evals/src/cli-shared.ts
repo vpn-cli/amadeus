@@ -117,7 +117,8 @@ export const CLI_EXIT_JUDGE_PLAN_REFUSED = 5;
 export const CLI_EXIT_JUDGE_INCOMPLETE = 6;
 /**
  * A live record run recorded no scenario or call: no scenario or call of the simulated caller fits,
- * or the remaining requests are not known.
+ * the remaining requests are not known, or the caller recording directory has caller recordings of
+ * another caller provider.
  */
 export const CLI_EXIT_RECORD_REFUSED = 7;
 /** One or more selected scenarios or calls of the simulated caller of a live record run got no recording. */
@@ -240,7 +241,8 @@ export const CLI_USAGE = [
   "  5  For judge: the plan needs more requests than remain. No request was sent.",
   "  6  For judge: one or more judge requests got no complete response.",
   "  7  For record: no scenario or call of the simulated caller fits in the remaining requests,",
-  "     or the remaining requests are not known. No scenario or call was recorded.",
+  "     or the remaining requests are not known. With --caller: the caller recording directory",
+  "     has caller recordings of another caller provider. No scenario or call was recorded.",
   "  8  For record: one or more selected scenarios or calls of the simulated caller got no",
   "     recording.",
   "     For summary: one or more summary requests of a live run got no complete reply.",

@@ -23,7 +23,7 @@ import { callerSuite } from "./caller-suite.js";
 import { resolveCallerRecordingsDir, resolvePersonasDir } from "./cli-options.js";
 import { type CallerConfig, CallerConfigError, resolveCallerConfig } from "./config.js";
 import { type LoadedPersona, loadPersonas, PersonaLoadError } from "./persona-loader.js";
-import { type RecordedCallerCall, recordCallerCalls } from "./record-calls.js";
+import { callerRecordingsOfOtherProvider, type RecordedCallerCall, recordCallerCalls } from "./record-calls.js";
 import {
   callerRecordingStateOf,
   formatCallerRecordPlan,
@@ -173,7 +173,8 @@ async function readRemaining(live: RecordLive, apiKey: string, model: string): P
  * Runs the record command of the simulated caller and returns the exit code.
  *
  * Without `--live`, it prints the request plan and sends no request: it reads no key and loads no
- * live module. With `--live`, in this sequence: a plan with 0 calls sends nothing; a key variable
+ * live module. With `--live`, in this sequence: a caller recording of a different caller provider
+ * for one or more personas gives exit code 7; a plan with 0 calls sends nothing; a key variable
  * that is not set gives exit code 2; a limit read that fails (of the agent model, then of the
  * caller model), or a selection with no call, gives exit code 7. Only then does it record the
  * selected calls (`recordCallerCalls`). A selected call with no recording gives exit code 8. No
@@ -183,6 +184,9 @@ async function readRemaining(live: RecordLive, apiKey: string, model: string): P
  * the caller model or of the agent model. After an HTTP 429, it prints a line and sends the same
  * request again, a maximum of `RECORD_RATE_LIMIT_MAX_RETRIES` times. The request totals that it
  * prints include each retry.
+ *
+ * A live run does not overwrite or reuse a caller recording of a different caller provider. The
+ * request key holds the model and not the provider, so the plan alone does not find such a file.
  *
  * With `--caller-provider=local`, the caller requests go to the local server of LOCAL_LLM_BASE_URL,
  * with no key. LOCAL_LLM_BASE_URL that is not set or not valid gives exit code 2 before the first
@@ -238,6 +242,14 @@ export async function runCallerRecordCommand(argv: readonly string[], io: CliIo)
   if (!args.live) {
     io.stdout("No request was sent. A live run needs the options --caller and --live.");
     return CLI_EXIT_OK;
+  }
+  const otherProviderIds = await callerRecordingsOfOtherProvider(loaded, callerRecordingsDir, args.callerProvider);
+  if (otherProviderIds.length > 0) {
+    const recordedBy: EvalLlmProvider = local ? "groq" : "local";
+    io.stderr(
+      `The caller recording directory ${callerRecordingsDir} has caller recordings of the caller provider ${recordedBy} for these personas: ${otherProviderIds.join(", ")}. A record run with the caller provider ${args.callerProvider} does not overwrite or reuse them. Give a separate directory with --caller-recordings=<path>. No request was sent.`,
+    );
+    return CLI_EXIT_RECORD_REFUSED;
   }
   if (plan.calls.length === 0) {
     io.stdout("No record request is necessary.");
@@ -310,6 +322,7 @@ export async function runCallerRecordCommand(argv: readonly string[], io: CliIo)
     const result = await recordCallerCalls({
       personas,
       callerRecordingsDir,
+      provider: args.callerProvider,
       createAgentAdapters: (personaId) => live.createAdapters({ apiKey, scenarioId: personaId }),
       createCallerAdapter: createCaller,
       recordedAt: () => (io.now ?? realNow)().toISOString(),

@@ -1,6 +1,7 @@
 import type { LlmAdapter } from "@amadeus/server/src/adapters/types.js";
 import type { SessionConfig } from "@amadeus/server/src/session/types.js";
-import { writeRecording } from "../replay/recording-store.js";
+import type { EvalLlmProvider } from "../llm-provider.js";
+import { readRecording, RecordingFileError, recordingProviderOf, writeRecording } from "../replay/recording-store.js";
 import { RECORD_MAX_CONSECUTIVE_INCOMPLETE, RECORD_TURN_DELAY_MS } from "../record/record-suite.js";
 import {
   pacedAdapter,
@@ -49,6 +50,11 @@ export interface RecordCallerCallsOptions {
   /** The personas to record, in the sequence of the run. */
   readonly personas: readonly LoadedPersona[];
   readonly callerRecordingsDir: string;
+  /**
+   * The provider of the caller model. Default: groq. Each caller recording of the provider local
+   * holds `provider: "local"`. A caller recording of groq holds no provider key.
+   */
+  readonly provider?: EvalLlmProvider;
   /** Makes the agent adapters of one call, in the sequence of `config.llmModels`. */
   readonly createAgentAdapters: (personaId: string) => readonly LlmAdapter[];
   /** Makes the adapter of the caller model for one call. */
@@ -114,6 +120,32 @@ function errorText(err: unknown): string {
 }
 
 /**
+ * Gives the IDs of the personas that have a valid caller recording of a different caller provider,
+ * in the input sequence. A recording with no provider key counts as groq (`recordingProviderOf`). A
+ * missing file and a file that is not valid give no ID: a record run can write them again.
+ */
+export async function callerRecordingsOfOtherProvider(
+  personas: readonly Pick<LoadedPersona, "file" | "persona">[],
+  callerRecordingsDir: string,
+  provider: EvalLlmProvider,
+): Promise<string[]> {
+  const ids: string[] = [];
+  for (const { file, persona } of personas) {
+    try {
+      const recording = await readRecording(callerRecordingFileFor(file, callerRecordingsDir));
+      if (recording !== null && recordingProviderOf(recording) !== provider) {
+        ids.push(persona.id);
+      }
+    } catch (err) {
+      if (!(err instanceof RecordingFileError)) {
+        throw err;
+      }
+    }
+  }
+  return ids;
+}
+
+/**
  * Records the simulated calls in sequence, one at a time (`recordCallerCall` with
  * `stopAfterIncompleteStream`), and writes each complete recording directly after its call. A run
  * that stops early thus keeps the complete recordings. A call with a stream that is not complete
@@ -133,6 +165,7 @@ export async function recordCallerCalls(options: RecordCallerCallsOptions): Prom
   const maxConsecutiveIncomplete = options.maxConsecutiveIncomplete ?? RECORD_MAX_CONSECUTIVE_INCOMPLETE;
   const maxRateLimitRetries = options.maxRateLimitRetries ?? RECORD_RATE_LIMIT_MAX_RETRIES;
   const pacing = options.pacing ?? "virtual";
+  const provider = options.provider ?? "groq";
   const pacer = new RequestPacer({
     now: options.now ?? realNow,
     sleep: options.sleep ?? realRecordSleep,
@@ -217,7 +250,10 @@ export async function recordCallerCalls(options: RecordCallerCallsOptions): Prom
       } else {
         // A write error is not a problem of the call: it stops the record run.
         const recordingFile = callerRecordingFileFor(file, options.callerRecordingsDir);
-        await writeRecording(recordingFile, recorded.recording);
+        await writeRecording(recordingFile, {
+          ...recorded.recording,
+          ...(provider === "groq" ? {} : { provider }),
+        });
         result = { id: persona.id, file, status: "recorded", recordingFile, callerRequests, agentRequests, problems: [] };
       }
       consecutiveIncomplete = result.status === "recorded" ? 0 : consecutiveIncomplete + 1;
