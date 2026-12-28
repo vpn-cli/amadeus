@@ -162,6 +162,7 @@ These are the rules of the second search:
 - It does not run if the user text is empty or is equal to the query of the LLM.
 - It has the same retriever, the same limit of 3 articles and the same minimum score as the first search.
 - It has the same AbortSignal. If the signal is aborted between the 2 searches, the second search does not run.
+- If it fails with an error, the tool gives the not_found result of the first search. No log line shows this error.
 - The 2 searches are 1 tool call. Thus the time limit of the tool (3000 ms) applies to the 2 searches together.
 
 The form of the result does not change. If the second search finds an article, the `query` of the result is the user text.
@@ -177,8 +178,13 @@ The test `apps/server/src/tools/search-help.user-text.test.ts` uses the lexical 
 With each query as the user text, the tool gives the same result as before (n = 50 queries).
 If the first search finds an article, the user text of a different query does not change the result.
 
-The second search has a limit. If the user asks 2 questions in 1 turn, it can find the article of the other question.
-Then the LLM must see that the article does not answer the question. No measurement of this case exists.
+The second search has a limit: it can find a wrong article for a question that no article answers.
+A full question has more words than a short query, and the score is the sum of the words that match.
+For example, no article tells about points. The query "loyalty program" finds nothing.
+But the text "Do I get points when I order items with my account?" gives `damaged-or-wrong-item` the score 4.18 (n = 1 query).
+Of the 8 queries that expect `none`, 1 query finds an article with its full text.
+If the user asks 2 questions in 1 turn, the second search can also find the article of the other question.
+The system prompt tells the LLM to answer only from the articles. No measurement with a real LLM exists for these cases.
 
 ## Config
 
@@ -274,6 +280,7 @@ The task uses only the dependencies that the repo already has. It adds no new de
 - A change of the default retriever. The default stays `lexical` until helpemb-3 and helpemb-4 are done.
 - A CI step that downloads the model. The CI tests use a fake runner and need no model file.
 - A recording of the eval set `agent-tools`, which has turns that need `search_help`. The live record run waits for Vipin. Also not done: scenarios for faithfulness to the articles and for a prompt injection in an article.
+- A stricter rule for an article of the second search. It needs pairs of an LLM query and a user text, also for questions that no article answers.
 - A second live call with the tool, after the repair of the search miss of 2026-12-28. It is a human step.
 - A recording of the eval scenarios with `PROMPT_VERSION=voice-v4` and the help search on. The live record run waits for Vipin.
 - The tool `search_help` with the fake LLM. With the fake LLM, the help search stays off.
