@@ -1178,7 +1178,7 @@ export function createSummaryLlmAdapter(
     const baseUrl = parseLocalLlmBaseUrl(rawBaseUrl);
     const host = new URL(baseUrl).hostname;
     if (!isLoopbackHost(host)) {
-      // Log only the host: the URL can hold a user name or a password.
+      // Log only the host: the query of a URL can hold a key.
       options.logger?.warn(
         { host, detail: "The call text of each summary goes to this host." },
         "call_summary_host_not_loopback",

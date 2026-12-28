@@ -44,9 +44,11 @@ When the summary is on, the server writes the log line `call_summary_on` at the 
 
 A loopback address is `localhost`, an address of 127.0.0.0/8, or ::1. With a loopback address in `LOCAL_LLM_BASE_URL`, the summary request sends no data off the computer of the server.
 
-If the host of `LOCAL_LLM_BASE_URL` is not a loopback address, the server writes 1 warning at the start. The log line is `call_summary_host_not_loopback`. It gives the host, but not the URL, because a URL can hold a password. The server still starts, and the call text of each summary goes to that host.
+If the host of `LOCAL_LLM_BASE_URL` is not a loopback address, the server writes 1 warning at the start. The log line is `call_summary_host_not_loopback`. It gives the host, but not the URL. The server still starts, and the call text of each summary goes to that host.
 
 The check reads only the text of the URL and does no DNS lookup. The server does the check only with `CALL_SUMMARY=on`, a real LLM and `CALL_SUMMARY_PROVIDER=local`.
+
+With the same settings, a user name or a password in `LOCAL_LLM_BASE_URL` stops the server start. The reason is that the HTTP client refuses each request to such a URL. The error does not hold the value.
 
 ### Rollback to an earlier version
 
