@@ -17,11 +17,24 @@ export const LogLevelSchema = z.enum([
   "silent",
 ]);
 
+/** The default of DATA_RETENTION_DAYS: 0, the server deletes nothing. */
+export const DEFAULT_DATA_RETENTION_DAYS = 0;
+
+export const DATA_RETENTION_DAYS_MESSAGE =
+  "DATA_RETENTION_DAYS must be an integer of 0 or more, written with digits only, or no value.";
+
 const ServerEnvSchema = z.object({
   PORT: z.coerce.number().int().min(0).max(65535).default(8787),
   HOST: z.string().trim().min(1).default("127.0.0.1"),
   LOG_LEVEL: LogLevelSchema.default("info"),
   SESSION_CONNECT_TTL_MS: z.coerce.number().int().positive().default(60_000),
+  DATA_RETENTION_DAYS: z
+    .string()
+    .trim()
+    .regex(/^\d+$/, DATA_RETENTION_DAYS_MESSAGE)
+    .transform(Number)
+    .refine(Number.isSafeInteger, DATA_RETENTION_DAYS_MESSAGE)
+    .optional(),
 });
 
 export interface ServerConfig {
@@ -32,6 +45,8 @@ export interface ServerConfig {
   readonly sessionConnectTtlMs: number;
   /** SESSION_DATA_TTL_MS: the life of the token at the routes that return call data. */
   readonly sessionDataTtlMs: number;
+  /** DATA_RETENTION_DAYS: the days that the server keeps the data of a call. 0 = off. */
+  readonly dataRetentionDays: number;
 }
 
 /** The default of SESSION_DATA_TTL_MS: 24 h. */
@@ -72,6 +87,16 @@ export function assertSessionDataTtl(sessionConnectTtlMs: number, sessionDataTtl
 }
 
 /**
+ * Throws when the retention days are not a safe integer of 0 or more.
+ * loadConfig uses it, so a wrong value stops the server start.
+ */
+export function assertDataRetentionDays(days: number): void {
+  if (!Number.isSafeInteger(days) || days < 0) {
+    throw new Error(DATA_RETENTION_DAYS_MESSAGE);
+  }
+}
+
+/**
  * Parses and validates server runtime configuration from environment variables.
  */
 export function loadConfig(
@@ -85,10 +110,17 @@ export function loadConfig(
       env.SESSION_CONNECT_TTL_MS === ""
         ? undefined
         : env.SESSION_CONNECT_TTL_MS,
+    // No value, an empty value and spaces only give the default.
+    DATA_RETENTION_DAYS:
+      env.DATA_RETENTION_DAYS === undefined || env.DATA_RETENTION_DAYS.trim() === ""
+        ? undefined
+        : env.DATA_RETENTION_DAYS,
   });
 
   const sessionDataTtlMs = parseSessionDataTtlMs(env.SESSION_DATA_TTL_MS);
   assertSessionDataTtl(parsed.SESSION_CONNECT_TTL_MS, sessionDataTtlMs);
+  const dataRetentionDays = parsed.DATA_RETENTION_DAYS ?? DEFAULT_DATA_RETENTION_DAYS;
+  assertDataRetentionDays(dataRetentionDays);
 
   return {
     port: parsed.PORT,
@@ -96,6 +128,7 @@ export function loadConfig(
     logLevel: parsed.LOG_LEVEL,
     sessionConnectTtlMs: parsed.SESSION_CONNECT_TTL_MS,
     sessionDataTtlMs,
+    dataRetentionDays,
   };
 }
 
