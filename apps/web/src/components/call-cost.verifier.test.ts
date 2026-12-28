@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { describeCallCost, formatUsd, parseCallCostBody, type CallCostBody, type CallCostLine } from "./call-cost.js";
 import { COST_EMPTY, COST_KNOWN, COST_SESSION_ID, COST_UNKNOWN } from "./CallCost.fixtures.js";
 
-const ZERO = { stt_audio_ms: 0, llm_prompt_tokens: 0, llm_completion_tokens: 0, llm_requests: 0, tts_chars: 0 };
+const ZERO = { stt_audio_ms: 0, llm_prompt_tokens: 0, llm_completion_tokens: 0, llm_requests: 0, llm_requests_without_usage: 0, tts_chars: 0 };
 
 function line(patch: Partial<CallCostLine>): CallCostLine {
   return { stage: "stt", adapter: "a-stt", model: "", cost_usd: 0.001, unknown_reason: null, ...ZERO, ...patch };
@@ -150,8 +150,8 @@ describe("describeCallCost (verifier, S2)", () => {
     expect(view.lines.map((l) => l.known)).toEqual([false, false, false]);
   });
 
-  it("describes COST_EMPTY with a total of 0 and no line", () => {
-    expect(describeCallCost(COST_EMPTY)).toEqual({ total: "0.000000 USD", totalKnown: true, perMinute: "0.000000 USD", lines: [] });
+  it("describes COST_EMPTY with an unknown total and no line", () => {
+    expect(describeCallCost(COST_EMPTY)).toEqual({ total: "unknown: no usage is stored", totalKnown: false, perMinute: "unknown: the total is unknown", lines: [] });
   });
 
   const TOTALS: ReadonlyArray<readonly [string, CallCostBody, string, string]> = [
@@ -286,6 +286,7 @@ describe("parseCallCostBody (verifier, S2)", () => {
         "llm_completion_tokens",
         "llm_prompt_tokens",
         "llm_requests",
+        "llm_requests_without_usage",
         "model",
         "stage",
         "stt_audio_ms",

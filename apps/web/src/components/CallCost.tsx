@@ -48,7 +48,7 @@ export function CallCost({ cost }: CallCostProps) {
           <dt className={LABEL}>Cost for each minute</dt>
           <dd
             data-testid="call-cost-per-minute"
-            className={cost.usd_per_minute !== null ? AMOUNT_KNOWN : AMOUNT_UNKNOWN}
+            className={view.totalKnown && cost.usd_per_minute !== null ? AMOUNT_KNOWN : AMOUNT_UNKNOWN}
           >
             {view.perMinute}
           </dd>

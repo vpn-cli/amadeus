@@ -55,6 +55,7 @@ const LINE_KEYS = [
   "llm_prompt_tokens",
   "llm_completion_tokens",
   "llm_requests",
+  "llm_requests_without_usage",
   "tts_chars",
 ];
 
@@ -150,6 +151,7 @@ function knownBody(sessionId: string, factor = 1) {
         llm_prompt_tokens: 0,
         llm_completion_tokens: 0,
         llm_requests: 0,
+        llm_requests_without_usage: 0,
         tts_chars: 0,
       },
       {
@@ -162,6 +164,7 @@ function knownBody(sessionId: string, factor = 1) {
         llm_prompt_tokens: 65,
         llm_completion_tokens: 32,
         llm_requests: 2,
+        llm_requests_without_usage: 0,
         tts_chars: 0,
       },
       {
@@ -174,6 +177,7 @@ function knownBody(sessionId: string, factor = 1) {
         llm_prompt_tokens: 0,
         llm_completion_tokens: 0,
         llm_requests: 0,
+        llm_requests_without_usage: 0,
         tts_chars: 62,
       },
     ],
@@ -384,6 +388,7 @@ describe("GET /sessions/:id/cost", () => {
           llm_prompt_tokens: 0,
           llm_completion_tokens: 0,
           llm_requests: 0,
+          llm_requests_without_usage: 0,
           tts_chars: 0,
         },
         {
@@ -396,6 +401,7 @@ describe("GET /sessions/:id/cost", () => {
           llm_prompt_tokens: 65,
           llm_completion_tokens: 32,
           llm_requests: 2,
+          llm_requests_without_usage: 0,
           tts_chars: 0,
         },
         {
@@ -408,6 +414,7 @@ describe("GET /sessions/:id/cost", () => {
           llm_prompt_tokens: 0,
           llm_completion_tokens: 0,
           llm_requests: 0,
+          llm_requests_without_usage: 0,
           tts_chars: 62,
         },
       ],

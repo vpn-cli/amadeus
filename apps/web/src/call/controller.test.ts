@@ -6,6 +6,8 @@ import {
 } from "@amadeus/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CreateMicVadDetectorOptions } from "../audio/vad-detector.js";
+import { COST_KNOWN } from "../components/CallCost.fixtures.js";
+import type { CallCostBody } from "../components/call-cost.js";
 import { VoiceCallController, resolveInitialMode } from "./controller.js";
 
 vi.mock("@ricky0123/vad-web", () => ({
@@ -16,6 +18,9 @@ vi.mock("@ricky0123/vad-web", () => ({
     })),
   },
 }));
+
+/** The second argument of each cost call of fetch (GET /sessions/<id>/cost). */
+const WITH_SIGNAL = { signal: expect.any(AbortSignal) as AbortSignal };
 
 interface MockGainParam {
   value: number;
@@ -693,8 +698,13 @@ describe("VoiceCallController (agent mode, captions, state)", () => {
     });
 
     await ctrl.loadTranscript();
-    expect(harness.fetchMock).toHaveBeenLastCalledWith(
+    expect(harness.fetchMock).toHaveBeenNthCalledWith(
+      2,
       "/sessions/11111111-1111-4111-8111-111111111111",
+    );
+    expect(harness.fetchMock).toHaveBeenLastCalledWith(
+      "/sessions/11111111-1111-4111-8111-111111111111/cost",
+      WITH_SIGNAL,
     );
     expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
     expect(ctrl.getSnapshot().transcriptData?.transcript).toHaveLength(2);
@@ -1288,8 +1298,12 @@ describe("VoiceCallController (session token)", () => {
     mockTranscript(harness, 200, TRANSCRIPT_BODY);
     await ctrl.loadTranscript();
 
-    const lastCall = harness.fetchMock.mock.calls.at(-1)!;
-    expect(lastCall).toEqual([`/sessions/${SESSION_ID}`]);
+    const sessionCall = harness.fetchMock.mock.calls.at(-2)!;
+    expect(sessionCall).toEqual([`/sessions/${SESSION_ID}`]);
+    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([
+      `/sessions/${SESSION_ID}/cost`,
+      WITH_SIGNAL,
+    ]);
     expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
 
     ctrl.unmount();
@@ -1346,8 +1360,12 @@ describe("VoiceCallController (session token)", () => {
     mockTranscript(harness, 200, TRANSCRIPT_BODY);
     await ctrl.loadTranscript();
 
-    const lastCall = harness.fetchMock.mock.calls.at(-1)!;
-    expect(lastCall).toEqual([`/sessions/${SESSION_ID}?token=${ENCODED_TOKEN}`]);
+    const sessionCall = harness.fetchMock.mock.calls.at(-2)!;
+    expect(sessionCall).toEqual([`/sessions/${SESSION_ID}?token=${ENCODED_TOKEN}`]);
+    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([
+      `/sessions/${SESSION_ID}/cost?token=${ENCODED_TOKEN}`,
+      WITH_SIGNAL,
+    ]);
     expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
     expect(ctrl.getSnapshot().transcriptError).toBeNull();
 
@@ -1401,8 +1419,12 @@ describe("VoiceCallController (session token)", () => {
       session: { ...TRANSCRIPT_BODY.session, id: secondId },
     });
     await ctrl.loadTranscript();
-    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([
+    expect(harness.fetchMock.mock.calls.at(-2)).toEqual([
       `/sessions/${secondId}`,
+    ]);
+    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([
+      `/sessions/${secondId}/cost`,
+      WITH_SIGNAL,
     ]);
 
     ctrl.unmount();
@@ -1674,6 +1696,8 @@ describe("VoiceCallController (the key summary of GET /sessions/<id>)", () => {
     vi.unstubAllGlobals();
   });
 
+  const COST_CALL = [`/sessions/${SESSION_ID}/cost`, WITH_SIGNAL];
+
   async function loadWithBody(body: unknown) {
     const harness = setupMocks();
     const ctrl = new VoiceCallController();
@@ -1689,40 +1713,46 @@ describe("VoiceCallController (the key summary of GET /sessions/<id>)", () => {
       json: async () => body,
     });
     await ctrl.loadTranscript();
-    expect(harness.fetchMock).toHaveBeenLastCalledWith(`/sessions/${SESSION_ID}`);
+    expect(harness.fetchMock).toHaveBeenNthCalledWith(2, `/sessions/${SESSION_ID}`);
     const snapshot = ctrl.getSnapshot();
+    // Each call of fetch after POST /sessions and GET /sessions/<id>.
+    const costCalls = harness.fetchMock.mock.calls.slice(2);
     ctrl.unmount();
-    return snapshot;
+    return { snap: snapshot, costCalls };
   }
 
   it("loads a response with an ok summary and keeps the summary in transcriptData", async () => {
-    const snap = await loadWithBody({ ...BODY_WITH_NO_SUMMARY, summary: OK_SUMMARY });
+    const { snap, costCalls } = await loadWithBody({ ...BODY_WITH_NO_SUMMARY, summary: OK_SUMMARY });
     expect(snap.transcriptStatus).toBe("loaded");
     expect(snap.transcriptError).toBeNull();
     expect(snap.transcriptData?.summary).toEqual(OK_SUMMARY);
+    expect(costCalls).toEqual([COST_CALL]);
   });
 
   it("loads a response with summary null", async () => {
-    const snap = await loadWithBody({ ...BODY_WITH_NO_SUMMARY, summary: null });
+    const { snap, costCalls } = await loadWithBody({ ...BODY_WITH_NO_SUMMARY, summary: null });
     expect(snap.transcriptStatus).toBe("loaded");
     expect(snap.transcriptData?.summary).toBeNull();
+    expect(costCalls).toEqual([COST_CALL]);
   });
 
   it("loads a response with no key summary, because the field is optional", async () => {
-    const snap = await loadWithBody(BODY_WITH_NO_SUMMARY);
+    const { snap, costCalls } = await loadWithBody(BODY_WITH_NO_SUMMARY);
     expect(snap.transcriptStatus).toBe("loaded");
     expect(snap.transcriptData).not.toBeNull();
     expect("summary" in (snap.transcriptData ?? {})).toBe(false);
+    expect(costCalls).toEqual([COST_CALL]);
   });
 
   it("shows the error of today for a summary with a wrong status", async () => {
-    const snap = await loadWithBody({
+    const { snap, costCalls } = await loadWithBody({
       ...BODY_WITH_NO_SUMMARY,
       summary: { ...OK_SUMMARY, status: "done" },
     });
     expect(snap.transcriptStatus).toBe("error");
     expect(snap.transcriptError).toBe("Invalid session transcript response.");
     expect(snap.transcriptData).toBeNull();
+    expect(costCalls).toEqual([]);
   });
 });
 
@@ -1846,6 +1876,7 @@ describe("VoiceCallController (second request for a null summary)", () => {
   const DELAY_MS = 3000;
   const TOKEN = "v1.1767225600000.Ab+c/d=e&f?g#h";
   const TOKEN_URL = `/sessions/${SESSION_ID}?token=v1.1767225600000.Ab%2Bc%2Fd%3De%26f%3Fg%23h`;
+  const TOKEN_COST_URL = `/sessions/${SESSION_ID}/cost?token=v1.1767225600000.Ab%2Bc%2Fd%3De%26f%3Fg%23h`;
 
   function bodyFor(sessionId: string): Record<string, unknown> {
     return {
@@ -1985,8 +2016,9 @@ describe("VoiceCallController (second request for a null summary)", () => {
     await vi.advanceTimersByTimeAsync(1);
     await settle();
     expect(getCount(harness, SESSION_URL)).toBe(2);
-    expect(harness.fetchMock).toHaveBeenLastCalledWith(SESSION_URL);
-    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([SESSION_URL]);
+    expect(harness.fetchMock).toHaveBeenNthCalledWith(4, SESSION_URL);
+    expect(harness.fetchMock.mock.calls.at(-2)).toEqual([SESSION_URL]);
+    expect(harness.fetchMock.mock.calls.at(-1)).toEqual([`${SESSION_URL}/cost`, WITH_SIGNAL]);
 
     ctrl.unmount();
   });
@@ -2155,7 +2187,12 @@ describe("VoiceCallController (second request for a null summary)", () => {
     await settle();
 
     const getCalls = harness.fetchMock.mock.calls.filter((call) => call[0] !== "/sessions");
-    expect(getCalls).toEqual([[TOKEN_URL], [TOKEN_URL]]);
+    expect(getCalls).toEqual([
+      [TOKEN_URL],
+      [TOKEN_COST_URL, WITH_SIGNAL],
+      [TOKEN_URL],
+      [TOKEN_COST_URL, WITH_SIGNAL],
+    ]);
 
     ctrl.unmount();
   });
@@ -2211,6 +2248,400 @@ describe("VoiceCallController (second request for a null summary)", () => {
     await settle();
     expect(ctrl.getSnapshot().transcriptData).toBeNull();
     expect(ctrl.getSnapshot().transcriptStatus).toBe("idle");
+
+    ctrl.unmount();
+  });
+});
+
+describe("VoiceCallController (the cost of the saved call)", () => {
+  const SESSION_ID = COST_KNOWN.session_id;
+  const NEW_SESSION_ID = "22222222-2222-4222-8222-222222222222";
+  const SESSION_URL = `/sessions/${SESSION_ID}`;
+  const COST_URL = `/sessions/${SESSION_ID}/cost`;
+  const DELAY_MS = 3000;
+  const TOKEN = "v1.1767225600000.Ab+c/d=e&f?g#h";
+  const ENCODED_TOKEN = "v1.1767225600000.Ab%2Bc%2Fd%3De%26f%3Fg%23h";
+
+  const OK_SUMMARY = {
+    status: "ok",
+    intent: "Check an order",
+    orders: [{ order_id: "1042", status: "shipped" }],
+    result: "The agent gave the status of order 1042.",
+    follow_up: null,
+    model: "fake:summary",
+    prompt_version: "summary-v1",
+    reason: null,
+    created_at: 6000,
+  };
+
+  /** The cost after the server stored the usage of the summary request. */
+  const LATER_COST: CallCostBody = { ...COST_KNOWN, total_usd: 0.0567, usd_per_minute: 0.5916 };
+
+  interface MockResponse {
+    ok: boolean;
+    status: number;
+    json: () => Promise<unknown>;
+  }
+  type Reply = () => Promise<MockResponse>;
+
+  function reply(status: number, body: unknown): Reply {
+    return async () => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    });
+  }
+
+  const rejectedFetch: Reply = () => Promise.reject(new Error("network down"));
+
+  /** A reply that stays open until resolve(). It ignores the abort signal, so a late result can come. */
+  function openReply(): { reply: Reply; resolve: (status: number, body: unknown) => Promise<void> } {
+    let settleReply: (value: MockResponse) => void = () => {};
+    const pending = new Promise<MockResponse>((resolve) => {
+      settleReply = resolve;
+    });
+    return {
+      reply: () => pending,
+      resolve: async (status, body) => {
+        settleReply(await reply(status, body)());
+        await settle();
+      },
+    };
+  }
+
+  function sessionReply(summary: unknown, sessionId: string = SESSION_ID): Reply {
+    return reply(200, {
+      session: {
+        id: sessionId,
+        started_at: 1000,
+        ended_at: 5000,
+        end_reason: "user_end_call",
+        timezone: "UTC",
+        config: {},
+      },
+      transcript: [],
+      metrics: [],
+      errors: [],
+      summary,
+    });
+  }
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 6; i += 1) {
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  }
+
+  interface Replies {
+    /** The replies of POST /sessions, in sequence. */
+    readonly posts?: Reply[];
+    /** The replies of GET /sessions/<id>, in sequence. */
+    readonly sessions: Reply[];
+    /** The replies of GET /sessions/<id>/cost, in sequence. */
+    readonly costs: Reply[];
+  }
+
+  /** Gives each request the next reply of its route. A request with no reply left gets HTTP 599. */
+  function setupRoutes(replies: Replies): ControllerTestHarness {
+    const harness = setupMocks();
+    const posts = [...(replies.posts ?? [])];
+    const sessions = [...replies.sessions];
+    const costs = [...replies.costs];
+    harness.fetchMock.mockImplementation((url: string) => {
+      if (url === "/sessions") {
+        return (posts.shift() ?? reply(201, { session_id: SESSION_ID }))();
+      }
+      const queue = url.split("?")[0]!.endsWith("/cost") ? costs : sessions;
+      return (queue.shift() ?? reply(599, null))();
+    });
+    return harness;
+  }
+
+  /** Starts a call, ends it and closes its socket. */
+  async function runCall(
+    harness: ControllerTestHarness,
+    ctrl: VoiceCallController,
+    sessionId: string = SESSION_ID,
+  ): Promise<void> {
+    await ctrl.startCall();
+    const ws = harness.sockets.at(-1)!;
+    ws.readyState = 1;
+    ws.onopen?.(new Event("open"));
+    sendServerJson(ws, {
+      type: "session_ready",
+      session_id: sessionId,
+      protocol_version: PROTOCOL_VERSION,
+      timezone: "UTC",
+    });
+    sendServerJson(ws, { type: "call_ended", reason: "user_end_call" });
+    ws.close(1000, "");
+    await settle();
+  }
+
+  async function endedCall(
+    replies: Replies,
+  ): Promise<{ harness: ControllerTestHarness; ctrl: VoiceCallController }> {
+    const harness = setupRoutes(replies);
+    const ctrl = new VoiceCallController();
+    await runCall(harness, ctrl);
+    return { harness, ctrl };
+  }
+
+  function getCalls(harness: ControllerTestHarness): unknown[][] {
+    return harness.fetchMock.mock.calls.filter((call) => call[0] !== "/sessions");
+  }
+
+  function getUrls(harness: ControllerTestHarness): unknown[] {
+    return getCalls(harness).map((call) => call[0]);
+  }
+
+  /** For each cost request, in sequence: true if its signal is aborted. */
+  function abortedCosts(harness: ControllerTestHarness): boolean[] {
+    return getCalls(harness)
+      .filter((call) => call[1] !== undefined)
+      .map((call) => (call[1] as { signal: AbortSignal }).signal.aborted);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("sends one cost request after a load with a summary object, and no more in the next 60000 ms", async () => {
+    const { harness, ctrl } = await endedCall({
+      sessions: [sessionReply(OK_SUMMARY)],
+      costs: [reply(200, COST_KNOWN)],
+    });
+    expect(ctrl.getSnapshot().callCost).toEqual({ kind: "idle" });
+    expect(getCalls(harness)).toEqual([]);
+
+    await ctrl.loadTranscript();
+    await settle();
+    expect(getCalls(harness)).toEqual([[SESSION_URL], [COST_URL, WITH_SIGNAL]]);
+    expect(ctrl.getSnapshot().callCost).toEqual({ kind: "ready", cost: COST_KNOWN });
+
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(getCalls(harness)).toEqual([[SESSION_URL], [COST_URL, WITH_SIGNAL]]);
+
+    ctrl.unmount();
+  });
+
+  it("sends the cost request again after the second summary request, and the second cost replaces the first", async () => {
+    const { harness, ctrl } = await endedCall({
+      sessions: [sessionReply(null), sessionReply(OK_SUMMARY)],
+      costs: [reply(200, COST_KNOWN), reply(200, LATER_COST)],
+    });
+    await ctrl.loadTranscript();
+    await vi.advanceTimersByTimeAsync(DELAY_MS - 1);
+    expect(getUrls(harness)).toEqual([SESSION_URL, COST_URL]);
+    expect(ctrl.getSnapshot().callCost).toEqual({ kind: "ready", cost: COST_KNOWN });
+
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    const fourCalls = [
+      [SESSION_URL],
+      [COST_URL, WITH_SIGNAL],
+      [SESSION_URL],
+      [COST_URL, WITH_SIGNAL],
+    ];
+    expect(getCalls(harness)).toEqual(fourCalls);
+    expect(ctrl.getSnapshot().callCost).toEqual({ kind: "ready", cost: LATER_COST });
+
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(getCalls(harness)).toEqual(fourCalls);
+
+    ctrl.unmount();
+  });
+
+  it("does not delay the transcript or the late summary while a cost request is open", async () => {
+    const firstCost = openReply();
+    const { harness, ctrl } = await endedCall({
+      sessions: [sessionReply(null), sessionReply(OK_SUMMARY)],
+      costs: [firstCost.reply, openReply().reply],
+    });
+    // If loadTranscript waited for the cost, this await would not end.
+    await ctrl.loadTranscript();
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("loaded");
+    expect(ctrl.getSnapshot().callCost).toEqual({ kind: "idle" });
+    expect(abortedCosts(harness)).toEqual([false]);
+
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+    expect(ctrl.getSnapshot().transcriptData?.summary).toEqual(OK_SUMMARY);
+    expect(ctrl.getSnapshot().callCost).toEqual({ kind: "idle" });
+    expect(abortedCosts(harness)).toEqual([true, false]);
+
+    const before = ctrl.getSnapshot();
+    await firstCost.resolve(200, COST_KNOWN);
+    expect(ctrl.getSnapshot()).toBe(before);
+
+    ctrl.unmount();
+  });
+
+  const COST_FAILURES: Array<[string, Reply]> = [
+    ["a 404", reply(404, { error: "not_found" })],
+    ["HTTP 500", reply(500, { error: "internal" })],
+    ["a rejected fetch", rejectedFetch],
+    ["a body that the parser rejects", reply(200, { ...COST_KNOWN, lines: "none" })],
+    ["a body with a different session_id", reply(200, { ...COST_KNOWN, session_id: NEW_SESSION_ID })],
+  ];
+
+  it.each(COST_FAILURES)("sets callCost to none and keeps the transcript for %s", async (_name, failure) => {
+    const { ctrl } = await endedCall({ sessions: [sessionReply(OK_SUMMARY)], costs: [failure] });
+    await ctrl.loadTranscript();
+    await settle();
+
+    const snap = ctrl.getSnapshot();
+    expect(snap.callCost).toEqual({ kind: "none" });
+    expect(snap.transcriptStatus).toBe("loaded");
+    expect(snap.transcriptError).toBeNull();
+    expect(snap.transcriptData?.summary).toEqual(OK_SUMMARY);
+
+    ctrl.unmount();
+  });
+
+  it.each(COST_FAILURES)("keeps the first cost when the second cost request gives %s", async (_name, failure) => {
+    const { harness, ctrl } = await endedCall({
+      sessions: [sessionReply(null), sessionReply(null)],
+      costs: [reply(200, COST_KNOWN), failure],
+    });
+    await ctrl.loadTranscript();
+    await settle();
+    const before = ctrl.getSnapshot();
+    expect(before.callCost).toEqual({ kind: "ready", cost: COST_KNOWN });
+
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+    expect(getUrls(harness)).toEqual([SESSION_URL, COST_URL, SESSION_URL, COST_URL]);
+    expect(ctrl.getSnapshot()).toBe(before);
+
+    ctrl.unmount();
+  });
+
+  it("sends the token only in the URL of each cost request", async () => {
+    const { harness, ctrl } = await endedCall({
+      posts: [reply(201, { session_id: SESSION_ID, token: TOKEN, token_expires_at: 1767225600000 })],
+      sessions: [sessionReply(null), sessionReply(OK_SUMMARY)],
+      costs: [reply(200, COST_KNOWN), reply(200, LATER_COST)],
+    });
+    await ctrl.loadTranscript();
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+
+    const costCalls = getCalls(harness).filter((call) => call[1] !== undefined);
+    expect(costCalls).toEqual([
+      [`${COST_URL}?token=${ENCODED_TOKEN}`, WITH_SIGNAL],
+      [`${COST_URL}?token=${ENCODED_TOKEN}`, WITH_SIGNAL],
+    ]);
+    for (const call of costCalls) {
+      expect(Object.keys(call[1] as object)).toEqual(["signal"]);
+    }
+    expect(ctrl.getSnapshot().callCost).toEqual({ kind: "ready", cost: LATER_COST });
+    const json = JSON.stringify(ctrl.getSnapshot());
+    expect(json).not.toContain(TOKEN);
+    expect(json).not.toContain(ENCODED_TOKEN);
+
+    ctrl.unmount();
+  });
+
+  it.each<[string, Reply]>([
+    ["HTTP 500", reply(500, { error: "internal" })],
+    ["a rejected fetch", rejectedFetch],
+    ["a body that the schema rejects", reply(200, { session: null })],
+  ])("sends no cost request after a load that fails with %s", async (_name, failure) => {
+    const { harness, ctrl } = await endedCall({ sessions: [failure], costs: [] });
+    await ctrl.loadTranscript();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(ctrl.getSnapshot().transcriptStatus).toBe("error");
+    expect(ctrl.getSnapshot().callCost).toEqual({ kind: "idle" });
+    expect(getCalls(harness)).toEqual([[SESSION_URL]]);
+
+    ctrl.unmount();
+  });
+
+  it("aborts the open cost request at unmount, and a late cost result changes nothing", async () => {
+    const cost = openReply();
+    const { harness, ctrl } = await endedCall({
+      sessions: [sessionReply(OK_SUMMARY)],
+      costs: [cost.reply],
+    });
+    await ctrl.loadTranscript();
+    expect(abortedCosts(harness)).toEqual([false]);
+    ctrl.unmount();
+    expect(abortedCosts(harness)).toEqual([true]);
+
+    const before = ctrl.getSnapshot();
+    await cost.resolve(200, COST_KNOWN);
+    expect(ctrl.getSnapshot()).toBe(before);
+    expect(before.callCost).toEqual({ kind: "idle" });
+  });
+
+  it("aborts the open cost request when a new call starts, and a late cost result changes nothing", async () => {
+    const cost = openReply();
+    const { harness, ctrl } = await endedCall({
+      posts: [
+        reply(201, { session_id: SESSION_ID }),
+        reply(201, { session_id: NEW_SESSION_ID }),
+      ],
+      sessions: [sessionReply(OK_SUMMARY)],
+      costs: [cost.reply],
+    });
+    await ctrl.loadTranscript();
+    expect(abortedCosts(harness)).toEqual([false]);
+
+    await runCall(harness, ctrl, NEW_SESSION_ID);
+    expect(abortedCosts(harness)).toEqual([true]);
+    const before = ctrl.getSnapshot();
+    await cost.resolve(200, COST_KNOWN);
+    expect(ctrl.getSnapshot()).toBe(before);
+    expect(before.sessionId).toBe(NEW_SESSION_ID);
+    expect(before.callCost).toEqual({ kind: "idle" });
+
+    ctrl.unmount();
+  });
+
+  it("sets callCost to idle when a new call starts", async () => {
+    const { ctrl } = await endedCall({
+      sessions: [sessionReply(OK_SUMMARY)],
+      costs: [reply(200, COST_KNOWN)],
+    });
+    await ctrl.loadTranscript();
+    await settle();
+    expect(ctrl.getSnapshot().callCost).toEqual({ kind: "ready", cost: COST_KNOWN });
+
+    const starting = ctrl.startCall();
+    expect(ctrl.getSnapshot().callCost).toEqual({ kind: "idle" });
+    await starting;
+
+    ctrl.unmount();
+  });
+
+  it("sends no second cost request for the old session when a new call starts before the second session request settles", async () => {
+    const secondSession = openReply();
+    const { harness, ctrl } = await endedCall({
+      posts: [
+        reply(201, { session_id: SESSION_ID }),
+        reply(201, { session_id: NEW_SESSION_ID }),
+      ],
+      sessions: [sessionReply(null), secondSession.reply],
+      costs: [reply(200, COST_KNOWN)],
+    });
+    await ctrl.loadTranscript();
+    await vi.advanceTimersByTimeAsync(DELAY_MS);
+    await settle();
+    expect(getUrls(harness)).toEqual([SESSION_URL, COST_URL, SESSION_URL]);
+
+    await runCall(harness, ctrl, NEW_SESSION_ID);
+    const { json } = await sessionReply(OK_SUMMARY)();
+    await secondSession.resolve(200, await json());
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(getUrls(harness)).toEqual([SESSION_URL, COST_URL, SESSION_URL]);
+    expect(ctrl.getSnapshot().callCost).toEqual({ kind: "idle" });
 
     ctrl.unmount();
   });

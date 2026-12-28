@@ -9,7 +9,7 @@ import {
 } from "./call-cost.js";
 import { COST_EMPTY, COST_KNOWN, COST_UNKNOWN } from "./CallCost.fixtures.js";
 
-const NO_USAGE = { stt_audio_ms: 0, llm_prompt_tokens: 0, llm_completion_tokens: 0, llm_requests: 0, tts_chars: 0 };
+const NO_USAGE = { stt_audio_ms: 0, llm_prompt_tokens: 0, llm_completion_tokens: 0, llm_requests: 0, llm_requests_without_usage: 0, tts_chars: 0 };
 
 function makeLine(patch: Partial<CallCostLine>): CallCostLine {
   return { stage: "stt", adapter: "x-stt", model: "", cost_usd: 0.001, unknown_reason: null, ...NO_USAGE, ...patch };
@@ -28,6 +28,13 @@ function jsonWithLine(patch: Record<string, unknown>): Record<string, unknown> {
   const raw = json();
   const lines = raw.lines as Array<Record<string, unknown>>;
   lines[0] = { ...lines[0], ...patch };
+  return raw;
+}
+
+/** COST_KNOWN as plain JSON data, with a first line that does not have the key. */
+function jsonWithLineWithout(key: string): Record<string, unknown> {
+  const raw = json();
+  delete (raw.lines as Array<Record<string, unknown>>)[0]![key];
   return raw;
 }
 
@@ -84,11 +91,11 @@ describe("describeCallCost", () => {
     ]);
   });
 
-  it("gives a total of 0 and no line for COST_EMPTY", () => {
+  it("gives an unknown total and no line for COST_EMPTY", () => {
     expect(describeCallCost(COST_EMPTY)).toEqual({
-      total: "0.000000 USD",
-      totalKnown: true,
-      perMinute: "0.000000 USD",
+      total: "unknown: no usage is stored",
+      totalKnown: false,
+      perMinute: "unknown: the total is unknown",
       lines: [],
     });
   });
@@ -146,6 +153,13 @@ describe("describeCallCost", () => {
       "unknown",
     ],
     [
+      "a known total of 0 with 1 line",
+      makeBody({ total_usd: 0, usd_per_minute: 0, lines: [makeLine({ cost_usd: 0 })] }),
+      "0.000000 USD",
+      true,
+      "0.000000 USD",
+    ],
+    [
       "a total above 0 and below 0.000001 USD",
       makeBody({ total_usd: 4e-7, usd_per_minute: 4e-7 }),
       "less than 0.000001 USD",
@@ -175,6 +189,44 @@ describe("describeCallCost", () => {
       "an llm line with no model",
       makeLine({ stage: "llm", adapter: "local-llm", model: "", llm_prompt_tokens: 0, llm_completion_tokens: 2, llm_requests: 2 }),
       { stage: "LLM", name: "local-llm", quantity: "0 prompt tokens, 2 completion tokens, 2 requests", cost: "0.001000 USD", known: true },
+    ],
+    [
+      "an llm line with 1 of 3 requests with no usage",
+      makeLine({
+        stage: "llm",
+        adapter: "groq",
+        model: "m-1",
+        llm_prompt_tokens: 65,
+        llm_completion_tokens: 32,
+        llm_requests: 3,
+        llm_requests_without_usage: 1,
+      }),
+      {
+        stage: "LLM",
+        name: "groq m-1",
+        quantity: "65 prompt tokens, 32 completion tokens, 3 requests, 1 with no usage",
+        cost: "0.001000 USD",
+        known: true,
+      },
+    ],
+    [
+      "an llm line with a usage report for each request",
+      makeLine({
+        stage: "llm",
+        adapter: "groq",
+        model: "m-1",
+        llm_prompt_tokens: 65,
+        llm_completion_tokens: 32,
+        llm_requests: 3,
+        llm_requests_without_usage: 0,
+      }),
+      {
+        stage: "LLM",
+        name: "groq m-1",
+        quantity: "65 prompt tokens, 32 completion tokens, 3 requests",
+        cost: "0.001000 USD",
+        known: true,
+      },
     ],
     [
       "a tts line with 1 character and a price that is not confirmed",
@@ -242,6 +294,9 @@ describe("parseCallCostBody", () => {
     ["a negative counter", jsonWithLine({ tts_chars: -0.5 })],
     ["a counter as a string", jsonWithLine({ stt_audio_ms: "2400" })],
     ["an adapter that is not a string", jsonWithLine({ adapter: 1 })],
+    ["a line with no llm_requests_without_usage", jsonWithLineWithout("llm_requests_without_usage")],
+    ["a negative llm_requests_without_usage", jsonWithLine({ llm_requests_without_usage: -1 })],
+    ["llm_requests_without_usage as a string", jsonWithLine({ llm_requests_without_usage: "1" })],
   ];
   it.each(BAD_BODIES)("gives null and does not throw for %s", (_label, raw) => {
     expect(() => parseCallCostBody(raw)).not.toThrow();

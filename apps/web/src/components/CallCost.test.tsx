@@ -68,11 +68,29 @@ describe("CallCost", () => {
 
   it("shows the empty line and no table for COST_EMPTY", () => {
     const root = show(COST_EMPTY);
-    expect(textOf(root, "call-cost-total")).toBe("0.000000 USD");
-    expect(textOf(root, "call-cost-per-minute")).toBe("0.000000 USD");
+    expect(textOf(root, "call-cost-total")).toBe("unknown: no usage is stored");
+    expect(textOf(root, "call-cost-per-minute")).toBe("unknown: the total is unknown");
     expect(root.querySelector('[data-testid="call-cost-lines"]')).toBeNull();
     expect(root.querySelectorAll('[data-testid="call-cost-line"]')).toHaveLength(0);
     expect(textOf(root, "call-cost-empty")).toBe("No usage is stored for this call");
+  });
+
+  it("shows no amount of 0 USD for COST_EMPTY", () => {
+    const root = show(COST_EMPTY);
+    expect(root.querySelector('[data-testid="call-cost"]')?.getAttribute("data-total-known")).toBe("false");
+    expect(root.textContent).not.toContain("0.000000 USD");
+  });
+
+  it("shows the count of LLM requests with no usage in the usage text of the LLM row", () => {
+    const root = show({
+      ...COST_KNOWN,
+      lines: COST_KNOWN.lines.map((line) => (line.stage === "llm" ? { ...line, llm_requests_without_usage: 1 } : line)),
+    });
+    const row = root.querySelector('[data-testid="call-cost-line"][data-stage="llm"]');
+    expect(row).not.toBeNull();
+    expect(textOf(row!, "call-cost-line-quantity")).toBe(
+      "65 prompt tokens, 32 completion tokens, 3 requests, 1 with no usage",
+    );
   });
 
   it("shows an adapter that looks like HTML as text only", () => {

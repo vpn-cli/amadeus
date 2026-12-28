@@ -41,6 +41,7 @@ const LINE_KEYS = [
   "llm_prompt_tokens",
   "llm_completion_tokens",
   "llm_requests",
+  "llm_requests_without_usage",
   "tts_chars",
 ];
 const BAD_ID_BODY = { error: "bad_request", message: "Malformed session id" };
@@ -143,6 +144,7 @@ function knownBody(sessionId: string, factor = 1) {
         llm_prompt_tokens: 0,
         llm_completion_tokens: 0,
         llm_requests: 0,
+        llm_requests_without_usage: 0,
         tts_chars: 0,
       },
       {
@@ -155,6 +157,7 @@ function knownBody(sessionId: string, factor = 1) {
         llm_prompt_tokens: 65,
         llm_completion_tokens: 32,
         llm_requests: 3,
+        llm_requests_without_usage: 1,
         tts_chars: 0,
       },
       {
@@ -167,6 +170,7 @@ function knownBody(sessionId: string, factor = 1) {
         llm_prompt_tokens: 0,
         llm_completion_tokens: 0,
         llm_requests: 0,
+        llm_requests_without_usage: 0,
         tts_chars: 62,
       },
     ],
@@ -304,7 +308,7 @@ describe("cost route of the plan (verifier, S1)", () => {
   }
 
   describe("toCallCostResponse", () => {
-    it("gives the 6 keys of the body and the 10 keys of each line, in the order of the plan, with no other key", () => {
+    it("gives the 6 keys of the body and the 11 keys of each line, in the order of the plan, with no other key", () => {
       const rows = [
         row(1, "stt", "fake-stt", "", { sttAudioMs: 1_000, sttSource: "adapter" }),
         row(2, "stt", "fake-stt", "", { sttAudioMs: 500 }),
@@ -342,6 +346,7 @@ describe("cost route of the plan (verifier, S1)", () => {
           llm_prompt_tokens: line.llmPromptTokens,
           llm_completion_tokens: line.llmCompletionTokens,
           llm_requests: line.llmRequests,
+          llm_requests_without_usage: line.llmRequestsWithoutUsage,
           tts_chars: line.ttsChars,
         })),
       });

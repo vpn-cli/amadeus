@@ -10,6 +10,7 @@ const NO_USAGE = {
   llm_prompt_tokens: 0,
   llm_completion_tokens: 0,
   llm_requests: 0,
+  llm_requests_without_usage: 0,
   tts_chars: 0,
 } as const;
 

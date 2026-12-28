@@ -24,6 +24,8 @@ export interface CallCostResponseLine {
   readonly llm_prompt_tokens: number;
   readonly llm_completion_tokens: number;
   readonly llm_requests: number;
+  /** The LLM requests that ended with no usage report. If it is above 0, cost_usd can be too low. */
+  readonly llm_requests_without_usage: number;
   readonly tts_chars: number;
 }
 
@@ -66,6 +68,7 @@ export function toCallCostResponse(
       llm_prompt_tokens: line.llmPromptTokens,
       llm_completion_tokens: line.llmCompletionTokens,
       llm_requests: line.llmRequests,
+      llm_requests_without_usage: line.llmRequestsWithoutUsage,
       tts_chars: line.ttsChars,
     })),
   };

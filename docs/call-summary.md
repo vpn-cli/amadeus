@@ -271,13 +271,16 @@ A test gives a summary with HTML tags and an HTML link, and the view shows that 
 The server starts the summary request when the WebSocket of the call closes. It stores the row only after the reply of the LLM.
 Thus a person can open the transcript before the row exists, and then `summary` is null.
 For a null summary, the client sends one automatic `GET /sessions/:id` request 3000 ms after the load.
-The delay is `SUMMARY_REFETCH_DELAY_MS` in `apps/web/src/call/controller.ts`.
+The delay is `SUMMARY_REFETCH_DELAY_MS` in `apps/web/src/call/session-data.ts`.
 The client sends a maximum of one automatic request for each call.
 It sends no automatic request when the summary is an object, when the body has no key `summary`, or when the load failed.
 
 The automatic request shows no loading state. If it gives a summary object, the view shows that summary.
 If the request fails or gives null again, the view does not change. A summary that the server stores later shows after a second click on 'View transcript'.
-With `CALL_SUMMARY` off, the summary is always null. Thus the client sends 1 more request for each call, and the view does not change.
+With `CALL_SUMMARY` off, the summary is always null. Thus the client sends a maximum of 1 more session request for each call, and the view does not change.
+
+If no new call started and the page is open, the client also loads the cost again after the automatic request. See [call-cost.md](call-cost.md#cost-in-the-web-client).
+For a null summary, the call inspector also sends one second `GET /sessions/:id` request with the same delay, if its page stays open. See [call-inspector.md](call-inspector.md).
 
 The value 3000 ms is a design value. It is not measured, because the live check is not done.
 The request runs after the call, so it is not an operation of a turn. It has no AbortSignal of a turn.
@@ -301,7 +304,7 @@ The e2e job of CI does not run this command. The default agent e2e run (the scri
 ## Limits
 
 - The web client shows the summary in the saved transcript view, after a click on 'View transcript'. The call inspector also shows the stored summary. See [call-inspector.md](call-inspector.md).
-- The web client sends a maximum of one automatic second request for each call. The call inspector sends no second request.
+- The call screen sends a maximum of one automatic second session request for each call. The call inspector sends a maximum of one for each load of the page.
 - The summary e2e run is not a step of CI.
 - The delay of 3000 ms of the second request is not measured.
 - The eval of the summary quality uses 9 fixtures, not real calls, and it has no recorded reply yet. See [packages/evals/README.md](../packages/evals/README.md), section 'Summary quality'.

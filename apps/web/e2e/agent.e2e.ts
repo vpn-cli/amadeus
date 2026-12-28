@@ -979,6 +979,30 @@ async function main(): Promise<void> {
         { timeout: 10000, polling: 100 },
       );
 
+      // The cost of the saved call, below the transcript view. The page loads
+      // it after the saved session, in both modes.
+      await page.waitForSelector(
+        '[data-testid="saved-call-cost"][data-cost-state="ready"]',
+        { timeout: 10000 },
+      );
+      const savedCost = page.getByTestId("saved-call-cost");
+      const savedCostTotal =
+        (await savedCost.getByTestId("call-cost-total").textContent())?.trim() ??
+        "";
+      const savedCostText = (await savedCost.textContent()) ?? "";
+      // On a phone, each cost is in view: the box of the cost lines has no sideways scroll.
+      const callViewport = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 844 });
+      const savedCostBox = await savedCost
+        .getByTestId("call-cost-lines")
+        .evaluate((table) => ({
+          scroll: table.parentElement?.scrollWidth ?? -1,
+          client: table.parentElement?.clientWidth ?? -2,
+        }));
+      if (callViewport !== null) {
+        await page.setViewportSize(callViewport);
+      }
+
       // The call summary of the view. In summary mode, the run waits for the
       // summary before its own GET /sessions/:id below, so that the row is
       // stored. In default mode, the run adds no wait.
@@ -1243,6 +1267,48 @@ async function main(): Promise<void> {
       assert(
         sessionGets === 1 || sessionGets === 2,
         `Expected 1 or 2 GET ${sessionPath} requests of the page, got ${sessionGets}`,
+      );
+
+      // The cost of the call screen: 1 request after the load of the saved
+      // session, and 1 more if the page sent the second session request.
+      const costGets = pageRequests.filter(
+        (r) =>
+          r.method === "GET" &&
+          new URL(r.url).pathname === `${sessionPath}/cost`,
+      );
+      assert(
+        costGets.length === 1 || costGets.length === 2,
+        `Expected 1 or 2 GET ${sessionPath}/cost requests of the page, got ${costGets.length}`,
+      );
+      for (const costGet of costGets) {
+        const costQuery = new URL(costGet.url).searchParams;
+        if (sessionToken !== null) {
+          assert(
+            [...costQuery.keys()].join(",") === "token" &&
+              costQuery.get("token") === sessionToken,
+            `Expected the session token as the only query value of each GET ${sessionPath}/cost of the call screen`,
+          );
+        } else {
+          assert(
+            [...costQuery.keys()].length === 0,
+            `Expected no query in each GET ${sessionPath}/cost of the call screen, got ${[...costQuery.keys()].join(",")}`,
+          );
+        }
+      }
+      // The price table has no entry for the fake adapters, so the total of
+      // this keyless call is unknown. It is never an amount of 0.
+      const expectedCostTotal = "unknown: no price for an adapter of this call";
+      assert(
+        savedCostTotal === expectedCostTotal,
+        `Expected the total "${expectedCostTotal}" in saved-call-cost on the call screen, got "${savedCostTotal}"`,
+      );
+      assert(
+        !savedCostText.includes("0.000000 USD"),
+        `Expected no amount of 0 USD in saved-call-cost of a keyless call, got "${savedCostText}"`,
+      );
+      assert(
+        savedCostBox.scroll === savedCostBox.client,
+        `Expected no sideways scroll of the cost lines of the call screen at 390 x 844, got ${JSON.stringify(savedCostBox)}`,
       );
 
       if (SUMMARY_SHOT !== null) {
@@ -1687,6 +1753,7 @@ async function main(): Promise<void> {
           ? "Call summary:       on (status ok, the view shows the fake summary)"
           : "Call summary:       off (summary null, no summary in the view)",
       );
+      console.log(`Saved call cost:    total "${savedCostTotal}"`);
       console.log(
         `Call inspector:     ${inspectorTurns.length} turns, audio record: mic ${manifest.mic.duration_ms} ms, agent ${manifest.agent.duration_ms} ms`,
       );

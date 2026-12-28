@@ -18,6 +18,8 @@ export interface CallCostLine {
   readonly llm_prompt_tokens: number;
   readonly llm_completion_tokens: number;
   readonly llm_requests: number;
+  /** The LLM requests that ended with no usage report. If it is above 0, cost_usd can be too low. */
+  readonly llm_requests_without_usage: number;
   readonly tts_chars: number;
 }
 
@@ -79,6 +81,7 @@ function parseLine(raw: unknown): CallCostLine | null {
     llm_prompt_tokens,
     llm_completion_tokens,
     llm_requests,
+    llm_requests_without_usage,
     tts_chars,
   } = raw;
   if (
@@ -91,6 +94,7 @@ function parseLine(raw: unknown): CallCostLine | null {
     !isCount(llm_prompt_tokens) ||
     !isCount(llm_completion_tokens) ||
     !isCount(llm_requests) ||
+    !isCount(llm_requests_without_usage) ||
     !isCount(tts_chars)
   ) {
     return null;
@@ -105,6 +109,7 @@ function parseLine(raw: unknown): CallCostLine | null {
     llm_prompt_tokens,
     llm_completion_tokens,
     llm_requests,
+    llm_requests_without_usage,
     tts_chars,
   };
 }
@@ -184,6 +189,9 @@ const TOTAL_UNKNOWN_TEXT: Readonly<Record<CostUnknownReason, string>> = {
   price_not_confirmed: "unknown: a price of this call is not confirmed",
 };
 
+/** The text of the cost for each minute when the total is not known. */
+const TOTAL_IS_UNKNOWN = "unknown: the total is unknown";
+
 /** A count and its word: the singular word only when the count is exactly 1. */
 function countOf(count: number, singular: string, plural: string): string {
   return `${count} ${count === 1 ? singular : plural}`;
@@ -205,6 +213,7 @@ function lineQuantity(line: CallCostLine): string {
         countOf(line.llm_prompt_tokens, "prompt token", "prompt tokens"),
         countOf(line.llm_completion_tokens, "completion token", "completion tokens"),
         countOf(line.llm_requests, "request", "requests"),
+        ...(line.llm_requests_without_usage > 0 ? [`${line.llm_requests_without_usage} with no usage`] : []),
       ].join(", ");
     case "tts":
       return countOf(line.tts_chars, "character", "characters");
@@ -231,7 +240,7 @@ function perMinuteText(body: CallCostBody): string {
     return formatUsd(body.usd_per_minute);
   }
   if (body.total_usd === null) {
-    return "unknown: the total is unknown";
+    return TOTAL_IS_UNKNOWN;
   }
   if (body.call_duration_ms === null) {
     return "unknown: the call has no end time";
@@ -239,8 +248,14 @@ function perMinuteText(body: CallCostBody): string {
   return "unknown";
 }
 
-/** Gives the display text of a cost body. The lines keep the order of the body. */
+/**
+ * Gives the display text of a cost body. The lines keep the order of the body.
+ * A body with no line has no stored usage. The server gives a total of 0 for it, but the real cost is not known.
+ */
 export function describeCallCost(body: CallCostBody): CallCostView {
+  if (body.lines.length === 0) {
+    return { total: "unknown: no usage is stored", totalKnown: false, perMinute: TOTAL_IS_UNKNOWN, lines: [] };
+  }
   return {
     total: totalText(body),
     totalKnown: body.total_usd !== null,
