@@ -81,12 +81,18 @@ function stem(token: string): string {
 }
 
 /**
- * Lower case, then a split at each character that is not a-z or 0-9.
+ * A contraction adds only stop words: "doesn't" is "does not", and "I've" is "I have". Without this step,
+ * the split gives the unknown words "doesn" and "t". The apostrophe is ' or U+2019.
+ */
+const CONTRACTIONS = /\b[a-z]+n['\u2019]t\b|['\u2019](?:s|re|ve|ll|d|m)\b/g;
+
+/**
+ * Lower case, then contractions are removed, then a split at each character that is not a-z or 0-9.
  * Stop words are removed, and a final ing, ed, es or s is removed.
  */
 export function tokenizeHelpText(text: string): string[] {
   const tokens: string[] = [];
-  for (const word of text.toLowerCase().split(/[^a-z0-9]+/)) {
+  for (const word of text.toLowerCase().replace(CONTRACTIONS, " ").split(/[^a-z0-9]+/)) {
     if (word === "" || STOP_WORDS.has(word)) continue;
     tokens.push(stem(word));
   }

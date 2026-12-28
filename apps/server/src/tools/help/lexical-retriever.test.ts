@@ -35,6 +35,16 @@ describe("tokenizeHelpText", () => {
     expect(tokenizeHelpText("charges")).toEqual(tokenizeHelpText("charge"));
   });
 
+  it("removes a contraction of common words, with a straight and a curly apostrophe", () => {
+    expect(tokenizeHelpText("I've, I'm, it's, we'll, I'd, you're, don't, can't, won't, wasn't, couldn't've")).toEqual([]);
+    expect(tokenizeHelpText("My charger doesn\u2019t work, what\u2019s wrong?")).toEqual(
+      tokenizeHelpText("My charger does not work, what is wrong?"),
+    );
+    expect(tokenizeHelpText("the courier's parcel, the couriers' parcel, 'send' it")).toEqual([
+      "courier", "parcel", "courier", "parcel", "send",
+    ]);
+  });
+
   it("keeps a final ss and a short stem", () => {
     expect(tokenizeHelpText("address")).toEqual(["address"]);
     expect(tokenizeHelpText("addresses")).toEqual(["address"]);
