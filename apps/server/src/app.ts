@@ -66,6 +66,8 @@ import { SUMMARY_PROMPT_VERSION } from "./summary/prompt.js";
 import { toSessionSummaryField } from "./summary/session-field.js";
 import { CallSummarizer } from "./summary/summarizer.js";
 import { indexWebClientDir, registerWebClient } from "./static/web-client.js";
+import { loadPriceTableForApp, registerCallCostRoute } from "./usage/cost-route.js";
+import { DEFAULT_PRICE_TABLE_PATH, type PriceTable } from "./usage/price-table.js";
 
 const MAX_WS_PAYLOAD_BYTES = 64 * 1024; // 64 KiB
 const SessionIdParamsSchema = z.object({
@@ -120,6 +122,13 @@ export interface BuildAppOptions {
   readonly retentionScheduler?: Pick<TimerScheduler, "schedule">;
   /** The file functions of the data retention sweep. Default: node:fs. Tests can replace them. */
   readonly retentionFs?: RetentionFs;
+  /**
+   * A test price table for GET /sessions/:id/cost. When given, buildApp reads no
+   * price table file and ignores priceTablePath.
+   */
+  readonly priceTable?: PriceTable;
+  /** The price table file. buildApp reads it one time at the start. Default: DEFAULT_PRICE_TABLE_PATH. */
+  readonly priceTablePath?: string;
 }
 
 type LoggerOption = Exclude<FastifyServerOptions["logger"], undefined>;
@@ -251,7 +260,7 @@ export async function buildApp(
     }).ok;
   };
   /**
-   * The token check of the 5 routes that return call data, at the wall time of the clock.
+   * The token check of the 6 routes that return call data, at the wall time of the clock.
    * Token off: always true. Token on: true only for a string token that
    * checkSessionDataToken accepts. The life is SESSION_DATA_TTL_MS from the computed start time.
    */
@@ -314,6 +323,12 @@ export async function buildApp(
       "session_token_on",
     );
   }
+
+  // Read the price table one time. A file that cannot load does not stop the start:
+  // the function logs one error line, and GET /sessions/:id/cost gives 503.
+  const priceTable: PriceTable | null =
+    options.priceTable ??
+    loadPriceTableForApp(options.priceTablePath ?? DEFAULT_PRICE_TABLE_PATH, app.log);
 
   let summarizer: CallSummarizer | null = null;
   if (summaryConfig.enabled) {
@@ -691,6 +706,12 @@ export async function buildApp(
       });
     },
   );
+
+  registerCallCostRoute(app, {
+    repo: turnRepository,
+    priceTable,
+    isTokenValid: isDataTokenValid,
+  });
 
   app.get<{ Querystring: { session_id?: string } }>(
     "/ws/voice",
