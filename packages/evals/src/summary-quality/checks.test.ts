@@ -6,6 +6,7 @@ import {
   idOccursInTranscript,
   normalizeOrderKey,
   normalizeStatusText,
+  statusAffirms,
   statusContains,
   type SummaryCheckResult,
   type SummaryRule,
@@ -76,6 +77,40 @@ describe("normalizeOrderKey, normalizeStatusText and statusContains", () => {
     ["Not found", "not_found", true],
   ])("statusContains(%j, %j) gives %j", (status, part, expected) => {
     expect(statusContains(status, part)).toBe(expected);
+  });
+});
+
+describe("statusAffirms", () => {
+  it.each([
+    ["In transit, due tomorrow", "in_transit", true],
+    ["Delivered; no issues", "delivered", true],
+    ["Processing, not delivered yet", "processing", true],
+    ["not delivered", "delivered", false],
+    ["Not yet delivered", "delivered", false],
+    ["It isn't in transit", "in_transit", false],
+    ["has not been delivered", "delivered", false],
+    ["undelivered", "delivered", false],
+    ["Delivered", "", false],
+  ])("statusAffirms(%j, %j) gives %j", (status, part, expected) => {
+    expect(statusAffirms(status, part)).toBe(expected);
+  });
+
+  it("fails rule C for a negated status of a found order", () => {
+    const transcript = [
+      item("agent", "Order 1089 is delivered.", [
+        {
+          name: "get_order_status",
+          args: { order_id: "1089" },
+          result: { found: true, order_id: "1089", status: "delivered" },
+          ok: true,
+          duration_ms: 3,
+        },
+      ]),
+    ];
+    const reply = summaryReplyText([order("1089", "not delivered")]);
+    const result = checkSummaryReply(transcript, reply);
+    expect(result.statusWrong).toEqual(["1089"]);
+    expect(result.failedRules).toContain("C");
   });
 });
 

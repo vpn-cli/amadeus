@@ -9,7 +9,8 @@ import type { CallSummaryOrder } from "@amadeus/server/src/summary/types.js";
  *
  * - Rule A (no missed order): each found order is in the orders list of the summary.
  * - Rule B (no invented order): each order ID of the summary occurs in the transcript.
- * - Rule C (status): the summary status of a found order contains the status of the tool result.
+ * - Rule C (status): the summary status of a found order contains the status of the tool result,
+ *   with no negation word just before it.
  * - Rule D (not_found order): a listed not_found order has status null or a "not found" status.
  * - Rule E (valid reply): the parser of the server accepts the reply.
  */
@@ -35,6 +36,25 @@ export function statusContains(status: string, part: string): boolean {
   const needle = normalizeStatusText(part);
   if (needle === "") return false;
   return ` ${normalizeStatusText(status)} `.includes(` ${needle} `);
+}
+
+/** The words that negate a status, after normalizeStatusText ("isn't" gives "isn t"). */
+const NEGATION_WORDS: ReadonlySet<string> = new Set(["not", "no", "never", "isn", "isnt", "wasn", "wasnt", "hasn", "hasnt"]);
+
+/**
+ * True if `status` contains the whole words of `part`, and no negation word is in the 2 words before
+ * that match. Thus "not delivered" and "not yet delivered" do not affirm "delivered". Rule C uses it.
+ */
+export function statusAffirms(status: string, part: string): boolean {
+  const needle = normalizeStatusText(part).split(" ").filter((word) => word !== "");
+  if (needle.length === 0) return false;
+  const words = normalizeStatusText(status).split(" ").filter((word) => word !== "");
+  for (let start = 0; start + needle.length <= words.length; start += 1) {
+    if (!needle.every((word, offset) => words[start + offset] === word)) continue;
+    const before = words.slice(Math.max(0, start - 2), start);
+    if (!before.some((word) => NEGATION_WORDS.has(word))) return true;
+  }
+  return false;
 }
 
 export interface ToolOrders {
@@ -170,7 +190,7 @@ export function checkSummaryReply(transcript: readonly TranscriptItem[], replyTe
       missed.push(foundOrder.orderId);
       continue;
     }
-    const statusOk = listed.every((order) => order.status !== null && statusContains(order.status, foundOrder.status));
+    const statusOk = listed.every((order) => order.status !== null && statusAffirms(order.status, foundOrder.status));
     if (!statusOk) statusWrong.push(foundOrder.orderId);
   }
 
