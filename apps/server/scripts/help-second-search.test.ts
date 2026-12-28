@@ -33,6 +33,19 @@ describe("the rule of the second help search", () => {
     expect(selectRow(await measureSecondSearch(corpus, "select")).rule.label).toBe(SERVER_RULE);
   });
 
+  // The counts of the 2 tables in docs/help-search.md, section "Rule of the second search".
+  it.each([
+    ["select", [32, 30, 40], [14, 12, 39], [23, 8], [5, 7]],
+    ["held-out", [36, 33, 38], [15, 13, 37], [26, 12], [5, 11]],
+  ] as const)("has the counts of the doc for the half %s", async (half, before, after, secondBefore, secondAfter) => {
+    const rows = await measureSecondSearch(corpus, half);
+    const server = rows.find((r) => r.rule.label === SERVER_RULE)!;
+    const tool = ({ counts: c }: (typeof rows)[number]): number[] => [c.wrong, c.wrongNone, c.good];
+    const second = ({ second: c }: (typeof rows)[number]): number[] => [c.wrong, c.good];
+    expect([tool(rows[0]!), tool(server)]).toEqual([before, after]);
+    expect([second(rows[0]!), second(server)]).toEqual([secondBefore, secondAfter]);
+  });
+
   it.each(HELP_PAIR_HALVES)("gives the results of the tool search_help for each pair of the half %s", async (half) => {
     const server = (await measureSecondSearch(corpus, half)).find((r) => r.rule.label === SERVER_RULE)!;
     const tool = createSearchHelpTool(createLexicalHelpRetriever(corpus.articles));
