@@ -272,7 +272,8 @@ The cost is text only. The 2 components do not use `dangerouslySetInnerHTML`.
 
 ### When the client sends the request
 
-On the call screen, a click on 'View transcript' loads the saved session. The code of the requests is in `apps/web/src/call/controller.ts`. The sequence is:
+On the call screen, a click on 'View transcript' loads the saved session. The code of the requests is in `apps/web/src/call/controller.ts`.
+If the page stays open and no new call starts, the sequence is:
 
 1. The client sends `GET /sessions/<id>`.
 2. If this load does not fail, the client shows the transcript and sends one `GET /sessions/<id>/cost`.
@@ -281,9 +282,11 @@ On the call screen, a click on 'View transcript' loads the saved session. The co
 
 The server stores the usage of the summary request with the call. Thus the second cost request can give a higher cost than the first.
 
+- If a new call starts or the page closes, the client sends no more of these requests for the earlier call.
 - The client does steps 3 and 4 a maximum of one time for each call.
-- A new click on 'View transcript' loads the session again. After each load that does not fail, the client sends one cost request.
-- After a load that fails, the client sends no cost request.
+- At the end of the 3000 ms, the client examines the last load. If that load is open or failed, or if its `summary` is not null, the client does not do steps 3 and 4.
+- A new click on 'View transcript' does steps 1 and 2 again.
+- A load that fails starts no cost request.
 - The client sends no cost request before the first load of the saved session, thus also not during the call.
 - The transcript and the summary do not wait for the cost.
 - A new cost request, a new call or a close of the page stops an open cost request.

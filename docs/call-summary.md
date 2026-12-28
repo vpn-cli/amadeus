@@ -263,10 +263,10 @@ It sends no automatic request when the summary is an object, when the body has n
 
 The automatic request shows no loading state. If it gives a summary object, the view shows that summary.
 If the request fails or gives null again, the view does not change. A summary that the server stores later shows after a second click on 'View transcript'.
-With `CALL_SUMMARY` off, the summary is always null. Thus the client sends 1 more session request for each call, and the view does not change.
+With `CALL_SUMMARY` off, the summary is always null. Thus the client sends a maximum of 1 more session request for each call, and the view does not change.
 
-After the automatic request, the client also loads the cost of the call again. See [call-cost.md](call-cost.md#cost-in-the-web-client).
-The call inspector also sends one second `GET /sessions/:id` request for a null summary, with the same delay. See [call-inspector.md](call-inspector.md).
+If no new call started and the page is open, the client also loads the cost again after the automatic request. See [call-cost.md](call-cost.md#cost-in-the-web-client).
+For a null summary, the call inspector also sends one second `GET /sessions/:id` request with the same delay, if its page stays open. See [call-inspector.md](call-inspector.md).
 
 The value 3000 ms is a design value. It is not measured, because the live check is not done.
 The request runs after the call, so it is not an operation of a turn. It has no AbortSignal of a turn.
