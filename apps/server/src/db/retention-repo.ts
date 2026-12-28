@@ -47,13 +47,30 @@ export class SessionRetentionRepository {
       return 0;
     }
     const unique = [...new Set(ids)];
-    return this.#db.transaction((tx) => {
-      const deleted = tx
-        .delete(sessions)
-        .where(inArray(sessions.id, unique))
-        .returning({ id: sessions.id })
-        .all();
-      return deleted.length;
-    });
+    // The batch runs synchronously on the main thread. With the busy_timeout of openDatabase, a write
+    // lock of another connection would stop the event loop for up to 5000 ms. So the batch does not
+    // wait: it throws "database is locked" at once, and the next sweep tries again.
+    const client = this.#db.$client;
+    const before = busyTimeoutMs(client);
+    client.exec("PRAGMA busy_timeout = 0");
+    try {
+      return this.#db.transaction((tx) => {
+        const deleted = tx
+          .delete(sessions)
+          .where(inArray(sessions.id, unique))
+          .returning({ id: sessions.id })
+          .all();
+        return deleted.length;
+      });
+    } finally {
+      client.exec(`PRAGMA busy_timeout = ${before}`);
+    }
   }
+}
+
+/** The busy_timeout of a connection, in ms. */
+function busyTimeoutMs(client: AppDb["$client"]): number {
+  const row = client.prepare("PRAGMA busy_timeout").get() as Record<string, unknown> | undefined;
+  const value = Number(row === undefined ? 0 : Object.values(row)[0]);
+  return Number.isInteger(value) && value >= 0 ? value : 0;
 }

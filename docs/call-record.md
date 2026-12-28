@@ -233,7 +233,7 @@ After the delete, `GET /sessions/:id` gives 404 for a deleted session. The cost 
 
 At start, the server logs `data_retention_on` with the count of days. Each sweep logs one info line `data_retention_sweep` with the fields `deleted_sessions` and `deleted_files`. This line has no session ID and no transcript text.
 
-An error of the folder read or of one file delete gives one error line `data_retention_file_failed`. An error of the database gives one error line `data_retention_db_failed`, and the sweep deletes no more rows. Then the sweep and the server continue. A file that is already gone gives no error line.
+An error of the folder read or of one file delete gives one error line `data_retention_file_failed`. An error of the database gives one error line `data_retention_db_failed`, and the sweep deletes no more rows. Then the sweep and the server continue. A delete batch does not wait for the lock of another database connection. A locked database gives this error line at once, and the next sweep tries again. A file that is already gone gives no error line.
 
 The read of the modification time of a record file can fail with an error other than `ENOENT`. Then the age of the record is not known, so the sweep keeps all files of that record. For each such record, it logs one warning line `data_retention_record_kept` with the fields `sessionId` and `code`. This line has no file content and no transcript text. The next sweep examines the record again.
 

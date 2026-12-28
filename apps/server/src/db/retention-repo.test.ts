@@ -1,4 +1,7 @@
-import type { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type DatabaseHandle } from "./client.js";
 import { SessionRetentionRepository } from "./retention-repo.js";
@@ -172,6 +175,41 @@ describe("SessionRetentionRepository", () => {
     expect(repo.listSessionTimesBefore(LIMIT, 1).map((row) => row.id)).toEqual([ID_D]);
     expect(repo.listSessionTimesBefore(LIMIT, 4).map((row) => row.id)).toEqual([ID_D, ID_A, ID_B, ID_C]);
     expect(repo.listSessionTimesBefore(LIMIT, 5)).toHaveLength(4);
+  });
+
+  it("deleteSessions does not wait for the write lock of another connection, and keeps the busy_timeout of the connection", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "retention-lock-"));
+    const handle = openDatabase(path.join(dir, "lock.db"));
+    const other = new DatabaseSync(path.join(dir, "lock.db"));
+    try {
+      insertSession(handle.client, ID_A, LIMIT - 60_000, LIMIT - 1);
+      const busy = () => Number(Object.values(handle.client.prepare("PRAGMA busy_timeout").get()!)[0]);
+      expect(busy()).toBe(5000);
+      const repo = new SessionRetentionRepository(handle.db);
+      other.exec("BEGIN IMMEDIATE");
+
+      const t0 = performance.now();
+      let thrown: unknown;
+      try {
+        repo.deleteSessions([ID_A]);
+      } catch (err) {
+        thrown = err;
+      }
+      // Drizzle wraps the SQLite error ("Failed query: ..."); its cause is SQLITE_BUSY.
+      expect(thrown).toBeInstanceOf(Error);
+      expect(String((thrown as Error).cause)).toMatch(/database is locked/);
+      // The busy_timeout of openDatabase is 5000 ms; the batch must not wait for it.
+      expect(performance.now() - t0).toBeLessThan(1000);
+      expect(busy()).toBe(5000);
+
+      other.exec("ROLLBACK");
+      expect(repo.deleteSessions([ID_A])).toBe(1);
+      expect(busy()).toBe(5000);
+    } finally {
+      other.close();
+      handle.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   it("listSessionTimesBefore sends the LIMIT to SQLite", () => {
