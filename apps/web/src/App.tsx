@@ -6,6 +6,7 @@ import { CallControls } from "./components/CallControls.js";
 import { Captions } from "./components/Captions.js";
 import { Header } from "./components/Header.js";
 import { LatencyWaterfall } from "./components/LatencyWaterfall.js";
+import { SavedCallCost } from "./components/SavedCallCost.js";
 import { StatusPill } from "./components/StatusPill.js";
 import { TelemetryPanel } from "./components/TelemetryPanel.js";
 import { TranscriptView } from "./components/TranscriptView.js";
@@ -216,6 +217,10 @@ export function App({ mode, echoMode, initialView }: AppProps) {
                   error={call.transcriptError}
                   onLoadTranscript={() => void call.loadTranscript()}
                 />
+              )}
+
+              {!call.echoMode && call.endReason !== null && call.sessionId !== null && (
+                <SavedCallCost state={call.callCost} />
               )}
 
               {!call.echoMode && call.endReason !== null && call.sessionId !== null && (
