@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "id": "goodbye-end",
+  "title": "A call that ends with a goodbye, with one found order (1042)",
+  "end_reason": "user_end_call",
+  "transcript": [
+    {
+      "turn_id": 1,
+      "role": "user",
+      "kind": "reply",
+      "text": "Hi, where is order 1042?",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930470000
+    },
+    {
+      "turn_id": 1,
+      "role": "agent",
+      "kind": "reply",
+      "text": "Order 1042, your Wireless Headphones, is in transit with BlueDart and should arrive tomorrow by 6 PM.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [
+        {
+          "name": "get_order_status",
+          "args": {
+            "order_id": "1042"
+          },
+          "result": {
+            "found": true,
+            "order_id": "1042",
+            "status": "in_transit",
+            "item": "Wireless Headphones",
+            "carrier": "BlueDart",
+            "eta": "tomorrow by 6 PM"
+          },
+          "ok": true,
+          "duration_ms": 2
+        }
+      ],
+      "created_at": 1766930471500
+    },
+    {
+      "turn_id": 2,
+      "role": "user",
+      "kind": "reply",
+      "text": "Perfect, thank you. Goodbye!",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930476000
+    },
+    {
+      "turn_id": 2,
+      "role": "agent",
+      "kind": "reply",
+      "text": "Goodbye, and have a nice day.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930477500
+    }
+  ]
+}

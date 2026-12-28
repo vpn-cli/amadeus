@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "id": "not-found-then-found",
+  "title": "A not_found order (1098), then a found order (1089)",
+  "end_reason": "user_end_call",
+  "transcript": [
+    {
+      "turn_id": 1,
+      "role": "user",
+      "kind": "reply",
+      "text": "Can you check order 1098?",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930430000
+    },
+    {
+      "turn_id": 1,
+      "role": "agent",
+      "kind": "reply",
+      "text": "I could not find order 1098. Can you read the order ID again?",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [
+        {
+          "name": "get_order_status",
+          "args": {
+            "order_id": "1098"
+          },
+          "result": {
+            "found": false,
+            "order_id": "1098",
+            "status": "not_found",
+            "message": "Order 1098 was not found."
+          },
+          "ok": true,
+          "duration_ms": 2
+        }
+      ],
+      "created_at": 1766930431500
+    },
+    {
+      "turn_id": 2,
+      "role": "user",
+      "kind": "reply",
+      "text": "Sorry, it is 1089.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930436000
+    },
+    {
+      "turn_id": 2,
+      "role": "agent",
+      "kind": "reply",
+      "text": "Order 1089, your USB-C Charger, was delivered by Delhivery yesterday afternoon.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [
+        {
+          "name": "get_order_status",
+          "args": {
+            "order_id": "1089"
+          },
+          "result": {
+            "found": true,
+            "order_id": "1089",
+            "status": "delivered",
+            "item": "USB-C Charger",
+            "carrier": "Delhivery",
+            "delivered_on": "yesterday afternoon"
+          },
+          "ok": true,
+          "duration_ms": 2
+        }
+      ],
+      "created_at": 1766930437500
+    },
+    {
+      "turn_id": 3,
+      "role": "user",
+      "kind": "reply",
+      "text": "Thanks, that helps.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930442000
+    },
+    {
+      "turn_id": 3,
+      "role": "agent",
+      "kind": "reply",
+      "text": "You are welcome.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930443500
+    }
+  ]
+}

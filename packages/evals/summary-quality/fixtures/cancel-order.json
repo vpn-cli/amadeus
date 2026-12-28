@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "id": "cancel-order",
+  "title": "A cancel_order call for 451289, with no get_order_status call",
+  "end_reason": "user_end_call",
+  "transcript": [
+    {
+      "turn_id": 1,
+      "role": "user",
+      "kind": "reply",
+      "text": "I want to cancel my order 451289.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930450000
+    },
+    {
+      "turn_id": 1,
+      "role": "agent",
+      "kind": "reply",
+      "text": "To confirm: you want to cancel order 451289. Please say yes to cancel it.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930451500
+    },
+    {
+      "turn_id": 2,
+      "role": "user",
+      "kind": "reply",
+      "text": "Yes, cancel it.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930456000
+    },
+    {
+      "turn_id": 2,
+      "role": "agent",
+      "kind": "reply",
+      "text": "Order 451289, your Mechanical Keyboard, is cancelled.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [
+        {
+          "name": "cancel_order",
+          "args": {
+            "order_id": "451289"
+          },
+          "result": {
+            "cancelled": true,
+            "order_id": "451289",
+            "status": "cancelled",
+            "item": "Mechanical Keyboard",
+            "message": "Order 451289 is cancelled."
+          },
+          "ok": true,
+          "duration_ms": 3
+        }
+      ],
+      "created_at": 1766930457500
+    },
+    {
+      "turn_id": 3,
+      "role": "user",
+      "kind": "reply",
+      "text": "Thank you.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930462000
+    },
+    {
+      "turn_id": 3,
+      "role": "agent",
+      "kind": "reply",
+      "text": "You are welcome.",
+      "spoken_text": null,
+      "played_ms": null,
+      "interrupted": false,
+      "heard_estimated": false,
+      "tool_calls": [],
+      "created_at": 1766930463500
+    }
+  ]
+}
