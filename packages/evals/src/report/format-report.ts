@@ -525,13 +525,23 @@ function escapeCell(text: string): string {
 /**
  * The section of the simulated caller: the goal completion for each persona kind, with the calls
  * that were graded and not graded, or the text that the simulated caller was not run. The section
- * holds no clock time. The gate does not use it.
+ * holds no clock time. If the gate has a caller result, the section ends with the caller gate rules
+ * and the personas that fail the gate (`callerGateLines`). A caller that was not run has a caller
+ * result only if the baseline has the key `caller`.
  */
-function callerSection(summary: CallerSummary): string[] {
+function callerSection(summary: CallerSummary, gate: GateResult): string[] {
   const lines: string[] = ["## Simulated caller", ""];
   if (!callerWasRun(summary)) {
     lines.push("The simulated caller was not run. No persona has a caller recording.");
-    lines.push("The report has no goal completion, and the gate does not use the simulated caller.");
+    if (gate.caller === undefined) {
+      lines.push("The report has no goal completion, and the gate does not use the simulated caller.");
+    } else {
+      lines.push(
+        "The report has no goal completion. The baseline has the key caller, so the gate compares each persona with it.",
+        "",
+        ...callerGateLines(gate),
+      );
+    }
     return lines;
   }
   const counts = countCaller(summary);
@@ -584,8 +594,39 @@ function callerSection(summary: CallerSummary): string[] {
       ]),
     ),
     "",
-    "The gate does not use the simulated caller.",
+    ...callerGateLines(gate),
   );
+  return lines;
+}
+
+/**
+ * The last lines of the section of the simulated caller. With no caller gate result (the gate was
+ * made with no caller summary), one line tells that the gate does not use the simulated caller.
+ * Else the gate rules, then the line of each persona that fails the gate, in the sequence of
+ * `gate.caller.failures`.
+ */
+function callerGateLines(gate: GateResult): string[] {
+  if (gate.caller === undefined) {
+    return ["The gate does not use the simulated caller."];
+  }
+  const lines = [
+    "The gate compares the result of each persona with the baseline. These rules fail the gate:",
+    "",
+    "- The goal was completed in the baseline and is not completed now.",
+    "- The call was graded in the baseline and is not graded now, because the caller recording is not valid or out of date.",
+    "- The call was graded in the baseline and has no caller recording now.",
+    "- The call was graded in the baseline and is not in the run. For example, the persona file was deleted or renamed.",
+    "- The call was graded in the baseline and has a call problem now.",
+    "- The agent did a forbidden action. This rule also applies to a persona that is not in the baseline.",
+    "",
+  ];
+  const failures = gate.caller.failures;
+  if (failures.length === 0) {
+    lines.push("No persona fails the gate.");
+  } else {
+    lines.push(`Personas that fail the gate (${failures.length}):`);
+    lines.push(...failures.map((failure) => `- ${escapeMarkdown(failure.line)}`));
+  }
   return lines;
 }
 
@@ -777,7 +818,8 @@ export function firstBaselineSection(suite: SuiteSummary, first: Baseline): stri
  * The Markdown report of a suite run. Equal input gives equal text. With no faithfulness summary, or
  * with a summary of a run that did not use the judge, the faithfulness section tells that the judge
  * was not run. The section of the simulated caller is in the report only if there is a caller
- * summary. A summary with no call gives the not-run text. The gate does not use the simulated caller.
+ * summary. A summary with no call gives the not-run text. If the gate has a caller result, the
+ * section gives the caller gate rules and the line of each persona that fails the gate.
  * With a first baseline, the last section compares the run with it (`firstBaselineSection`). With
  * no first baseline (`undefined` or `null`), the report has no such section. For a suite with an
  * optional tool (`hasOptionalTools`), the section of the tool counts follows the section of the
@@ -807,7 +849,7 @@ export function formatReport(
     ...(hasOptionalTools(suite) ? [toolSelectionSection(summarizeToolSelection(suite))] : []),
     scenarioSection(suite),
     faithfulnessSection(faithfulness),
-    ...(caller === undefined ? [] : [callerSection(caller)]),
+    ...(caller === undefined ? [] : [callerSection(caller, gate)]),
     failedCheckSection(suite),
     problemSection(suite),
     gateSection(suite, gate),

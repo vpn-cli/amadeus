@@ -10,7 +10,16 @@ import {
   notJudgedCauseText,
   type TurnFaithfulness,
 } from "../judge/summary.js";
+import type { CallerSummary } from "../caller/summary.js";
 import { formatIssuePath, type ScenarioCheck, ScenarioCheckSchema, ScenarioIdSchema } from "../scenario.js";
+import {
+  type BaselineCallerEntry,
+  BaselineCallerEntrySchema,
+  buildCallerBaseline,
+  type CallerGateResult,
+  callerGateApplies,
+  checkCallerGate,
+} from "./caller-gate.js";
 import {
   type CheckCounts,
   countSuiteChecks,
@@ -73,6 +82,11 @@ export interface Baseline {
   readonly version: typeof BASELINE_VERSION;
   /** The sum of the checks of all scenarios. */
   readonly checks: CheckCounts;
+  /**
+   * The goal completion of each persona of the simulated caller, sorted by `id`. Only a baseline
+   * from a run with one or more caller recordings has this key.
+   */
+  readonly caller?: readonly BaselineCallerEntry[];
   /** Sorted by `id`. */
   readonly scenarios: readonly BaselineScenario[];
 }
@@ -102,6 +116,7 @@ export const BaselineSchema = z
   .object({
     version: z.literal(BASELINE_VERSION),
     checks: z.object({ total: CountSchema, passed: CountSchema }).strict(),
+    caller: z.array(BaselineCallerEntrySchema).exactOptional(),
     scenarios: z.array(BaselineScenarioSchema),
   })
   .strict()
@@ -116,6 +131,17 @@ export const BaselineSchema = z
         });
       }
       seen.add(scenario.id);
+    });
+    const seenPersonas = new Set<string>();
+    (baseline.caller ?? []).forEach((entry, index) => {
+      if (seenPersonas.has(entry.id)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["caller", index, "id"],
+          message: `The persona ID "${entry.id}" is in the key caller more than one time`,
+        });
+      }
+      seenPersonas.add(entry.id);
     });
     const counts = countBaselineChecks(baseline.scenarios);
     if (counts.total !== baseline.checks.total || counts.passed !== baseline.checks.passed) {
@@ -187,8 +213,15 @@ function turnFaithfulness(
  * With a faithfulness summary, each turn that has a verdict of the judge keeps that verdict. A turn
  * with no verdict has no `faithfulness` key, so a run with no verdict gives the same baseline as a
  * call with no summary.
+ *
+ * With a summary of a simulated caller that ran, the baseline gets the key `caller`: the outcome of
+ * each persona. With no summary, or a summary of a caller that did not run, there is no key.
  */
-export function buildBaseline(suite: SuiteSummary, faithfulness?: FaithfulnessSummary): Baseline {
+export function buildBaseline(
+  suite: SuiteSummary,
+  faithfulness?: FaithfulnessSummary,
+  caller?: CallerSummary,
+): Baseline {
   const notRun = scenariosNotRun(suite);
   if (notRun.length > 0) {
     throw new BaselineBuildError(notRun);
@@ -203,7 +236,13 @@ export function buildBaseline(suite: SuiteSummary, faithfulness?: FaithfulnessSu
       }),
     }))
     .sort((a, b) => compareText(a.id, b.id));
-  return { version: BASELINE_VERSION, checks: countBaselineChecks(scenarios), scenarios };
+  const callerEntries = buildCallerBaseline(caller);
+  return {
+    version: BASELINE_VERSION,
+    checks: countBaselineChecks(scenarios),
+    ...(callerEntries === undefined ? {} : { caller: callerEntries }),
+    scenarios,
+  };
 }
 
 /** The identity of a check: the canonical JSON of its definition. */
@@ -245,6 +284,21 @@ export function serializeBaseline(baseline: Baseline): string {
   lines.push("{");
   lines.push(`  "version": ${baseline.version},`);
   lines.push(`  "checks": { "total": ${baseline.checks.total}, "passed": ${baseline.checks.passed} },`);
+  if (baseline.caller !== undefined) {
+    const caller = [...baseline.caller].sort((a, b) => compareText(a.id, b.id));
+    if (caller.length === 0) {
+      lines.push(`  "caller": [],`);
+    } else {
+      lines.push(`  "caller": [`);
+      caller.forEach((entry, entryIndex) => {
+        const notGraded = entry.notGraded === undefined ? "" : `, "notGraded": ${JSON.stringify(entry.notGraded)}`;
+        lines.push(
+          `    { "id": ${JSON.stringify(entry.id)}, "outcome": ${JSON.stringify(entry.outcome)}${notGraded} }${last(entryIndex, caller.length)}`,
+        );
+      });
+      lines.push("  ],");
+    }
+  }
   if (scenarios.length === 0) {
     lines.push(`  "scenarios": []`);
   } else {
@@ -351,6 +405,12 @@ export interface GateResult {
   readonly runCounts: CheckCounts;
   /** `null` if there is no baseline. */
   readonly baselineCounts: CheckCounts | null;
+  /**
+   * The result of the gate of the simulated caller. Only a run with one or more caller recordings,
+   * or a run against a baseline with the key `caller`, has this key. The line of each caller
+   * failure is also at the end of `failures`.
+   */
+  readonly caller?: CallerGateResult;
 }
 
 const STATUS_TEXT: Readonly<Record<ScenarioStatus, string>> = {
@@ -623,11 +683,17 @@ function compareScenario(
  * A turn with no judge recording, and a turn that a deterministic rule decides (so it does not go
  * to the judge), give no line. So with no summary, or with a run that did not use the judge, the
  * result is the same as the result of a call with no summary.
+ *
+ * With a summary of a simulated caller that ran, or a baseline with the key `caller`, the gate also
+ * applies `checkCallerGate` to each persona (see report/caller-gate.ts). The line of each caller
+ * failure goes to the end of `failures`. With no summary, or a summary of a caller that did not run
+ * and a baseline with no key `caller`, the result has no key `caller`.
  */
 export function checkGate(
   suite: SuiteSummary,
   baseline: Baseline | null,
   faithfulness?: FaithfulnessSummary,
+  caller?: CallerSummary,
 ): GateResult {
   const recordingProblems: string[] = [];
   const lists: GateLists = { failures: [], improvements: [], newTurnsAndChecks: [] };
@@ -669,6 +735,12 @@ export function checkGate(
     }
   }
 
+  const baselineCaller = baseline === null ? undefined : baseline.caller;
+  const callerGate = callerGateApplies(caller, baselineCaller) ? checkCallerGate(caller.calls, baselineCaller) : undefined;
+  if (callerGate !== undefined) {
+    lists.failures.push(...callerGate.failures.map((failure) => failure.line));
+  }
+
   return {
     pass: recordingProblems.length === 0 && lists.failures.length === 0,
     recordingProblems,
@@ -678,6 +750,7 @@ export function checkGate(
     newTurnsAndChecks: lists.newTurnsAndChecks,
     runCounts,
     baselineCounts: baseline === null ? null : baseline.checks,
+    ...(callerGate === undefined ? {} : { caller: callerGate }),
   };
 }
 
