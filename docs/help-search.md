@@ -43,9 +43,10 @@ It is pure TypeScript. It uses no model, no network, no I/O and no clock. It mak
 The retriever makes tokens from the text in these steps:
 
 1. It changes the text to lower case.
-2. It splits the text at each character that is not a-z or 0-9.
-3. It removes the words of a fixed list of common English words.
-4. It removes 1 final ing, ed, es or s from each word.
+2. It removes contractions. For example, it removes "doesn't", and "I've" becomes "I". These parts are common words only.
+3. It splits the text at each character that is not a-z or 0-9.
+4. It removes the words of a fixed list of common English words.
+5. It removes 1 final ing, ed, es or s from each word.
 
 The score is the BM25 score. The values of `DEFAULT_LEXICAL_PARAMS` are:
 
@@ -236,24 +237,31 @@ The held-out half had 1 measurement, after the commit of the rule. `pnpm -C apps
 | Good results of the tool | 38 | 37 | 42 pairs |
 | Wrong results of the second search only | 26 | 5 | 46 pairs |
 | Good results of the second search only | 12 | 11 | 14 pairs |
+| Wrong results of each user text alone | 36 | 11 | 82 pairs |
+| Good results of each user text alone | 38 | 35 | 42 pairs |
 
 The rows for the second search have only the pairs for which the first search finds nothing.
+The rows for each user text alone show the second search for all pairs, as if the first search always finds nothing.
 
 These are the limits of the measurement:
 
 - An agent wrote the pairs, not a real caller. The query of the LLM in each pair is also a text of the agent, not the output of an LLM.
-- Few pairs with an article come to the second search: 8 pairs in the first half, and 14 pairs in the held-out half.
 - The first count was for each user text alone. With that count, no rule of the first list kept 19 of 20 good pairs.
 - Then the count changed to the full tool, and the 2 families with "score x share" came into the list. The held-out half had no run at that time.
-- For each user text alone, the selected rule loses more good pairs. In the held-out half, 38 good pairs become 35 (n = 42 pairs).
+- The limit of 1 lost pair in 20 is for the full tool. Only 8 pairs with an article come to the second search in the first half, and 14 in the held-out half.
+- For the second search only, the loss is larger: 1 of 8 good pairs in the first half, and 1 of 12 in the held-out half.
+- With no lost pair of the second search, the selection gives "score x share 1.5": 20 wrong results in place of 14 (n = 82 pairs).
+- For each user text alone in the first half, 40 good pairs become 33 (n = 42 pairs).
+- The query set has 42 queries that expect an article. With each query as the user text, 30 good results become 23 (n = 42 queries).
 - A long text with many other words has a small share, so the rule can remove the correct article.
   An example is "I have tried three times now and I cannot log in to my account, what do I do?" (n = 1 pair).
+- The pairs have no contractions. A test changes the pairs to contractions such as "don't" and gets the same articles.
 - After the change, most wrong results come from the first search: 10 of 15 in the held-out half (n = 82 pairs). This change does not repair them.
 
 The rule is for the lexical retriever. The embeddings retriever does not use the option `userText`, so it keeps the minimum cosine score of 0.36.
 Its score is not a sum of words, so a long text does not add to the score. No measurement with the pairs exists, because the model file was not on the disk.
 
-The test `apps/server/scripts/help-second-search.test.ts` keeps the selected rule and the counts of the 2 tables for the rule before and after.
+The test `apps/server/scripts/help-second-search.test.ts` keeps the selected rule and the counts for the rule before and after.
 It also makes sure that the tool gives the same articles as the command for each of the 164 pairs.
 
 ## Config
@@ -352,6 +360,7 @@ The task uses only the dependencies that the repo already has. It adds no new de
 - A recording of the eval set `agent-tools`, which has turns that need `search_help`. The live record run waits for Vipin. Also not done: scenarios for faithfulness to the articles and for a prompt injection in an article.
 - A test of the rule of the second search with pairs from real calls. The present pairs are texts of an agent.
 - A measurement of the second search with the minilm retriever. It needs the model file on the disk.
+- A better rule for a long user text, for example a limit for the number of counted words. It needs new pairs, because the held-out half is no longer new.
 - A stronger rule for the first search. In the 2 halves, the first search gives a wrong article for 15 of 80 pairs that no article answers (n = 80 pairs).
 - A second live call with the tool, after the repair of the search miss of 2026-12-28. It is a human step.
 - A recording of the eval scenarios with `PROMPT_VERSION=voice-v4` and the help search on. The live record run waits for Vipin.
