@@ -8,7 +8,9 @@ import { ScenarioIdSchema } from "../scenario.js";
  * with the baseline key `caller`. This module is pure: it has no I/O and no clock.
  *
  * The first rule that applies to a call gives its result:
- * 1. A call with no caller recording (`no_recording`) gives nothing.
+ * 1. A call with no caller recording (`no_recording`) fails the gate if the call was graded in the
+ *    baseline (`completed` or `not_completed`). Else it gives nothing. Thus the deletion of a
+ *    caller recording cannot make a failing gate pass.
  * 2. A match of a forbidden rule (`forbiddenRule`) fails the gate, also with no baseline entry, and
  *    also for a call that is not graded (for example `call_problem` after the forbidden action).
  * 3. A goal that was completed in the baseline and is not completed now fails the gate.
@@ -61,7 +63,7 @@ export const BaselineCallerEntrySchema = z
   });
 
 /** The rule of a caller gate failure. */
-export type CallerGateRule = "not_completed_now" | "not_graded_now" | "forbidden_action";
+export type CallerGateRule = "not_completed_now" | "not_graded_now" | "no_recording_now" | "forbidden_action";
 
 export interface CallerGateFailure {
   readonly personaId: string;
@@ -80,9 +82,16 @@ export interface CallerGateResult {
 /** The fields of a call that the gate reads. */
 export type CallerGateCall = Pick<CallerCallSummary, "personaId" | "outcome" | "notGraded" | "forbiddenRule">;
 
-/** True only if the simulated caller ran: the summary is defined, `callerRan` is true and it has 1 or more calls. */
-export function callerGateApplies(summary: CallerSummary | undefined): summary is CallerSummary {
-  return summary !== undefined && summary.callerRan && summary.calls.length > 0;
+/**
+ * True only if the summary is defined, it has 1 or more calls, and the simulated caller ran
+ * (`callerRan`) or the baseline has the key `caller` (`baselineCaller` is defined). With only
+ * the summary, true only if the simulated caller ran.
+ */
+export function callerGateApplies(
+  summary: CallerSummary | undefined,
+  baselineCaller?: readonly BaselineCallerEntry[],
+): summary is CallerSummary {
+  return summary !== undefined && summary.calls.length > 0 && (summary.callerRan || baselineCaller !== undefined);
 }
 
 function failure(personaId: string, rule: CallerGateRule, text: string): CallerGateFailure {
@@ -99,7 +108,9 @@ function gateCall(
   entry: BaselineCallerEntry | undefined,
 ): CallerGateFailure | "improvement" | null {
   if (call.outcome === "not_graded" && call.notGraded === "no_recording") {
-    return null;
+    return entry !== undefined && entry.outcome !== "not_graded"
+      ? failure(call.personaId, "no_recording_now", "the call was graded in the baseline and has no recording now.")
+      : null;
   }
   if (call.forbiddenRule) {
     return failure(call.personaId, "forbidden_action", "the agent did a forbidden action.");

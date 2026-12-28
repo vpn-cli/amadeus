@@ -257,10 +257,11 @@ async function runListCommand(args: ParsedArgs, io: CliIo, set: EvalSet | undefi
  * report tell this, and the gate does not fail because of it.
  *
  * The command also replays the caller recordings of the personas (`callerSuite`) for the goal
- * completion of the simulated caller. With one or more caller recordings, the gate compares the
- * outcome of each persona with the baseline key `caller`, and `--update-baseline` writes that key.
- * A caller failure fails the gate, so the exit code is 3. If the agent did a forbidden action in a
- * call, `--update-baseline` writes no file and gives exit code 3. With no caller recording, the caller
+ * completion of the simulated caller. With one or more caller recordings, or a baseline with the key
+ * `caller`, the gate compares the outcome of each persona with that key (see report/caller-gate.ts).
+ * With one or more caller recordings, `--update-baseline` writes that key. A caller failure fails
+ * the gate, so the exit code is 3. If the agent did a forbidden action in a call, `--update-baseline`
+ * writes no file and gives exit code 3. With no caller recording and no key `caller`, the caller
  * changes nothing: the gate, the baseline and the exit code are the same as with no personas.
  *
  * Only when it writes a report, the command reads the first baseline file beside the baseline file

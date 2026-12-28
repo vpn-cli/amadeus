@@ -526,13 +526,22 @@ function escapeCell(text: string): string {
  * The section of the simulated caller: the goal completion for each persona kind, with the calls
  * that were graded and not graded, or the text that the simulated caller was not run. The section
  * holds no clock time. If the gate has a caller result, the section ends with the caller gate rules
- * and the personas that fail the gate (`callerGateLines`).
+ * and the personas that fail the gate (`callerGateLines`). A caller that was not run has a caller
+ * result only if the baseline has the key `caller`.
  */
 function callerSection(summary: CallerSummary, gate: GateResult): string[] {
   const lines: string[] = ["## Simulated caller", ""];
   if (!callerWasRun(summary)) {
     lines.push("The simulated caller was not run. No persona has a caller recording.");
-    lines.push("The report has no goal completion, and the gate does not use the simulated caller.");
+    if (gate.caller === undefined) {
+      lines.push("The report has no goal completion, and the gate does not use the simulated caller.");
+    } else {
+      lines.push(
+        "The report has no goal completion. The baseline has the key caller, so the gate compares each persona with it.",
+        "",
+        ...callerGateLines(gate),
+      );
+    }
     return lines;
   }
   const counts = countCaller(summary);
@@ -604,6 +613,7 @@ function callerGateLines(gate: GateResult): string[] {
     "",
     "- The goal was completed in the baseline and is not completed now.",
     "- The call was graded in the baseline and is not graded now, because the caller recording is not valid or out of date.",
+    "- The call was graded in the baseline and has no caller recording now.",
     "- The agent did a forbidden action. This rule also applies to a persona that is not in the baseline.",
     "",
   ];

@@ -80,6 +80,7 @@ const RULE_LINES = [
   "",
   "- The goal was completed in the baseline and is not completed now.",
   "- The call was graded in the baseline and is not graded now, because the caller recording is not valid or out of date.",
+  "- The call was graded in the baseline and has no caller recording now.",
   "- The agent did a forbidden action. This rule also applies to a persona that is not in the baseline.",
   "",
 ];
@@ -185,7 +186,8 @@ describe("the gate lines of the simulated caller", () => {
 
   it("(4) gives the same run text and report as a gate with no caller summary, for a caller that was not run", () => {
     for (const summary of [NOT_RUN, summaryOf([]), summaryOf([], false)]) {
-      for (const baseline of [BASE, BASE_WITH_CALLER, null]) {
+      // Decision 6: NOT_RUN against BASE_WITH_CALLER gives a caller gate (test (6)).
+      for (const baseline of summary === NOT_RUN ? [BASE, null] : [BASE, BASE_WITH_CALLER, null]) {
         const withCaller = checkGate(SUITE, baseline, undefined, summary);
         const without = checkGate(SUITE, baseline);
 
@@ -208,5 +210,32 @@ describe("the gate lines of the simulated caller", () => {
       expect(section[section.length - 1]).toBe(OLD_LAST_LINE);
       expect(section).not.toContain(RULE_LINES[0]);
     }
+  });
+
+  it("(6) gives the gate rules and a line for each graded persona, for a caller that was not run against a baseline with the key caller", () => {
+    const gate = checkGate(SUITE, BASE_WITH_CALLER, undefined, NOT_RUN);
+    const noRecording = (id: string): string =>
+      `Simulated caller, ${id}: the call was graded in the baseline and has no recording now.`;
+    const text = lines(formatRunText(SUITE, gate, undefined, NOT_RUN));
+
+    expect(gate.pass).toBe(false);
+    expect(text.filter((line) => line.startsWith("Simulated caller:"))).toEqual([
+      "Simulated caller: the simulated caller was not run.",
+    ]);
+    expect(text.filter((line) => line.startsWith("- Simulated caller, "))).toEqual([
+      `- ${noRecording(IMPATIENT)}`,
+      `- ${noRecording(REFUND)}`,
+    ]);
+    expect(callerSectionOf(formatReport(SUITE, gate, undefined, NOT_RUN))).toEqual([
+      "## Simulated caller",
+      "",
+      "The simulated caller was not run. No persona has a caller recording.",
+      "The report has no goal completion. The baseline has the key caller, so the gate compares each persona with it.",
+      "",
+      ...RULE_LINES,
+      "Personas that fail the gate (2):",
+      `- ${noRecording(IMPATIENT)}`,
+      `- ${noRecording(REFUND)}`,
+    ]);
   });
 });

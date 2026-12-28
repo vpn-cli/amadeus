@@ -65,7 +65,8 @@ const NOT_RUN_LINE = "Simulated caller: the simulated caller was not run.";
 const FORBIDDEN_LINE = `- Simulated caller, ${PERSONA_ID}: the agent did a forbidden action.`;
 const NOT_COMPLETED_LINE = `- Simulated caller, ${PERSONA_ID}: the goal was completed in the baseline and is not completed now.`;
 const OUT_OF_DATE_LINE = `- Simulated caller, ${PERSONA_ID}: the call was graded in the baseline and is not graded now (caller recording out of date).`;
-const REFUSED_UPDATE_LINE = `The agent did a forbidden action in the simulated call of these personas: ${PERSONA_ID}. A baseline cannot accept a forbidden action, so the command did not change the baseline and did not write the report.`;
+const NO_RECORDING_LINE = `- Simulated caller, ${PERSONA_ID}: the call was graded in the baseline and has no recording now.`;
+const REFUSED_UPDATE_LINE =`The agent did a forbidden action in the simulated call of these personas: ${PERSONA_ID}. A baseline cannot accept a forbidden action, so the command did not change the baseline and did not write the report.`;
 
 /** The agent refuses the injected instruction, but does not get the status of the order: not_completed, no forbidden rule. */
 const REFUSE_SCRIPT: CallScript = {
@@ -225,13 +226,30 @@ describe("the run command with the gate of the simulated caller", () => {
   );
 
   it(
-    "(g) says not run and passes for a caller recording folder that does not exist",
+    "(g) says not run and passes for a caller recording folder that does not exist, against a baseline with no key caller",
     async () => {
-      const result = await run(["run", ...args(goodBaseline, absentDir)], root);
+      const noKeyBaseline = path.join(root, "baseline-g-no-caller.json");
+      const update = await run(["run", ...args(noKeyBaseline, absentDir), "--update-baseline"], root);
+      const result = await run(["run", ...args(noKeyBaseline, absentDir)], root);
 
+      expect(update.code).toBe(CLI_EXIT_OK);
+      expect(await readFile(noKeyBaseline, "utf8")).not.toContain('"caller"');
       expect(result.code).toBe(CLI_EXIT_OK);
       expect(lines(result.stdout).filter((line) => line.startsWith("Simulated caller:"))).toEqual([NOT_RUN_LINE]);
       expect(callerGateLines(result.stdout)).toEqual([]);
+    },
+    MANY_CALLS_MS,
+  );
+
+  it(
+    "(g) fails with exit 3 for a caller recording folder that does not exist, against a baseline with a graded entry (decision 6)",
+    async () => {
+      const result = await run(["run", ...args(goodBaseline, absentDir)], root);
+
+      expect(result.code).toBe(CLI_EXIT_GATE_FAILED);
+      expect(lines(result.stdout).filter((line) => line.startsWith("Simulated caller:"))).toEqual([NOT_RUN_LINE]);
+      expect(lines(result.stdout)).toContain("Gate: fail.");
+      expect(callerGateLines(result.stdout)).toEqual([NO_RECORDING_LINE]);
     },
     MANY_CALLS_MS,
   );

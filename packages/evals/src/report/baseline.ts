@@ -406,8 +406,9 @@ export interface GateResult {
   /** `null` if there is no baseline. */
   readonly baselineCounts: CheckCounts | null;
   /**
-   * The result of the gate of the simulated caller. Only a run with one or more caller recordings
-   * has this key. The line of each caller failure is also at the end of `failures`.
+   * The result of the gate of the simulated caller. Only a run with one or more caller recordings,
+   * or a run against a baseline with the key `caller`, has this key. The line of each caller
+   * failure is also at the end of `failures`.
    */
   readonly caller?: CallerGateResult;
 }
@@ -683,9 +684,10 @@ function compareScenario(
  * to the judge), give no line. So with no summary, or with a run that did not use the judge, the
  * result is the same as the result of a call with no summary.
  *
- * With a summary of a simulated caller that ran, the gate also applies `checkCallerGate` to each
- * persona (see report/caller-gate.ts). The line of each caller failure goes to the end of `failures`.
- * With no summary, or a summary of a caller that did not run, the result has no key `caller`.
+ * With a summary of a simulated caller that ran, or a baseline with the key `caller`, the gate also
+ * applies `checkCallerGate` to each persona (see report/caller-gate.ts). The line of each caller
+ * failure goes to the end of `failures`. With no summary, or a summary of a caller that did not run
+ * and a baseline with no key `caller`, the result has no key `caller`.
  */
 export function checkGate(
   suite: SuiteSummary,
@@ -733,9 +735,8 @@ export function checkGate(
     }
   }
 
-  const callerGate = callerGateApplies(caller)
-    ? checkCallerGate(caller.calls, baseline === null ? undefined : baseline.caller)
-    : undefined;
+  const baselineCaller = baseline === null ? undefined : baseline.caller;
+  const callerGate = callerGateApplies(caller, baselineCaller) ? checkCallerGate(caller.calls, baselineCaller) : undefined;
   if (callerGate !== undefined) {
     lists.failures.push(...callerGate.failures.map((failure) => failure.line));
   }

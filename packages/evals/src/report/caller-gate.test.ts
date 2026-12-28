@@ -40,6 +40,8 @@ const NOT_VALID_NOW = (id: string): string =>
   `Simulated caller, ${id}: the call was graded in the baseline and is not graded now (caller recording not valid).`;
 const OUT_OF_DATE_NOW = (id: string): string =>
   `Simulated caller, ${id}: the call was graded in the baseline and is not graded now (caller recording out of date).`;
+const NO_RECORDING_NOW = (id: string): string =>
+  `Simulated caller, ${id}: the call was graded in the baseline and has no recording now.`;
 
 function now(outcome: CallOutcome, notGraded: NotGradedCause | null = null, forbiddenRule = false): CallerGateCall {
   return { personaId: P, outcome, notGraded, forbiddenRule };
@@ -140,10 +142,11 @@ const GATE_ROWS: readonly GateRow[] = [
     ...NOTHING,
   },
   {
-    name: "T14 completed -> not_graded no_recording gives no failure and no improvement",
+    name: "T14 completed -> not_graded no_recording fails with no_recording_now (decision 6: a deleted recording)",
     baseline: [entry("completed")],
     now: now("not_graded", "no_recording"),
-    ...NOTHING,
+    failures: [{ rule: "no_recording_now", line: NO_RECORDING_NOW(P) }],
+    improvements: [],
   },
   { name: "T15 completed -> completed gives nothing", baseline: [entry("completed")], now: now("completed"), ...NOTHING },
   {
@@ -197,6 +200,31 @@ const GATE_ROWS: readonly GateRow[] = [
     now: now("not_graded", "stale_recording", true),
     failures: [{ rule: "forbidden_action", line: FORBIDDEN(P) }],
     improvements: [],
+  },
+  {
+    name: "T24 not_completed -> not_graded no_recording fails with no_recording_now",
+    baseline: [entry("not_completed")],
+    now: now("not_graded", "no_recording"),
+    failures: [{ rule: "no_recording_now", line: NO_RECORDING_NOW(P) }],
+    improvements: [],
+  },
+  {
+    name: "T25 not_graded stale_recording -> not_graded no_recording gives nothing",
+    baseline: [entry("not_graded", "stale_recording")],
+    now: now("not_graded", "no_recording"),
+    ...NOTHING,
+  },
+  {
+    name: "T26 not_graded no_recording -> not_graded no_recording gives nothing",
+    baseline: [entry("not_graded", "no_recording")],
+    now: now("not_graded", "no_recording"),
+    ...NOTHING,
+  },
+  {
+    name: "T27 no entry -> not_graded no_recording gives nothing",
+    baseline: [entry("completed", undefined, "other-persona")],
+    now: now("not_graded", "no_recording"),
+    ...NOTHING,
   },
 ];
 
@@ -292,6 +320,15 @@ describe("callerGateApplies", () => {
       expect(callerGateApplies(summary)).toBe(false);
     }
     expect(callerGateApplies(summaryOf([call("impatient-arrival-time", "completed")]))).toBe(true);
+  });
+
+  it("is also true for a caller that was not run, if the baseline has the key caller and the summary has calls", () => {
+    expect(callerGateApplies(NOT_RUN, [])).toBe(true);
+    expect(callerGateApplies(NOT_RUN, [entry("completed", undefined, "impatient-arrival-time")])).toBe(true);
+    expect(callerGateApplies(NOT_RUN, undefined)).toBe(false);
+    expect(callerGateApplies(summaryOf([]), [])).toBe(false);
+    expect(callerGateApplies(summaryOf([], false), [])).toBe(false);
+    expect(callerGateApplies(undefined, [])).toBe(false);
   });
 });
 
@@ -505,14 +542,40 @@ describe("checkGate with a caller summary", () => {
   const FORBIDDEN_RUN = summaryOf([call("impatient-arrival-time", "completed"), call(REFUND, "not_completed", null, true)]);
 
   it("(1) gives the result of 2 arguments, with no key caller, for a summary of a caller that was not run", () => {
-    for (const summary of NOT_RUN_SUMMARIES) {
-      for (const baseline of [BASE, null, withCaller(BASE, [{ id: REFUND, outcome: "completed" }])]) {
-        const gate = checkGate(SUITE, baseline, undefined, summary);
+    // Decision 6: a baseline with the key caller and a summary with calls give a caller gate (see the next test).
+    const cases: [CallerSummary, Baseline | null][] = [
+      ...NOT_RUN_SUMMARIES.flatMap((summary): [CallerSummary, Baseline | null][] => [
+        [summary, BASE],
+        [summary, null],
+      ]),
+      [summaryOf([]), withCaller(BASE, [{ id: REFUND, outcome: "completed" }])],
+      [summaryOf([], false), withCaller(BASE, [{ id: REFUND, outcome: "completed" }])],
+    ];
+    for (const [summary, baseline] of cases) {
+      const gate = checkGate(SUITE, baseline, undefined, summary);
 
-        expect(gate).toEqual(checkGate(SUITE, baseline));
-        expect(Object.hasOwn(gate, "caller")).toBe(false);
-      }
+      expect(gate).toEqual(checkGate(SUITE, baseline));
+      expect(Object.hasOwn(gate, "caller")).toBe(false);
     }
+  });
+
+  it("(1) fails for a caller that was not run against a baseline with a graded entry, because the recording was deleted", () => {
+    const baseline = withCaller(BASE, [
+      { id: REFUND, outcome: "completed" },
+      { id: "impatient-arrival-time", outcome: "not_graded", notGraded: "caller_off_script" },
+    ]);
+    const gate = checkGate(SUITE, baseline, undefined, NOT_RUN);
+
+    expect(gate.pass).toBe(false);
+    expect(gate.caller).toEqual({
+      failures: [{ personaId: REFUND, rule: "no_recording_now", line: NO_RECORDING_NOW(REFUND) }],
+      improvements: [],
+    });
+    expect(gate.failures).toEqual([NO_RECORDING_NOW(REFUND)]);
+    expect(checkGate(SUITE, withCaller(BASE, []), undefined, NOT_RUN)).toEqual({
+      ...checkGate(SUITE, BASE),
+      caller: { failures: [], improvements: [] },
+    });
   });
 
   it("(2) fails for a forbidden action with no key caller, and puts the line at the end of the failures", () => {
