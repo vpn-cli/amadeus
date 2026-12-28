@@ -518,7 +518,7 @@ A baseline with the key `caller` keeps `"version": 1`. A runner from before comm
 
 1. Keep a copy of the baseline file with the key `caller` for a later upgrade.
 2. Restore a baseline file with no key `caller`.
-3. Do the run command of the old runner on that file, and make sure that it exits 0.
+3. Do the run command of the old runner on that file. Make sure that it exits 0.
 
 A rollback past commit `3b49384` has more steps (see the section `### Rollback of the evals`).
 
