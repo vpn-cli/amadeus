@@ -27,6 +27,7 @@ export interface ScriptedCallOptions {
   readonly llms: readonly (readonly ScriptedLlmResponse[])[];
   readonly toolExecutor: ToolExecutor;
   readonly contextPlacement?: ContextPlacement;
+  readonly agentErrorClip?: Uint8Array;
 }
 
 export interface LogEntry {
@@ -114,6 +115,7 @@ export async function startScriptedCall(options: ScriptedCallOptions): Promise<S
       getBufferedAmount: () => 0,
     },
     ...(options.contextPlacement !== undefined ? { contextPlacement: options.contextPlacement } : {}),
+    ...(options.agentErrorClip !== undefined ? { agentErrorClip: options.agentErrorClip } : {}),
   });
 
   const waitFor = async (done: () => boolean): Promise<void> => {
