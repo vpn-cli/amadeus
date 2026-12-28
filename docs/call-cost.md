@@ -191,7 +191,7 @@ If the price table has a number price for a line, the line gives a cost in USD. 
 
 ## Cost route
 
-The read-only route `GET /sessions/:id/cost` gives the cost of one saved call as JSON. The call inspector of the web client reads it. See [call-inspector.md](call-inspector.md).
+The read-only route `GET /sessions/:id/cost` gives the cost of one saved call as JSON. The call inspector and the call screen of the web client read it. See the section "Cost in the web client".
 The code is in `apps/server/src/usage/cost-route.ts`. The tests are in `apps/server/src/usage/cost-route.test.ts` and `apps/server/src/usage/cost-route.verify.test.ts`.
 
 The route uses `buildCallCostReport` of `apps/server/src/usage/report.ts`, and thus `computeCallCost`. It computes no price in a new way.
@@ -239,7 +239,7 @@ The body has exactly these 6 keys:
 - `call_duration_ms`: the length of the call from `started_at` to `ended_at`, in ms, or null if the call has no end time.
 - `lines`: one object for each line of the cost report, thus for each stage, adapter, model and source. The body has no `source`, so 2 objects can have the same `stage`, `adapter` and `model`.
 
-Each object of `lines` has exactly these 10 keys:
+Each object of `lines` has exactly these 11 keys:
 
 - `stage`: `stt`, `llm` or `tts`.
 - `adapter` and `model`: the names of the usage row.
@@ -248,6 +248,7 @@ Each object of `lines` has exactly these 10 keys:
 - `stt_audio_ms`: the audio of STT, in ms.
 - `llm_prompt_tokens` and `llm_completion_tokens`: the tokens of the LLM.
 - `llm_requests`: the LLM requests that ended.
+- `llm_requests_without_usage`: the LLM requests that ended with no usage report. If the count is above 0, `cost_usd` can be too low.
 - `tts_chars`: the characters of TTS.
 
 A call with no usage row gives `lines` [] and `total_usd` 0. The fake adapters have no price entry, so their lines give `cost_usd` null and `no_price_entry`.
@@ -255,9 +256,164 @@ A call with no usage row gives `lines` [] and `total_usd` 0. The fake adapters h
 ### Limits of the route
 
 - The body has no `source` field. The `cost` script with `--json` gives the source of each line.
-- The body has no `llm_requests_without_usage` field. The `cost` script gives this count.
 - The response form is not in `packages/protocol`. The server type is in `cost-route.ts`, and the web client has its own parser.
 - A shared `CallCostResponseSchema` in `packages/protocol` is a proposal only. It changes a human-owned contract, so Vipin decides.
+
+## Cost in the web client
+
+The web client shows the cost of a saved call in 2 places:
+
+- The call inspector, in the part "Summary and cost". See [call-inspector.md](call-inspector.md).
+- The call screen, in a panel below the saved transcript view. The code of the panel is in `apps/web/src/components/SavedCallCost.tsx`.
+
+The 2 places use the component `CallCost` of `apps/web/src/components/CallCost.tsx`. It shows the total cost, the cost for each minute and one row for each line of the body.
+The functions in `apps/web/src/components/call-cost.ts` examine the body and make the text of each value. The web client computes no price.
+The cost is text only. The 2 components do not use `dangerouslySetInnerHTML`.
+
+### When the client sends the request
+
+On the call screen, a click on 'View transcript' loads the saved session. The code of the requests is in `apps/web/src/call/controller.ts`. The sequence is:
+
+1. The client sends `GET /sessions/<id>`.
+2. If this load does not fail, the client shows the transcript and sends one `GET /sessions/<id>/cost`.
+3. If the key `summary` of the session is null, the client sends a second `GET /sessions/<id>` 3000 ms after the load.
+4. After the second session request gives a result or fails, the client sends the cost request one more time.
+
+The server stores the usage of the summary request with the call. Thus the second cost request can give a higher cost than the first.
+
+- The client does steps 3 and 4 a maximum of one time for each call.
+- A new click on 'View transcript' loads the session again. After each load that does not fail, the client sends one cost request.
+- After a load that fails, the client sends no cost request.
+- The client sends no cost request before the first load of the saved session, thus also not during the call.
+- The transcript and the summary do not wait for the cost.
+- A new cost request, a new call or a close of the page stops an open cost request.
+
+The call inspector sends one cost request for each load of the page that gives the saved session. Its second session request for a null summary does not load the cost again.
+
+### Session token in the URL
+
+If the server gave a session token for the call, each cost request of the call screen sends the token in its URL query.
+If the server gave no token, the URL has no query. The snapshot of the controller does not hold the token.
+See [abuse-protection.md](abuse-protection.md) for the token and for the requests of the call inspector.
+
+### States of the cost on the call screen
+
+| State | Cause | What the call screen shows |
+| --- | --- | --- |
+| `idle` | No cost request has a result yet. | No panel. |
+| `ready` | The route gave HTTP 200, and the client accepted the body. | The panel with the component `CallCost`. |
+| `none` | The route gave HTTP 404, or the request failed. | The panel with the line 'No cost is available for this call'. |
+
+A request also fails if the client does not accept the body, for example because its `session_id` is a different one.
+
+- If a cost shows and the next request fails or gives HTTP 404, the earlier cost stays.
+- If the state is `none` and the next request gives a cost, the state changes to `ready`.
+- A new call sets the state to `idle`.
+- The state `none` shows no alert, and the transcript stays.
+- A call in the echo mode shows no panel.
+
+The call inspector has different states. See the section "Cost" of [call-inspector.md](call-inspector.md).
+
+### Text of an unknown value
+
+An unknown value shows in plain words. The client does not show an unknown total as 0 USD.
+
+| Value | Cause | Text |
+| --- | --- | --- |
+| Total cost | The price table has no entry for a usage row of the call (`no_price_entry`). | 'unknown: no price for an adapter of this call' |
+| Total cost | The price of a usage row is null in the price table (`price_not_confirmed`). | 'unknown: a price of this call is not confirmed' |
+| Total cost | The call has no usage row. | 'unknown: no usage is stored' |
+| Cost for each minute | The total is unknown. | 'unknown: the total is unknown' |
+| Cost for each minute | The total is known, but the call has no end time. | 'unknown: the call has no end time' |
+| No value, state `none` of the call screen | The route gave HTTP 404, or the request failed. | 'No cost is available for this call' |
+
+If a call has the 2 reasons, the first row with an unknown cost gives the text of the total.
+If the total is known and the length of the call is 0 ms, the cost for each minute shows only 'unknown'.
+
+For a call with no usage row, the route gives `lines` [] and `total_usd` 0. The real cost is not known, so the client does not show this 0.
+It shows 'unknown: no usage is stored' for the total and 'unknown: the total is unknown' for the cost for each minute.
+Below these values, it shows the line 'No usage is stored for this call'.
+
+An LLM row shows the count of `llm_requests_without_usage` after the count of the requests. The text is `<n> with no usage`, for example '3 requests, 1 with no usage'.
+If the count is 0, the row does not show it. The tokens of these requests are not in the cost, so the cost can be too low.
+
+### Tests of the web client
+
+The tests use fixed responses and a mocked fetch. They need no API key and make no live call.
+
+On 2026-12-29, `pnpm -C apps/web exec vitest run src/call src/components src/inspector` ran 37 test files with 812 tests (n = 1 run). All tests passed. The tests of the cost in these files prove these facts:
+
+- `controller.test.ts` and `controller.call-cost.verifier.test.ts`: the sequence of the requests, the token in the URL, a 404, a failure and the stop of an open request.
+- `call-cost.test.ts`: the texts of the total and of the cost for each minute.
+- `SavedCallCost.test.tsx`: the 3 states of the call screen.
+- `CallCost.no-usage.verifier.test.tsx`: the count of the LLM requests with no usage.
+- `useInspectorData.refetch.verifier.test.ts`: one cost request and a maximum of 2 session requests for each load of the call inspector that gives the saved session.
+
+`apps/web/src/App.saved-cost.test.tsx` is not in this command. It proves that the panel comes after the transcript view and before the button 'Open call inspector'.
+
+CI runs the e2e files of the 2 commands below. On 2026-12-29, the 2 commands passed on the code of the branch `feat/web-call-cost`:
+
+- `pnpm --filter @amadeus/web test:e2e`: the echo e2e and the phone e2e. The 2 files gave the status PASS (n = 1 run).
+- `pnpm --filter @amadeus/web test:e2e:agent`: an agent call of 4 turns with the fake adapters. It gave the status PASS (n = 1 run).
+  The total on the call screen was 'unknown: no price for an adapter of this call' (n = 1 run).
+
+The agent e2e requires this exact total, and 1 or 2 cost requests of the call screen. It also requires that no text of the panel has the amount 0.000000 USD.
+At 390 x 844, it requires that the box of the cost lines has no sideways scroll.
+
+### Limits of the cost in the web client
+
+- If the server stores the summary after the second session request, the cost on the call screen can lack the summary request. Click 'View transcript' again to load the cost again.
+- The call inspector loads the cost one time. Open the page again to load the cost again.
+- The cost uses the list prices of the price table. It is not a bill of a provider.
+- The demo adapters and the fake adapters have no price in the price table. Thus the total of a call with these adapters is unknown.
+- The delay of 3000 ms is a design value. It is not measured.
+- The web client shows no live cost during the call and no cost for each turn.
+
+### Licences of the web part
+
+The work adds no new dependency. It changed no package.json file and not pnpm-lock.yaml.
+The work uses no paid service and no outside service.
+The panel uses the libraries react (MIT) and tailwindcss (MIT). Each licence is the field `license` of the package.json of the library.
+The skills frontend-design and unslop are local skill files, and they called no outside service. The licence of unslop is CC BY 4.0.
+
+### Unslop audit of the call screen
+
+The skill frontend-design did the design pass of SavedCallCost.tsx. On 2026-12-29, the skill unslop did an audit as a separate pass.
+The audit examined SavedCallCost.tsx, CallCost.tsx, InspectorPage.tsx and the new part of App.tsx. It used 5 images of the call screen with fixed data, not a real call.
+The verdict is light slop. The files use only tokens, with no glow, no gradient, no emoji, no icon and no motion.
+
+The DOM contract in the table is the list of elements, texts and classes in the plan of this work.
+
+| Id | Pass | Where | Finding | State |
+| --- | --- | --- | --- | --- |
+| U1 | Layout | SavedCallCost.tsx, saved-call-cost-none | The state none shows one line with a border inside a panel with a border. Thus a full panel holds only one short line. | not fixed: the DOM contract gives the same panel for the states ready and none |
+| U2 | Layout | App.tsx, saved-call-cost | The panel appears after the transcript, with no reserved space. Thus the button Open call inspector moves down when the cost arrives. | not fixed: the DOM contract gives no element in the state idle |
+| U3 | Copy | CallCost.tsx, call-cost-empty | For a call with no usage, the line "No usage is stored for this call" repeats the total "unknown: no usage is stored". | not fixed: the tests of CallCost.tsx give the 2 texts |
+| U4 | Layout | CallCost.tsx, call-cost-line-cost | On a wide screen, the text "unknown: no price for this adapter" uses 2 lines in the cost column. Thus each row of a keyless call is taller. | not fixed: the call inspector uses the same table, and a new layout of the table is not in this work |
+| U5 | Copy | CallCost.tsx, call-cost-total | An unknown value starts with a lowercase letter, but each label and each quiet line starts with a capital letter. | not fixed: the tests of call-cost.ts give the exact texts |
+| U6 | Details | CallCost.tsx, call-cost | The inner boxes have the radius md (12 px) in a panel with the radius lg (20 px) and a padding of 20 px. The rule of nested radii gives a smaller inner radius. | not fixed: the transcript panel and the inspector use the same radius tokens of docs/design-system.md |
+
+InspectorPage.tsx has only a changed comment, so it has no finding.
+
+Findings: 6. Fixed: 0. Not fixed: 6.
+
+### Human step of the web part
+
+This step is open. Only a person can do it, because it needs a real call and a look at the page.
+
+Look at the call screen in Chrome after a call with real adapters. Examine the cost below the transcript. Vipin approves the visual design.
+
+1. Make sure that `.env` at the repo root has the keys of the providers.
+2. From the repo root, run this line in PowerShell. It starts the server and the web client with the real adapters.
+
+   ```powershell
+   $env:VOICE_ADAPTERS="real"; $env:VOICE_MODE="agent"; pnpm dev
+   ```
+
+3. Open http://127.0.0.1:5173 in Chrome. Click 'Start a call'.
+4. Speak 2 turns or more. Click 'End Call'.
+5. Click 'View transcript'. Make sure that the panel 'Call cost' shows a total in USD below the transcript.
+6. Examine the spacing, the type and the line breaks in a narrow window and in a wide window.
 
 ## Real cost for each minute
 

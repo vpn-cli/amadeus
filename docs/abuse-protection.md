@@ -215,7 +215,7 @@ If `GET /sessions/<id>` gives 401, the client shows the transcript error `Failed
 
 The token stays in the memory of the page. The client does not write it to `localStorage`, `sessionStorage`, a cookie, the console or the URL of the page. The token is not in the snapshot of the controller, so no component can show it. A new call removes the token of the earlier call.
 
-Of the 6 routes that return call data, the web client reads 5. The call screen reads `GET /sessions/<id>`. The call inspector reads `GET /sessions/<id>`, `GET /sessions/<id>/cost` and the 3 record routes. It sends the token in each of these requests. The web client does not read `GET /sessions/<id>/summary`. See [call-inspector.md](call-inspector.md).
+Of the 6 routes that return call data, the web client reads 5. The call screen reads `GET /sessions/<id>` and `GET /sessions/<id>/cost`, with the token if the server gave one. The call inspector reads `GET /sessions/<id>`, `GET /sessions/<id>/cost` and the 3 record routes. It sends the token in each of these requests. The web client does not read `GET /sessions/<id>/summary`. See [call-inspector.md](call-inspector.md).
 
 #### Scripts
 

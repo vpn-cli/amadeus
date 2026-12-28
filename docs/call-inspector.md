@@ -42,11 +42,19 @@ The part "Summary and cost" comes after the facts of the call and before the pan
 
 ### Summary
 
-The summary comes from the key `summary` of `GET /sessions/<id>`, so it needs no request of its own.
-The page sends no request to `GET /sessions/<id>/summary`. It also sends no second request for a late summary.
+The summary comes from the key `summary` of `GET /sessions/<id>`.
+The page sends no request to `GET /sessions/<id>/summary`.
 
 - If the key `summary` has a value, the page shows it with the component `CallSummary`. This is the form of the saved transcript view. See [call-summary.md](call-summary.md).
 - For a null summary, or a body with no key `summary`, the page shows one short line: "No summary is stored for this call".
+
+The server can store the summary after the load of the page. Thus, for a null summary, the page sends one second `GET /sessions/<id>` 3000 ms after the load.
+The delay is `SUMMARY_REFETCH_DELAY_MS` in `apps/web/src/call/session-data.ts`. The saved transcript view uses the same value.
+
+- If the second request gives a summary, the page shows it in the place of the short line. The turns, the cost and the audio replay stay.
+- If the second request fails or gives null again, the page does not change and shows no alert.
+- After the second request, the page sends no more session requests. For a body with no key `summary`, it sends no second session request.
+- When the page closes, it stops the timer. If the second request is open, the page stops that request.
 
 ### Cost
 
@@ -72,7 +80,8 @@ The component `CallCost` shows these items:
 - An amount above 0 that rounds to 0.000000 shows as "less than 0.000001 USD".
 - One row for each line: the stage (STT, LLM or TTS), the adapter, the usage and the cost. An LLM row also shows the model.
 - The usage of a row: the seconds of STT audio, the LLM tokens and requests, or the TTS characters.
-- If a call has no usage row, the line "No usage is stored for this call" shows below the total.
+- The count of the LLM requests that ended with no usage report, for example "3 requests, 1 with no usage". An LLM row shows this count only if it is above 0.
+- If a call has no usage row, the total is "unknown: no usage is stored". The line "No usage is stored for this call" shows below the cost for each minute.
 
 An unknown price shows in plain words, in the muted text color:
 
@@ -120,6 +129,7 @@ Then the page shows an error that names the token: "The server needs the session
 The work on the page changed no server file and no file of `packages/protocol`. It also did not change `apps/server/src/adapters/types.ts`.
 The later work of the branch `feat/record-manifest-schema` added `CallRecordManifestSchema` to `packages/protocol`. Vipin approved this change on 2026-12-26 (see [call-record.md](call-record.md)).
 The work of the branch `feat/inspector-summary-cost` added the route `GET /sessions/:id/cost` to apps/server. It changed no file of `packages/protocol`.
+The work of the branch `feat/web-call-cost` added the key `llm_requests_without_usage` to each line of this body. It also changed no file of `packages/protocol`.
 The web client reads the cost body with its own parser in `apps/web/src/components/call-cost.ts`. The response form is not a shared schema of `packages/protocol`.
 
 ## States of the page
@@ -187,8 +197,9 @@ The position is not more than `end_ms` of the turn.
 - A page link does not work with a session token. With `SESSION_TOKEN_SECRET`, open the page from the call screen.
 - The cost uses the list prices of the price table. It is not a bill of a provider. See [call-cost.md](call-cost.md).
 - The cost includes the LLM request of the call summary. The page does not mark the row of this request. The request is in the LLM row of its adapter and model.
-- An LLM request that ends with no usage report adds no tokens, so the cost can be too low. The page does not show the count of these requests. The `cost` script shows it. See [call-cost.md](call-cost.md).
-- The page loads the summary and the cost one time. If the server stores the summary later, close the page and open it again.
+- An LLM request that ends with no usage report adds no tokens, so the cost can be too low. The LLM row shows the count of these requests. See [call-cost.md](call-cost.md).
+- The page loads the cost one time. Thus the cost can lack the LLM request of a summary that the server stores later.
+- If the server stores the summary after the second session request, the page does not show it. Open the page again to see it.
 - README.md still says that the call inspector is not done. This task did not change README.md.
 
 ## Licences
@@ -241,7 +252,7 @@ The new tests of the summary and the cost use a mocked fetcher. They prove these
 - An unknown cost shows in plain words, for example "unknown: no price for this adapter".
 - A 404 of the cost route gives the state `none`, and the rest of the page loads.
 - A cost failure, with HTTP 500 or a rejected request, gives the state `failed`. The turns stay, and the page shows no alert.
-- The page sends no request for the summary. The part comes after the call facts and before the replay and the turns.
+- The page sends no request to `GET /sessions/<id>/summary`. The part comes after the call facts and before the replay and the turns.
 - Text that looks like HTML in the summary or the cost shows as text only.
 
 `pnpm -C apps/web exec vitest run src/App.inspector.test.tsx` runs 12 tests of the 2 ways to open the page.
