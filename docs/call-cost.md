@@ -189,6 +189,76 @@ With `--json`, the field `usageTotals` of the report has the same sums and the 2
 
 If the price table has a number price for a line, the line gives a cost in USD. The value `unknown` means that the price table has no number price for a line.
 
+## Cost route
+
+The read-only route `GET /sessions/:id/cost` gives the cost of one saved call as JSON. The call inspector of the web client reads it. See [call-inspector.md](call-inspector.md).
+The code is in `apps/server/src/usage/cost-route.ts`. The tests are in `apps/server/src/usage/cost-route.test.ts` and `apps/server/src/usage/cost-route.verify.test.ts`.
+
+The route uses `buildCallCostReport` of `apps/server/src/usage/report.ts`, and thus `computeCallCost`. It computes no price in a new way.
+The `cost` script uses the same function, so the 2 give the same total with the same price table.
+
+### Price table of the route
+
+The server reads the price table one time at start, in `buildApp`. The default file is `apps/server/config/price-table.json`.
+A change of the file after the start does not change the response. Restart the server to use a new price table.
+If the file cannot load, the server starts. It writes one error log line `price_table_unavailable` with the path and the reason.
+Then the cost route gives 503 for each request that passes the checks of the ID and the token. The other routes do not change.
+
+For tests, `buildApp` has 2 options:
+
+- `priceTable`: a test price table. With this option, `buildApp` reads no file and ignores `priceTablePath`.
+- `priceTablePath`: the path of the price table file. The default is `DEFAULT_PRICE_TABLE_PATH`.
+
+### Checks and codes
+
+For 400, 401 and 404, the route has the same rules as `GET /sessions/:id/summary`. The server does the checks in this sequence:
+
+1. The form of the session ID: 400.
+2. The session token: 401. The token check comes before each read of the database.
+3. The price table: 503, if it did not load at start.
+4. The session: 404, if no session has the ID.
+
+| Code | Body | Cause |
+| --- | --- | --- |
+| 200 | The cost body below. | The session exists. |
+| 400 | `{ "error": "bad_request", "message": "Malformed session id" }` | The session ID is not a UUID. |
+| 401 | `{ "error": "invalid_session_token", "message": "The session token is absent or not valid." }` | `SESSION_TOKEN_SECRET` has a value, and the token is absent or not valid. |
+| 404 | `{ "error": "not_found", "message": "Session not found" }` | No session has the ID. |
+| 503 | `{ "error": "cost_unavailable", "message": "The price table is not available" }` | The price table did not load at start. |
+
+The 401 is the same for a known and an unknown session ID. See [abuse-protection.md](abuse-protection.md). The route writes no log line of its own.
+
+### Body of a 200 response
+
+The body has exactly these 6 keys:
+
+- `session_id`: the session ID.
+- `currency`: the currency of the price table, `USD`.
+- `total_usd`: the total cost of the call, or null if the cost of a line is unknown.
+- `usd_per_minute`: the cost for each minute, or null. It is null if the total is unknown, if the call has no end time, or if the length is 0 ms.
+- `call_duration_ms`: the length of the call from `started_at` to `ended_at`, in ms, or null if the call has no end time.
+- `lines`: one object for each line of the cost report, thus for each stage, adapter, model and source. The body has no `source`, so 2 objects can have the same `stage`, `adapter` and `model`.
+
+Each object of `lines` has exactly these 10 keys:
+
+- `stage`: `stt`, `llm` or `tts`.
+- `adapter` and `model`: the names of the usage row.
+- `cost_usd`: the cost of the line, or null.
+- `unknown_reason`: `no_price_entry`, `price_not_confirmed`, or null for a known cost.
+- `stt_audio_ms`: the audio of STT, in ms.
+- `llm_prompt_tokens` and `llm_completion_tokens`: the tokens of the LLM.
+- `llm_requests`: the LLM requests that ended.
+- `tts_chars`: the characters of TTS.
+
+A call with no usage row gives `lines` [] and `total_usd` 0. The fake adapters have no price entry, so their lines give `cost_usd` null and `no_price_entry`.
+
+### Limits of the route
+
+- The body has no `source` field. The `cost` script with `--json` gives the source of each line.
+- The body has no `llm_requests_without_usage` field. The `cost` script gives this count.
+- The response form is not in `packages/protocol`. The server type is in `cost-route.ts`, and the web client has its own parser.
+- A shared `CallCostResponseSchema` in `packages/protocol` is a proposal only. It changes a human-owned contract, so Vipin decides.
+
 ## Real cost for each minute
 
 Live call 1 measured the real cost for each minute on 2026-12-24 (n = 1 call). The call used the real adapters on commit `77e1a29`.
