@@ -430,6 +430,8 @@ export function runStartLlm(
             completionTokens,
             textChars: cutText.length,
             textTail: cutText.slice(-CUT_TEXT_LOG_CHARS),
+            // An interrupt of this turn aborts the request, so this is a reply before the request.
+            afterInterruptedReply: ctx.turnStore.hasInterruptedReply(),
           },
           "llm_cut_reply",
         );
