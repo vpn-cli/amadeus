@@ -284,7 +284,9 @@ export interface StartTurnOptions {
 /**
  * Answers a goodbye-only user turn with the pre-rendered goodbye clip ([PROPOSED G30]).
  * No LLM request is sent. The clip is a normal clip turn: there is no goodbyeTurnId
- * and no goodbye_close timer, so the user can interrupt it. [PROPOSED G32]:
+ * and no goodbye_close timer, so the server accepts an INTERRUPT of it. Only a client that
+ * sends INTERRUPT for a clip can interrupt it. The web client does not: it arms barge-in only
+ * for audio of kind ack or reply ([DECIDED I1, I5, I6, I7]). [PROPOSED G32]:
  * closeAfterPlayback is true only for a close-eligible text (StartTurnOptions).
  */
 export function startGoodbyeReply(

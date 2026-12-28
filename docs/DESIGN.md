@@ -599,7 +599,7 @@ export type ReducerEvent =
     - every other state: append `state(next.state)` after the transition's other send effects;
     - `silentEnd`: emit no `state` at all.
   - **Graceful ends (`[DECIDED R12, R13, N7]`):** `END_CALL`, goodbye `PLAYBACK_DONE`, `TIMEOUT(goodbye_close)`, `PREWARM_FAILED`, and fatal `STAGE_ERROR` (`recoverable: false`) emit in order: (for error-caused ends, `error` first, then) `state(ENDED)`, then `call_ended { reason }`, then `close` (`1000`, or `1011` for `PREWARM_FAILED` / fatal `STAGE_ERROR`). `[PROPOSED G32]`: `TIMEOUT(close_grace)` is also a graceful end, with the reason `user_end_call`.
-  - **Goodbye (`silence`, `max_call`) (`[DECIDED R12, N2]`):** Starting goodbye emits only the goodbye clip (`audio_start` + clip + `agent_audio_end`) and schedules `goodbye_close(config.clips.goodbye.bytes / 48 + config.goodbyeCloseGraceMs)`. `call_ended` is deferred to the `ENDED` transition (spec §6 Row 6). While `goodbyeTurnId !== null`, `TIMEOUT(max_call)`, `TIMEOUT(silence)`, `STAGE_ERROR` (`recoverable: true`), `STT_DROP`, `TTS_DROP`, `VAD_SPEECH_CONFIRM`, and `INTERRUPT` are ignored. `[PROPOSED G32]`: the goodbye clip of a goodbye-only turn (G30) does not use this path, so the user can interrupt it.
+  - **Goodbye (`silence`, `max_call`) (`[DECIDED R12, N2]`):** Starting goodbye emits only the goodbye clip (`audio_start` + clip + `agent_audio_end`) and schedules `goodbye_close(config.clips.goodbye.bytes / 48 + config.goodbyeCloseGraceMs)`. `call_ended` is deferred to the `ENDED` transition (spec §6 Row 6). While `goodbyeTurnId !== null`, `TIMEOUT(max_call)`, `TIMEOUT(silence)`, `STAGE_ERROR` (`recoverable: true`), `STT_DROP`, `TTS_DROP`, `VAD_SPEECH_CONFIRM`, and `INTERRUPT` are ignored. `[PROPOSED G32]`: the goodbye clip of a goodbye-only turn (G30) does not use this path. Thus the server accepts an `INTERRUPT` of that clip. Only a client that sends `INTERRUPT` for a clip can interrupt it. The web client does not send it (see the client barge-in rule `[DECIDED I1, I5, I6, I7]` in §12).
   - **Protocol violations (`[DECIDED R12, N7]`):** `protocol_mismatch`, `bad_sequence`, `bad_frame_size`, `bad_message` set `silentEnd: true` and emit `error` then `close(1002)` with **no** `state(ENDED)` and **no** `call_ended`.
   - **No emits (`[DECIDED R12, N7]`):** `WS_CLOSE` (sets `silentEnd: true`; socket already gone; abort/persist only) and `payload_too_large` (`1009`; closed by `ws` itself).
   - **Generic turn-timer cancellation rule (`[DECIDED N8]`):** Whenever the active turn ends (first audio / leaving `THINKING` for `ack_end`, interrupt, abort, fallback, session end), all its turn-scoped timers are cancelled, including `ack_end`. The stale guard remains as a backstop.
@@ -1297,7 +1297,8 @@ On `session_start`, `src/runtime/` pre-warms all providers in parallel while sta
      - Each entry of `GOODBYE_ONLY_PHRASES` (G30) gives `true`. A test examines each entry, so that the 2 lists agree (C1).
      - `detectClosingTurn` (G28) does not change. It still controls `tool_choice`, and it finds a goodbye phrase at any position in the text.
      - Thus `detectClosingTurn` gives `true` for "Cancel order 1042. Bye.", but `endsWithGoodbye` gives `false`.
-     - Goodbye-only turn (G30): `startGoodbyeReply` starts a normal clip turn with `closeAfterPlayback = closeEligible`. It sets no `goodbyeTurnId` and no `goodbye_close` timer, so the user can interrupt the clip.
+     - Goodbye-only turn (G30): `startGoodbyeReply` starts a normal clip turn with `closeAfterPlayback = closeEligible`. It sets no `goodbyeTurnId` and no `goodbye_close` timer, so the server accepts an `INTERRUPT` of the clip.
+     - Only a client that sends `INTERRUPT` for a clip can interrupt the goodbye clip. The web client does not send it: it arms barge-in only for audio of the kind `ack` or `reply` (`[DECIDED I1, I5, I6, I7]`). The goodbye clip has the kind `clip`.
      - Reply turn: `startTurn` sets `closeAfterPlayback` to `closeEligible && endsWithGoodbye(userText)`. Each `LLM_TOOL_CALL` of the turn sets it to `false`, also a tool call after the reply text.
      - At `PLAYBACK_DONE` (row 26), the reducer does the normal steps: the turn commit, `turn_metrics`, the echo rules and `→ LISTENING`. A reply with a question mark keeps the call open.
      - Then, if `closeAfterPlayback` is `true` and no capture is there (condition 4), the reducer sets `closeRequested` and logs `close_requested`.
@@ -1308,7 +1309,7 @@ On `session_start`, `src/runtime/` pre-warms all providers in parallel while sta
      - Then the reducer does not set `closeRequested`, and it logs `close_kept_open`. The call stays open, and the `silence` timeout applies.
      - Examples are an echo tail and a question as a held final. Other examples are a final that has not come after `VAD_END`, and a held "Bye." with more speech after it.
      - Row 26 handles the capture as before, so a late final is stale and gets no answer.
-     - An `INTERRUPT` of the goodbye reply or clip keeps a held final through row 27, as before. For example, "Wait, where is my order" then starts a turn.
+     - An `INTERRUPT` of the goodbye reply or clip keeps a held final through row 27, as before. For example, "Wait, where is my order" then starts a turn. The web client sends an `INTERRUPT` for the reply, but not for the clip.
      - That turn cannot end the call (condition 2), also when the held final is an echo such as "Have a great day".
      - Row 9 (`VOICED_AFTER_REF`) is the same as before G32 (P2). It proves speech after the echo reference, but not that the held final came from the user.
      - Thus row 9 never keeps a held final, and echo text of the reply cannot join the next user turn. The next final starts the turn with its own text.
@@ -1324,12 +1325,13 @@ On `session_start`, `src/runtime/` pre-warms all providers in parallel while sta
      - Thus speech that starts about 1 s after the goodbye still cancels the close. `goodbyeCloseGraceMs` stays the drain margin of the goodbye clip of `silence` and `max_call`.
      - The VAD contract (`VadSegmentEvent` in `adapters/types.ts`) has no event for an onset before its confirmation. Thus the reducer cannot defer the close for such an onset.
      - `TIMEOUT(close_grace)` (row 46) logs `closing_turn_end` and ends the call through the `END_CALL` path (row 42). Thus it cancels the capture timers and flushes an open capture turn with user text as `"aborted"`.
-     - An `INTERRUPT` of the goodbye clip or of the reply removes the turn before its `PLAYBACK_DONE`. Thus no close starts.
+     - An `INTERRUPT` of the goodbye clip or of the reply removes the turn before its `PLAYBACK_DONE`. Thus no close starts. For the clip, this needs a client that sends `INTERRUPT` for a clip.
      - The grace keeps the socket open, so the `client_turn_metrics` message of the last turn arrives and the server saves it.
      - The end reason is `user_end_call`. `EndReasonSchema` in `packages/protocol` does not change.
      - Known limits: on a speakerphone, user speech in the playback with no `INTERRUPT` is an echo suspect. If it stops before the echo reference, the reducer discards it.
      - A question that the user says only in the playback, with no `INTERRUPT`, gets no answer. Row 26 discards it, or row 9 does not keep it.
      - In that case, the call stays open until the user speaks again or the `silence` timeout (120 s) ends it.
+     - In the web client, this limit applies to each goodbye clip, because the client sends no `INTERRUPT` for it. A question that starts and ends in the clip keeps the call open, but it gets no answer. Test F3 of `apps/server/src/runtime/goodbye-grace.test.ts` proves this.
      - An echo tail of the goodbye of the agent at `PLAYBACK_DONE` also keeps the call open. Then the `silence` timeout or the user ends the call.
      - A goodbye with a request in the same text, for example "Cancel order 1042. Bye.", does not end the call. The `silence` timeout or the user ends it.
      - Slow STT on room noise in the grace plays the fallback clip, and the call stays open.
