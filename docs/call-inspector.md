@@ -187,6 +187,8 @@ The position is not more than `end_ms` of the turn.
 - A page link does not work with a session token. With `SESSION_TOKEN_SECRET`, open the page from the call screen.
 - The cost uses the list prices of the price table. It is not a bill of a provider. See [call-cost.md](call-cost.md).
 - The cost includes the LLM request of the call summary. The page does not mark the row of this request. The request is in the LLM row of its adapter and model.
+- An LLM request that ends with no usage report adds no tokens, so the cost can be too low. The page does not show the count of these requests. The `cost` script shows it. See [call-cost.md](call-cost.md).
+- The page loads the summary and the cost one time. If the server stores the summary later, close the page and open it again.
 - README.md still says that the call inspector is not done. This task did not change README.md.
 
 ## Licences
