@@ -29,6 +29,7 @@ interface HandAdapter extends LlmAdapter {
 function handAdapter(
   fixtures: readonly LoadedSummaryFixture[],
   behave: (id: string, signal: AbortSignal) => Promise<string | null>,
+  finishOf: (id: string) => "stop" | "length" = () => "stop",
 ): HandAdapter {
   const calls: HandAdapter["calls"] = [];
   return {
@@ -42,7 +43,7 @@ function handAdapter(
         const text = await behave(id, signal);
         if (text === null) return;
         yield { type: "token", text };
-        yield { type: "done", finishReason: "stop" };
+        yield { type: "done", finishReason: finishOf(id) };
       })();
     },
   };
@@ -131,6 +132,20 @@ describe("recordSummaryReplies", () => {
     for (const { fixture } of fixtures.filter((entry) => entry.fixture.id !== "cancel-order")) {
       expect((await readSummaryRecording(dir, fixture)).status).toBe("ok");
     }
+  });
+
+  it("a done event with the finish reason length (token limit) gives a problem and no file", async () => {
+    const adapter = handAdapter(
+      fixtures,
+      (id) => Promise.resolve(CORRECT_SUMMARY_REPLIES[id] ?? ""),
+      (id) => (id === "one-found-order" ? "length" : "stop"),
+    );
+    const result = await recordSummaryReplies(options(adapter, {}));
+
+    expect(result.requestsSent).toBe(9);
+    expect(result.problems).toEqual(['fixture one-found-order: no complete reply: the stream ended with the finish reason "length"']);
+    expect(result.filesWritten).toHaveLength(8);
+    expect(await readdir(dir)).not.toContain("one-found-order.json");
   });
 
   it("with timeoutMs 20, an adapter that waits until abort gives a problem and no file", async () => {

@@ -52,19 +52,19 @@ async function streamReply(
   }, timeoutMs);
   try {
     let text = "";
-    let abortedByDone = false;
+    let badFinish: "abort" | "length" | null = null;
     for await (const event of adapter.stream(request.messages, request.tools, controller.signal)) {
       if (event.type === "token") {
         text += event.text;
-      } else if (event.type === "done" && event.finishReason === "abort") {
-        abortedByDone = true;
+      } else if (event.type === "done" && (event.finishReason === "abort" || event.finishReason === "length")) {
+        badFinish = event.finishReason;
       }
     }
     if (controller.signal.aborted) {
       return { ok: false, error: errorText(controller.signal.reason) };
     }
-    if (abortedByDone) {
-      return { ok: false, error: 'the stream ended with the finish reason "abort"' };
+    if (badFinish !== null) {
+      return { ok: false, error: `the stream ended with the finish reason "${badFinish}"` };
     }
     return { ok: true, text };
   } catch (err) {
@@ -80,7 +80,8 @@ async function streamReply(
 /**
  * Sends one summary request for each fixture, in sequence, and writes one recording for each
  * complete reply. Between 2 requests it waits `delayMs` with `sleep` (never if delayMs is 0). A
- * throw, a timeout or a "done" event with the finish reason "abort" gives one problem and no file,
+ * throw, a timeout or a "done" event with the finish reason "abort" or "length" (the token limit
+ * cut the reply) gives one problem and no file,
  * and the run continues with the next fixture.
  */
 export async function recordSummaryReplies(options: RecordSummaryOptions): Promise<RecordSummaryResult> {
