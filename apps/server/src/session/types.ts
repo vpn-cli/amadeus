@@ -104,6 +104,13 @@ export interface SentenceRecord {
   readonly text: string;
 }
 
+/** The last agent audio that the caller could hear (for the text guard, pipeline/echo-text.ts). */
+export interface AgentAudioText {
+  readonly text: string;
+  /** The end of the playback, or null while a clip plays. */
+  readonly endedAt: number | null;
+}
+
 export interface ToolCallRef {
   readonly callId: string;
   readonly name: string;
@@ -118,6 +125,10 @@ export interface SessionContext {
   readonly activeTurnKind: "reply" | "clip" | null;
   readonly captureTurnId: number | null;
   readonly captureOrigin: "listening" | "playback" | null;
+  /** The start of the speech of a capture with captureOrigin "listening", or null if it is not known. */
+  readonly captureStartedAt: number | null;
+  /** Null if no agent audio played, or if the text of the last audio is not known (a fallback clip). */
+  readonly lastAgentAudio: AgentAudioText | null;
   readonly finalizeAt: number | null;
   readonly nextTurnId: number;
   readonly turnUserText: string;

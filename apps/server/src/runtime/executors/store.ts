@@ -1,5 +1,6 @@
 import { extractOrderIdsFromUserText } from "../../pipeline/order-intent.js";
 import { toSpokenForm } from "../../pipeline/spoken-form.js";
+import { GOODBYE_CLIP_TEXT } from "../../session/reducer-helpers.js";
 import type { Effect } from "../../session/types.js";
 import { AGENT_ERROR_CLIP_TEXT, selectFallbackClipVariant } from "../fallback-clip.js";
 import type { RuntimeExecutorContext } from "./context.js";
@@ -8,7 +9,7 @@ export const FALLBACK_CLIP_TEXT = "Sorry, I didn't catch that, could you repeat?
 
 const CLIP_TEXT: Readonly<Record<"fallback" | "goodbye", string>> = {
   fallback: FALLBACK_CLIP_TEXT,
-  goodbye: "Goodbye.",
+  goodbye: GOODBYE_CLIP_TEXT,
 };
 
 export type StoreEffect = Extract<

@@ -420,6 +420,8 @@ export interface SessionContext {
   readonly activeTurnKind: "reply" | "clip" | null;
   readonly captureTurnId: number | null;              // open STT capture; allocated at VAD_SPEECH_CONFIRM
   readonly captureOrigin: "listening" | "playback" | null; // [DECIDED R4, R7]
+  readonly captureStartedAt: number | null;           // [PROPOSED G36] start of the speech of a "listening" capture
+  readonly lastAgentAudio: AgentAudioText | null;     // [PROPOSED G36] text and end time of the last agent audio
   readonly finalizeAt: number | null;                 // [DECIDED R4, R7] timestamp of VAD_END stt_finalize
   readonly nextTurnId: number;                        // monotonic 1..N (may have gaps, e.g. discarded echo)
   readonly turnUserText: string;                      // [DECIDED R5, R7] active turn's committed text (or N5 carry-over)
@@ -1066,6 +1068,21 @@ export interface ToolExecutor {
    - Reason: spike candidate E. Probe T11 ("Can you check it again to be sure?") went from 2/10 to 10/10 tries with `get_order_status(1042)`. Cost: about 48 estimated tokens for each tool turn.
    - The `1,500`-token history cap still applies. The token estimate of a `tool_calls` message adds the length of each tool name and arguments JSON. When the cap trims the history, it removes a whole turn (user message, tool exchange and assistant text). A `tool` message never stays without its `tool_calls` message, because the API rejects such a request.
    - Tests: `turn-store.test.ts` (tool turns, 2 tool calls in one turn, a tool error result, trimming at the cap with no orphan `tool` message) and `session-runtime.test.ts` (turn-2 request is `[system, user, assistant(tool_calls), tool, assistant(heardCaptionText), user]`).
+
+5. **Text guard against the echo of the agent (`[PROPOSED G36]`):**
+   - A loudspeaker can give the voice of the agent back to the microphone. The STT then makes a user final of the words of the agent.
+   - In the live call of 2026-12-29, the agent said "I don't have that information." and the STT gave "I have no information.". The agent answered it.
+   - `isEchoText` in `pipeline/echo-text.ts` is a pure function. It compares the user final with the last agent text and with each sentence of it.
+   - The final is an echo when all of these are true:
+     - It shares 3 words or more with the agent text, in the same sequence.
+     - The shared words are at least `0.75` of the user final.
+     - The shared words are at least `0.6` of the agent text. If the final has a number, this limit is `0.8`.
+     - Each number of the final is in the agent text.
+   - A plain "Bye", "Goodbye" or "Good bye" is an echo only when the agent text is only a goodbye. Thus "Yes." after "Say yes to confirm." is a user turn.
+   - The guard applies only to speech that starts during the agent audio, or a maximum of `1500 ms` after its end.
+   - For an interrupted reply, the agent text is `heardCaptionText`. The guard does not know the words of the fallback clip.
+   - An echo final starts no turn. The reducer ends the capture, sends an empty `transcript_partial`, and logs `echo_text_discarded`. A close request (G32) stays open.
+   - Limit: if the caller speaks and the echo is in the same final, the guard keeps the full final.
 
 ---
 

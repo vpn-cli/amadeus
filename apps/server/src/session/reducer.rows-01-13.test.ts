@@ -570,6 +570,7 @@ describe("session reducer — rows 1–13", () => {
       ...ctx,
       captureTurnId: 1,
       captureOrigin: "listening",
+      captureStartedAt: 1744,
       nextTurnId: 2,
       speechInProgress: true,
       sttTurnOpen: true,

@@ -1,4 +1,5 @@
 import { endsWithGoodbye, isGoodbyeOnly } from "../pipeline/closing-turn.js";
+import { isEchoText, isInEchoWindow } from "../pipeline/echo-text.js";
 import { computeHeardPrefix } from "./heard.js";
 import type {
   Effect,
@@ -281,6 +282,9 @@ export interface StartTurnOptions {
   readonly closeEligible?: boolean;
 }
 
+/** The words of the goodbye clip. */
+export const GOODBYE_CLIP_TEXT = "Goodbye.";
+
 /**
  * Answers a goodbye-only user turn with the pre-rendered goodbye clip ([PROPOSED G30]).
  * No LLM request is sent. The clip is a normal clip turn: there is no goodbyeTurnId
@@ -318,6 +322,7 @@ export function startGoodbyeReply(
     goodbyeTurnId: null,
     goodbyeEndReason: null,
     closeAfterPlayback: options.closeEligible === true,
+    lastAgentAudio: { text: GOODBYE_CLIP_TEXT, endedAt: null },
   };
 
   return {
@@ -425,6 +430,63 @@ export function startTurn(
   };
 }
 
+/** Sets the end of the agent audio. `replyText` is the heard text of a reply, or null for a clip. */
+export function endAgentAudio(
+  state: SessionContext,
+  replyText: string | null,
+  at: number,
+): SessionContext {
+  const text = replyText ?? state.lastAgentAudio?.text;
+  return {
+    ...state,
+    lastAgentAudio: text === undefined ? null : { text, endedAt: at },
+  };
+}
+
+/** True when the text of the open capture is the echo of the last agent audio. */
+function isAgentEcho(state: SessionContext, text: string): boolean {
+  const audio = state.lastAgentAudio;
+  if (audio === null || audio.endedAt === null) {
+    return false;
+  }
+  if (state.captureOrigin !== "playback") {
+    const inWindow =
+      state.turnUserText === "" &&
+      state.captureStartedAt !== null &&
+      isInEchoWindow(state.captureStartedAt, audio.endedAt);
+    if (!inWindow) {
+      return false;
+    }
+  }
+  return isEchoText(text, audio.text);
+}
+
+/**
+ * startTurn for a text of the STT. The echo of the agent gives no turn: the capture ends, the
+ * client removes its partial text, and the state is LISTENING.
+ */
+export function startTurnUnlessEcho(
+  state: SessionContext,
+  text: string,
+  at: number,
+  config: SessionConfig,
+  preEffects: readonly Effect[] = [],
+  options: StartTurnOptions = {},
+): ReduceResult {
+  if (!isAgentEcho(state, text)) {
+    return startTurn(state, text, at, config, preEffects, options);
+  }
+  const turnId = state.captureTurnId!;
+  return {
+    state: { ...clearCaptureFields(state), state: "LISTENING" },
+    effects: [
+      ...preEffects,
+      { type: "send_transcript_partial", turnId, text: "" },
+      { type: "log", level: "info", event: "echo_text_discarded", turnId },
+    ],
+  };
+}
+
 /**
  * Gives the cause of a fallback clip from the stage of the error.
  * A failure of the LLM, tool or TTS stage comes after the caller was heard,
@@ -469,6 +531,7 @@ export function enterFallbackClip(
     // [PROPOSED G32] The fallback clip asks the user to repeat, so it never ends the call,
     // and its active turn clears a close request.
     closeAfterPlayback: false,
+    lastAgentAudio: null,
   };
 
   const effects: Effect[] = [...preEffects];
@@ -689,7 +752,7 @@ export function promoteOrContinueCapture(
     const captureTurnId = state.captureTurnId;
     if (state.heldFinalText !== "") {
       if (!state.speechInProgress) {
-        return startTurn(state, state.heldFinalText, at, config, preEffects);
+        return startTurnUnlessEcho(state, state.heldFinalText, at, config, preEffects);
       }
       // [DECIDED G7] Row 27 must not start a turn during user speech.
       const mergedCapture = joinTextParts(
