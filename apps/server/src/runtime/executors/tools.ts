@@ -13,13 +13,14 @@ import {
 
 /**
  * The 2 inputs of the spoken-confirmation guard, read on the runtime side:
- * the last agent reply of the LLM history and the user text of this turn.
+ * the last agent reply of the heard history and the user text of this turn.
+ * The guard reads the heard text of an interrupted question, not its G35 text in the LLM history.
  */
 export function readTurnConfirmationInputs(
   ctx: RuntimeExecutorContext,
 ): TurnConfirmationInputs {
   return {
-    previousAgentReply: previousAgentReplyOf(ctx.turnStore.getLlmHistory()),
+    previousAgentReply: previousAgentReplyOf(ctx.turnStore.getHeardHistory()),
     userText: ctx.getState().turnUserText,
   };
 }

@@ -137,6 +137,10 @@ export class TracingTurnStore implements TurnStore {
     return this.#inner.getLlmHistory(maxTokens);
   }
 
+  getHeardHistory(maxTokens?: number): readonly LlmMessage[] {
+    return this.#inner.getHeardHistory(maxTokens);
+  }
+
   /** Sends the delta to the inner store only. The trace sink gets no usage. */
   addUsage(delta: UsageDelta): void {
     this.#inner.addUsage(delta);

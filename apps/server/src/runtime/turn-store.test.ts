@@ -361,3 +361,158 @@ describe("InMemoryTurnStore LLM history with tool exchanges (G25)", () => {
     expect(estimateMessageTokens(msg)).toBe(13);
   });
 });
+
+describe("InMemoryTurnStore LLM history of interrupted replies (G35)", () => {
+  const ORDER_1042 = '{"order_id":"1042","status":"in_transit","carrier":"BlueDart"}';
+
+  function commit(store: InMemoryTurnStore, turnId: number, text: string, interrupted: boolean): void {
+    store.commitAgentTurn({
+      turnId,
+      text,
+      ackText: "",
+      replyText: text,
+      playedMs: 500,
+      interrupted,
+      heardEstimated: false,
+      createdAt: turnId * 100 + 50,
+    });
+  }
+
+  /** T4 to T6 of the live call of 2026-12-28 (session 43e31948): 2 interrupted replies. */
+  function liveCallStore(): InMemoryTurnStore {
+    const store = new InMemoryTurnStore();
+    store.upsertUserTurn(1, "1042.", 100);
+    store.enqueueToolCall({
+      turnId: 1,
+      callId: "c1",
+      name: "get_order_status",
+      argsJson: '{"order_id":"1042"}',
+      resultJson: ORDER_1042,
+      ok: true,
+      durationMs: 10,
+      createdAt: 110,
+    });
+    commit(store, 1, "Good news! Your order 1042 is in transit with BlueDart.", false);
+    store.upsertUserTurn(2, "When will it arrive?", 200);
+    commit(store, 2, "It should arrive...", true);
+    store.upsertUserTurn(3, "Mhmm.", 300);
+    commit(store, 3, "It should arrive...", true);
+    return store;
+  }
+
+  const toolExchange: LlmMessage[] = [
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "c1", name: "get_order_status", argumentsJson: '{"order_id":"1042"}' }],
+    },
+    { role: "tool", tool_call_id: "c1", content: ORDER_1042 },
+  ];
+
+  it("gives no assistant text message for an interrupted reply with no complete heard sentence", () => {
+    const store = liveCallStore();
+
+    expect(store.getLlmHistory()).toEqual([
+      { role: "user", content: "1042." },
+      ...toolExchange,
+      { role: "assistant", content: "Good news! Your order 1042 is in transit with BlueDart." },
+      { role: "user", content: "When will it arrive?" },
+      { role: "user", content: "Mhmm." },
+    ]);
+  });
+
+  it("keeps the heard text with the cut mark in the stored turns and in the heard history", () => {
+    const store = liveCallStore();
+
+    expect(store.turns.filter((turn) => turn.role === "agent").map((turn) => turn.text)).toEqual([
+      "Good news! Your order 1042 is in transit with BlueDart.",
+      "It should arrive...",
+      "It should arrive...",
+    ]);
+    expect(store.getHeardHistory()).toEqual([
+      { role: "user", content: "1042." },
+      ...toolExchange,
+      { role: "assistant", content: "Good news! Your order 1042 is in transit with BlueDart." },
+      { role: "user", content: "When will it arrive?" },
+      { role: "assistant", content: "It should arrive..." },
+      { role: "user", content: "Mhmm." },
+      { role: "assistant", content: "It should arrive..." },
+    ]);
+  });
+
+  it("keeps the complete heard sentences of an interrupted reply and removes the cut words", () => {
+    const store = new InMemoryTurnStore();
+    store.upsertUserTurn(1, "Where is order 1042?", 100);
+    commit(store, 1, "Your order 1042 has shipped. It...", true);
+    store.upsertUserTurn(2, "Thanks.", 200);
+    commit(store, 2, "You're welcome.", false);
+
+    expect(store.getLlmHistory()).toEqual([
+      { role: "user", content: "Where is order 1042?" },
+      { role: "assistant", content: "Your order 1042 has shipped." },
+      { role: "user", content: "Thanks." },
+      { role: "assistant", content: "You're welcome." },
+    ]);
+  });
+
+  it("keeps the tool exchange of an interrupted tool turn that has no complete heard sentence", () => {
+    const store = new InMemoryTurnStore();
+    store.upsertUserTurn(1, "Where is order 1042?", 100);
+    store.enqueueToolCall({
+      turnId: 1,
+      callId: "c1",
+      name: "get_order_status",
+      argsJson: '{"order_id":"1042"}',
+      resultJson: ORDER_1042,
+      ok: true,
+      durationMs: 10,
+      createdAt: 110,
+    });
+    commit(store, 1, "Your order 1042 is in...", true);
+
+    expect(store.getLlmHistory()).toEqual([{ role: "user", content: "Where is order 1042?" }, ...toolExchange]);
+  });
+
+  it("does not change an interrupted reply that the caller heard to the end of a sentence", () => {
+    const store = new InMemoryTurnStore();
+    store.upsertUserTurn(1, "Where is order 1042?", 100);
+    commit(store, 1, "Your order 1042 has shipped.", true);
+
+    expect(store.getLlmHistory()).toEqual(store.getHeardHistory());
+    expect(store.getLlmHistory().at(-1)).toEqual({
+      role: "assistant",
+      content: "Your order 1042 has shipped.",
+    });
+  });
+
+  it("does not change a reply that was not interrupted, also when the model ends it with ...", () => {
+    const store = new InMemoryTurnStore();
+    store.upsertUserTurn(1, "Can you check?", 100);
+    commit(store, 1, "Let me think...", false);
+
+    expect(store.getLlmHistory()).toEqual([
+      { role: "user", content: "Can you check?" },
+      { role: "assistant", content: "Let me think..." },
+    ]);
+  });
+
+  it("applies the token cap to the text that the LLM gets", () => {
+    const store = new InMemoryTurnStore();
+    const longCut = `${"word ".repeat(400)}word...`; // about 500 tokens, no complete sentence
+    store.upsertUserTurn(1, "Tell me all of it.", 100);
+    commit(store, 1, longCut, true);
+    store.upsertUserTurn(2, "Stop.", 200);
+    commit(store, 2, "Okay.", false);
+
+    // The heard history of turn 1 is over the cap of 100 tokens. Its LLM history is not.
+    expect(store.getHeardHistory(100)).toEqual([
+      { role: "user", content: "Stop." },
+      { role: "assistant", content: "Okay." },
+    ]);
+    expect(store.getLlmHistory(100)).toEqual([
+      { role: "user", content: "Tell me all of it." },
+      { role: "user", content: "Stop." },
+      { role: "assistant", content: "Okay." },
+    ]);
+  });
+});
