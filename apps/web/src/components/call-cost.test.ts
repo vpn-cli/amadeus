@@ -216,6 +216,14 @@ describe("parseCallCostBody", () => {
     expect(parsed !== null && "source" in (parsed.lines[0] as object)).toBe(false);
   });
 
+  it("keeps the cost of a call with a negative length (the clock of the server went back during the call)", () => {
+    const parsed = parseCallCostBody({ ...json(), call_duration_ms: -1200, usd_per_minute: null });
+    expect(parsed).toEqual({ ...COST_KNOWN, call_duration_ms: -1200, usd_per_minute: null });
+    const view = describeCallCost(parsed as CallCostBody);
+    expect(view.total).toBe("0.002229 USD");
+    expect(view.perMinute).toBe("unknown");
+  });
+
   const BAD_BODIES: ReadonlyArray<readonly [string, unknown]> = [
     ["null", null],
     ["a string", "0.002229"],

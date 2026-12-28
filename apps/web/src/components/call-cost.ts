@@ -48,6 +48,11 @@ function isCountOrNull(value: unknown): value is number | null {
   return value === null || isCount(value);
 }
 
+/** The length of a call. It is below 0 if the clock of the server went back during the call. */
+function isDurationOrNull(value: unknown): value is number | null {
+  return value === null || (typeof value === "number" && Number.isFinite(value));
+}
+
 function isFilledString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
@@ -118,7 +123,7 @@ export function parseCallCostBody(raw: unknown): CallCostBody | null {
     !isFilledString(currency) ||
     !isCountOrNull(total_usd) ||
     !isCountOrNull(usd_per_minute) ||
-    !isCountOrNull(call_duration_ms) ||
+    !isDurationOrNull(call_duration_ms) ||
     !Array.isArray(lines)
   ) {
     return null;
