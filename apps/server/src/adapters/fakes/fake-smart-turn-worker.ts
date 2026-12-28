@@ -87,6 +87,8 @@ export class FakeSmartTurnWorkerHandle implements SmartTurnWorkerHandle {
     worker: {
       readonly runner: SmartTurnRunner;
       readonly features: (samples: Int16Array) => Float32Array;
+      /** The model load waits for this promise. Not set: the load ends at once. */
+      readonly load?: () => Promise<void>;
       /** Gives false if the message must not get to the worker. */
       readonly beforeDeliver: (message: SmartTurnWorkerRequest) => boolean;
     },
@@ -108,7 +110,9 @@ export class FakeSmartTurnWorkerHandle implements SmartTurnWorkerHandle {
     void startSmartTurnWorker(port, data, {
       loadModel: (modelPath) => {
         this.loads.push(modelPath);
-        return Promise.resolve(worker.runner);
+        return worker.load === undefined
+          ? Promise.resolve(worker.runner)
+          : worker.load().then(() => worker.runner);
       },
       features: worker.features,
     });
@@ -187,6 +191,12 @@ export interface FakeSmartTurnWorkersOptions {
   readonly features?: (samples: Int16Array) => Float32Array;
   /** The score request with this 1-based number (counted over all workers) stops its worker with the exit code 1. */
   readonly exitAtRun?: number;
+  /**
+   * The model load of each worker waits for this promise. The argument is the 1-based number of the
+   * worker of this createFakeSmartTurnWorkers call. A promise that never settles is a worker that never
+   * loads. A rejection gives the load_error reply of the real worker code. Default: the load ends at once.
+   */
+  readonly load?: (worker: number) => Promise<void>;
 }
 
 export interface FakeSmartTurnWorkers {
@@ -199,12 +209,15 @@ export interface FakeSmartTurnWorkers {
 export function createFakeSmartTurnWorkers(options: FakeSmartTurnWorkersOptions = {}): FakeSmartTurnWorkers {
   const runner = options.runner ?? fakeSmartTurnRunner();
   const features = options.features ?? (() => new Float32Array(80 * 800));
+  const load = options.load;
   const handles: FakeSmartTurnWorkerHandle[] = [];
   let scoreRequests = 0;
   const createWorker = (data: SmartTurnWorkerData): FakeSmartTurnWorkerHandle => {
+    const workerNumber = handles.length + 1;
     const handle: FakeSmartTurnWorkerHandle = new FakeSmartTurnWorkerHandle(data, {
       runner,
       features,
+      ...(load !== undefined ? { load: () => load(workerNumber) } : {}),
       beforeDeliver: (message) => {
         if (message.type !== "score") {
           return true;
