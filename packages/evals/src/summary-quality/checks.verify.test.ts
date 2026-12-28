@@ -124,7 +124,7 @@ describe("the helpers of the checks", () => {
     expect(idOccursInTranscript("AB99", transcript)).toBe(false);
   });
 
-  it("toolOrdersOf finds the found orders and the not_found orders of get_order_status", async () => {
+  it("toolOrdersOf finds the found orders and the not_found orders of get_order_status and cancel_order", async () => {
     const one = toolOrdersOf(await transcriptOf("one-found-order"));
     expect([...one.found.entries()]).toEqual([["1042", { orderId: "1042", status: "in_transit" }]]);
     expect([...one.notFound.entries()]).toEqual([]);
@@ -136,7 +136,10 @@ describe("the helpers of the checks", () => {
     const spaced = toolOrdersOf(await transcriptOf("order-id-with-space"));
     expect([...spaced.found.entries()]).toEqual([["451289", { orderId: "451289", status: "processing" }]]);
 
-    expect(toolOrdersOf(await transcriptOf("cancel-order")).found.size).toBe(0);
+    // Item 4 of the follow-up of #113: a cancel_order result with cancelled true is a found order.
+    expect([...toolOrdersOf(await transcriptOf("cancel-order")).found.entries()]).toEqual([
+      ["451289", { orderId: "451289", status: "cancelled" }],
+    ]);
     expect(toolOrdersOf(await transcriptOf("cancel-order")).notFound.size).toBe(0);
   });
 

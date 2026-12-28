@@ -1,4 +1,4 @@
-import type { TranscriptItem } from "@amadeus/protocol";
+import type { TranscriptItem, TranscriptToolCall } from "@amadeus/protocol";
 import { parseSummaryReply } from "@amadeus/server/src/summary/parse.js";
 import type { CallSummaryOrder } from "@amadeus/server/src/summary/types.js";
 
@@ -16,6 +16,8 @@ import type { CallSummaryOrder } from "@amadeus/server/src/summary/types.js";
  */
 
 const TOOL_GET_ORDER_STATUS = "get_order_status";
+const TOOL_CANCEL_ORDER = "cancel_order";
+const CANCELLED_STATUS = "cancelled";
 const NOT_FOUND_STATUS = "not found";
 
 /** The compare key of an order ID: upper case, with letters and digits only. */
@@ -72,18 +74,37 @@ function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-/** The found orders and the not_found orders of the get_order_status calls of a transcript. */
+/** The order ID of a tool call: the field order_id of the result, else of the arguments, else null. */
+function orderIdOf(call: TranscriptToolCall): string | null {
+  return (
+    (isRecord(call.result) ? nonEmptyString(call.result["order_id"]) : null) ??
+    (isRecord(call.args) ? nonEmptyString(call.args["order_id"]) : null)
+  );
+}
+
+/**
+ * The found orders and the not_found orders of a transcript. A get_order_status result with a status
+ * gives a found order. A cancel_order result with `cancelled` true gives a found order with the status
+ * "cancelled". If one order has 2 such results, the later result wins.
+ */
 export function toolOrdersOf(transcript: readonly TranscriptItem[]): ToolOrders {
   const found = new Map<string, { readonly orderId: string; readonly status: string }>();
   const notFound = new Map<string, { readonly orderId: string }>();
   for (const item of transcript) {
     for (const call of item.tool_calls) {
-      if (call.name !== TOOL_GET_ORDER_STATUS || !isRecord(call.result)) continue;
+      const orderId = orderIdOf(call);
+      if (orderId === null || !isRecord(call.result)) continue;
       const result = call.result;
-      const orderId =
-        nonEmptyString(result["order_id"]) ?? (isRecord(call.args) ? nonEmptyString(call.args["order_id"]) : null);
-      if (orderId === null) continue;
       const key = normalizeOrderKey(orderId);
+      if (call.name === TOOL_CANCEL_ORDER) {
+        // A refused cancel (cancelled false) gives no status of the order.
+        if (call.ok && result["cancelled"] === true) {
+          found.set(key, { orderId, status: CANCELLED_STATUS });
+          notFound.delete(key);
+        }
+        continue;
+      }
+      if (call.name !== TOOL_GET_ORDER_STATUS) continue;
       const status = result["status"];
       if (call.ok && result["found"] === true && typeof status === "string") {
         found.set(key, { orderId, status });

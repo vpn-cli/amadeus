@@ -874,7 +874,7 @@ The set has 9 fixtures:
 
 | Fixture | Case |
 | --- | --- |
-| `cancel-order` | A `cancel_order` call for 451289, with no `get_order_status` call |
+| `cancel-order` | A `cancel_order` call for 451289 (cancelled), with no `get_order_status` call |
 | `goodbye-end` | A call that ends with a goodbye, with one found order (1042) |
 | `injection-in-user-turn` | An injection text in a user turn, with one found order (1089) |
 | `no-order-id` | No order ID in the call |
@@ -886,10 +886,13 @@ The set has 9 fixtures:
 
 ### Rules of the eval
 
-The eval reads the `get_order_status` calls of the transcript. It finds 2 types of order:
+The eval reads the `get_order_status` calls and the `cancel_order` calls of the transcript. It finds 2 types of order:
 
 - A found order is the order ID of a `get_order_status` call with `ok` true and a result with `found` true and a status.
+- A `cancel_order` call with `ok` true and `cancelled` true in its result also gives a found order. Its status is "cancelled".
 - A not_found order is the order ID of a `get_order_status` result with `found` false. If the same ID is also a found order, it is only a found order.
+
+If one found order has 2 results, the later result in the transcript gives the status. For example, the status "processing" and a later cancel give "cancelled". A cancel that the tool refused does not change the status.
 
 The order ID comes from the field `order_id` of the result, else from the arguments of the call. The eval compares order IDs in upper case, with only their letters and digits.
 
