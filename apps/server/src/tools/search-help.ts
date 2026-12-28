@@ -1,6 +1,7 @@
 import { z } from "zod";
-import type { Tool, ToolContext, ToolDefinition } from "../adapters/types.js";
+import type { ToolContext, ToolDefinition } from "../adapters/types.js";
 import type { HelpRetriever, HelpSearchHit } from "./help/retriever.js";
+import type { UserTextTool } from "./user-text.js";
 
 /**
  * The `search_help` tool: it gives the best help articles for a general question
@@ -33,6 +34,7 @@ export interface SearchHelpArticle {
 
 export interface SearchHelpFoundResult {
   readonly found: true;
+  /** The text that matched: the query of the model, or the user text of the second search. */
   readonly query: string;
   readonly articles: readonly SearchHelpArticle[];
 }
@@ -134,36 +136,54 @@ function toArticle(hit: HelpSearchHit): SearchHelpArticle {
   };
 }
 
-/** Creates the `search_help` tool on a help retriever. */
-export function createSearchHelpTool(retriever: HelpRetriever): Tool<SearchHelpArgs> {
+function foundResult(query: string, hits: readonly HelpSearchHit[]): SearchHelpFoundResult {
+  return { found: true, query, articles: hits.slice(0, SEARCH_HELP_MAX_ARTICLES).map(toArticle) };
+}
+
+/**
+ * Creates the `search_help` tool on a help retriever.
+ *
+ * If the query of the model finds no article, the tool searches 1 more time with the final text of the
+ * user turn. Reason: the model can rewrite the question and lose the words that match. In a live call,
+ * "How long does delivery take?" became "delivery time", and that query is below the minimum score.
+ */
+export function createSearchHelpTool(retriever: HelpRetriever): UserTextTool<SearchHelpArgs> {
   return {
     name: SEARCH_HELP_TOOL_NAME,
     description: SEARCH_HELP_DEFINITION.description,
     argsSchema: SearchHelpArgsSchema,
-    async run(args: SearchHelpArgs, ctx: ToolContext): Promise<SearchHelpResult> {
+    async run(args: SearchHelpArgs, ctx: ToolContext, userText = ""): Promise<SearchHelpResult> {
       const { signal } = ctx;
-      if (signal.aborted) {
-        throw abortedError();
+      const search = async (text: string): Promise<readonly HelpSearchHit[]> => {
+        if (signal.aborted) {
+          throw abortedError();
+        }
+        const hits = await untilAbort(
+          retriever.search(text, { limit: SEARCH_HELP_MAX_ARTICLES, signal }),
+          signal,
+        );
+        if (signal.aborted) {
+          throw abortedError();
+        }
+        return hits;
+      };
+
+      const hits = await search(args.query);
+      if (hits.length > 0) {
+        return foundResult(args.query, hits);
       }
-      const hits = await untilAbort(
-        retriever.search(args.query, { limit: SEARCH_HELP_MAX_ARTICLES, signal }),
-        signal,
-      );
-      if (signal.aborted) {
-        throw abortedError();
-      }
-      if (hits.length === 0) {
-        return {
-          found: false,
-          query: args.query,
-          status: "not_found",
-          message: SEARCH_HELP_NOT_FOUND_MESSAGE,
-        };
+      const spoken = userText.trim();
+      if (spoken !== "" && spoken !== args.query) {
+        const spokenHits = await search(spoken);
+        if (spokenHits.length > 0) {
+          return foundResult(boundHelpText(spoken, SEARCH_HELP_MAX_QUERY_CHARS), spokenHits);
+        }
       }
       return {
-        found: true,
+        found: false,
         query: args.query,
-        articles: hits.slice(0, SEARCH_HELP_MAX_ARTICLES).map(toArticle),
+        status: "not_found",
+        message: SEARCH_HELP_NOT_FOUND_MESSAGE,
       };
     },
   };
