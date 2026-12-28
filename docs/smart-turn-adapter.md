@@ -93,6 +93,7 @@ The restart limit:
 - A restart is each worker start after the first one. The host permits a maximum of 3 restarts in 60 s.
 - If the last 60 s had 3 restarts and the worker stops again, the host starts no new worker. The queued requests then reject with `turn_detector_error`.
 - After this limit, `open` and `score` reject with `turn_detector_error`. A new start is possible when the oldest of the 3 restarts is 60 s old.
+- If a worker cannot start, the calls that wait at the same time share this 1 failure. It counts as 1 start.
 - A load error of the model gives no restart. After it, `open` and `score` reject with `turn_detector_error`.
 
 The close of the host:

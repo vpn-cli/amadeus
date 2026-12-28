@@ -564,4 +564,28 @@ describe("SmartTurnWorkerHost: stops that give no restart", () => {
     await startWorker(s, 1);
     await closeHost(s);
   });
+
+  it("ready() calls that wait at the same time share 1 failed start: they do not use the restart limit", async () => {
+    const s = setup();
+    const startMessage = "The Smart Turn worker did not start: no thread";
+    s.failure.error = new Error("no thread");
+    // The 5 calls wait for the same check of the model file and continue together.
+    const first = [1, 2, 3, 4, 5].map(() => track(s.host.ready()));
+    await vi.waitFor(() => expect(first.every(({ state }) => state === "rejected")).toBe(true));
+    for (const ready of first) expectRejected(ready, startMessage);
+    expect(s.failure.throws).toBe(1);
+
+    // 5 sessions score together with no worker: 1 more start, which counts as 1 restart.
+    await flush();
+    const scores = [1, 2, 3, 4, 5].map((n) => track(s.host.score({ owner: n }, samples(n), signal())));
+    await flush();
+    for (const score of scores) expectRejected(score, startMessage);
+    expect(s.failure.throws).toBe(2);
+    expect(s.host.stats).toMatchObject({ queued: 0, running: false, workerStarts: 0 });
+
+    // The next call starts a worker, with no wait for the end of the 60 s.
+    s.failure.error = null;
+    await startWorker(s, 1);
+    await closeHost(s);
+  });
 });

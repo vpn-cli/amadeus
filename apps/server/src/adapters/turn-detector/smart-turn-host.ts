@@ -12,6 +12,8 @@
 // - A restart is each worker start after the first one, also a start that fails. The host does a maximum
 //   of 3 restarts in 60 s. At the limit, a stop also rejects the queued requests, and ready() and score()
 //   reject until the oldest of the 3 restarts is 60 s old.
+// - If a worker cannot start, the ready() and score() calls that wait at the same time share the error of
+//   this 1 start. Thus a burst of calls counts as 1 start.
 // - A load error of the model is not a stop: it rejects each request, and the host starts no worker again.
 // - The worker is ref'd while it loads the model or runs a request, and unref'd when it is idle.
 //   Thus an idle worker does not keep the process alive.
@@ -194,6 +196,8 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
   #firstStartDone = false;
   /** The times of the restarts that can count for the limit, oldest first. */
   #restarts: number[] = [];
+  /** The error of a failed worker start, only until the end of the present turn of the event loop. */
+  #startError: AdapterError | null = null;
   #loadError: AdapterError | null = null;
   #worker: WorkerState | null = null;
   #queue: ScoreRequest[] = [];
@@ -247,6 +251,9 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
     }
     if (this.#loadError !== null) {
       throw this.#loadError;
+    }
+    if (this.#worker === null && this.#startError !== null) {
+      throw this.#startError;
     }
     if (this.#worker === null && !this.#takeStart()) {
       throw turnDetectorError(
@@ -398,6 +405,11 @@ export class SmartTurnWorkerHost implements SmartTurnScoreHost {
       handle = this.#createWorker({ kind: "smart-turn-worker", modelPath: this.modelPath });
     } catch (cause) {
       const error = turnDetectorError(`The Smart Turn worker did not start: ${messageOf(cause)}`, cause);
+      // Calls that wait together share this failure. If each one tried again, 1 burst would use all restarts.
+      this.#startError = error;
+      setImmediate(() => {
+        this.#startError = null;
+      });
       this.#rejectQueue(error);
       throw error;
     }
