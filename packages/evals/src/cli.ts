@@ -11,6 +11,7 @@ import {
   updateBaselineHint,
   writeBaseline,
 } from "./report/baseline.js";
+import { forbiddenPersonaIds } from "./report/caller-gate.js";
 import { formatReport, formatRunText, writeReport } from "./report/format-report.js";
 import { runSuite, type SuiteSummary } from "./report/run-suite.js";
 import {
@@ -32,6 +33,7 @@ import { type CallerArgs, resolveCallerRecordingsDir, resolvePersonasDir, takeCa
 import { type CallerConfig, CallerConfigError, resolveCallerConfig } from "./caller/config.js";
 import { PersonaLoadError } from "./caller/persona-loader.js";
 import { CONVERSATION_SET, type EvalSet, takeSetOption } from "./sets.js";
+import { runSummaryCommand } from "./summary-quality/cli-summary.js";
 
 // The shared parts of the command line are in cli-shared.ts. This module exports them again, so an
 // import from "./cli.js" stays valid.
@@ -256,7 +258,13 @@ async function runListCommand(args: ParsedArgs, io: CliIo, set: EvalSet | undefi
  * report tell this, and the gate does not fail because of it.
  *
  * The command also replays the caller recordings of the personas (`callerSuite`) for the goal
- * completion of the simulated caller. The gate, the baseline and the exit code do not use it.
+ * completion of the simulated caller. With one or more caller recordings, or a baseline with the key
+ * `caller`, the gate compares the outcome of each persona with that key (see report/caller-gate.ts).
+ * With one or more caller recordings, `--update-baseline` writes that key. With no caller recording,
+ * it keeps the key `caller` of the old baseline file unchanged. A caller failure fails
+ * the gate, so the exit code is 3. If the agent did a forbidden action in a call, `--update-baseline`
+ * writes no file and gives exit code 3. With no caller recording and no key `caller`, the caller
+ * changes nothing: the gate, the baseline and the exit code are the same as with no personas.
  *
  * Only when it writes a report, the command reads the first baseline file beside the baseline file
  * (`firstBaselineFileFor`). The report then compares the run with it. The gate and the exit code
@@ -302,13 +310,13 @@ async function runRunCommand(
     baselineProblem = err.message;
   }
 
-  const gate = checkGate(suite, baseline, faithfulness);
+  const gate = checkGate(suite, baseline, faithfulness, caller);
   io.stdout(formatRunText(suite, gate, faithfulness, caller));
 
   if (args.updateBaseline) {
     let next: Baseline;
     try {
-      next = buildBaseline(suite, faithfulness);
+      next = buildBaseline(suite, faithfulness, caller);
     } catch (err) {
       if (!(err instanceof BaselineBuildError)) {
         throw err;
@@ -316,13 +324,27 @@ async function runRunCommand(
       io.stderr(`${err.message}\nThe command did not change the baseline, and it did not write the report.`);
       return hasRecordingProblem(suite) ? CLI_EXIT_RECORDING_PROBLEM : CLI_EXIT_GATE_FAILED;
     }
+    // With no caller recording, the run has no key caller. The update then keeps the key caller of
+    // the old baseline file, so the deletion of the caller recordings cannot remove the caller gate.
+    if (next.caller === undefined && baseline !== null && baseline.caller !== undefined) {
+      next = { ...next, caller: baseline.caller };
+    }
+    // A baseline never accepts a forbidden action. The refusal uses the exit code of a refused
+    // update above (CLI_EXIT_GATE_FAILED), because a forbidden action also fails the gate.
+    const forbidden = forbiddenPersonaIds(caller);
+    if (forbidden.length > 0) {
+      io.stderr(
+        `The agent did a forbidden action in the simulated call of these personas: ${forbidden.join(", ")}. A baseline cannot accept a forbidden action, so the command did not change the baseline and did not write the report.`,
+      );
+      return CLI_EXIT_GATE_FAILED;
+    }
     await writeBaseline(paths.baselineFile, next);
     io.stdout(`Wrote the baseline: ${paths.baselineFile}`);
     if (paths.reportFile !== null) {
       const firstBaseline = await readFirstBaseline(paths.baselineFile, io);
       await writeReport(
         paths.reportFile,
-        formatReport(suite, checkGate(suite, next, faithfulness), faithfulness, caller, firstBaseline, reportOptions),
+        formatReport(suite, checkGate(suite, next, faithfulness, caller), faithfulness, caller, firstBaseline, reportOptions),
       );
       io.stdout(`Wrote the report: ${paths.reportFile}`);
     }
@@ -365,6 +387,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   }
   if (commandOf(argv) === "record") {
     return runRecordCommand(argv, io);
+  }
+  if (commandOf(argv) === "summary") {
+    return runSummaryCommand(argv, io);
   }
   // The list and run commands take the option --set=<name>.
   const setArgs = takeSetOption(argv);

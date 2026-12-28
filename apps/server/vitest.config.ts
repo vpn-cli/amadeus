@@ -22,6 +22,7 @@ export default defineConfig({
         "src/metrics/**/*.ts",
         "src/pipeline/**/*.ts",
         "src/record/**/*.ts",
+        "src/retention/**/*.ts",
         "src/static/**/*.ts",
         "src/summary/**/*.ts",
         "src/tools/**/*.ts",
@@ -172,6 +173,13 @@ export default defineConfig({
           branches: 90,
           functions: 99,
           lines: 92,
+        },
+        // Retention thresholds: fixed values of the plan (run 20261228-0202-retain).
+        "src/retention/**/*.ts": {
+          statements: 90,
+          branches: 85,
+          functions: 90,
+          lines: 90,
         },
         "src/static/**/*.ts": {
           statements: 97,

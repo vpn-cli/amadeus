@@ -3,6 +3,7 @@ import type { LlmAdapter } from "@amadeus/server/src/adapters/types.js";
 import type { CallerConfig } from "./caller/config.js";
 import type { JudgeConfig } from "./judge/config.js";
 import { DEFAULT_JUDGE_RECORDINGS_DIR } from "./judge/judge-suite.js";
+import type { EvalLlmProvider } from "./llm-provider.js";
 import type { EvalPacing } from "./runner/run-scenario.js";
 
 /**
@@ -31,6 +32,17 @@ export interface RecordLive {
   readonly pacing: EvalPacing;
   /** Closes the connections of the live run. */
   close?(): Promise<void>;
+}
+
+/**
+ * The options of the adapter of the summary model for a live run of the summary command
+ * (`summary --live`). `apiKey` is "" for the local provider. `baseUrl` is `null` for groq.
+ */
+export interface SummaryAdapterOptions {
+  readonly provider: EvalLlmProvider;
+  readonly model: string;
+  readonly apiKey: string;
+  readonly baseUrl: string | null;
 }
 
 export interface CliIo {
@@ -76,6 +88,12 @@ export interface CliIo {
     readonly config: CallerConfig;
     readonly personaId: string;
   }) => LlmAdapter;
+  /**
+   * Makes the adapter of the summary model for a live run of the summary command (`summary --live`).
+   * Default: `createLiveSummaryAdapter` of summary-quality/live-adapter.ts, loaded only in a live run.
+   * A test gives a scripted adapter here, so no test sends a request to a provider.
+   */
+  readonly createSummaryAdapter?: (options: SummaryAdapterOptions) => LlmAdapter;
 }
 
 export const CLI_EXIT_OK = 0;
@@ -121,6 +139,11 @@ export const CLI_USAGE = [
   "                             for the next day. With --caller, the command does the same for the",
   "                             calls of the simulated caller, and counts the requests of the caller",
   "                             model and of the agent model. Only a person starts a live run.",
+  "  summary                    Print the request plan of the summary quality eval, and replay the",
+  "                             recorded summary replies with the checks of rules A to E. Without",
+  "                             --live, the command sends no request. With --live, it sends 1",
+  "                             request for each summary fixture and records the replies. Only a",
+  "                             person starts a live run.",
   "",
   "Options:",
   "  --dir=<path>               The scenario directory (default: packages/evals/scenarios).",
@@ -151,7 +174,8 @@ export const CLI_USAGE = [
   "                             (default: the directory caller-recordings beside the recording",
   "                             directory).",
   "  --caller-model=<model>     The caller model (default: openai/gpt-oss-20b). It must not be",
-  "                             the primary model under test. The gate does not use the result.",
+  "                             the primary model under test. The gate compares the result of",
+  "                             each persona with the baseline key caller.",
   "",
   "Options of the judge command:",
   "  --live                     Send the planned judge requests and record the responses.",
@@ -178,20 +202,40 @@ export const CLI_USAGE = [
   "                             the local OpenAI-compatible server of LOCAL_LLM_BASE_URL, with no",
   "                             key, and needs --caller-model. The agent model stays on Groq.",
   "",
+  "Options of the summary command:",
+  "  --fixtures=<path>          The summary fixture directory (default:",
+  "                             packages/evals/summary-quality/fixtures).",
+  "  --summary-recordings=<path>",
+  "                             The summary recording directory (default:",
+  "                             packages/evals/summary-quality/recordings).",
+  "  --summary-provider=<name>  The provider of the summary model: groq (default) or local. With",
+  "                             local, a live run sends the summary requests to the local",
+  "                             OpenAI-compatible server of LOCAL_LLM_BASE_URL, with no key. It",
+  "                             needs --summary-model and does not wait between 2 requests.",
+  "  --summary-model=<model>    The summary model (default: openai/gpt-oss-20b, the model of the",
+  "                             call summary of the server).",
+  "  --live                     Send one summary request for each fixture, record the replies,",
+  "                             and replay them. Without this option, the command sends no request.",
+  "  --key-env=<name>           The environment variable with the Groq API key of a live run",
+  "                             (default: GROQ_API_KEY_2). No output shows the key.",
+  "",
   "Exit codes:",
   "  0  The command passed. For run: the run agrees with the baseline.",
   "  1  One or more scenario files or persona files are not valid.",
+  "     For summary: one or more summary fixture files are not valid.",
   "  2  The command line is not correct, the judge model or the caller model is not valid, or",
   "     the key variable of a live run is not set. With the local provider: LOCAL_LLM_BASE_URL",
   "     is not set or is not an http or https URL.",
   "  3  The gate failed: a regression, a session problem, or no valid baseline.",
   "  4  A recording is absent, not valid or out of date. Record the scenario again.",
+  "     For summary: a summary recording is not valid or out of date.",
   "  5  For judge: the plan needs more requests than remain. No request was sent.",
   "  6  For judge: one or more judge requests got no complete response.",
   "  7  For record: no scenario or call of the simulated caller fits in the remaining requests,",
   "     or the remaining requests are not known. No scenario or call was recorded.",
   "  8  For record: one or more selected scenarios or calls of the simulated caller got no",
   "     recording.",
+  "     For summary: one or more summary requests of a live run got no complete reply.",
 ].join("\n");
 
 /**
