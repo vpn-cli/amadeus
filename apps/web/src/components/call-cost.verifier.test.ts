@@ -150,8 +150,8 @@ describe("describeCallCost (verifier, S2)", () => {
     expect(view.lines.map((l) => l.known)).toEqual([false, false, false]);
   });
 
-  it("describes COST_EMPTY with a total of 0 and no line", () => {
-    expect(describeCallCost(COST_EMPTY)).toEqual({ total: "0.000000 USD", totalKnown: true, perMinute: "0.000000 USD", lines: [] });
+  it("describes COST_EMPTY with an unknown total and no line", () => {
+    expect(describeCallCost(COST_EMPTY)).toEqual({ total: "unknown: no usage is stored", totalKnown: false, perMinute: "unknown: the total is unknown", lines: [] });
   });
 
   const TOTALS: ReadonlyArray<readonly [string, CallCostBody, string, string]> = [

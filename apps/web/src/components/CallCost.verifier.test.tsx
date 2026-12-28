@@ -111,9 +111,9 @@ describe("CallCost (verifier: DOM contract of the plan, S2)", () => {
   it("shows the empty line and no table for COST_EMPTY", () => {
     const root = renderCost(COST_EMPTY);
     const section = one(root, "call-cost");
-    expect(section.getAttribute("data-total-known")).toBe("true");
-    expect(text(one(section, "call-cost-total"))).toBe("0.000000 USD");
-    expect(text(one(section, "call-cost-per-minute"))).toBe("0.000000 USD");
+    expect(section.getAttribute("data-total-known")).toBe("false");
+    expect(text(one(section, "call-cost-total"))).toBe("unknown: no usage is stored");
+    expect(text(one(section, "call-cost-per-minute"))).toBe("unknown: the total is unknown");
     expect(all(section, "call-cost-lines")).toHaveLength(0);
     expect(all(section, "call-cost-line")).toHaveLength(0);
     const empty = one(section, "call-cost-empty");

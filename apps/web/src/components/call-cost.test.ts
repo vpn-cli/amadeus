@@ -91,11 +91,11 @@ describe("describeCallCost", () => {
     ]);
   });
 
-  it("gives a total of 0 and no line for COST_EMPTY", () => {
+  it("gives an unknown total and no line for COST_EMPTY", () => {
     expect(describeCallCost(COST_EMPTY)).toEqual({
-      total: "0.000000 USD",
-      totalKnown: true,
-      perMinute: "0.000000 USD",
+      total: "unknown: no usage is stored",
+      totalKnown: false,
+      perMinute: "unknown: the total is unknown",
       lines: [],
     });
   });
@@ -151,6 +151,13 @@ describe("describeCallCost", () => {
       "0.004000 USD",
       true,
       "unknown",
+    ],
+    [
+      "a known total of 0 with 1 line",
+      makeBody({ total_usd: 0, usd_per_minute: 0, lines: [makeLine({ cost_usd: 0 })] }),
+      "0.000000 USD",
+      true,
+      "0.000000 USD",
     ],
     [
       "a total above 0 and below 0.000001 USD",

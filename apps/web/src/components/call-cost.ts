@@ -189,6 +189,9 @@ const TOTAL_UNKNOWN_TEXT: Readonly<Record<CostUnknownReason, string>> = {
   price_not_confirmed: "unknown: a price of this call is not confirmed",
 };
 
+/** The text of the cost for each minute when the total is not known. */
+const TOTAL_IS_UNKNOWN = "unknown: the total is unknown";
+
 /** A count and its word: the singular word only when the count is exactly 1. */
 function countOf(count: number, singular: string, plural: string): string {
   return `${count} ${count === 1 ? singular : plural}`;
@@ -237,7 +240,7 @@ function perMinuteText(body: CallCostBody): string {
     return formatUsd(body.usd_per_minute);
   }
   if (body.total_usd === null) {
-    return "unknown: the total is unknown";
+    return TOTAL_IS_UNKNOWN;
   }
   if (body.call_duration_ms === null) {
     return "unknown: the call has no end time";
@@ -245,8 +248,14 @@ function perMinuteText(body: CallCostBody): string {
   return "unknown";
 }
 
-/** Gives the display text of a cost body. The lines keep the order of the body. */
+/**
+ * Gives the display text of a cost body. The lines keep the order of the body.
+ * A body with no line has no stored usage. The server gives a total of 0 for it, but the real cost is not known.
+ */
 export function describeCallCost(body: CallCostBody): CallCostView {
+  if (body.lines.length === 0) {
+    return { total: "unknown: no usage is stored", totalKnown: false, perMinute: TOTAL_IS_UNKNOWN, lines: [] };
+  }
   return {
     total: totalText(body),
     totalKnown: body.total_usd !== null,
