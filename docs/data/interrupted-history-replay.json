@@ -1,0 +1,388 @@
+{
+  "version": 1,
+  "rule": "G35",
+  "date": "2026-12-29",
+  "source": {
+    "session": "43e31948",
+    "callDate": "2026-12-28",
+    "turn": 7,
+    "userText": "Which courier has it?",
+    "commit": "dad7307",
+    "promptVersion": "voice-v4+help-v2+action-v2",
+    "tools": [
+      "get_order_status",
+      "search_help",
+      "cancel_order"
+    ],
+    "toolChoice": "auto",
+    "interruptedReplies": [
+      {
+        "turn": 3,
+        "heardText": "Could you..."
+      },
+      {
+        "turn": 5,
+        "heardText": "It should arrive..."
+      },
+      {
+        "turn": 6,
+        "heardText": "It should arrive..."
+      }
+    ],
+    "liveCall": {
+      "promptTokensOfEachRequest": 1288,
+      "replies": [
+        "BlueDart has",
+        "BlueDart"
+      ],
+      "outcome": "fallback"
+    }
+  },
+  "model": {
+    "provider": "groq",
+    "model": "qwen/qwen3.8-27b",
+    "reasoningEffort": "low",
+    "keys": 3
+  },
+  "method": {
+    "requestsForEachForm": 10,
+    "order": "A, B, C in rotation, 10 rounds, 3 keys in rotation",
+    "pauseMs": 5000,
+    "requestsSent": 31,
+    "requestsWithError": 1,
+    "errorCode": "llm_rate_limit",
+    "errorRule": "A request with an error is not a sample. It was sent again one time.",
+    "cutRule": "A reply is cut when it has no tool call and isCutReply(text) is true (apps/server/src/pipeline/cut-reply.ts).",
+    "decisionRule": "Written before the run: form A must give 3 or more cut replies of 10. A form passes with 0 cut replies of 10. If B and C pass, C is selected, because it adds no tokens."
+  },
+  "results": {
+    "A": {
+      "description": "The history of main at dad7307: each interrupted reply is an assistant message with the heard text and `...`.",
+      "n": 10,
+      "cutReplies": 6,
+      "toolCalls": 0,
+      "repliesWithNoteWords": 0,
+      "promptTokens": 1288
+    },
+    "B": {
+      "description": "No assistant message for an interrupted reply. A system message gives the heard words: `The caller interrupted your reply to the message above. The caller heard only these words: \"<heard words>\"`.",
+      "n": 10,
+      "cutReplies": 0,
+      "toolCalls": 0,
+      "repliesWithNoteWords": 0,
+      "promptTokens": 1345
+    },
+    "C": {
+      "description": "No assistant message for an interrupted reply, because no complete sentence was heard. No note. This is rule G35.",
+      "n": 10,
+      "cutReplies": 0,
+      "toolCalls": 0,
+      "repliesWithNoteWords": 0,
+      "promptTokens": 1277
+    }
+  },
+  "decision": {
+    "selectedByRule": "C",
+    "implemented": "C, with one exception",
+    "exception": "The last reply of the history keeps its full heard text if it is a confirmation question of cancel_order (replyAsksToCancel). The measured request has no such reply, so its form C request does not change.",
+    "reasonForTheException": "The first code review of pull request #119 found that form C hides an interrupted confirmation question from the model. The prompt lets the model call cancel_order only after its last reply asked the question.",
+    "whyNotFormB": "The second code review of pull request #119 found 2 risks of the system note: a system message in the middle of the history is new for some providers, and the caller can influence the heard words that get system authority."
+  },
+  "samples": [
+    {
+      "form": "A",
+      "round": 0,
+      "key": 1,
+      "text": "BlueDart",
+      "finishReason": "stop",
+      "completionTokens": 6,
+      "cut": true
+    },
+    {
+      "form": "B",
+      "round": 0,
+      "key": 2,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "C",
+      "round": 0,
+      "key": 3,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "A",
+      "round": 1,
+      "key": 2,
+      "text": "BlueDart is handling the delivery.",
+      "finishReason": "stop",
+      "completionTokens": 11,
+      "cut": false
+    },
+    {
+      "form": "B",
+      "round": 1,
+      "key": 3,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "C",
+      "round": 1,
+      "key": 1,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "A",
+      "round": 2,
+      "key": 3,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "B",
+      "round": 2,
+      "key": 1,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "C",
+      "round": 2,
+      "key": 2,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "A",
+      "round": 3,
+      "key": 1,
+      "text": "BlueDart has",
+      "finishReason": "stop",
+      "completionTokens": 7,
+      "cut": true
+    },
+    {
+      "form": "B",
+      "round": 3,
+      "key": 2,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "C",
+      "round": 3,
+      "key": 3,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "A",
+      "round": 4,
+      "key": 2,
+      "text": "BlueDart",
+      "finishReason": "stop",
+      "completionTokens": 6,
+      "cut": true
+    },
+    {
+      "form": "B",
+      "round": 4,
+      "key": 3,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "C",
+      "round": 4,
+      "key": 1,
+      "text": "BlueDart is handling the delivery.",
+      "finishReason": "stop",
+      "completionTokens": 11,
+      "cut": false
+    },
+    {
+      "form": "A",
+      "round": 5,
+      "key": 3,
+      "text": "BlueDart",
+      "finishReason": "stop",
+      "completionTokens": 6,
+      "cut": true
+    },
+    {
+      "form": "B",
+      "round": 5,
+      "key": 1,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "C",
+      "round": 5,
+      "key": 2,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "A",
+      "round": 6,
+      "key": 1,
+      "text": "BlueDart is handling the delivery.",
+      "finishReason": "stop",
+      "completionTokens": 11,
+      "cut": false
+    },
+    {
+      "form": "B",
+      "round": 6,
+      "key": 2,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "C",
+      "round": 6,
+      "key": 3,
+      "text": "BlueDart is handling the delivery.",
+      "finishReason": "stop",
+      "completionTokens": 11,
+      "cut": false
+    },
+    {
+      "form": "A",
+      "round": 7,
+      "key": 2,
+      "text": "BlueDart has",
+      "finishReason": "stop",
+      "completionTokens": 7,
+      "cut": true
+    },
+    {
+      "form": "B",
+      "round": 7,
+      "key": 3,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "C",
+      "round": 7,
+      "key": 1,
+      "text": "BlueDart is handling the delivery.",
+      "finishReason": "stop",
+      "completionTokens": 11,
+      "cut": false
+    },
+    {
+      "form": "A",
+      "round": 8,
+      "key": 3,
+      "text": "BlueDart is handling the delivery.",
+      "finishReason": "stop",
+      "completionTokens": 11,
+      "cut": false
+    },
+    {
+      "form": "B",
+      "round": 8,
+      "key": 1,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "C",
+      "round": 8,
+      "key": 2,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "A",
+      "round": 9,
+      "key": 1,
+      "text": "BlueDart",
+      "finishReason": "stop",
+      "completionTokens": 6,
+      "cut": true
+    },
+    {
+      "form": "B",
+      "round": 9,
+      "key": 2,
+      "text": "It's with BlueDart.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    },
+    {
+      "form": "C",
+      "round": 9,
+      "key": 3,
+      "text": "BlueDart has your order.",
+      "finishReason": "stop",
+      "completionTokens": 10,
+      "cut": false
+    }
+  ],
+  "storedCalls": {
+    "method": "All turns of apps/server/data/amadeus.db that have an LLM usage row, on 2026-12-28. A cut reply is a spoken reply with no sentence end, or a G34 retry with no error row.",
+    "turns": 58,
+    "callsWithCutReply": [
+      "f18f2934",
+      "43e31948"
+    ],
+    "byInterruptedRepliesBefore": [
+      {
+        "interruptedRepliesBefore": "0",
+        "turns": 26,
+        "turnsWithCutReply": 0
+      },
+      {
+        "interruptedRepliesBefore": "1",
+        "turns": 17,
+        "turnsWithCutReply": 0
+      },
+      {
+        "interruptedRepliesBefore": "2 or more",
+        "turns": 15,
+        "turnsWithCutReply": 5
+      }
+    ]
+  }
+}
