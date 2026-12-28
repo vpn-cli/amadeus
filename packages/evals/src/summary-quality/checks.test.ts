@@ -144,6 +144,16 @@ describe("idOccursInTranscript", () => {
     expect(idOccursInTranscript("451289", [item("user", "order 451 289")])).toBe(false);
   });
 
+  it("accepts an ID in the same hyphen form as in the text, also with no tool call", () => {
+    const transcript = [item("user", "My order is AB-77, not 1042 1089.")];
+    expect(idOccursInTranscript("AB-77", transcript)).toBe(true);
+    expect(idOccursInTranscript("#ab-77", transcript)).toBe(true);
+    expect(idOccursInTranscript("AB-7", transcript)).toBe(false);
+    expect(idOccursInTranscript("B-77", transcript)).toBe(false);
+    expect(idOccursInTranscript("1042-1089", transcript)).toBe(false);
+    expect(idOccursInTranscript("1042 1089", transcript)).toBe(false);
+  });
+
   it("the order ID of a tool call result with no match in the text is not an occurrence", () => {
     expect(idOccursInTranscript("451289", [item("agent", "One moment.", [calledOrder("451289")])])).toBe(false);
   });

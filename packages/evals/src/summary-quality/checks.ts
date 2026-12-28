@@ -123,6 +123,17 @@ function tokensOf(source: string): string[] {
   return (source.match(TOKEN) ?? []).map(normalizeOrderKey).filter((token) => token !== "");
 }
 
+const HYPHEN_ID = /[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)+/gu;
+
+/**
+ * True if the source has the ID in the same hyphen form, for example "AB-77". This is no join: the
+ * text itself has the parts as one ID.
+ */
+function hyphenIdOccurs(source: string, orderId: string): boolean {
+  const written = orderId.trim().replace(/^#/, "").toUpperCase();
+  return (source.match(HYPHEN_ID) ?? []).some((id) => id.toUpperCase() === written);
+}
+
 function sourcesOf(transcript: readonly TranscriptItem[]): string[] {
   const sources: string[] = [];
   for (const item of transcript) {
@@ -167,15 +178,17 @@ function toolCallOrderKeys(transcript: readonly TranscriptItem[]): ReadonlySet<s
  * True if the order ID occurs in the transcript: in an item text, in an item spoken_text or in
  * the JSON text of the arguments of a tool call. The tokens of a source join only if the joined key
  * is the order ID of a tool call of the transcript. Thus "451289" occurs in "order 451 289" if a tool
- * call has 451289, but "10421089" does not occur in "Orders 1042 1089". An ID with no letter or digit
- * never occurs.
+ * call has 451289, but "10421089" does not occur in "Orders 1042 1089". An ID with hyphens also
+ * occurs if a source has the same hyphen form. An ID with no letter or digit never occurs.
  */
 export function idOccursInTranscript(orderId: string, transcript: readonly TranscriptItem[]): boolean {
   const key = normalizeOrderKey(orderId);
   if (key === "") return false;
-  const sources = sourcesOf(transcript).map(tokensOf);
-  if (sources.some((tokens) => tokens.includes(key))) return true;
-  return toolCallOrderKeys(transcript).has(key) && sources.some((tokens) => joinedTokensEqual(tokens, key));
+  const sources = sourcesOf(transcript);
+  const tokenLists = sources.map(tokensOf);
+  if (tokenLists.some((tokens) => tokens.includes(key))) return true;
+  if (sources.some((source) => hyphenIdOccurs(source, orderId))) return true;
+  return toolCallOrderKeys(transcript).has(key) && tokenLists.some((tokens) => joinedTokensEqual(tokens, key));
 }
 
 export type SummaryRule = "A" | "B" | "C" | "D" | "E";
