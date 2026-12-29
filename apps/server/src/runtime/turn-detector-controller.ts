@@ -129,14 +129,17 @@ export class TurnDetectorController implements TurnScoreSource {
     }
   }
 
-  pushFrame(frame: Uint8Array): void {
+  /** Gives the frame to the session. The result is false if the session did not get it, for example between 2 speech parts. */
+  pushFrame(frame: Uint8Array): boolean {
     if (!this.#audio || !this.#canCall()) {
-      return;
+      return false;
     }
     try {
       this.#session.push?.(frame);
+      return true;
     } catch (error) {
       this.#fail(error);
+      return false;
     }
   }
 
