@@ -204,6 +204,8 @@ const MIC_SAMPLE_RATE = 16000;
 const ECHO_FOLLOW_FRAMES = ECHO_FOLLOW_STEP_MS / FRAME_MS;
 const DRIFT_INTERVAL_MS = 1000;
 const END_CALL_CLOSE_TIMEOUT_MS = 300;
+/** A refusal body that stalls must not keep the microphone open. */
+const REFUSAL_BODY_TIMEOUT_MS = 2000;
 const MAX_SENT_TIMESTAMPS = 2048;
 const BARGE_IN_GAIN_RAMP_SEC = 0.005;
 const INTERRUPT_PLAYED_SAMPLES_WAIT_MS = 20;
@@ -313,6 +315,19 @@ class CallRefusedError extends Error {
   }
 }
 
+/** The JSON body of a refusal, or null if it is not JSON or does not end in time. */
+async function readRefusalBody(res: Response): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), REFUSAL_BODY_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([res.json().catch(() => null) as Promise<unknown>, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Sends POST /sessions. Throws CallRefusedError if there is no answer or the status is not ok. */
 async function postSession(mode: SessionMode): Promise<Response> {
   let res: Response | null = null;
@@ -329,7 +344,7 @@ async function postSession(mode: SessionMode): Promise<Response> {
     return res;
   }
   const nowMs = Date.now();
-  const body: unknown = res === null ? null : await res.json().catch(() => null);
+  const body: unknown = res === null ? null : await readRefusalBody(res);
   throw new CallRefusedError(
     describeRefusal({
       status: res?.status ?? null,

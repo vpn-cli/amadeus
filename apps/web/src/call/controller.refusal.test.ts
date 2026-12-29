@@ -152,6 +152,28 @@ describe("VoiceCallController (refused call)", () => {
     ctrl.unmount();
   });
 
+  it("does not wait for a body that stalls, and stops the microphone", async () => {
+    const h = setup();
+    h.fetchMock.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start: (stream) => stream.enqueue(new TextEncoder().encode('{"error":')),
+        }),
+        { status: 503, headers: { "retry-after": "5" } },
+      ),
+    );
+    const ctrl = new VoiceCallController();
+    const start = ctrl.startCall();
+    await vi.advanceTimersByTimeAsync(2000);
+    await start;
+    expect(ctrl.getSnapshot().refusal).toMatchObject({
+      kind: "server_error",
+      retryAtMs: NOW + 5_000,
+    });
+    expect(h.stopTrack).toHaveBeenCalled();
+    ctrl.unmount();
+  });
+
   it("gives the network view when fetch rejects", async () => {
     const h = setup();
     h.fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
