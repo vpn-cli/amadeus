@@ -18,6 +18,7 @@ import {
 import { ECHO_SAMPLE_RATE } from "../../audio/echo-reference.js";
 import type { CreateMicVadDetectorOptions } from "../../audio/vad-detector.js";
 import { VoiceCallController, type CallTelemetry } from "../controller.js";
+import { readEchoDelay, saveEchoDelay } from "../echo-memory.js";
 
 export const REPLAY_FRAME_MS = 20;
 const MIC_FRAME_SAMPLES = 320;
@@ -47,6 +48,10 @@ export interface ReplayInput {
   readonly vad: ReplayVad;
   /** At this time the browser gives a devicechange event. */
   readonly deviceChangeAtMs?: number;
+  /** The echo delay of an earlier call in the local storage. With no value, the storage is empty. */
+  readonly storedEchoDelayMs?: number | null;
+  /** The browser gives no local storage. */
+  readonly hasNoStorage?: boolean;
 }
 
 export interface ReplayResult {
@@ -58,6 +63,8 @@ export interface ReplayResult {
   /** The time of each frame in the controller (ms of this computer). */
   readonly frameCostMs: readonly number[];
   readonly telemetry: CallTelemetry;
+  /** The echo delay in the local storage at the end of the call, or null. */
+  readonly storedEchoDelayMs: number | null;
 }
 
 interface FakePort {
@@ -66,11 +73,15 @@ interface FakePort {
 }
 
 /** Replaces the browser parts that the controller uses. Gives the parts and a restore function. */
-function installBrowser(onPlaybackMessage: (message: { type: string; turnId?: number }) => void) {
+function installBrowser(
+  onPlaybackMessage: (message: { type: string; turnId?: number }) => void,
+  hasNoStorage: boolean,
+) {
   const ports = new Map<string, FakePort>();
   const sockets: FakeSocket[] = [];
   const connectable = () => ({ connect() {}, disconnect() {} });
   const devices = new EventTarget();
+  const stored = new Map<string, string>();
 
   class FakeAudioContext {
     readonly sampleRate = 48000;
@@ -134,6 +145,13 @@ function installBrowser(onPlaybackMessage: (message: { type: string; turnId?: nu
       },
     },
     window: { location: { protocol: "http:", host: "replay", search: "" } },
+    localStorage: hasNoStorage
+      ? undefined
+      : {
+          getItem: (key: string) => stored.get(key) ?? null,
+          setItem: (key: string, value: string) => stored.set(key, value),
+          removeItem: (key: string) => stored.delete(key),
+        },
   };
   const before = Object.keys(replaced).map(
     (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
@@ -166,7 +184,10 @@ export async function replayCall(input: ReplayInput): Promise<ReplayResult> {
       stops.push({ turnId: message.turnId!, atMs: nowMs });
       interrupted.push(message.turnId!);
     }
-  });
+  }, input.hasNoStorage === true);
+  if (typeof input.storedEchoDelayMs === "number") {
+    saveEchoDelay(input.storedEchoDelayMs, Date.now());
+  }
   let vadCallbacks: CreateMicVadDetectorOptions | null = null;
   const ctrl = new VoiceCallController({
     mode: "agent",
@@ -223,7 +244,7 @@ export async function replayCall(input: ReplayInput): Promise<ReplayResult> {
       }
       if (open !== null && startMs >= open.endMs) {
         server({ type: "agent_audio_end", turn_id: open.turnId, total_bytes: 960 });
-        stats(open.turnId, 480);
+        stats(open.turnId, Math.max(480, Math.round((open.endMs - open.startMs) * 24)));
         open = null;
       }
       if (starts[0] !== undefined && startMs >= starts[0].startMs) {
@@ -275,7 +296,15 @@ export async function replayCall(input: ReplayInput): Promise<ReplayResult> {
     socket.frames.forEach((frame, i) => {
       sent.set(new Int16Array(frame.slice().buffer), i * MIC_FRAME_SAMPLES);
     });
-    return { sent, holdMs, stops, frameCostMs, telemetry: ctrl.getSnapshot().telemetry };
+    ctrl.unmount();
+    return {
+      sent,
+      holdMs,
+      stops,
+      frameCostMs,
+      telemetry: ctrl.getSnapshot().telemetry,
+      storedEchoDelayMs: readEchoDelay(Date.now()),
+    };
   } finally {
     ctrl.unmount();
     browser.restore();

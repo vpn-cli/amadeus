@@ -98,6 +98,11 @@ export class EchoMask<T> {
     return this.#delayMs;
   }
 
+  /** True when the call had an echo that did not come for STANDBY_STEPS tests. */
+  get isStandby(): boolean {
+    return this.#standbyMs !== null;
+  }
+
   /** True when the caller speaks now, in the time in which an echo can arrive. */
   get hasCallerNow(): boolean {
     return this.#isEchoTime && this.#isCaller;
@@ -110,6 +115,11 @@ export class EchoMask<T> {
     if (!isNear(this.#delayMs) && !isNear(this.#candidate?.delayMs)) {
       this.#candidate = { delayMs, steps: 0 };
     }
+  }
+
+  /** The echo of the call has this delay. The sound in the mic is this echo, and not the caller. */
+  confirmEcho(delayMs: number): void {
+    this.#start(delayMs);
   }
 
   /**
@@ -199,6 +209,9 @@ export class EchoMask<T> {
     this.#standbyMs = null;
     this.#candidate = null;
     this.#stepsWithNoEcho = 0;
+    // A clear echo is in the mic now. Without this, its loud sound is the caller for some tests.
+    this.#isEchoTime = true;
+    this.#setCaller(false);
   }
 
   #release(waiting: WaitingFrame<T>): MaskedFrame<T> {
