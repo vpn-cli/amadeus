@@ -105,8 +105,9 @@ The close of the host:
 The session of a call:
 
 - It keeps the last 128000 samples (8 s at 16 kHz) in a ring, from the pre-roll frames of `startTurn` and from `push`.
-- `startTurn` of a new turn clears the samples. A second speech start of the same turn keeps them. See [Audio of a turn with a pause](#audio-of-a-turn-with-a-pause).
+- Each `startTurn` clears the samples. At a second speech start of the same turn, the runtime does not call `startTurn`, so the samples stay. See [Audio of a turn with a pause](#audio-of-a-turn-with-a-pause).
 - At a second speech start of the same turn, the runtime gives only the pre-roll frames that the session does not have. Thus the model input has no repeated frames.
+- This is only for a turn that started in `LISTENING`. If the speech started during the agent audio, the earlier part can be the echo of the agent. Then each speech start calls `startTurn`.
 - After the end of a speech part, the session gets no frames until the pre-roll of the next speech start. Thus a part of a long pause is not in the model input.
 - `push` only copies samples. It does no feature work and no inference.
 - `score` gives element 0 of the output `logits` for the samples in the ring at the time of the call. It does not read the transcript or `silenceMs`.
@@ -288,7 +289,7 @@ The points come from the mic audio of local recorded calls and from `mid-pause.w
 | End of the turn (a high score is correct) | 26 | 0.955 | 0.924 | 21 of 26 | 19 of 26 |
 
 - With the full turn, 32 of 44 points were correct. With only the audio after the pause, 25 of 44 points were correct.
-- A wrong high score at a pause can cut the caller. A wrong low score at the end only gives a longer wait. Thus the adapter keeps the full turn.
+- A wrong high score at a pause can cut the caller. A wrong low score at the end only gives a longer wait. Thus the runtime keeps the full turn.
 - Only 6 of the 44 points had a pause of 576 ms or more, the wait of the default policy. For these 6 points, the 2 inputs gave the same result at 0.5.
 - A person did not label the points. The VAD found the pauses, and the last speech part of a turn is its end.
 

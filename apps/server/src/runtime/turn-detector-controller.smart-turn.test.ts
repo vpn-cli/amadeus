@@ -45,7 +45,7 @@ async function setup(): Promise<{
   /** Gives the mic frames to the runtime. The detector gets each frame that belongs to an open turn. */
   readonly mic: (first: number, last: number) => void;
   /** A speech start at a frame. The runtime takes the pre-roll from 5 frames (100 ms) before it. */
-  readonly speechStart: (turnId: number, startSeq: number) => void;
+  readonly speechStart: (turnId: number, startSeq: number, origin?: "listening" | "playback") => void;
   readonly scored: Int16Array[];
   readonly errors: TurnDetectorErrorReport[];
 }> {
@@ -71,10 +71,12 @@ async function setup(): Promise<{
   });
   const ring = new PreRollRing();
   let startSeq = 0;
+  let captureOrigin = "listening";
   const state = createTurnDetectorState();
   state.controller = controller;
   const ctx = {
     turnDetectorState: state,
+    getState: () => ({ captureOrigin }),
     getLastSpeechStartSeq: () => startSeq,
     burstPrerollFrom: (seq: number) => ring.burstFrom(seq),
     getMicFrame: (seq: number) => ring.getFrame(seq),
@@ -89,8 +91,9 @@ async function setup(): Promise<{
         runFeedTurnDetector(ctx, seq);
       }
     },
-    speechStart: (turnId, seq) => {
+    speechStart: (turnId, seq, origin = "listening") => {
       startSeq = seq;
+      captureOrigin = origin;
       runStartTurnDetector(ctx, turnId);
     },
   };
@@ -132,6 +135,23 @@ describe("TurnDetectorController with a Smart Turn session", () => {
     await settle();
 
     expect(frameNumbers(scored[0]!)).toEqual([...range(1, 20), ...range(55, 75)]);
+    expect(errors).toEqual([]);
+  });
+
+  it("a speech start of a playback capture clears the earlier audio, because it can be the echo of the agent", async () => {
+    const { controller, mic, speechStart, scored, errors } = await setup();
+    mic(1, 5);
+    speechStart(3, 6, "playback");
+    mic(6, 20);
+    controller.onSpeechEnd();
+    // The pre-roll of the caller has the frames 18 to 20 of the first part again.
+    mic(21, 34);
+    speechStart(3, 23, "playback");
+    mic(35, 37);
+    controller.onSilentWindow(32);
+    await settle();
+
+    expect(frameNumbers(scored[0]!)).toEqual(range(18, 37));
     expect(errors).toEqual([]);
   });
 

@@ -132,9 +132,12 @@ export async function openPolicyVadSegmenter(
 
 /**
  * Starts the detector turn (effect burst_stt_preroll). The detector gets the
- * same pre-roll frames as the STT session, also if no STT session is open. At a
- * second speech start of the same turn, it gets only the frames that it does not
- * have, because its session keeps the audio of the turn.
+ * same pre-roll frames as the STT session, also if no STT session is open.
+ *
+ * At a second speech start of the same turn, the session keeps the audio of the
+ * turn and gets only the frames that it does not have. This is only for a capture
+ * that started in LISTENING. The earlier audio of a playback capture can be the
+ * echo of the agent, so each speech start of such a capture starts new audio.
  */
 export function runStartTurnDetector(
   ctx: RuntimeExecutorContext,
@@ -146,7 +149,9 @@ export function runStartTurnDetector(
     return;
   }
   const { lastFrame } = state;
-  const newFrom = lastFrame?.turnId === turnId ? lastFrame.seq + 1 : 0;
+  const isResumed =
+    lastFrame?.turnId === turnId && ctx.getState().captureOrigin === "listening";
+  const newFrom = isResumed ? lastFrame.seq + 1 : 0;
   let entries: readonly CachedMicFrame[] = [];
   try {
     const fromSeq = computePrerollStartSeq(ctx.getLastSpeechStartSeq());
@@ -155,7 +160,12 @@ export function runStartTurnDetector(
     entries = [];
   }
   state.turnId = turnId;
-  controller.startTurn(turnId, entries.map((entry) => entry.frame));
+  const frames = entries.map((entry) => entry.frame);
+  if (isResumed) {
+    controller.resumeTurn(turnId, frames);
+  } else {
+    controller.startTurn(turnId, frames);
+  }
   const last = entries.at(-1);
   if (last !== undefined) {
     state.lastFrame = { turnId, seq: last.seq };
