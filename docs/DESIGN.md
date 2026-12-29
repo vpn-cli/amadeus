@@ -428,6 +428,7 @@ export interface SessionContext {
   readonly finalizeAt: number | null;                 // [DECIDED R4, R7] timestamp of VAD_END stt_finalize
   readonly nextTurnId: number;                        // monotonic 1..N (may have gaps, e.g. discarded echo)
   readonly turnUserText: string;                      // [DECIDED R5, R7] active turn's committed text (or N5 carry-over)
+  readonly turnMayBeEcho: boolean;                    // [PROPOSED G38] the text can have words of the agent; it confirms no action
   readonly captureFinalText: string;                  // [DECIDED G7] segment finals accumulated in current capture
   readonly heldFinalText: string;                     // [DECIDED R5, R7] finalize STT_FINAL captured during playback awaiting INTERRUPT
   readonly lastInterimText: string;
@@ -1091,9 +1092,10 @@ export interface ToolExecutor {
    - The final is an echo when all of these are true:
      - It shares 3 words or more with the agent text, in the same sequence.
      - The shared words are at least `0.75` of the user final.
-     - The shared words are at least `0.6` of the agent text. If the final has a number, this limit is `0.8`.
-     - Each number of the final is in the agent text. A number in groups of digits ("451 289") is one number.
+     - The shared words are at least `0.6` of the agent text. If the final has an order ID (3 digits or more), this limit is `0.8`.
+     - Each number of the final is in the agent text. A number in groups of digits ("451 289") is one number. The words "zero" to "ten" are numbers, because the STT writes "1 moment" for "One moment".
      - The final has no sign of an answer of the caller, and no new words before or after the words of the agent.
+   - A final of 1 or 2 words is an echo when it is a full sentence of the agent, for example "Understood.". An answer word ("Yes.") or a number is never such an echo.
    - These are the signs of an answer:
      - The final starts with an answer word ("yes", "no", "okay"), and the agent text does not start with it.
      - The final has a person word ("I", "my", "you") that the agent text does not have.
@@ -1103,7 +1105,19 @@ export interface ToolExecutor {
    - The guard applies only to speech that starts during the agent audio, or a maximum of `1500 ms` after its end.
    - For an interrupted reply, the agent text is `heardCaptionText`. The guard does not know the words of the fallback clip.
    - An echo final starts no turn. The reducer ends the capture, sends an empty `transcript_partial`, and logs `echo_text_discarded`. A close request (G32) stays open.
-   - Limit: if the caller speaks and the echo is in the same final, the guard keeps the full final.
+   - *Echo and caller in one final (`[PROPOSED G38]`):* "Say yes to the Yes." after "Say yes to confirm." gives the user text "Yes.". `textAfterEcho` removes the sentences at the start of the final that are an echo.
+     - The words of the caller must start at a new sentence: after ".", "!" or "?", or at a capital letter that the agent text does not have. The log is `echo_text_removed`.
+     - A text with a removed echo cannot end the call (G32).
+   - *No echo can confirm an action (`[PROPOSED G38]`):* `startTurn` sets `turnMayBeEcho` in 3 cases. Then the guard of [action-tool.md](action-tool.md) refuses the yes, and the agent asks again.
+     1. The text guard removed an echo from the text.
+     2. The speech started during the agent audio.
+     3. The speech started at a time at which the echo of its first word can come (`canBeEchoOfWord`). The rule accepts an echo delay of a maximum of `1000 ms`. It subtracts `50 ms` for each character that the agent said after the word.
+     - For "Say yes to confirm.", case 3 is a start of the speech until `400 ms` after the end of the agent audio.
+     - The rule also applies in a call with no echo. Thus a caller who says "Yes" during the question, or directly after it, must say it again.
+   - Limits:
+     - The guard cannot find a short echo that the STT writes with a different word. An example is "Thursdays" for "the next working day". Only the echo mask of the client (§12) can stop it.
+     - If the caller says "Understood." directly after the agent said "Understood.", the guard drops it.
+     - If the caller speaks before the echo, or if the STT writes no new sentence for the caller, the guard keeps the full final.
 
 6. **Continuation after a false interruption (`[PROPOSED G37]`):**
    - An `INTERRUPT` can come from a sound that is not speech, or from an echo. Then the agent stopped, and no user text comes.
@@ -1469,8 +1483,42 @@ amadeus/
   - *Reference:* `playback.worklet.ts` posts `played_audio` for each 20 ms: the played samples at 4 kHz, also for silence. The controller keeps this audio and the mic audio in `SampleHistory` (`echo-reference.ts`).
   - *Test:* `detectEcho` in `echo-guard.ts` compares the last 240 ms of the mic with the played audio, for each delay from 0 ms to 1500 ms. It uses the normalized cross-correlation.
   - *Limits of the correlation:* The limit is `0.6`. It is `0.45` if the delay is that of the last echo of the call (`80 ms` more or less). The pre-emphasized audio must also correlate at the same delay, with `0.2` or more.
-  - *Caller during an echo:* `EchoFollower` repeats the test each 40 ms until the speech ends. A test finds the caller if the correlation is below `0.35` and the mic level is -45 dBFS or more. After 4 such tests in sequence, the barge-in starts as for a speech start.
+  - *Gaps in the echo:* The browser makes the mic silent for parts of an echo. The test does not use the reference audio of these parts, because it would make the correlation too low.
+  - *Caller during an echo:* `EchoFollower` repeats the test each 40 ms until the speech ends. A test finds the caller if the mic level is -45 dBFS or more, the correlation is below `0.5`, and the correlation of the pre-emphasized audio is below `0.2`. The test accepts `80 ms` more or less than the known delay. After 4 such tests in sequence, the barge-in starts as for a speech start.
   - *Two-stage option:* An echo gives no pause and no `resume`. See [barge-in-two-stage.md](barge-in-two-stage.md).
   - *Telemetry:* The panel shows the count of the echoes and the delay of the last echo. It also shows the type of the default output device at the start of the call (`output-device.ts`). The client asks for no new permission, and it does not keep or show the device name.
+  - *Hint:* After 2 echoes in one call, the call screen shows one line that recommends headphones or the built-in speaker (`EchoHint.tsx`). The caller can dismiss it.
   - *Limit:* If the caller speaks at the same time as an echo, the guard can find the caller late or not at all. The text guard of the server (§7, item 5) is the second protection.
+- **Echo mask (`[PROPOSED G38]`):** In a call with a confirmed echo, the client sends zero samples in place of a mic frame that is only the echo of the agent. The sequence, the size and the number of the frames do not change.
+  - *Fault:* The echo guard stops only the `interrupt`. The server VAD and the STT still heard the echo. In the live call of 2026-12-29, 3 user turns were only echo and the agent answered each one (n = 1 call).
+  - *Start:* A speech start gives the possible delay (echo guard). After 4 tests with a clear echo at this delay, the echo is confirmed. Before that, the mask changes no frame.
+  - *Echo time:* The mask works only while an echo can come: one echo delay after the played sound, and `200 ms` more. In all other times, each frame goes out unchanged and at once.
+  - *Decision:* `EchoMask` in `echo-mask.ts` tests the last `240 ms` each `40 ms`, as the echo guard. After 2 tests in sequence with no echo, the sound is the caller, and the frames of the caller go out unchanged.
+  - *Wait:* In the echo time, each frame waits `280 ms` (14 frames), so that the first sounds of the caller are not lost. After the echo time, the waiting frames go out together.
+  - *Cost:* If the caller stops speaking in the echo time, the server gets the end of the speech `280 ms` later. In a call with no confirmed echo, and after the echo time, the cost is `0 ms`. The latency values of the client include this wait.
+  - *Replay:* `pnpm -C apps/web echo:replay` sends a recorded call through the real controller with no key and no network. It needs a folder with call records and a file with labels. CI uses synthetic audio (`controller.echo-mask.test.ts`).
+  - *Result:* Each row is n = 8 runs of one record, with different VAD start times. The values are before → after the change.
+
+    | Record | False stops | Real interruptions kept | Echo sent as speech |
+    | --- | --- | --- | --- |
+    | `683b4ba2` (echo, used to select the rules) | 10 → 0 | 40 of 40 → 40 of 40 | 9312 ms → 928 ms |
+    | `bdd663ac` (echo, held out) | 0 → 0 | 32 of 32 → 32 of 32 | 992 ms → 288 ms |
+    | `4e8fc895` (1 short echo, used to select the rules) | 0 → 0 | none in the record | 128 ms → 128 ms |
+    | `6b18619d` (no echo) | 0 → 0 | 16 of 16 → 16 of 16 | 0 ms → 0 ms, 0 of 4107 frames masked |
+
+    In 8 more records with no echo, the mask changed 0 frames (n = 8 runs for each record).
+  - *Not solved:*
+    - The held-out record had no false stop before the change. Thus it confirms only the smaller echo, not the fewer false stops.
+    - The first echo of a call goes to the server, because the echo is not confirmed yet. A call with only 1 short echo gets no mask.
+    - Loud double talk stays hard. In a synthetic test, a caller spoke over an echo with 700 ms delay (n = 24 mixes for each level).
+
+      | Level of the echo against the caller | Caller frames sent | Agent stopped | Median time to the stop |
+      | --- | --- | --- | --- |
+      | equal | 46% | 24 of 24 | 800 ms |
+      | 6 dB lower | 63% | 23 of 24 | 600 ms |
+      | 12 dB lower | 89% | 24 of 24 | 520 ms |
+      | 18 dB lower | 97% | 24 of 24 | 320 ms |
+
+    - In the record `683b4ba2`, one of the 5 real interruptions now stops the agent later: median 826 ms, before 416 ms (n = 8 runs). The mask also removes 15 loud frames (300 ms) of the caller in that record.
+    - Headphones, or a speaker with no long delay, are the safe solution.
 - **Dev and preview proxy:** Proxy `/sessions` and `/ws` (`ws: true`) in `apps/web/vite.config.ts` (`server.proxy` and `preview.proxy`) to `http://127.0.0.1:8787` (or `VITE_API_TARGET`).
