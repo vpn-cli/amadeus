@@ -168,6 +168,8 @@ node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'
 
 The values below are a proposal. Each value comes from a number that a repo file states. Section "Human steps" lists the numbers that the repo does not state.
 
+If a limit refuses a call, the web client says why and when to try again. See [abuse-protection.md](abuse-protection.md), section "Fallback view of the web client".
+
 ### Inputs
 
 | ID | Number | Source | n |

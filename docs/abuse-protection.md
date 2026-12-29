@@ -1,6 +1,6 @@
 # Abuse protection
 
-The server has 5 protections against abuse of a public deployment. Four are limits: an origin check, a rate limit for each IP address, a maximum of concurrent sessions and a daily call limit. The fifth is the signed session token. Each protection is off when its variable has no value. The 4 limits need no change in the client. The web client sends the token (pull request #59, merge commit `377db10`). The scripts do not send it.
+The server has 5 protections against abuse of a public deployment. Four are limits: an origin check, a rate limit for each IP address, a maximum of concurrent sessions and a daily call limit. The fifth is the signed session token. Each protection is off when its variable has no value. The 4 limits need no change in the client. The web client shows a refusal in plain words: see "Fallback view of the web client". The web client sends the token (pull request #59, merge commit `377db10`). The scripts do not send it.
 
 The code is in `apps/server/src/abuse/`, `apps/server/src/db/daily-call-repo.ts`, `apps/server/src/record/routes.ts` and `apps/server/src/app.ts`.
 
@@ -301,6 +301,64 @@ The read gives 404 `not_found`, not 401. Thus the server accepted the token afte
 
 In Windows PowerShell, `curl` is an alias of `Invoke-WebRequest`. There, the command name is `curl.exe`. Write `curl.exe` in place of `curl` in each command of "Check with no UI".
 
+## Fallback view of the web client
+
+If the server refuses a call, or if the connection fails before `session_ready`, the call screen shows a fallback view. The view takes the place of the start button. If the microphone or the audio of the browser fails, the screen shows an error message, and the start button stays.
+
+The view says why the call did not start and when to try again. The text comes from the pure function `describeRefusal` in `apps/web/src/call/refusal.ts`. The component is `apps/web/src/components/RefusalNotice.tsx`.
+
+The client reads the status, the JSON body and the `retry-after` header of `POST /sessions`. It uses the field `error` of the body, and it does not show the field `message`.
+
+| Case | Title | Reason | Text with no usable `retry-after` |
+| --- | --- | --- | --- |
+| `origin_not_allowed` | Calls can't start from this address | This page is not on the list of sites that can start a call. | Open the demo at its own address and try again there. |
+| `rate_limited` | Too many calls just now | The demo permits only a few calls each minute. | Try again later. |
+| `too_many_sessions` | The demo is busy | Every call line is in use right now. | Try again in a few minutes. |
+| `daily_limit_reached` | No more calls today | The demo is at its daily call limit. | Try again later. |
+| `invalid_session_token` | This call is no longer valid | The server did not accept the pass for this call. | Try again to start a new call. |
+| `server_draining` | The demo is restarting | The server takes no new calls while it restarts. | Try again later. |
+| Another code or no JSON body, status below 500 | The call can't start | The server did not accept the call. | Try again later. |
+| Another code or no JSON body, status 500 or higher | The call can't start | The server has a problem and can't start a call. | Try again later. |
+| No answer to `fetch` | No connection to the server | The server did not answer. | Check your internet connection, then try again. |
+| `/ws/voice` fails before `session_ready`, with no reason below | Couldn't connect | The call could not connect. | You can try again later. |
+| Error event `server_shutdown` before `session_ready` | The demo is restarting | The server takes no new calls while it restarts. | Try again later. |
+| Error event `protocol_mismatch` before `session_ready` | This page is out of date | The server has a different version of the demo. | Reload the page, then try again. |
+
+A browser does not show the status of a refused upgrade to the page. Thus the text "The call could not connect." names no cause. On an open WebSocket, the server can state a reason in an error event. The last 2 rows use that reason.
+
+### Retry rule
+
+- If the body does not arrive in 2000 ms, the client uses only the status and `retry-after`.
+- The client accepts a `retry-after` value of 1 to 86400 whole seconds. It ignores each other value, for example a date. Then the view gives no exact time.
+- For a wait of 90 s or less, the last sentence is, for example, "Wait 45 seconds, then try again."
+- For a longer wait, and always for `daily_limit_reached`, the last sentence gives the time of day. An example is "Try again after 00:00 UTC (05:30 your time)."
+- The local time uses the time zone of the browser. For `daily_limit_reached`, if the retry time is 15 minutes or less from 00:00 UTC, the text shows 00:00 UTC. Thus a small error of the browser clock does not change the text.
+- `retry-after` has no effect for `origin_not_allowed` and `invalid_session_token`, because a wait does not repair these refusals.
+- If the view has a retry time, the button "Try again" is disabled and shows the time that is left. At the retry time, the client enables the button with no reload.
+- If the view has no retry time, the button is enabled immediately.
+- The view does not open the microphone and sends no request by itself. Only a click starts a new call.
+- "Back to overview" opens the landing page. Its start button has no wait. If a visitor uses it too early, the server refuses the call again.
+
+### Check with the e2e run of the fallback view
+
+Run this command from the repo root:
+
+```sh
+pnpm -C apps/web test:e2e:refusal
+```
+
+The run builds the web client. It starts the server with `DAILY_CALL_LIMIT=1` and the fake adapters, so it needs no API key. It does one call, then starts a second call on the same page. It checks the text of `daily_limit_reached`, the disabled button, and that the page sends no request by itself for 2500 ms.
+
+### Unslop audit of the fallback view
+
+The skill `frontend-design` did the design pass of `RefusalNotice.tsx`. On 2026-12-29, the skill `unslop` did an audit as a separate pass, with 10 images with fixed data. The verdict is light slop. The changed files use only tokens, with no emoji, no icon and no motion.
+
+| Id | Pass | Where | Finding | State |
+| --- | --- | --- | --- | --- |
+| R1 | Copy | `StatusPill.tsx` and `RefusalNotice.tsx` | The headline "Call not started" and the title of the view are 2 headings for one event. | not fixed: a matter of taste |
+| R2 | Layout | `RefusalNotice.tsx` | At 1440 px, the panel is narrower than the panels below it. | not fixed: a matter of taste, because the narrow panel keeps the lines short |
+| R3 | Copy | `StatusPill.tsx` | The chips show the technical words `Disconnected` and `IDLE` to a visitor. | not fixed: the chips are older than this change, and the e2e runs read them |
+
 ## Routes with no limit
 
 `GET /healthz` and `GET /readyz` have no limit and no token check. The 6 routes that return call data have no origin check and no rate limit. With a secret, they have the token check.
@@ -382,3 +440,13 @@ The limits do not apply to the messages and the audio frames of an open call.
    6. Make sure that `/sessions/<id>?token=<token>` has the status 200.
    7. In the "Application" tab, make sure that "Local storage", "Session storage" and "Cookies" do not have the token.
    8. In the "Console" tab, make sure that no line has the token.
+5. Vipin looks at the fallback view in Chrome. This step is open.
+
+   1. Start the server and the web client with a limit of 1 call and the fake adapters. Run the command from the repo root. Each start uses a new database file, so the count of the day starts at 0. In PowerShell:
+
+      ```powershell
+      $env:DAILY_CALL_LIMIT="1"; $env:DATABASE_PATH="$env:TEMP\fallback-$(Get-Random).db"; $env:VOICE_ADAPTERS="fake"; $env:VOICE_MODE="agent"; pnpm dev
+      ```
+
+   2. Open `http://127.0.0.1:5173` in Chrome. Do one call and end it. Then start a second call.
+   3. Examine the view in a wide and in a narrow window. Make sure that the text is clear and that the local time is correct.
