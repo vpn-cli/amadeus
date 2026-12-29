@@ -87,6 +87,8 @@ pnpm -C packages/evals finetune generate --samples=8 --live
 - The run waits 6500 ms between the starts of 2 requests to a hosted provider. The option `--interval-ms` changes this value.
 - Each complete dialog gives one file below `packages/evals/finetune/data/records`. A dialog that is not complete gives no file.
 - At a daily limit of the provider, the run stops with exit code 3 and prints the command to continue. The next run skips the dialogs that have a file.
+- The file `incomplete.txt` in the record folder lists the dialogs that were not complete. The next run tries them last.
+- After 3 dialogs in sequence that are not complete, the run stops.
 - For Cloudflare, use the options `--teacher-provider=cloudflare` and `--teacher-model=@cf/openai/gpt-oss-20b`. Set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the shell.
 
 With 8 samples for each persona, the plan has 352 dialogs. Its request maximum is 2800 teacher requests and 1400 caller requests, with 1 tool call in each turn. A daily limit of 300 teacher requests then gives a maximum of 10 days (estimate).
@@ -152,7 +154,7 @@ pnpm -C packages/evals finetune eval --cold-runs=20
 
 The command first sends one request that needs a tool call. If the server gives no structured tool call, the command stops with exit code 1. The usual cause is a wrong chat template.
 
-The command then runs the set `agent-tools` two times: with the full prompt and with the student prompt. The set has 30 tool-call cases in 17 scenarios. With `--set=conversation`, it runs 63 tool-call cases in 40 scenarios. For each prompt, it prints these values:
+The command then runs the set `agent-tools` two times: with the full prompt and with the student prompt. If a scenario has no help search or no action tool, the 2 prompts have no text about that tool. The set has 30 tool-call cases in 17 scenarios. With `--set=conversation`, it runs 63 tool-call cases in 40 scenarios. For each prompt, it prints these values:
 
 - the pass rate of the tool-call cases, with n;
 - the median and the p90 of the time to the first token, with n;
@@ -162,6 +164,8 @@ The command then runs the set `agent-tools` two times: with the full prompt and 
 The times count only text replies. The adapter gives a tool call only when the call is complete, so a tool call shows no first-token time.
 
 4. Run the same command with the GGUF file of the base model. Keep the 2 outputs.
+
+For `Qwen/Qwen3-1.7B` and its fine-tune, add the flag `--reasoning off` to `llama-server`. This model can think, and the eval limit of 128 tokens has no room for the thinking text. `Qwen/Qwen3-4B-Instruct-2507` does not think, so it does not need the flag.
 
 ## Adoption gate
 
