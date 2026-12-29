@@ -1043,3 +1043,7 @@ Do these steps:
 
 3. Compare each reply with your own verdict. Read each recording file and the transcript of its fixture. If a rule and your verdict do not agree, note the fixture id.
 4. Commit the recordings folder in one commit: packages/evals/summary-quality/recordings for Groq, or packages/evals/summary-quality/recordings-local for the local provider.
+
+## Fine-tune tools
+
+The command `pnpm -C packages/evals finetune` prepares and measures a fine-tune of a small agent model. It has the subcommands `generate`, `build`, `validate` and `eval`. The training personas are in `packages/evals/finetune/personas`, apart from the eval personas. The procedure is in [docs/fine-tune.md](../../docs/fine-tune.md).
