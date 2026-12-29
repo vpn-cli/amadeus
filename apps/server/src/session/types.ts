@@ -152,6 +152,8 @@ export interface SessionContext {
   readonly turnUserText: string;
   /** True when the user text of the turn can have words of the agent. It confirms no action. */
   readonly turnMayBeEcho: boolean;
+  /** True after the text guard found an echo in this call. */
+  readonly hasEchoText: boolean;
   readonly captureFinalText: string;
   readonly heldFinalText: string;
   readonly lastInterimText: string;

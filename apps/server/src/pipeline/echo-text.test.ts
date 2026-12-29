@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  callerWords,
   canBeEchoOfWord,
   ECHO_TEXT_WINDOW_MS,
   isEchoText,
   isInEchoWindow,
-  textAfterEcho,
 } from "./echo-text.js";
 
 const ORDER = "Order 1042 is in transit with BlueDart. It should arrive tomorrow by 6 PM.";
@@ -84,6 +84,14 @@ describe("isEchoText", () => {
     ["1042.", "1042."],
     ["Understood.", ORDER],
     ["In transit.", ORDER],
+    ["Correct.", "Order 451289. Correct?"],
+    ["Go ahead.", "To cancel it, say: Go ahead. Go ahead."],
+    ["I confirm.", "Please say it. I confirm."],
+    ["That's right.", "Order 451289. That's right."],
+    ["Return it.", "Do you want to keep it? Return it?"],
+    // The caller repeats a time or a number to examine it.
+    ["Arrive tomorrow by 6 PM.", "It should arrive tomorrow by 6 PM."],
+    ["Return a product within 10 days.", "You can return a product within 10 days."],
     // Limit: no text rule can find this echo of "...the next working day.".
     ["Thursdays", "An order before 2 PM leaves the next working day."],
   ])("%j after %j is a user turn", (user, agent) => {
@@ -91,7 +99,7 @@ describe("isEchoText", () => {
   });
 });
 
-describe("textAfterEcho", () => {
+describe("callerWords", () => {
   it.each([
     // The mixed final of the live call.
     ["Say yes to the Yes.", CONFIRM, "Yes."],
@@ -100,10 +108,12 @@ describe("textAfterEcho", () => {
     ["Say yes to confirm. No, do not cancel it.", CONFIRM, "No, do not cancel it."],
     ["It should arrive tomorrow by 6 PM. Which courier has it?", ORDER, "Which courier has it?"],
     ["Say yes to confirm. I want a refund.", CONFIRM, "I want a refund."],
-    // The rest is a second echo.
     ["Order 1042 is in transit with. Tomorrow by 6 PM.", ORDER, "Tomorrow by 6 PM."],
+    // The full final is an echo, also when its last sentence has an error.
+    ["You want to cancel order 451289. Say yes to confirm.", CONFIRM, ""],
+    ["Your order 451289 has shipped. It is with BlueDart. It should arrive by 6.", LONG_NO_QUESTION, ""],
   ])("%j after %j gives %j", (user, agent, expected) => {
-    expect(textAfterEcho(user, agent)).toBe(expected);
+    expect(callerWords(user, agent)).toBe(expected);
   });
 
   it.each([
@@ -118,23 +128,30 @@ describe("textAfterEcho", () => {
     ["Say yes to the yes.", CONFIRM],
     ["", CONFIRM],
   ])("%j after %j starts with no echo", (user, agent) => {
-    expect(textAfterEcho(user, agent)).toBeNull();
+    expect(callerWords(user, agent)).toBeNull();
   });
 });
 
 describe("canBeEchoOfWord", () => {
-  // " to confirm." has 12 characters: the echo of "yes" starts at the latest 1000 - 600 ms after the end.
+  // "yes to confirm." has 15 characters of 50 ms. The echo of "yes" starts at the latest 1280 - 750 ms
+  // after the end, or 1780 - 750 ms in a call with an echo.
   it.each([
-    ["Yes.", CONFIRM, 400, true],
-    ["Yes.", CONFIRM, 401, false],
-    ["Yeah.", CONFIRM, 400, true],
-    ["Confirm.", CONFIRM, 950, true],
-    ["Yes.", "To cancel order 451289, say yes.", 950, true],
-    ["Yes.", "To cancel order 451289, say yes.", 951, false],
-    ["Definitely.", CONFIRM, 0, false],
-    ["", CONFIRM, 0, false],
-  ])("%j after %j at %i ms: %s", (user, agent, startedAfterMs, expected) => {
-    expect(canBeEchoOfWord(user, agent, startedAfterMs)).toBe(expected);
+    ["Yes.", CONFIRM, 530, false, true],
+    ["Yes.", CONFIRM, 531, false, false],
+    ["Yes.", CONFIRM, 1030, true, true],
+    ["Yes.", CONFIRM, 1031, true, false],
+    ["Yeah.", CONFIRM, 530, false, true],
+    ["Oh, yes.", CONFIRM, 530, false, true],
+    ["Confirm.", CONFIRM, 880, false, true],
+    ["Yes.", "To cancel order 451289, say yes.", 1080, false, true],
+    ["Yes.", "To cancel order 451289, say yes.", 1081, false, false],
+    // The question of the refusal: the echo of "yes" is over before the caller can answer.
+    ["Yes.", "Say yes if you want to cancel order 451289.", 0, true, false],
+    ["Definitely.", CONFIRM, 0, true, false],
+    ["Um.", CONFIRM, 0, true, false],
+    ["", CONFIRM, 0, true, false],
+  ])("%j after %j at %i ms, echo in the call %s: %s", (user, agent, startedAfterMs, hasEcho, expected) => {
+    expect(canBeEchoOfWord(user, agent, startedAfterMs, hasEcho)).toBe(expected);
   });
 });
 

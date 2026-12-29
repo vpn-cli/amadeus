@@ -109,17 +109,31 @@ describe("reducer text guard for the echo of the agent", () => {
         ...speech(10_400, 3, "Say yes to the Yes."),
       ]);
       expect(state).toMatchObject({ state: "THINKING", turnUserText: "Yes.", turnMayBeEcho: true });
+      expect(state.hasEchoText).toBe(true);
       expect(logs(effects)).toContain("echo_text_removed");
       expect(effects).toContainEqual({ type: "upsert_user_turn", turnId: 3, text: "Yes." });
     });
 
+    it("gives the yes of the caller also after an echo with no error", () => {
+      const { state } = run(asked(), [
+        playbackDone(10_000),
+        ...speech(10_400, 3, "Say yes to confirm. Yes."),
+      ]);
+      expect(state).toMatchObject({ state: "THINKING", turnUserText: "Yes.", turnMayBeEcho: true });
+    });
+
     it("marks a yes that starts at the time of the echo of the word, and no later yes", () => {
-      // 256 ms of the speech are before the confirm: a confirm at 10_656 is a start at 10_400.
-      for (const [confirmAt, expected] of [
-        [10_656, true],
-        [10_657, false],
+      // 256 ms of the speech are before the confirm: a confirm at 10_786 is a start at 10_530.
+      for (const [confirmAt, hasEchoText, expected] of [
+        [10_786, false, true],
+        [10_787, false, false],
+        [11_286, true, true],
+        [11_287, true, false],
       ] as const) {
-        const { state } = run(asked(), [playbackDone(10_000), ...speech(confirmAt, 3, "Yes.")]);
+        const { state } = run({ ...asked(), hasEchoText }, [
+          playbackDone(10_000),
+          ...speech(confirmAt, 3, "Yes."),
+        ]);
         expect(state, `${confirmAt}`).toMatchObject({
           state: "THINKING",
           turnUserText: "Yes.",
@@ -255,6 +269,8 @@ describe("reducer text guard for the echo of the agent", () => {
       expect(clip.state).toMatchObject({ state: "SPEAKING", activeTurnId: 4, closeAfterPlayback: false });
       const second = run(clip.state, [playbackDone(10_000, 4), ...speech(10_700, 5, "Bye.")]);
       expect(second.state).toMatchObject({ state: "SPEAKING", closeAfterPlayback: true });
+      const twice = run(clip.state, [playbackDone(10_000, 4), ...speech(10_700, 5, "Bye. Bye.")]);
+      expect(twice.state).toMatchObject({ state: "SPEAKING", closeAfterPlayback: true });
 
       // The echo of the clip starts during the clip. It gives no second clip.
       const echo = run(clip.state, [

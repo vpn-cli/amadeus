@@ -1,10 +1,5 @@
 import { endsWithGoodbye, isGoodbyeOnly } from "../pipeline/closing-turn.js";
-import {
-  canBeEchoOfWord,
-  isEchoText,
-  isInEchoWindow,
-  textAfterEcho,
-} from "../pipeline/echo-text.js";
+import { callerWords, canBeEchoOfWord, isInEchoWindow } from "../pipeline/echo-text.js";
 import { computeHeardPrefix } from "./heard.js";
 import type {
   AgentAudioText,
@@ -499,27 +494,29 @@ function mayBeEcho(state: SessionContext, text: string): boolean {
     audio !== null &&
     audio.endedAt !== null &&
     state.captureStartedAt !== null &&
-    canBeEchoOfWord(text, audio.text, state.captureStartedAt - audio.endedAt)
+    canBeEchoOfWord(
+      text,
+      audio.text,
+      state.captureStartedAt - audio.endedAt,
+      state.hasEchoText,
+    )
   );
 }
 
-/** True when the text of the open capture is the echo of the last agent audio. */
-function isAgentEcho(state: SessionContext, text: string): boolean {
+/**
+ * The words of the caller in the text of the open capture, or null if it has no echo of the last
+ * agent audio. An empty text says that the full text is an echo.
+ */
+function callerTextAfterEcho(state: SessionContext, text: string): string | null {
   const audio = state.lastAgentAudio;
   if (audio === null || !isCaptureAtAgentAudio(state)) {
-    return false;
+    return null;
   }
   // If the goodbye of the agent did not end the call, a second goodbye of the caller must end it (G32).
   if (isGoodbyeOnly(text) && state.captureOrigin === "listening" && !state.closeRequested) {
-    return false;
+    return null;
   }
-  return isEchoText(text, audio.text);
-}
-
-/** The words of the caller in a final that starts with the echo of the last agent audio, or null. */
-function callerTextAfterEcho(state: SessionContext, text: string): string | null {
-  const audio = state.lastAgentAudio;
-  return audio !== null && isCaptureAtAgentAudio(state) ? textAfterEcho(text, audio.text) : null;
+  return callerWords(text, audio.text);
 }
 
 /**
@@ -631,13 +628,14 @@ export function startTurnUnlessEcho(
   options: StartTurnOptions = {},
 ): ReduceResult {
   const turnId = state.captureTurnId!;
-  const callerText = isAgentEcho(state, text) ? "" : callerTextAfterEcho(state, text);
+  const callerText = callerTextAfterEcho(state, text);
   if (callerText === null) {
     return startTurn(state, text, at, config, preEffects, options);
   }
+  const withEcho: SessionContext = { ...state, hasEchoText: true };
   if (callerText !== "") {
     return startTurn(
-      state,
+      withEcho,
       callerText,
       at,
       config,
@@ -646,7 +644,7 @@ export function startTurnUnlessEcho(
       { closeEligible: false, hasEchoRemoved: true },
     );
   }
-  return endCaptureWithoutText(state, [
+  return endCaptureWithoutText(withEcho, [
     ...preEffects,
     { type: "send_transcript_partial", turnId, text: "" },
     { type: "log", level: "info", event: "echo_text_discarded", turnId },
