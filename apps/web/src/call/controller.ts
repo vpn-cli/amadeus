@@ -49,11 +49,16 @@ import {
 } from "./barge-in.js";
 import {
   ECHO_FOLLOW_STEP_MS,
+  ECHO_MAX_DELAY_MS,
   ECHO_REFERENCE_SAMPLES,
   ECHO_WINDOW_SAMPLES,
   EchoFollower,
+  classifySound,
   detectEcho,
+  hasPlayedSound,
+  matchAtDelay,
 } from "./echo-guard.js";
+import { EchoMask } from "./echo-mask.js";
 import { connectionFailedView, describeRefusal, type RefusalView } from "./refusal.js";
 import {
   SUMMARY_REFETCH_DELAY_MS,
@@ -522,6 +527,12 @@ interface EchoSpeech {
   framesSinceTest: number;
 }
 
+/** A mic frame of 640 B with the time at which it came from the capture worklet. */
+interface CapturedFrame {
+  readonly bytes: Uint8Array;
+  readonly capturedAt: number;
+}
+
 interface MutableRuntime {
   ws: WebSocket | null;
   captureCtx: AudioContext | null;
@@ -553,6 +564,7 @@ interface MutableRuntime {
   readonly micHistory: SampleHistory;
   readonly playedHistory: SampleHistory;
   echoSpeech: EchoSpeech | null;
+  readonly echoMask: EchoMask<CapturedFrame>;
   sessionReady: boolean;
   userEnded: boolean;
   startClickPerfMs: number | null;
@@ -618,6 +630,7 @@ function createInitialRuntime(): MutableRuntime {
     micHistory: new SampleHistory(ECHO_WINDOW_SAMPLES),
     playedHistory: new SampleHistory(ECHO_REFERENCE_SAMPLES),
     echoSpeech: null,
+    echoMask: new EchoMask(),
     sessionReady: false,
     userEnded: false,
     startClickPerfMs: null,
@@ -1193,20 +1206,9 @@ export class VoiceCallController {
             return;
           }
 
-          const frameBytes = assertValidMicFrameBytes(msg.pcm16Le);
-          const sentSeq = rt.framesSent;
-          rt.sentAtMs.set(sentSeq, now);
-          if (rt.sentAtMs.size > MAX_SENT_TIMESTAMPS) {
-            const oldestKey = rt.sentAtMs.keys().next().value;
-            if (oldestKey !== undefined) {
-              rt.sentAtMs.delete(oldestKey);
-            }
-          }
-          ws.send(frameBytes);
-          rt.framesSent = sentSeq + 1;
-          rt.wsBufferedAmount = ws.bufferedAmount;
-          if (ws.bufferedAmount > rt.maxWsBufferedAmount) {
-            rt.maxWsBufferedAmount = ws.bufferedAmount;
+          const captured = { bytes: assertValidMicFrameBytes(msg.pcm16Le), capturedAt: now };
+          for (const next of rt.echoMask.push(captured, rt.micHistory, rt.playedHistory)) {
+            this.#sendMicFrame(ws, next.frame, next.masked);
           }
         }
       };
@@ -1663,6 +1665,26 @@ export class VoiceCallController {
     }
   }
 
+  /** Sends one mic frame, or silence of the same length for a frame that is only an echo. */
+  #sendMicFrame(ws: WebSocket, frame: CapturedFrame, masked: boolean): void {
+    const rt = this.#runtime;
+    const sentSeq = rt.framesSent;
+    // The time of the capture, so that the latency telemetry includes the wait in the echo mask.
+    rt.sentAtMs.set(sentSeq, frame.capturedAt);
+    if (rt.sentAtMs.size > MAX_SENT_TIMESTAMPS) {
+      const oldestKey = rt.sentAtMs.keys().next().value;
+      if (oldestKey !== undefined) {
+        rt.sentAtMs.delete(oldestKey);
+      }
+    }
+    ws.send(masked ? new Uint8Array(frame.bytes.length) : frame.bytes);
+    rt.framesSent = sentSeq + 1;
+    rt.wsBufferedAmount = ws.bufferedAmount;
+    if (ws.bufferedAmount > rt.maxWsBufferedAmount) {
+      rt.maxWsBufferedAmount = ws.bufferedAmount;
+    }
+  }
+
   #handleVadSpeechStart(): void {
     if (this.#getArmedTurnId() === null) {
       return;
@@ -1694,25 +1716,51 @@ export class VoiceCallController {
   #isEchoAtSpeechStart(): boolean {
     const rt = this.#runtime;
     rt.echoSpeech = null;
-    if (this.#getArmedTurnId() === null || rt.bargeInPause !== null) {
+    if (this.#snapshot.echoMode || rt.bargeInPause !== null) {
       return false;
     }
-    const match = detectEcho(
-      rt.micHistory.tail(ECHO_WINDOW_SAMPLES),
-      rt.playedHistory.tail(ECHO_REFERENCE_SAMPLES),
-      rt.lastEchoDelayMs,
-    );
-    if (!match.isEcho) {
+    // The echo of the last words can start after the end of the reply. No reply can stop then, but
+    // the mask and the hint must know of the echo.
+    if (
+      this.#getArmedTurnId() === null &&
+      !hasPlayedSound(rt.playedHistory, 0, ECHO_MAX_DELAY_MS)
+    ) {
       return false;
     }
+    const delayMs = this.#echoDelayAtSpeechStart();
+    if (delayMs === null) {
+      return false;
+    }
+    rt.echoMask.observeEcho(delayMs);
     rt.echoSpeech = {
-      follower: new EchoFollower(match.delayMs),
+      follower: new EchoFollower(delayMs),
       framesSinceTest: 0,
     };
     rt.echoOnsetCount += 1;
-    rt.lastEchoDelayMs = match.delayMs;
+    rt.lastEchoDelayMs = delayMs;
     this.#syncTelemetry();
     return true;
+  }
+
+  /** The delay of the echo that is in the last mic audio, or null if this sound is not an echo. */
+  #echoDelayAtSpeechStart(): number | null {
+    const rt = this.#runtime;
+    const mic = rt.micHistory.tail(ECHO_WINDOW_SAMPLES);
+    const played = rt.playedHistory.tail(ECHO_REFERENCE_SAMPLES);
+    if (rt.echoMask.hasCallerNow) {
+      return null;
+    }
+    // With a confirmed echo, only a sound that is clearly the caller stops the agent at once.
+    const knownDelayMs = rt.echoMask.delayMs;
+    if (knownDelayMs !== null) {
+      const match = matchAtDelay(mic, played, knownDelayMs);
+      const kind = classifySound(mic, match);
+      if (kind === "echo" || kind === "unclear") {
+        return knownDelayMs;
+      }
+    }
+    const match = detectEcho(mic, played, rt.lastEchoDelayMs);
+    return match.isEcho ? match.delayMs : null;
   }
 
   /** One mic frame came. If the caller speaks now in the speech that started as an echo, barge in. */
