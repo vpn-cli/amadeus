@@ -45,6 +45,8 @@ export interface ReplayInput {
   readonly played: Float32Array;
   readonly replies: readonly ReplayReply[];
   readonly vad: ReplayVad;
+  /** At this time the browser gives a devicechange event. */
+  readonly deviceChangeAtMs?: number;
 }
 
 export interface ReplayResult {
@@ -68,6 +70,7 @@ function installBrowser(onPlaybackMessage: (message: { type: string; turnId?: nu
   const ports = new Map<string, FakePort>();
   const sockets: FakeSocket[] = [];
   const connectable = () => ({ connect() {}, disconnect() {} });
+  const devices = new EventTarget();
 
   class FakeAudioContext {
     readonly sampleRate = 48000;
@@ -126,6 +129,8 @@ function installBrowser(onPlaybackMessage: (message: { type: string; turnId?: nu
       mediaDevices: {
         getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
         enumerateDevices: async () => [],
+        addEventListener: devices.addEventListener.bind(devices),
+        removeEventListener: devices.removeEventListener.bind(devices),
       },
     },
     window: { location: { protocol: "http:", host: "replay", search: "" } },
@@ -139,6 +144,7 @@ function installBrowser(onPlaybackMessage: (message: { type: string; turnId?: nu
   return {
     port: (name: string) => ports.get(name)!,
     socket: () => sockets[0]!,
+    changeDevice: () => devices.dispatchEvent(new Event("devicechange")),
     restore: () => {
       for (const [key, descriptor] of before) {
         if (descriptor === undefined) {
@@ -209,6 +215,9 @@ export async function replayCall(input: ReplayInput): Promise<ReplayResult> {
     for (let f = 0; f < frames; f += 1) {
       const startMs = f * REPLAY_FRAME_MS;
       nowMs = startMs + REPLAY_FRAME_MS;
+      if (startMs === input.deviceChangeAtMs) {
+        browser.changeDevice();
+      }
       for (const turnId of interrupted.splice(0)) {
         post(playback, { type: "interrupted", turnId, playedSamples: 0 });
       }

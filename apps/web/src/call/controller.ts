@@ -861,10 +861,15 @@ export class VoiceCallController {
 
   readonly endCall = (): void => {
     const rt = this.#runtime;
+    const ws = rt.ws;
+    if (rt.sessionReady && ws?.readyState === WebSocket.OPEN) {
+      for (const last of rt.echoMask.drain()) {
+        this.#sendMicFrame(ws, last.frame, last.masked);
+      }
+    }
     rt.userEnded = true;
     rt.sessionReady = false;
 
-    const ws = rt.ws;
     let patch: Partial<VoiceCallSnapshot> | undefined;
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
@@ -975,6 +980,7 @@ export class VoiceCallController {
     void readOutputDeviceType(navigator.mediaDevices).then((type) => {
       rt.outputDeviceType = type;
     });
+    navigator.mediaDevices.addEventListener?.("devicechange", this.#onDeviceChange);
 
     // F6: Call resume() after getUserMedia; fail cleanly if a context stays suspended.
     try {
@@ -1709,6 +1715,11 @@ export class VoiceCallController {
     }
   }
 
+  /** The caller connected or removed a device, for example headphones: the known echo can be gone. */
+  readonly #onDeviceChange = (): void => {
+    this.#runtime.echoMask.forgetEcho();
+  };
+
   /**
    * The echo test at a speech start (see ./echo-guard.ts). For an echo, the playback goes on and
    * the controller examines the rest of the speech in #followEchoSpeech.
@@ -1747,17 +1758,17 @@ export class VoiceCallController {
     const rt = this.#runtime;
     const mic = rt.micHistory.tail(ECHO_WINDOW_SAMPLES);
     const played = rt.playedHistory.tail(ECHO_REFERENCE_SAMPLES);
-    if (rt.echoMask.hasCallerNow) {
-      return null;
-    }
-    // With a confirmed echo, only a sound that is clearly the caller stops the agent at once.
+    // With a confirmed echo, only a sound that is clearly the caller stops the agent at once. An
+    // unclear sound is the caller if the caller spoke directly before it.
     const knownDelayMs = rt.echoMask.delayMs;
     if (knownDelayMs !== null) {
-      const match = matchAtDelay(mic, played, knownDelayMs);
-      const kind = classifySound(mic, match);
-      if (kind === "echo" || kind === "unclear") {
+      const kind = classifySound(mic, matchAtDelay(mic, played, knownDelayMs));
+      if (kind === "echo" || (kind === "unclear" && !rt.echoMask.hasCallerNow)) {
         return knownDelayMs;
       }
+    }
+    if (rt.echoMask.hasCallerNow) {
+      return null;
     }
     const match = detectEcho(mic, played, rt.lastEchoDelayMs);
     return match.isEcho ? match.delayMs : null;
@@ -1793,6 +1804,7 @@ export class VoiceCallController {
 
   /** The caller speaks: stop the armed turn, or pause it in the two-stage mode. */
   #startBargeIn(detectedAt: number): void {
+    this.#runtime.echoMask.observeCaller();
     if (this.#bargeIn.mode === "two-stage") {
       this.#handleTwoStageOnset(detectedAt, this.#bargeIn.commitLimitMs);
       return;
@@ -2331,6 +2343,7 @@ export class VoiceCallController {
       rt.playbackGain = null;
     }
 
+    navigator.mediaDevices?.removeEventListener?.("devicechange", this.#onDeviceChange);
     if (rt.mediaStream) {
       for (const track of rt.mediaStream.getTracks()) {
         track.stop();

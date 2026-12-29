@@ -34,8 +34,19 @@ interface Scene {
   readonly replies: readonly ReplayReply[];
 }
 
-/** 3 replies of the agent, one each 6 s. `caller` gives the start times of the caller. */
-function scene(options: { echoGain: number; callerAtMs?: readonly number[] }): Scene {
+interface SceneOptions {
+  readonly echoGain: number;
+  /** The echo stops at this time, for example when the caller connects headphones. */
+  readonly echoEndMs?: number;
+  /** The start times of the caller. */
+  readonly callerAtMs?: readonly number[];
+  readonly callerGain?: number;
+  /** The start of a noise of 80 ms, for example a cough. */
+  readonly noiseAtMs?: number;
+}
+
+/** 3 replies of the agent, one each 6 s. */
+function scene(options: SceneOptions): Scene {
   const total = 22_000 * RATE;
   const played = new Float32Array(total);
   const replies = AGENT_LINES.map((line, i) => {
@@ -45,7 +56,8 @@ function scene(options: { echoGain: number; callerAtMs?: readonly number[] }): S
   });
   const mic = new Float32Array(total);
   let low = 0;
-  for (let i = 0; i < total && options.echoGain > 0; i += 1) {
+  const echoEnd = options.echoGain > 0 ? (options.echoEndMs ?? 22_000) * RATE : 0;
+  for (let i = 0; i < echoEnd; i += 1) {
     low += 0.6 * ((played[i - ECHO_DELAY_MS * RATE] ?? 0) - low);
     // The echo comes through for 900 ms, then the mic is silent for 300 ms.
     const isOpen = (i / RATE) % 1200 < 900;
@@ -53,8 +65,15 @@ function scene(options: { echoGain: number; callerAtMs?: readonly number[] }): S
   }
   for (const atMs of options.callerAtMs ?? []) {
     CALLER.forEach((s, i) => {
-      mic[atMs * RATE + i] = (mic[atMs * RATE + i] ?? 0) + s;
+      mic[atMs * RATE + i] = (mic[atMs * RATE + i] ?? 0) + s * (options.callerGain ?? 1);
     });
+  }
+  if (options.noiseAtMs !== undefined) {
+    let state = 11;
+    for (let i = 0; i < 80 * RATE; i += 1) {
+      state = (state * 48271) % 2147483647;
+      mic[options.noiseAtMs * RATE + i]! += 0.3 * (state / 1073741823 - 1);
+    }
   }
   return {
     mic: Int16Array.from(mic, (s) => Math.max(-32768, Math.min(32767, Math.round(s * 32767)))),
@@ -132,6 +151,41 @@ describe("VoiceCallController echo mask", { timeout: 30_000 }, () => {
     expect(result.stops[0]!.atMs - (atMs + fromMs)).toBeLessThanOrEqual(500);
     expect(unchangedShare(input, result, atMs + fromMs, atMs + fromMs + 400)).toBeGreaterThanOrEqual(0.9);
     expect(unchangedShare(input, result, atMs + fromMs, atMs + toMs)).toBeGreaterThanOrEqual(0.9);
+  });
+
+  it("does not stop the agent for a short noise in a gap of the echo", async () => {
+    for (const noiseAtMs of [8200, 8280, 10_600, 14_200]) {
+      const result = await run(scene({ echoGain: 0.3, noiseAtMs }));
+      expect(result.stops, `${noiseAtMs}`).toEqual([]);
+    }
+  });
+
+  it("finds a caller after the end of the echo, and sends the words", async () => {
+    const { fromMs, toMs } = loudRange(CALLER);
+    // [start, gain, latest stop, part of the frames that the server gets]. The first 2 callers are
+    // very quiet, and they start before the mask goes to standby.
+    for (const [atMs, callerGain, stopMs, minShare] of [
+      [13_600, 0.05, 14_640, 0.6],
+      [14_000, 0.05, 14_720, 0.8],
+      [14_600, 0.1, 15_140, 1],
+      [14_600, 1, 14_820, 1],
+    ] as const) {
+      const input = scene({ echoGain: 0.5, echoEndMs: 12_000, callerAtMs: [atMs], callerGain });
+      const result = await run(input);
+      const label = `${atMs} ms, gain ${callerGain}`;
+      expect(result.stops.map((s) => s.turnId), label).toEqual([3]);
+      expect(result.stops[0]!.atMs, label).toBeLessThanOrEqual(stopMs);
+      const share = unchangedShare(input, result, atMs + fromMs, atMs + toMs);
+      expect(share, label).toBeGreaterThanOrEqual(minShare);
+    }
+  });
+
+  it("has no wait and no mask after the caller connected headphones", async () => {
+    const input = scene({ echoGain: 0.5, echoEndMs: 12_000, callerAtMs: [13_600] });
+    const result = await replayCall({ ...input, vad: model.createVad(), deviceChangeAtMs: 12_000 });
+    expect(result.stops.map((s) => s.turnId)).toEqual([3]);
+    expect(Math.max(...result.holdMs.slice(12_100 / 20))).toBe(0);
+    expect(unchangedShare(input, result, 12_100, 20_000)).toBe(1);
   });
 
   it("changes nothing in a call with no echo, also when the caller speaks over the agent", async () => {
