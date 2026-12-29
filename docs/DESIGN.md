@@ -1526,6 +1526,6 @@ amadeus/
       | 18 dB lower | 97% | 24 of 24 | 320 ms |
 
     - In the record `683b4ba2`, one of the 5 real interruptions now stops the agent later: median 918 ms, before 416 ms (n = 8 runs). The mask also removes 11 loud frames (220 ms) of the caller in that record.
-    - A very quiet caller (gain `0.05`) in the echo time stops the agent later, and the server gets 64% to 82% of the frames (n = 2 synthetic calls).
+    - A very quiet caller (gain `0.05`) in the echo time stops the agent later, and the server gets at least 60% of the frames (n = 2 synthetic calls).
     - Headphones, or a speaker with no long delay, are the safe solution.
 - **Dev and preview proxy:** Proxy `/sessions` and `/ws` (`ws: true`) in `apps/web/vite.config.ts` (`server.proxy` and `preview.proxy`) to `http://127.0.0.1:8787` (or `VITE_API_TARGET`).
