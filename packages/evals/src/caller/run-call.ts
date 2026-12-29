@@ -1,5 +1,6 @@
 import type { LlmAdapter } from "@amadeus/server/src/adapters/types.js";
 import { type RunScenarioOptions, runSession, type SessionTurnRun } from "../runner/run-scenario.js";
+import type { ScenarioTools } from "../scenario.js";
 import type { ToolCallRecord, ToolResultRecord } from "../turn-result.js";
 import { callerTurn, type CallerTurnOutcome } from "./caller-turn.js";
 import type { Persona } from "./persona.js";
@@ -41,6 +42,8 @@ export interface RunCallerCallOptions extends RunScenarioOptions {
   readonly callerAdapter: LlmAdapter;
   /** Each caller request gets this signal. An abort stops the caller request, and the call ends. */
   readonly signal?: AbortSignal;
+  /** The optional tools of the session. Default: both tools off. */
+  readonly tools?: ScenarioTools;
 }
 
 function errorText(err: unknown): string {
@@ -75,7 +78,7 @@ function callTurn(turn: SessionTurnRun): CallerCallTurn {
  * the silence timer of the session.
  */
 export async function runCallerCall(persona: Persona, options: RunCallerCallOptions): Promise<CallerCallRun> {
-  const { callerAdapter, signal, ...sessionOptions } = options;
+  const { callerAdapter, signal, tools, ...sessionOptions } = options;
   // The callback of the session changes this state. An object keeps TypeScript from a narrow type.
   const caller: { done: boolean; problem: string | null } = { done: false, problem: null };
 
@@ -85,6 +88,7 @@ export async function runCallerCall(persona: Persona, options: RunCallerCallOpti
       ...(persona.timezone !== undefined ? { timezone: persona.timezone } : {}),
       ...(persona.now !== undefined ? { now: persona.now } : {}),
       orders: persona.orders,
+      ...(tools !== undefined ? { tools } : {}),
       maxTurns: persona.maxTurns,
       nextUserText: async (turnIndex, earlier) => {
         if (earlier.some((turn) => turn.problems.length > 0)) {

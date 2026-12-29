@@ -47,7 +47,7 @@ export function recordingProviderOf(recording: Pick<Recording, "provider">): Eva
 
 const ToolCallSchema = z.object({ id: z.string(), name: z.string(), argumentsJson: z.string() }).strict();
 
-const LlmMessageSchema = z
+export const LlmMessageSchema = z
   .object({
     role: z.enum(["system", "user", "assistant", "tool"]),
     content: z.string().nullable(),
@@ -56,7 +56,7 @@ const LlmMessageSchema = z
   })
   .strict();
 
-const ToolDefinitionSchema = z
+export const ToolDefinitionSchema = z
   .object({
     name: z.string().min(1),
     description: z.string(),
