@@ -36,8 +36,8 @@ function sourceRows(sources: readonly ModelSource[]): readonly SourceRow[] {
 }
 
 /** One line of text for a table cell. */
-function cell(text: string): string {
-  return text.replace(/\s+/g, " ").replace(/\|/g, "\\|");
+export function cell(text: string): string {
+  return text.replace(/\s+/g, " ").replace(/[\\|]/g, "\\$&");
 }
 
 export function datasetCard(options: {
