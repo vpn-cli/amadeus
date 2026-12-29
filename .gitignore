@@ -39,3 +39,6 @@ Technical Assignment.pdf
 
 # Private Claude / Antigravity handoff notes
 handoff/
+
+# Records and datasets of a fine-tune data run
+packages/evals/finetune/data/

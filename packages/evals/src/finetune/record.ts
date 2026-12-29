@@ -56,7 +56,7 @@ export const DialogRecordSchema = z
     source: z.union([z.literal(FIXTURE_SOURCE), ModelSourceSchema]),
     promptVersion: z.string().min(1),
     toolSchemaVersion: z.string().min(1),
-    end: z.enum(["caller_done", "turn_maximum", "session_ended"]),
+    end: z.enum(["caller_done", "turn_maximum"]),
     tools: z.array(ToolDefinitionSchema).min(1),
     messages: z.array(LlmMessageSchema).min(3),
   })

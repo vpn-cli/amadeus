@@ -1,5 +1,5 @@
 import type { LlmMessage } from "@amadeus/server/src/adapters/types.js";
-import type { ScriptedLlmResponse } from "@amadeus/server/src/adapters/fakes/fake-llm.js";
+import { FakeLlmAdapter, type ScriptedLlmResponse } from "@amadeus/server/src/adapters/fakes/fake-llm.js";
 import type { Persona } from "../caller/persona.js";
 import { resolveToolProfile } from "../runner/tool-profile.js";
 import { DIALOG_RECORD_VERSION, dialogId, type DialogRecord, type ModelSource } from "./record.js";
@@ -84,4 +84,15 @@ export function testRecord(change: Partial<DialogRecord> = {}): DialogRecord {
     messages: statusMessages(),
     ...change,
   };
+}
+
+const NO_TIMER = {
+  schedule: (): (() => void) => {
+    throw new Error("A scripted model must not use a timer");
+  },
+};
+
+/** A scripted model with no delay. It gives the responses in sequence. */
+export function scriptedModel(model: string, responses: readonly ScriptedLlmResponse[]): FakeLlmAdapter {
+  return new FakeLlmAdapter({ scheduler: NO_TIMER, defaultLatencyMs: 0, model, responses });
 }

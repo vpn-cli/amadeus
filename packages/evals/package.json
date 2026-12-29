@@ -11,6 +11,7 @@
     "eval:speech": "tsx --env-file-if-exists=../../.env src/speech/bin.ts",
     "eval:turn-taking": "tsx src/turn-taking/bin.ts",
     "prompt-size": "tsx src/prompt-size/bin.ts",
+    "finetune": "tsx src/finetune/bin.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
