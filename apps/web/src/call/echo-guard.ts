@@ -64,6 +64,10 @@ const SILENCE_MEAN_SQUARE = 1e-7;
 /** A block of the mic audio below this mean square (-60 dBFS) is a gap. */
 const GAP_MEAN_SQUARE = 1e-6;
 const GAP_BLOCK_SAMPLES = 20 * SAMPLES_PER_MS;
+/** With less sound than this in the mic audio, a match by chance at one of the delays is likely. */
+const SHORT_SOUND_SAMPLES = 120 * SAMPLES_PER_MS;
+/** Then an echo at a new delay has at least this correlation. */
+const ECHO_SHORT_SOUND_CORRELATION = 0.8;
 
 export interface EchoMatch {
   /** True when the sound in the microphone is the voice of the agent. */
@@ -111,8 +115,8 @@ function openParts(mic: Float32Array): Array<readonly [number, number]> {
 /**
  * The highest correlation of `mic` with `reference`, for the lags from `fromLag` to `toLag`.
  * Both arrays end at the same time. A lag at which the reference is silent gives 0.
- * The audio processing of the browser makes the mic silent for parts of an echo. The played audio
- * of these parts does not count, because it would make the correlation of the other parts low.
+ * The audio processing of the browser makes the mic silent for parts of an echo. These parts
+ * do not count, because their played audio would make the correlation of the other parts low.
  */
 function bestLag(
   mic: Float32Array,
@@ -121,7 +125,6 @@ function bestLag(
   toLag: number,
 ): { readonly correlation: number; readonly lag: number } {
   const n = mic.length;
-  const micEnergy = energy(mic);
   // energyBefore[i] is the energy of the reference samples before index i.
   const energyBefore = new Float64Array(reference.length + 1);
   for (let i = 0; i < reference.length; i += 1) {
@@ -129,6 +132,7 @@ function bestLag(
     energyBefore[i + 1] = (energyBefore[i] as number) + r * r;
   }
   const open = openParts(mic);
+  const micEnergy = open.reduce((sum, [from, to]) => sum + energy(mic.subarray(from, to)), 0);
   let correlation = 0;
   let lag = 0;
   const lastLag = Math.min(toLag, reference.length - n);
@@ -142,8 +146,10 @@ function bestLag(
       continue;
     }
     let cross = 0;
-    for (let i = 0; i < n; i += 1) {
-      cross += (mic[i] as number) * (reference[start + i] as number);
+    for (const [from, to] of open) {
+      for (let i = from; i < to; i += 1) {
+        cross += (mic[i] as number) * (reference[start + i] as number);
+      }
     }
     const value = Math.abs(cross) / Math.sqrt(micEnergy * refEnergy + 1e-12);
     if (value > correlation) {
@@ -233,9 +239,12 @@ export function detectEcho(
   const emphasis = bestLag(preEmphasis(mic), preEmphasis(reference), lag - 1, lag + 1);
   const isSameDelay =
     lastEchoDelayMs !== null && Math.abs(lastEchoDelayMs - delayMs) <= ECHO_SAME_DELAY_MS;
+  const openSamples = openParts(mic).reduce((sum, [from, to]) => sum + to - from, 0);
+  const minCorrelation =
+    openSamples < SHORT_SOUND_SAMPLES ? ECHO_SHORT_SOUND_CORRELATION : ECHO_NEW_DELAY_CORRELATION;
   const isEcho =
     emphasis.correlation >= ECHO_MIN_EMPHASIS_CORRELATION &&
-    (isSameDelay || correlation >= ECHO_NEW_DELAY_CORRELATION);
+    (isSameDelay || correlation >= minCorrelation);
   return { isEcho, correlation, delayMs };
 }
 
