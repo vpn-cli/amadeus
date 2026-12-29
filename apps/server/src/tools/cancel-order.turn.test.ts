@@ -22,6 +22,7 @@ import { AppToolExecutor, TOOLS_V4_ACTION_DEFINITIONS } from "./registry.js";
 // to executeWithConfirmation. The LLM turns are scripted with FakeLlmAdapter. No key, no network.
 
 const Q = "You want to cancel order 451289. Say yes to confirm.";
+const REPEATED_Q = "Say yes if you want to cancel order 451289.";
 const STATUS = "Order 451289 is processing and arrives Friday.";
 const ORDERS: Readonly<Record<string, SeededOrderRecord>> = {
   "451289": SEEDED_ORDERS["451289"]!,
@@ -297,7 +298,7 @@ describe("cancel_order turns with the spoken confirmation", () => {
     const responses = [
       reply(Q),
       cancel("451289", "c1"),
-      reply(`I did not hear you clearly. ${Q}`),
+      reply(`I did not hear you clearly. ${REPEATED_Q}`),
       cancel("451289", "c2"),
       reply("Done. Order 451289 is cancelled."),
     ];
@@ -316,7 +317,7 @@ describe("cancel_order turns with the spoken confirmation", () => {
       status: "confirmation_required",
       reason: "echo_in_answer",
     });
-    expect(refused.message).toContain(`"${Q}"`);
+    expect(refused.message).toContain(`"${REPEATED_Q}"`);
     expect(refused.message).not.toContain("did not say yes");
     expect(rows[1]!.resultJson).toBe(CANCELLED_JSON);
     expect(run.actionsAfterTurn).toEqual([0, 0, 1]);

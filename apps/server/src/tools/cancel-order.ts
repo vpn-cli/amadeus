@@ -108,12 +108,13 @@ export function cancelOrderConfirmationRequired(
   reason: SpokenConfirmationRefusal,
 ): CancelOrderConfirmationRequiredResult {
   if (reason === "echo_in_answer") {
+    // The word "yes" comes early in this question, so its echo is over before a quick answer.
     return {
       cancelled: false,
       order_id: orderId,
       status: "confirmation_required",
       reason,
-      message: `Order ${orderId} is not cancelled yet, because you did not hear the answer of the user clearly. Do not say that the order stays. Say that you did not hear the answer clearly, then ask again in this form: "You want to cancel order ${orderId}. Say yes to confirm."`,
+      message: `Order ${orderId} is not cancelled yet, because you did not hear the answer of the user clearly. Do not say that the order stays. Say that you did not hear the answer clearly, then ask again in this form: "Say yes if you want to cancel order ${orderId}."`,
     };
   }
   const message =
