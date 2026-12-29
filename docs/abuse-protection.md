@@ -303,7 +303,9 @@ In Windows PowerShell, `curl` is an alias of `Invoke-WebRequest`. There, the com
 
 ## Fallback view of the web client
 
-If a call cannot start, the call screen shows a fallback view in place of the start button. The view says why the call did not start and when to try again. The text comes from the pure function `describeRefusal` in `apps/web/src/call/refusal.ts`. The component is `apps/web/src/components/RefusalNotice.tsx`.
+If the server refuses a call, or if the connection fails before `session_ready`, the call screen shows a fallback view. The view takes the place of the start button. If the microphone or the audio of the browser fails, the screen shows an error message, and the start button stays.
+
+The view says why the call did not start and when to try again. The text comes from the pure function `describeRefusal` in `apps/web/src/call/refusal.ts`. The component is `apps/web/src/components/RefusalNotice.tsx`.
 
 The client reads the status, the JSON body and the `retry-after` header of `POST /sessions`. It uses the field `error` of the body, and it does not show the field `message`.
 
@@ -326,6 +328,7 @@ A browser does not show the status of a refused upgrade to the page. Thus the te
 
 ### Retry rule
 
+- If the body does not arrive in 2000 ms, the client uses only the status and `retry-after`.
 - The client accepts a `retry-after` value of 1 to 86400 whole seconds. It ignores each other value, for example a date. Then the view gives no exact time.
 - For a wait of 90 s or less, the last sentence is, for example, "Wait 45 seconds, then try again."
 - For a longer wait, and always for `daily_limit_reached`, the last sentence gives the time of day. An example is "Try again after 00:00 UTC (05:30 your time)."
@@ -439,10 +442,10 @@ The limits do not apply to the messages and the audio frames of an open call.
    8. In the "Console" tab, make sure that no line has the token.
 5. Vipin looks at the fallback view in Chrome. This step is open.
 
-   1. Start the server and the web client from the repo root with a limit of 1 call and the fake adapters. The path of the database is a new file, so the count of the day starts at 0. In PowerShell:
+   1. Start the server and the web client with a limit of 1 call and the fake adapters. Run the command from the repo root. Each start uses a new database file, so the count of the day starts at 0. In PowerShell:
 
       ```powershell
-      $env:DAILY_CALL_LIMIT="1"; $env:DATABASE_PATH="$env:TEMP\fallback-look.db"; $env:VOICE_ADAPTERS="fake"; $env:VOICE_MODE="agent"; pnpm dev
+      $env:DAILY_CALL_LIMIT="1"; $env:DATABASE_PATH="$env:TEMP\fallback-$(Get-Random).db"; $env:VOICE_ADAPTERS="fake"; $env:VOICE_MODE="agent"; pnpm dev
       ```
 
    2. Open `http://127.0.0.1:5173` in Chrome. Do one call and end it. Then start a second call.
