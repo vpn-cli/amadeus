@@ -101,7 +101,7 @@ For the reason `not_yes`:
 
 For the reason `echo_in_answer`:
 
-> Order 451289 is not cancelled yet, because you did not hear the answer of the user clearly. Do not say that the order stays. Say that you did not hear the answer clearly, then ask again in this form: "You want to cancel order 451289. Say yes to confirm."
+> Order 451289 is not cancelled yet, because you did not hear the answer of the user clearly. Do not say that the order stays. Say that you did not hear the answer clearly, then ask again in this form: "Say yes if you want to cancel order 451289."
 
 A loudspeaker can give the word "yes" of the question back to the microphone. Thus the guard refuses each yes that can be an echo (rule G38 in [DESIGN.md](DESIGN.md#7-barge-in-history--spoken-form-normalization)).
 The next yes with no echo confirms the action.
