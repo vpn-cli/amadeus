@@ -142,6 +142,7 @@ function isShortSentenceOf(user: readonly string[], agentText: string): boolean 
  * sheets from the warehouse within 1" for "Your order ships from the warehouse within one working
  * day." Then the rule examines the final with no answer word, and it needs more shared words. The
  * STT writes a stop or a comma after a real answer ("No, 1042"), and that is never such an error.
+ * It does not always write the comma, so the rule is off when the agent text asks for an answer.
  */
 export function isEchoText(userText: string, agentText: string, hasKnownEcho = false): boolean {
   if (isEchoOfAgent(userText, agentText, MIN_SHARED_WORDS)) {
@@ -153,8 +154,14 @@ export function isEchoText(userText: string, agentText: string, hasKnownEcho = f
     answer !== undefined &&
     rest !== undefined &&
     ANSWERS.has(answer.toLowerCase()) &&
+    !asksForAnswer(agentText) &&
     isEchoOfAgent(rest, agentText, MIN_SHARED_WORDS_WITH_WRONG_ANSWER)
   );
+}
+
+/** True for a text with a question, or with a "yes" or "no" as in "Say yes to confirm.". */
+function asksForAnswer(agentText: string): boolean {
+  return agentText.includes("?") || words(agentText).some((word) => word === "yes" || word === "no");
 }
 
 function isEchoOfAgent(userText: string, agentText: string, minSharedWords: number): boolean {

@@ -131,6 +131,19 @@ describe("isEchoText in a call with a known echo", () => {
     ["No order ships from the warehouse within 1?", SHIPS],
     // Fewer than 6 shared words.
     ["No order ships from the warehouse", SHIPS],
+    // The agent asked for an answer, and the STT wrote no comma after it.
+    [
+      "Yes cancel the order and refund the card",
+      "Should I cancel the order and refund the card?",
+    ],
+    [
+      "No change the delivery address to the office",
+      "I can change the delivery address to the office. Is that right?",
+    ],
+    [
+      "Yes cancel the order for the red shoes",
+      "Say yes to cancel the order for the red shoes.",
+    ],
     // The caller says the number of the agent again.
     ["No order 1042 is in transit with BlueDart", "Order 1024 is in transit with BlueDart."],
   ])("%j after %j is a user turn", (user, agent) => {
