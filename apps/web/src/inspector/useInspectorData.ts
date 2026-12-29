@@ -64,8 +64,10 @@ interface RunState {
  *
  * The server can store the call summary after the first load. If the summary of the loaded session
  * is null, the run sends one second session request after SUMMARY_REFETCH_DELAY_MS. Only a result
- * with a summary object changes the session state. The run sends no third session request and no
- * second cost or record request, and its cleanup clears the timer.
+ * with a summary object changes the session state. Then the run also loads the cost again one time,
+ * because the cost of the summary request comes with the summary. If that load gives no cost, the
+ * earlier cost stays. The run sends no third session request and no second record request, and its
+ * cleanup clears the timer.
  */
 export function useInspectorData(
   sessionId: string,
@@ -94,11 +96,24 @@ export function useInspectorData(
       setState({ sessionId, fetcher, objectUrls, run, session, record, cost });
     };
 
+    let isCostReloaded = false;
     const loadCost = async (): Promise<void> => {
       const result = await loadCallCost(sessionId, fetcher, signal);
-      if (signal.aborted) {
+      // The first request can answer after the second one. Its cost is older, so it is not shown.
+      if (signal.aborted || isCostReloaded) {
         return;
       }
+      cost = result;
+      publish();
+    };
+
+    /** The one second cost request, after a late summary. A result with no cost changes nothing. */
+    const reloadCost = async (): Promise<void> => {
+      const result = await loadCallCost(sessionId, fetcher, signal);
+      if (signal.aborted || result.kind !== "ready") {
+        return;
+      }
+      isCostReloaded = true;
       cost = result;
       publish();
     };
@@ -115,6 +130,7 @@ export function useInspectorData(
       }
       session = result;
       publish();
+      void reloadCost();
     };
 
     const start = async (): Promise<void> => {

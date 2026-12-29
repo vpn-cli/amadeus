@@ -422,7 +422,7 @@ describe("useInspectorData: the second session request for a null summary", () =
     ["ok", OK_SUMMARY],
     ["failed", FAILED_SUMMARY],
     ["skipped", SKIPPED_SUMMARY],
-  ])("replaces the session state by a second body with a summary %s, and keeps the record and the cost", async (_status, summary) => {
+  ])("replaces the session state by a second body with a summary %s, and keeps the record and an equal cost", async (_status, summary) => {
     const { fetcher } = fakeFetcher(answersWith(sessionWith(null), sessionWith(summary)));
     const { port, create, revoke } = fakePort();
     const { result } = renderHook(() => useInspectorData(ID, fetcher, port));
@@ -433,7 +433,7 @@ describe("useInspectorData: the second session request for a null summary", () =
     await advance(SUMMARY_REFETCH_DELAY_MS);
     expect(result.current.session).toEqual({ kind: "loaded", data: { ...INSPECTOR_SESSION, summary } });
     expect(result.current.record).toBe(before.record);
-    expect(result.current.cost).toBe(before.cost);
+    expect(result.current.cost).toEqual(before.cost);
     // The players keep their files: no new object URL, and no revoked one.
     expect(create).toHaveBeenCalledTimes(2);
     expect(revoke).not.toHaveBeenCalled();

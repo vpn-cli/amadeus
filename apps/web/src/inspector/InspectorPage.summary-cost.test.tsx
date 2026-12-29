@@ -206,9 +206,9 @@ describe("InspectorPage: a summary that the server stores after the first load",
     expect(view.getAttribute("data-status")).toBe("ok");
     expect(textOf(single(view, "call-summary-intent"))).toBe(OK_SUMMARY.intent);
     expect(byTestId(document, "inspector-summary-none")).toHaveLength(0);
-    // The cost and the turns stay, and the page sent no second cost request.
+    // The cost and the turns stay, and the page sent one second cost request.
     expect(textOf(single(document, "call-cost-total"))).toBe("0.002229 USD");
     expect(byTestId(document, "inspector-turn")).toHaveLength(6);
-    expect(fetcher.mock.calls.map((call) => call[0])).toEqual(["", "/cost", "/record", ""]);
+    expect(fetcher.mock.calls.map((call) => call[0])).toEqual(["", "/cost", "/record", "", "/cost"]);
   });
 });
