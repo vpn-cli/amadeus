@@ -136,6 +136,10 @@ const FAKE_SUMMARY_RESULT = "Fake summary: no real model wrote this text.";
 const REFUSAL_MODE = process.argv.slice(2).includes("--refusal");
 // The page must send no request by itself in this time after the refusal.
 const REFUSAL_QUIET_MS = 2500;
+// The daily count starts again at 00:00 UTC. The 2 starts of a --refusal run must be in one UTC
+// day, so a run that starts in the last minutes of the day waits for the next day.
+const REFUSAL_RUN_MAX_MS = 180_000;
+const DAY_MS = 86_400_000;
 // The screenshot options of the waterfall image: the fixed page header is
 // hidden, and each animation shows its final state.
 const SHOT_OPTIONS = {
@@ -576,6 +580,11 @@ async function main(): Promise<void> {
     throw new Error(
       `--summary-shot needs a .png file name, got "${SUMMARY_SHOT}"`,
     );
+  }
+  const msToNextUtcDay = DAY_MS - (Date.now() % DAY_MS);
+  if (REFUSAL_MODE && msToNextUtcDay < REFUSAL_RUN_MAX_MS) {
+    console.log(`Waiting ${msToNextUtcDay} ms for 00:00 UTC`);
+    await new Promise((r) => setTimeout(r, msToNextUtcDay + 1000));
   }
   const startedAtMs = Date.now();
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "amadeus-agent-e2e-"));
