@@ -163,7 +163,7 @@ Rules of the text-rule detector:
 Rules of the Smart Turn detector (`smart-turn`):
 
 - It reads only the audio of the turn. It does not read `transcript` or `silenceMs`.
-- `startTurn` clears the samples of the session. `push` copies the samples of each frame into a ring of the last 8 s (128000 samples).
+- `startTurn` of a new turn clears the samples of the session. For the same turn, the samples stay. `push` copies the samples of each frame into a ring of the last 8 s (128000 samples).
 - `push` does no feature work and no inference.
 - The audio preparation and the inference run in 1 worker thread of the process. The worker starts at the first `open`, and the calls share it.
 - An absent model file, a wrong size or SHA-256, other tensor names, an inference error and an exit of the worker give `turn_detector_error`.

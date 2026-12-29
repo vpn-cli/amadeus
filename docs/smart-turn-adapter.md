@@ -105,8 +105,9 @@ The close of the host:
 The session of a call:
 
 - It keeps the last 128000 samples (8 s at 16 kHz) in a ring, from the pre-roll frames of `startTurn` and from `push`.
-- Each `startTurn` clears the samples, also for the same turn ID.
-- After each `startTurn`, the pre-roll goes into the ring 1 time. Thus the model input has no repeated frames.
+- `startTurn` of a new turn clears the samples. A second speech start of the same turn keeps them. See [Audio of a turn with a pause](#audio-of-a-turn-with-a-pause).
+- At a second speech start of the same turn, the runtime gives only the pre-roll frames that the session does not have. Thus the model input has no repeated frames.
+- After the end of a speech part, the session gets no frames until the pre-roll of the next speech start. Thus a part of a long pause is not in the model input.
 - `push` only copies samples. It does no feature work and no inference.
 - `score` gives element 0 of the output `logits` for the samples in the ring at the time of the call. It does not read the transcript or `silenceMs`.
 - The features are a pure port of the spike, `apps/server/src/adapters/turn-detector/smart-turn-features.ts`. A test compares them with the reference features of the spike within 1e-4.
@@ -272,6 +273,25 @@ The times, with the times of the spike for comparison:
 - The spike times are in [spikes/smart-turn/README.md](../spikes/smart-turn/README.md), section "Time". The spike ran its audio preparation on the main thread.
 - The port of the features uses a mixed-radix FFT. The spike times and the adapter times come from different runs and different code.
 
+### Audio of a turn with a pause
+
+A user can speak again in the same turn after a pause. A local measurement of 2026-12-29 compared 2 model inputs at the same points:
+
+- "After the pause": only the audio from 100 ms before the last speech start.
+- "Full turn": the audio of the turn from its first speech start, with a maximum of 8 s.
+
+The points come from the mic audio of local recorded calls and from `mid-pause.wav`. The recordings are private, so the repo does not have them. A point is 256 ms after the end of a speech part, or at the next speech start if that is earlier. A pause has 192 ms or more with no speech.
+
+| Point | n | Median score, after the pause | Median score, full turn | Correct at 0.5, after the pause | Correct at 0.5, full turn |
+|---|---:|---:|---:|---|---|
+| Pause in the turn (a low score is correct) | 18 | 0.875 | 0.282 | 4 of 18 | 13 of 18 |
+| End of the turn (a high score is correct) | 26 | 0.955 | 0.924 | 21 of 26 | 19 of 26 |
+
+- With the full turn, 32 of 44 points were correct. With only the audio after the pause, 25 of 44 points were correct.
+- A wrong high score at a pause can cut the caller. A wrong low score at the end only gives a longer wait. Thus the adapter keeps the full turn.
+- Only 6 of the 44 points had a pause of 576 ms or more, the wait of the default policy. For these 6 points, the 2 inputs gave the same result at 0.5.
+- A person did not label the points. The VAD found the pauses, and the last speech part of a turn is its end.
+
 ### Eval
 
 This command from the repo root reads the committed scores file. It runs no model:
@@ -346,7 +366,7 @@ The result of the sweep for the scores file:
 - No test of this change closed a host during the load of the real model. The close tests use a fake model load.
 - `onnxruntime-node` cannot stop a started run. After an abort, a run in the worker continues to its end, and the next request waits for it.
 - The adapter examines the model file 1 time for each process and keeps the result. Thus a server restart is necessary after a download.
-- The measured windows have a pre-roll of 100 ms and a tail of 0 ms. In a live call, the model input starts at the pre-roll of the last speech start of the turn. It has a maximum of 8 s.
+- The measured windows have a pre-roll of 100 ms and a tail of 0 ms. In a live call, the model input starts at the pre-roll of the first speech start of the turn. It has a maximum of 8 s.
 
 ## Human steps
 
