@@ -249,6 +249,34 @@ function perMinuteText(body: CallCostBody): string {
 }
 
 /**
+ * Adds the lines with the same stage, adapter and model. The server gives 2 such lines when the adapter
+ * reported the usage of some turns and the pipeline counted the others. An unknown cost stays unknown.
+ */
+function mergeSameLines(lines: readonly CallCostLine[]): CallCostLine[] {
+  const merged = new Map<string, CallCostLine>();
+  for (const line of lines) {
+    const key = JSON.stringify([line.stage, line.adapter, line.model]);
+    const sum = merged.get(key);
+    if (sum === undefined) {
+      merged.set(key, line);
+      continue;
+    }
+    merged.set(key, {
+      ...sum,
+      cost_usd: sum.cost_usd === null || line.cost_usd === null ? null : sum.cost_usd + line.cost_usd,
+      unknown_reason: sum.unknown_reason ?? line.unknown_reason,
+      stt_audio_ms: sum.stt_audio_ms + line.stt_audio_ms,
+      llm_prompt_tokens: sum.llm_prompt_tokens + line.llm_prompt_tokens,
+      llm_completion_tokens: sum.llm_completion_tokens + line.llm_completion_tokens,
+      llm_requests: sum.llm_requests + line.llm_requests,
+      llm_requests_without_usage: sum.llm_requests_without_usage + line.llm_requests_without_usage,
+      tts_chars: sum.tts_chars + line.tts_chars,
+    });
+  }
+  return [...merged.values()];
+}
+
+/**
  * Gives the display text of a cost body. The lines keep the order of the body.
  * A body with no line has no stored usage. The server gives a total of 0 for it, but the real cost is not known.
  */
@@ -260,7 +288,7 @@ export function describeCallCost(body: CallCostBody): CallCostView {
     total: totalText(body),
     totalKnown: body.total_usd !== null,
     perMinute: perMinuteText(body),
-    lines: body.lines.map((line) => ({
+    lines: mergeSameLines(body.lines).map((line) => ({
       stage: STAGE_LABEL[line.stage],
       name: lineName(line),
       quantity: lineQuantity(line),
