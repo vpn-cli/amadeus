@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ECHO_SAMPLE_RATE, SampleHistory } from "../audio/echo-reference.js";
 import { ECHO_REFERENCE_SAMPLES, ECHO_WINDOW_SAMPLES } from "./echo-guard.js";
-import { CONFIRM_STEPS, EchoMask, HOLD_FRAMES } from "./echo-mask.js";
+import { CONFIRM_STEPS, EchoMask, HOLD_FRAMES, STANDBY_STEPS } from "./echo-mask.js";
 
 // The rules of the echo mask on noise: the agent is one noise, and the caller is a different noise.
 
@@ -115,6 +115,40 @@ describe("EchoMask", () => {
     expect(line.maskedBetween(back, back + 40)).toBeGreaterThanOrEqual(35);
   });
 
+  it("sends a quiet caller who stopped the agent, until a clear echo", () => {
+    const line = Line.withEcho();
+    const from = line.run(20, "silence");
+    line.mask.observeCaller();
+    line.run(20, "silence");
+    expect(line.maskedBetween(from + 20 - HOLD_FRAMES + 1, from + 40)).toBe(0);
+    const back = line.run(60, "echo");
+    expect(line.maskedBetween(back, back + 40)).toBeGreaterThanOrEqual(35);
+  });
+
+  it("goes to standby when the echo stops, and starts again at one clear echo", () => {
+    const line = Line.withEcho();
+    line.run(2 * STANDBY_STEPS + 20, "silence");
+    expect(line.mask.delayMs).toBeNull();
+    const from = line.run(30, "caller");
+    expect(line.maskedBetween(from, from + 30)).toBe(0);
+    expect(line.sent.at(-1)!.waited).toBe(0);
+    const back = line.run(60, "echo");
+    expect(line.mask.delayMs).toBeCloseTo(700, 0);
+    expect(line.maskedBetween(back, back + 40)).toBeGreaterThanOrEqual(25);
+    expect(line.sent.map((s) => s.frame)).toEqual(
+      Array.from({ length: line.sent.length }, (_, i) => i),
+    );
+  });
+
+  it("sends the frames that wait and masks no more after the audio output changed", () => {
+    const line = Line.withEcho();
+    line.mask.forgetEcho();
+    const from = line.run(30, "echo");
+    expect(line.sent.map((s) => s.frame)).toEqual(Array.from({ length: line.frames }, (_, i) => i));
+    expect(line.maskedBetween(from, from + 30)).toBe(0);
+    expect(line.sent.at(-1)!.waited).toBe(0);
+  });
+
   it("has no wait after the echo time", () => {
     const line = Line.withEcho();
     line.run(60, "silence", false);
@@ -123,6 +157,23 @@ describe("EchoMask", () => {
     expect(late).toHaveLength(30);
     expect(late.every((s) => s.waited === 0 && !s.masked)).toBe(true);
     expect(line.mask.hasCallerNow).toBe(false);
+  });
+
+  it("sends the start of a caller who begins to speak directly before the end of the echo time", () => {
+    for (const early of [2, 4, 6, 9]) {
+      const line = Line.withEcho();
+      // The echo of the last played sound ends after DELAY_FRAMES, then the tail of 280 ms.
+      line.run(DELAY_FRAMES, "echo", false);
+      line.run(14 - early, "silence", false);
+      const from = line.run(30, "caller", false);
+      expect(line.maskedBetween(from, from + 30), `${early}`).toBe(0);
+    }
+  });
+
+  it("gives the waiting frames at the end of the call", () => {
+    const line = Line.withEcho();
+    expect(line.mask.drain().map((s) => s.frame)).toHaveLength(HOLD_FRAMES);
+    expect(line.mask.drain()).toEqual([]);
   });
 
   it("does not mask a caller who speaks before the echo time starts", () => {

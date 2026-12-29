@@ -12,7 +12,7 @@
  *
  * This module has no I/O, no clock and no timer. See docs/DESIGN.md, "Echo mask".
  */
-import type { SampleHistory } from "../audio/echo-reference.js";
+import { ECHO_SAMPLE_RATE, type SampleHistory } from "../audio/echo-reference.js";
 import {
   ECHO_DELAY_TOLERANCE_MS,
   ECHO_FOLLOW_STEP_MS,
@@ -41,6 +41,11 @@ export const CALLER_STEPS = 2;
 export const ECHO_STEPS = 3;
 /** This number of quiet tests in sequence ends the voice of the caller. */
 const QUIET_STEPS = 6;
+/**
+ * After this number of tests in the echo time with no clear echo, the mask goes to standby: the
+ * browser can remove the echo later in a call. One clear echo at the same delay starts it again.
+ */
+export const STANDBY_STEPS = 40;
 /** The room keeps the sound of the speaker for this time. */
 const ECHO_TAIL_MS = 200;
 /** The part of a new clear match that moves the known delay. */
@@ -73,17 +78,22 @@ function testSound(
 
 export class EchoMask<T> {
   #delayMs: number | null = null;
+  /** The delay of the confirmed echo while the mask is in standby, or null. */
+  #standbyMs: number | null = null;
+  #stepsWithNoEcho = 0;
   /** An echo of a speech start that has no confirmation yet. */
   #candidate: { delayMs: number; steps: number } | null = null;
   #waiting: WaitingFrame<T>[] = [];
   #isEchoTime = false;
   #isCaller = false;
+  /** True after observeCaller: only a clear echo ends the voice of the caller, not quiet speech. */
+  #isCallerSure = false;
   #callerSteps = 0;
   #echoSteps = 0;
   #quietSteps = 0;
   #framesSinceTest = 0;
 
-  /** The delay of the confirmed echo of the call, or null. */
+  /** The delay of the confirmed echo, or null. In standby it is null. */
   get delayMs(): number | null {
     return this.#delayMs;
   }
@@ -103,6 +113,29 @@ export class EchoMask<T> {
   }
 
   /**
+   * The caller stopped the agent. The frames that wait and the next frames are the caller, also
+   * when the speech is too quiet for the tests of the mask.
+   */
+  observeCaller(): void {
+    if (!this.#isEchoTime) {
+      return;
+    }
+    this.#setCaller(true);
+    this.#isCallerSure = true;
+    for (const waiting of this.#waiting) {
+      waiting.isCaller = true;
+    }
+  }
+
+  /** The audio output changed, so the known echo is no longer true. */
+  forgetEcho(): void {
+    this.#delayMs = null;
+    this.#standbyMs = null;
+    this.#candidate = null;
+    this.#isEchoTime = false;
+  }
+
+  /**
    * One mic frame. The last samples of `mic` are the samples of this frame. Gives the frames to
    * send now, in their sequence.
    */
@@ -112,9 +145,15 @@ export class EchoMask<T> {
     if (isTestFrame && this.#candidate !== null) {
       this.#testCandidate(this.#candidate, mic, played);
     }
+    if (isTestFrame && this.#standbyMs !== null) {
+      const { kind, match } = testSound(this.#standbyMs, mic, played);
+      if (kind === "echo") {
+        this.#start(match.delayMs);
+      }
+    }
     const delayMs = this.#delayMs;
     if (delayMs === null) {
-      return [{ frame, masked: false }];
+      return [...this.#flush(), { frame, masked: false }];
     }
     const isEchoTime = hasPlayedSound(
       played,
@@ -122,6 +161,9 @@ export class EchoMask<T> {
       delayMs + ECHO_DELAY_TOLERANCE_MS + ECHO_TAIL_MS,
     );
     if (!isEchoTime) {
+      if (this.#isEchoTime) {
+        this.#examineTail(mic);
+      }
       this.#isEchoTime = false;
       return [...this.#flush(), { frame, masked: false }];
     }
@@ -138,6 +180,27 @@ export class EchoMask<T> {
     return this.#waiting.length > HOLD_FRAMES ? [this.#release(this.#waiting.shift()!)] : [];
   }
 
+  /** All waiting frames, at the end of the call. */
+  drain(): MaskedFrame<T>[] {
+    return this.#flush();
+  }
+
+  /** The echo ended ECHO_TAIL_MS ago, so a loud sound since then is the caller. */
+  #examineTail(mic: SampleHistory): void {
+    if (levelDbfs(mic.tail(ECHO_TAIL_MS * (ECHO_SAMPLE_RATE / 1000))) >= ECHO_MIN_SPEECH_DBFS) {
+      for (const waiting of this.#waiting.slice(-ECHO_TAIL_MS / FRAME_MS)) {
+        waiting.isCaller = true;
+      }
+    }
+  }
+
+  #start(delayMs: number): void {
+    this.#delayMs = delayMs;
+    this.#standbyMs = null;
+    this.#candidate = null;
+    this.#stepsWithNoEcho = 0;
+  }
+
   #release(waiting: WaitingFrame<T>): MaskedFrame<T> {
     return { frame: waiting.frame, masked: !waiting.isCaller };
   }
@@ -148,6 +211,7 @@ export class EchoMask<T> {
 
   #setCaller(isCaller: boolean): void {
     this.#isCaller = isCaller;
+    this.#isCallerSure = false;
     this.#callerSteps = 0;
     this.#echoSteps = 0;
     this.#quietSteps = 0;
@@ -164,8 +228,7 @@ export class EchoMask<T> {
     } else if (kind === "echo") {
       candidate.steps += 1;
       if (candidate.steps >= CONFIRM_STEPS) {
-        this.#delayMs = match.delayMs;
-        this.#candidate = null;
+        this.#start(match.delayMs);
       }
     }
   }
@@ -177,6 +240,14 @@ export class EchoMask<T> {
     this.#quietSteps = kind === "quiet" ? this.#quietSteps + 1 : 0;
     if (kind === "echo") {
       this.#delayMs = delayMs + DELAY_SMOOTHING * (match.delayMs - delayMs);
+      this.#stepsWithNoEcho = 0;
+    } else {
+      this.#stepsWithNoEcho += 1;
+      if (this.#stepsWithNoEcho >= STANDBY_STEPS) {
+        this.#standbyMs = delayMs;
+        this.#delayMs = null;
+        this.#isEchoTime = false;
+      }
     }
     if (!this.#isCaller && this.#callerSteps >= CALLER_STEPS) {
       this.#setCaller(true);
@@ -188,7 +259,7 @@ export class EchoMask<T> {
       for (const waiting of this.#waiting.slice(-ECHO_BACK_FRAMES)) {
         waiting.isCaller = false;
       }
-    } else if (this.#isCaller && this.#quietSteps >= QUIET_STEPS) {
+    } else if (this.#isCaller && !this.#isCallerSure && this.#quietSteps >= QUIET_STEPS) {
       this.#setCaller(false);
     }
   }
