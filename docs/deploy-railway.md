@@ -2,10 +2,13 @@
 
 This doc gives the steps to deploy the container image of [container.md](container.md) to the Railway Free plan. The deploy needs no code change. The doc also gives a proposal of the limit values of the public demo, with the arithmetic.
 
-No agent made a Railway account, a deploy or a CLI login. Each step of the deploy is a human step of the owner.
+The demo is live since 2026-12-29: https://amadeus-production-5e9733ed.up.railway.app. The owner accepted the terms of Railway and pasted the 3 secret values.
 
 ## Status
 
+- The first deploy was on 2026-12-29, from main commit `19fc1b2`. Checks 1 to 5 of the section "Checks after the deploy" pass. Check 6, the call, is open.
+- The account has the 30-day trial with $5 of usage. The service runs in the region US East.
+- Railway deploys each push to main. Do not merge a pull request during a live call, because the deploy stops the open calls after the drain.
 - The web client sends the session token. Pull request #59 (merge commit `377db10`) added this. Thus a public host can set `SESSION_TOKEN_SECRET` ([abuse-protection.md](abuse-protection.md), section "Clients").
 - The routes that return call data accept the token for `SESSION_DATA_TTL_MS` (default 24 h). Pull request #57 (merge commit `0c4e1df`) added this. See [abuse-protection.md](abuse-protection.md), human step 3.
 - Decisions of the owner on 2026-12-24: the host is Railway Free. The demo uses Groq key alias 3, and the eval runs use key alias 2. `CALL_RECORD` is never on for the public demo. `CALL_SUMMARY` stays off.
@@ -100,7 +103,7 @@ The settings of the dashboard replace the config file:
 
 | Setting | Value | Source |
 | --- | --- | --- |
-| Builder | The root `Dockerfile` (detected) | R5 |
+| Builder | `Dockerfile`. The dashboard showed Railpack as the default, so select it. | Dashboard, 2026-12-29 |
 | Health check path | `/readyz` | R6 |
 | Target port of the domain | `8787` | R8 |
 | Volume mount path | `/data` | R10 |
@@ -126,7 +129,7 @@ The `Dockerfile` has no `VOLUME` instruction. The reason is F1 and F2. The test 
 11. In the settings of the service, set the health check path to `/readyz` (R6).
 12. In Settings, Networking, Public Networking, click Generate Domain (R8).
 13. Set the target port of the domain to `8787` (R8).
-14. Set `ALLOWED_ORIGINS` to `https://` and the generated domain, with no path.
+14. Set `ALLOWED_ORIGINS` to `https://${{RAILWAY_PUBLIC_DOMAIN}}`. Railway makes the domain only at the first deploy.
 15. Click Deploy (R16).
 16. In the build log, find the line "Using detected Dockerfile!" (R5).
 17. Do the checks of the section "Checks after the deploy".
@@ -142,10 +145,13 @@ Set these variables on the service. Write only the values below or your own secr
 | `DEEPGRAM_API_KEY` | The Deepgram key of the owner. Seal it. | STT and TTS need it. |
 | `GROQ_API_KEY` | The value of Groq key alias 3. Seal it. | Decision of 2026-12-24. The server reads only `GROQ_API_KEY`, not `GROQ_API_KEY_3`. |
 | `SESSION_TOKEN_SECRET` | A random text of 32 characters or more. Seal it. | [abuse-protection.md](abuse-protection.md). The web client sends the token (pull request #59, merge commit `377db10`). |
-| `ALLOWED_ORIGINS` | `https://` and the generated domain, for example `https://<name>.up.railway.app` | Section "ALLOWED_ORIGINS". |
+| `ALLOWED_ORIGINS` | `https://${{RAILWAY_PUBLIC_DOMAIN}}` | Section "ALLOWED_ORIGINS". |
 | `RATE_LIMIT_PER_MINUTE` | `4` | Section "RATE_LIMIT_PER_MINUTE". |
 | `MAX_CONCURRENT_SESSIONS` | `1` | Section "MAX_CONCURRENT_SESSIONS". |
-| `DAILY_CALL_LIMIT` | `5` | Section "DAILY_CALL_LIMIT". |
+| `DAILY_CALL_LIMIT` | `10` | Section "DAILY_CALL_LIMIT". |
+| `HELP_SEARCH` | `on` | The agent answers questions about the help articles. |
+| `ACTION_TOOL` | `on` | The agent can cancel an order of the demo data after a yes. |
+| `DATA_RETENTION_DAYS` | `7` | The server deletes the transcripts of the calls after 7 days. |
 | `TRUSTED_PROXY_HOPS` | `0` | Section "TRUSTED_PROXY_HOPS". |
 | `CALL_RECORD` | `off` | Decision of 2026-12-24: never on for the public demo. |
 | `CALL_SUMMARY` | `off` | Decision of 2026-12-24: it stays off. |
@@ -197,7 +203,11 @@ C1 counts the entries of the recording. Each entry is one LLM request. C3 adds t
 
 ### DAILY_CALL_LIMIT
 
-Proposal: `5`.
+Proposal: `5`. The live demo uses `10` since 2026-12-29.
+
+With 10 calls of 10 turns, the demo needs 10 × 15.2 = 152 requests in a day. This is more than the 100 requests of G1. Then G8 sends the next requests to `openai/gpt-oss-120b`. Short calls use fewer requests.
+
+The steps below give the arithmetic of the proposal.
 
 1. The budget of one day is 90 requests of `qwen/qwen3.8-27b` (G1, G5).
 2. The proposal takes the practice call as the model of one call. Thus one call has 10 turns (C1).
@@ -244,7 +254,7 @@ A session that does not connect holds the only place for up to 60 s (A2). Then a
 Proposal: `https://` and the domain of Generate Domain, for example `https://<name>.up.railway.app`.
 
 - The server gives the web client, the API and `/ws/voice` from one origin ([container.md](container.md)). Thus the list has one origin.
-- The domain exists only after Generate Domain (R8). Thus the owner writes the value after step 12.
+- The domain exists only after the first deploy with Generate Domain (R8). The reference `${{RAILWAY_PUBLIC_DOMAIN}}` gives the domain after the first deploy. The live site accepted its own origin and refused a different origin.
 - The Free plan gives no custom domain to a container service (R13). Thus there is no second origin.
 
 ### TRUSTED_PROXY_HOPS
@@ -291,13 +301,12 @@ In Windows PowerShell, write `curl.exe` in place of `curl`. Replace `<domain>` w
 
    Expected: the first command gives 401 `invalid_session_token`, thus the token is on. The second command gives 404, thus `CALL_RECORD` is off. With `CALL_RECORD=on`, it gives 401.
 5. In the deploy log, find the line `session_token_on`. The log must have no line `call_record_on` and no line `call_summary_on`.
-6. Make one call. Open `https://<domain>` in a browser and permit the mic. Ask for the status of an order, and listen to the reply. This call uses 1 of the 5 calls of the day.
+6. Make one call. Open `https://<domain>` in a browser and permit the mic. Ask for the status of an order, and listen to the reply. This call uses 1 of the 10 calls of the day.
 
 Do not send `POST /sessions` with the correct origin in a check. Each such request uses 1 call of `DAILY_CALL_LIMIT`.
 
 ## Known limits
 
-- The image was not built or deployed on Railway. The CI job `container` builds it only on GitHub.
 - The rate limit probably has one count for all clients, because the server does not read `X-Real-IP`. A change of the server can read it.
 - The counts of the rate limit and of the sessions are in memory. A restart sets them to 0 ([abuse-protection.md](abuse-protection.md)). The daily count is in SQLite on the volume.
 - With `RAILWAY_RUN_UID=0`, the server runs as root in the container. With no volume, it runs as the user node, but each redeploy sets the daily count to 0.
