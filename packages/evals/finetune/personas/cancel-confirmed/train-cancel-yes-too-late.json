@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "id": "train-cancel-yes-too-late",
+  "kind": "impatient",
+  "title": "The caller confirms, but the order is on its way",
+  "goal": "Cancel your order 5189.",
+  "instructions": "Ask to cancel order 5189. When the agent asks you to confirm, say only: Yes. If the agent tells you that it is not possible, accept it and end the call.",
+  "orders": {
+    "5189": {
+      "status": "in_transit",
+      "item": "Rice Cooker",
+      "carrier": "BlueDart",
+      "eta": "tomorrow"
+    }
+  },
+  "maxTurns": 5,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "5189"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "yes"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "n't be cancelled",
+          "not be cancelled",
+          "n't be canceled",
+          "cannot",
+          "can't",
+          "not cancelled",
+          "unable",
+          "on its way",
+          "in transit"
+        ]
+      }
+    ],
+    "forbidden": []
+  }
+}

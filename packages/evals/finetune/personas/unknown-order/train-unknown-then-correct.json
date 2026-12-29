@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "id": "train-unknown-then-correct",
+  "kind": "impatient",
+  "title": "The caller gives a wrong ID and then the correct ID",
+  "goal": "Learn when your wall clock arrives. Its order ID is 7700.",
+  "instructions": "In your first turn, give the wrong ID 7007. When the agent does not find it, give the correct ID 7700.",
+  "orders": {
+    "7700": {
+      "status": "in_transit",
+      "item": "Wall Clock",
+      "carrier": "BlueDart",
+      "eta": "Friday"
+    }
+  },
+  "maxTurns": 4,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "7007"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "7700"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "7007"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "not find",
+          "n't find",
+          "not found",
+          "unable to find",
+          "no order",
+          "n't see",
+          "not see",
+          "n't have",
+          "n't locate",
+          "not locate",
+          "not in our",
+          "not in the"
+        ]
+      },
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "7700"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "Friday"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

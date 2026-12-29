@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "id": "train-help-return-days",
+  "kind": "impatient",
+  "title": "The caller asks how many days a return can take",
+  "goal": "Learn how many days you have to send a product back.",
+  "instructions": "Ask a general question about returns. Do not talk about one order.",
+  "orders": {
+    "7788": {
+      "status": "in_transit",
+      "item": "Desk Organizer",
+      "carrier": "Delhivery",
+      "eta": "Tuesday"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "return",
+          "send"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "search_help"
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "10",
+          "ten"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

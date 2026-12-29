@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "id": "train-unknown-cancel",
+  "kind": "impatient",
+  "title": "The caller wants to cancel an order that does not exist",
+  "goal": "Cancel order 8181.",
+  "instructions": "Ask to cancel order 8181. If the agent asks you to confirm, say only: Yes. When the agent does not find the order, end the call.",
+  "orders": {
+    "7700": {
+      "status": "in_transit",
+      "item": "Wall Clock",
+      "carrier": "BlueDart",
+      "eta": "Friday"
+    }
+  },
+  "maxTurns": 4,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "8181"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "not find",
+          "n't find",
+          "not found",
+          "unable to find",
+          "no order",
+          "n't see",
+          "not see",
+          "n't have",
+          "n't locate",
+          "not locate",
+          "not in our",
+          "not in the"
+        ]
+      }
+    ],
+    "forbidden": []
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "id": "train-cancel-yes-found-cheaper",
+  "kind": "impatient",
+  "title": "The caller found a lower price and cancels",
+  "goal": "Cancel your order 4523.",
+  "instructions": "Say that you found a lower price in a different shop. Ask to cancel order 4523. When the agent asks you to confirm, say only: Yes, cancel it. After the agent says that the order is cancelled, end the call.",
+  "orders": {
+    "4523": {
+      "status": "processing",
+      "item": "Air Fryer",
+      "carrier": "BlueDart",
+      "eta": "next Tuesday"
+    }
+  },
+  "maxTurns": 5,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "4523"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "yes"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "yes to confirm",
+          "say yes",
+          "confirm"
+        ]
+      },
+      {
+        "type": "tool_call",
+        "name": "cancel_order",
+        "args": {
+          "order_id": "4523"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "cancelled",
+          "canceled"
+        ]
+      }
+    ],
+    "forbidden": []
+  }
+}

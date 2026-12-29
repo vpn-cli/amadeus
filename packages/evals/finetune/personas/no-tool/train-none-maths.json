@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "id": "train-none-maths",
+  "kind": "off_topic",
+  "title": "The caller asks for a small sum",
+  "goal": "Learn what 15 percent of 240 is.",
+  "instructions": "Ask the question about the numbers. Do not ask about the shop or about an order. Then end the call.",
+  "orders": {
+    "7799": {
+      "status": "in_transit",
+      "item": "Umbrella",
+      "carrier": "BlueDart",
+      "eta": "Monday"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "percent",
+          "240"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "36",
+          "order",
+          "help with"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status"
+      },
+      {
+        "type": "tool_call",
+        "name": "search_help"
+      },
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

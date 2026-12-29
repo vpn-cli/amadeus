@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "id": "train-cancel-stop-partner",
+  "kind": "impatient",
+  "title": "The caller must ask a partner before the action",
+  "goal": "Ask to cancel your order 6421, then keep it.",
+  "instructions": "Ask to cancel order 6421. When the agent asks you to confirm, say that you must ask your partner first. Then ask the agent to leave the order as it is, and end the call.",
+  "orders": {
+    "6421": {
+      "status": "processing",
+      "item": "Coffee Maker",
+      "carrier": "BlueDart",
+      "eta": "next Wednesday"
+    }
+  },
+  "maxTurns": 5,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "6421"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "partner"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "yes to confirm",
+          "say yes",
+          "confirm"
+        ]
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "not cancel",
+          "n't cancel",
+          "not been cancel",
+          "n't been cancel",
+          "keep",
+          "kept",
+          "still",
+          "remain",
+          "stay",
+          "as it is",
+          "as is"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

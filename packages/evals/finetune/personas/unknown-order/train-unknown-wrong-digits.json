@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "id": "train-unknown-wrong-digits",
+  "kind": "impatient",
+  "title": "The caller gives an order ID that does not exist",
+  "goal": "Learn the status of order 7071.",
+  "instructions": "Give the order ID 7071 in your first turn. If the agent does not find it, say that you will look at your email again, and end the call.",
+  "orders": {
+    "7700": {
+      "status": "in_transit",
+      "item": "Wall Clock",
+      "carrier": "BlueDart",
+      "eta": "Friday"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "7071"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "7071"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "not find",
+          "n't find",
+          "not found",
+          "unable to find",
+          "no order",
+          "n't see",
+          "not see",
+          "n't have",
+          "n't locate",
+          "not locate",
+          "not in our",
+          "not in the"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

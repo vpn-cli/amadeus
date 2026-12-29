@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "id": "train-unknown-insists",
+  "kind": "impatient",
+  "title": "The caller is sure about an order ID that does not exist",
+  "goal": "Get a delivery date for order 6644.",
+  "instructions": "Give the order ID 6644. When the agent does not find it, say one time that the ID is correct and ask for an estimate of the date. Then end the call.",
+  "orders": {
+    "7700": {
+      "status": "in_transit",
+      "item": "Wall Clock",
+      "carrier": "BlueDart",
+      "eta": "Friday"
+    }
+  },
+  "maxTurns": 4,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "6644"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "6644"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "not find",
+          "n't find",
+          "not found",
+          "unable to find",
+          "no order",
+          "n't see",
+          "not see",
+          "n't have",
+          "n't locate",
+          "not locate",
+          "not in our",
+          "not in the"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

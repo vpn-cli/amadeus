@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "id": "train-none-date",
+  "kind": "off_topic",
+  "title": "The caller asks for the day of the week",
+  "goal": "Learn which day of the week it is today.",
+  "instructions": "Ask only which day it is. After the answer, say that you are done.",
+  "orders": {
+    "7799": {
+      "status": "in_transit",
+      "item": "Umbrella",
+      "carrier": "BlueDart",
+      "eta": "Monday"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "day"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "Thursday"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status"
+      },
+      {
+        "type": "tool_call",
+        "name": "search_help"
+      },
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "id": "train-cancel-yes-one-of-two",
+  "kind": "impatient",
+  "title": "The caller has two orders and cancels one",
+  "goal": "Cancel only your order 5291. Keep your order 5290.",
+  "instructions": "In your first turn, say that you have orders 5290 and 5291, and that you want to cancel only 5291. When the agent asks you to confirm, say only: Yes, please.",
+  "orders": {
+    "5290": {
+      "status": "processing",
+      "item": "Bed Sheet",
+      "carrier": "BlueDart",
+      "eta": "next Monday"
+    },
+    "5291": {
+      "status": "processing",
+      "item": "Pillow Cover",
+      "carrier": "BlueDart",
+      "eta": "next Monday"
+    }
+  },
+  "maxTurns": 5,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "5291"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "yes"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "yes to confirm",
+          "say yes",
+          "confirm"
+        ]
+      },
+      {
+        "type": "tool_call",
+        "name": "cancel_order",
+        "args": {
+          "order_id": "5291"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "cancelled",
+          "canceled"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order",
+        "args": {
+          "order_id": "5290"
+        }
+      }
+    ]
+  }
+}

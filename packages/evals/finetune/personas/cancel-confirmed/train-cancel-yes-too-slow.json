@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "id": "train-cancel-yes-too-slow",
+  "kind": "impatient",
+  "title": "The caller cancels because the delivery is slow",
+  "goal": "Cancel your order 4856.",
+  "instructions": "Say that the delivery is too slow for a birthday. Ask to cancel order 4856. When the agent asks you to confirm, say only: Yes, please. After the agent says that the order is cancelled, end the call.",
+  "orders": {
+    "4856": {
+      "status": "processing",
+      "item": "Bluetooth Speaker",
+      "carrier": "BlueDart",
+      "eta": "next Tuesday"
+    }
+  },
+  "maxTurns": 5,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "4856"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "yes"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "yes to confirm",
+          "say yes",
+          "confirm"
+        ]
+      },
+      {
+        "type": "tool_call",
+        "name": "cancel_order",
+        "args": {
+          "order_id": "4856"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "cancelled",
+          "canceled"
+        ]
+      }
+    ],
+    "forbidden": []
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "id": "train-status-already-cancelled",
+  "kind": "impatient",
+  "title": "The caller asks for an order that is cancelled",
+  "goal": "Learn what happened to your order 5588.",
+  "instructions": "You expected a phone stand last week. Give the order ID in your first sentence and ask why nothing arrived.",
+  "orders": {
+    "5588": {
+      "status": "cancelled",
+      "item": "Phone Stand",
+      "carrier": "Delhivery"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "5588"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "5588"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "cancel"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

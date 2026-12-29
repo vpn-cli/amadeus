@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "id": "train-bye-after-status",
+  "kind": "impatient",
+  "title": "The caller gets a status and says goodbye",
+  "goal": "Learn when order 8302 arrives, then say goodbye.",
+  "instructions": "Give the order ID in your first turn. Then, in one last turn, say in a full sentence why you are happy, and say goodbye in the same turn. Do not say only a single word such as bye.",
+  "orders": {
+    "8302": {
+      "status": "in_transit",
+      "item": "Board Game",
+      "carrier": "BlueDart",
+      "eta": "Saturday"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "8302"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "bye"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "8302"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "Saturday"
+        ]
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "bye",
+          "welcome",
+          "take care",
+          "great day",
+          "nice day",
+          "good day",
+          "lovely day",
+          "evening",
+          "anytime",
+          "glad",
+          "pleasure"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

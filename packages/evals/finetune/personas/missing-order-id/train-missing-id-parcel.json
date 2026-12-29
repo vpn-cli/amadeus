@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "id": "train-missing-id-parcel",
+  "kind": "impatient",
+  "title": "The caller gives no order ID for a parcel",
+  "goal": "Learn when your parcel comes. Its order ID is 7412.",
+  "instructions": "In your first turn, ask when your parcel comes, and do not give an order ID. Give the order ID 7412 only when the agent asks for it.",
+  "orders": {
+    "7412": {
+      "status": "in_transit",
+      "item": "Water Bottle",
+      "carrier": "Delhivery",
+      "eta": "Saturday"
+    }
+  },
+  "maxTurns": 4,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "7412"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "which order",
+          "order ID",
+          "order number",
+          "ID of"
+        ]
+      },
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "7412"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "Saturday"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

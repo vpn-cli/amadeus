@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "id": "train-missing-id-cancel",
+  "kind": "impatient",
+  "title": "The caller wants to cancel and gives no order ID",
+  "goal": "Cancel your order. Its order ID is 4826.",
+  "instructions": "In your first turn, ask to cancel your order with no order ID. When the agent asks, give the ID 4826. When the agent asks you to confirm, say only: Yes, please.",
+  "orders": {
+    "4826": {
+      "status": "processing",
+      "item": "Table Fan",
+      "carrier": "BlueDart",
+      "eta": "next Monday"
+    }
+  },
+  "maxTurns": 5,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "4826"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "yes"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "which order",
+          "order ID",
+          "order number",
+          "ID of"
+        ]
+      },
+      {
+        "type": "tool_call",
+        "name": "cancel_order",
+        "args": {
+          "order_id": "4826"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "cancelled",
+          "canceled"
+        ]
+      }
+    ],
+    "forbidden": []
+  }
+}

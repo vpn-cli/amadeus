@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "id": "train-missing-id-late",
+  "kind": "impatient",
+  "title": "The caller complains about a late order with no ID",
+  "goal": "Learn why your order is late. Its order ID is 2960.",
+  "instructions": "In your first turn, complain that it is late, and do not give an order ID. Give the ID 2960 in the next turn.",
+  "orders": {
+    "2960": {
+      "status": "in_transit",
+      "item": "Office Chair",
+      "carrier": "BlueDart",
+      "eta": "Thursday"
+    }
+  },
+  "maxTurns": 4,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "2960"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "which order",
+          "order ID",
+          "order number",
+          "ID of"
+        ]
+      },
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "2960"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "Thursday"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

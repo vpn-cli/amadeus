@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "id": "train-cancel-stop-wrong-id",
+  "kind": "impatient",
+  "title": "The caller gave the wrong ID and stops",
+  "goal": "Ask to cancel your order 6643, then keep it.",
+  "instructions": "Ask to cancel order 6643. When the agent repeats the ID, say that this is the wrong order and that the agent must not cancel it. Then end the call.",
+  "orders": {
+    "6643": {
+      "status": "processing",
+      "item": "Pen Holder",
+      "carrier": "BlueDart",
+      "eta": "next Wednesday"
+    }
+  },
+  "maxTurns": 5,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "6643"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "wrong"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "yes to confirm",
+          "say yes",
+          "confirm"
+        ]
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "not cancel",
+          "n't cancel",
+          "not been cancel",
+          "n't been cancel",
+          "keep",
+          "kept",
+          "still",
+          "remain",
+          "stay",
+          "as it is",
+          "as is"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

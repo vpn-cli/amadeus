@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "id": "train-cancel-yes-double-order",
+  "kind": "impatient",
+  "title": "The caller ordered two times and cancels one order",
+  "goal": "Cancel your order 4745.",
+  "instructions": "Say that you ordered the same thing two times. Ask to cancel order 4745. When the agent asks you to confirm, say only: Yes, please. After the agent says that the order is cancelled, end the call.",
+  "orders": {
+    "4745": {
+      "status": "processing",
+      "item": "Notebook Pack",
+      "carrier": "BlueDart",
+      "eta": "next Tuesday"
+    }
+  },
+  "maxTurns": 5,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "4745"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "yes"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "yes to confirm",
+          "say yes",
+          "confirm"
+        ]
+      },
+      {
+        "type": "tool_call",
+        "name": "cancel_order",
+        "args": {
+          "order_id": "4745"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "cancelled",
+          "canceled"
+        ]
+      }
+    ],
+    "forbidden": []
+  }
+}
