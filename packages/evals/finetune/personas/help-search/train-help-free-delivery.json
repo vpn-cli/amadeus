@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "id": "train-help-free-delivery",
+  "kind": "impatient",
+  "title": "The caller asks for the free delivery limit",
+  "goal": "Learn from which order value the delivery is free.",
+  "instructions": "Say that you want to buy a small thing. Ask what the delivery costs and when it is free.",
+  "orders": {
+    "7788": {
+      "status": "in_transit",
+      "item": "Desk Organizer",
+      "carrier": "Delhivery",
+      "eta": "Tuesday"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "delivery",
+          "shipping"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "search_help"
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "499",
+          "four hundred"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

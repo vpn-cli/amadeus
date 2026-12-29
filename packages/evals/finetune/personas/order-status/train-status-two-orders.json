@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "id": "train-status-two-orders",
+  "kind": "impatient",
+  "title": "The caller asks for a kettle, then for a mug set",
+  "goal": "Learn the status of your orders 6120 and 6121.",
+  "instructions": "Ask only about order 6120 in your first turn. When you have the answer, ask about order 6121 in your second turn.",
+  "orders": {
+    "6120": {
+      "status": "in_transit",
+      "item": "Electric Kettle",
+      "carrier": "BlueDart",
+      "eta": "Wednesday"
+    },
+    "6121": {
+      "status": "delivered",
+      "item": "Mug Set",
+      "carrier": "BlueDart",
+      "delivered_on": "Tuesday afternoon"
+    }
+  },
+  "maxTurns": 4,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "6120"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "6121"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "6120"
+        }
+      },
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "6121"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "Wednesday"
+        ]
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "delivered"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

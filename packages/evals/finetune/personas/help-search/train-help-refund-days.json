@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "id": "train-help-refund-days",
+  "kind": "impatient",
+  "title": "The caller asks how long the refund money takes",
+  "goal": "Learn how many days the money of a refund takes to reach your bank.",
+  "instructions": "Ask a general question. Do not give an order ID.",
+  "orders": {
+    "7788": {
+      "status": "in_transit",
+      "item": "Desk Organizer",
+      "carrier": "Delhivery",
+      "eta": "Tuesday"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "refund",
+          "money"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "search_help"
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "5 to 7",
+          "five to seven"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

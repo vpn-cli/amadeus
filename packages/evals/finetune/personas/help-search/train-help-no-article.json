@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "id": "train-help-no-article",
+  "kind": "impatient",
+  "title": "The caller asks for a policy that has no article",
+  "goal": "Learn if the shop has a loyalty points programme.",
+  "instructions": "Ask one time about loyalty points. If the agent does not know, accept it and end the call.",
+  "orders": {
+    "7788": {
+      "status": "in_transit",
+      "item": "Desk Organizer",
+      "carrier": "Delhivery",
+      "eta": "Tuesday"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "points",
+          "loyalty"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "search_help"
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "n't have",
+          "not have",
+          "n't find",
+          "not find",
+          "no information"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

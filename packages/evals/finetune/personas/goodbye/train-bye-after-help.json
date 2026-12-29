@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "id": "train-bye-after-help",
+  "kind": "impatient",
+  "title": "The caller gets a help answer and says goodbye",
+  "goal": "Learn if you can pay with UPI, then say goodbye.",
+  "instructions": "Ask in your first turn if the shop takes UPI. Then, in one last turn, say in a full sentence why you are happy, and say goodbye in the same turn. Do not say only a single word such as bye.",
+  "orders": {
+    "8303": {
+      "status": "in_transit",
+      "item": "Lunch Box",
+      "carrier": "BlueDart",
+      "eta": "Sunday"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "UPI"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "bye"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "search_help"
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "bye",
+          "welcome",
+          "take care",
+          "great day",
+          "nice day",
+          "good day",
+          "lovely day",
+          "evening",
+          "anytime",
+          "glad",
+          "pleasure"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

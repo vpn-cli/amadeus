@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "id": "train-status-courier-name",
+  "kind": "impatient",
+  "title": "The caller asks for the courier of a backpack",
+  "goal": "Learn which courier company has your backpack, order 9016.",
+  "instructions": "Speak politely. In your first sentence, give the order ID and ask only for the courier name.",
+  "orders": {
+    "9016": {
+      "status": "in_transit",
+      "item": "Travel Backpack",
+      "carrier": "Delhivery",
+      "eta": "Sunday"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "9016"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "9016"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "Delhivery"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

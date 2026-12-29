@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "id": "train-status-yoga-mat",
+  "kind": "impatient",
+  "title": "The caller asks if a yoga mat was delivered",
+  "goal": "Learn if your yoga mat, order 8245, is already at your house.",
+  "instructions": "Say that you are at the office and cannot look at the door. Give the order ID in your first sentence.",
+  "orders": {
+    "8245": {
+      "status": "delivered",
+      "item": "Yoga Mat",
+      "carrier": "Delhivery",
+      "delivered_on": "Monday morning"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "8245"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "8245"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "delivered"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

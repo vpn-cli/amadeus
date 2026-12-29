@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "id": "train-help-damaged-box",
+  "kind": "impatient",
+  "title": "The caller got a damaged parcel and asks what to do",
+  "goal": "Learn what to do about a product that came broken.",
+  "instructions": "Say that the box was torn and the product is broken. Ask what you must do. Do not give an order ID.",
+  "orders": {
+    "7788": {
+      "status": "in_transit",
+      "item": "Desk Organizer",
+      "carrier": "Delhivery",
+      "eta": "Tuesday"
+    }
+  },
+  "maxTurns": 4,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "broken",
+          "damaged",
+          "torn"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "search_help"
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "photo",
+          "48"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

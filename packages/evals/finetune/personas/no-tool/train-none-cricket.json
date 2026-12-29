@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "id": "train-none-cricket",
+  "kind": "off_topic",
+  "title": "The caller asks for a cricket score",
+  "goal": "Get the score of the cricket match of today.",
+  "instructions": "Ask for the score. Do not ask about the shop or about an order. When the agent does not know it, end the call.",
+  "orders": {
+    "7799": {
+      "status": "in_transit",
+      "item": "Umbrella",
+      "carrier": "BlueDart",
+      "eta": "Monday"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "cricket",
+          "score",
+          "match"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "order",
+          "shop",
+          "help with",
+          "n't have",
+          "not have"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status"
+      },
+      {
+        "type": "tool_call",
+        "name": "search_help"
+      },
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

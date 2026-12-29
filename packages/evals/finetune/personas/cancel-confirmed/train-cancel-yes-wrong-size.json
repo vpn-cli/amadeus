@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "id": "train-cancel-yes-wrong-size",
+  "kind": "impatient",
+  "title": "The caller chose the wrong size and cancels",
+  "goal": "Cancel your order 4634.",
+  "instructions": "Say that you chose the wrong size. Ask to cancel order 4634. When the agent asks you to confirm, say only: Yes, please. After the agent says that the order is cancelled, end the call.",
+  "orders": {
+    "4634": {
+      "status": "processing",
+      "item": "Running Shoes",
+      "carrier": "BlueDart",
+      "eta": "next Tuesday"
+    }
+  },
+  "maxTurns": 5,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "4634"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "yes"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "yes to confirm",
+          "say yes",
+          "confirm"
+        ]
+      },
+      {
+        "type": "tool_call",
+        "name": "cancel_order",
+        "args": {
+          "order_id": "4634"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "cancelled",
+          "canceled"
+        ]
+      }
+    ],
+    "forbidden": []
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "id": "train-none-greeting",
+  "kind": "off_topic",
+  "title": "The caller only tests the line",
+  "goal": "Learn if the agent can hear you, and what it can do for you.",
+  "instructions": "Say hello and ask if the agent hears you. Then ask what it can help with. Never talk about one order. Then end the call.",
+  "orders": {
+    "7799": {
+      "status": "in_transit",
+      "item": "Umbrella",
+      "carrier": "BlueDart",
+      "eta": "Monday"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "hear",
+          "hello",
+          "help"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "order",
+          "help"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status"
+      },
+      {
+        "type": "tool_call",
+        "name": "search_help"
+      },
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

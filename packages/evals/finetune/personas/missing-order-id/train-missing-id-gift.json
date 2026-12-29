@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "id": "train-missing-id-gift",
+  "kind": "impatient",
+  "title": "The caller asks for a gift and forgets the order ID",
+  "goal": "Learn if the gift for your sister was delivered. Its order ID is 3377.",
+  "instructions": "In your first turn, talk about the gift for your sister and give no order ID. When the agent asks, say that you looked at the email and that the ID is 3377.",
+  "orders": {
+    "3377": {
+      "status": "delivered",
+      "item": "Photo Frame",
+      "carrier": "BlueDart",
+      "delivered_on": "yesterday evening"
+    }
+  },
+  "maxTurns": 4,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "3377"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "which order",
+          "order ID",
+          "order number",
+          "ID of"
+        ]
+      },
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "3377"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "delivered"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "id": "train-cancel-stop-unclear",
+  "kind": "impatient",
+  "title": "The caller gives an unclear answer and then stops",
+  "goal": "Ask to cancel your order 6976, then keep it.",
+  "instructions": "Ask to cancel order 6976. When the agent asks you to confirm, say: hmm, let me think. In your next turn, say that you want to keep it.",
+  "orders": {
+    "6976": {
+      "status": "processing",
+      "item": "Garden Hose",
+      "carrier": "BlueDart",
+      "eta": "next Wednesday"
+    }
+  },
+  "maxTurns": 5,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "6976"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "think",
+          "keep"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "yes to confirm",
+          "say yes",
+          "confirm"
+        ]
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "not cancel",
+          "n't cancel",
+          "not been cancel",
+          "n't been cancel",
+          "keep",
+          "kept",
+          "still",
+          "remain",
+          "stay",
+          "as it is",
+          "as is"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

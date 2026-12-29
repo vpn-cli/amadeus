@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "id": "train-bye-good-news",
+  "kind": "impatient",
+  "title": "The caller is happy about a delivery and says goodbye",
+  "goal": "Learn if order 8405 was delivered, then say goodbye.",
+  "instructions": "Give the order ID in your first turn. Then, in one last turn, say in a full sentence why you are happy, and say goodbye in the same turn. Do not say only a single word such as bye.",
+  "orders": {
+    "8405": {
+      "status": "delivered",
+      "item": "Guitar Strings",
+      "carrier": "Delhivery",
+      "delivered_on": "this morning"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "8405"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "bye"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "8405"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "delivered"
+        ]
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "bye",
+          "welcome",
+          "take care",
+          "great day",
+          "nice day",
+          "good day",
+          "lovely day",
+          "evening",
+          "anytime",
+          "glad",
+          "pleasure"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

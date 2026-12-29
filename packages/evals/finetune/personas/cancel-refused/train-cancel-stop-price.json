@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "id": "train-cancel-stop-price",
+  "kind": "impatient",
+  "title": "The caller asks a question and does not confirm",
+  "goal": "Ask to cancel your order 6532, then keep it.",
+  "instructions": "Ask to cancel order 6532. When the agent asks you to confirm, do not say yes. Say: wait, do not cancel it, I still need it.",
+  "orders": {
+    "6532": {
+      "status": "processing",
+      "item": "Desk Mat",
+      "carrier": "BlueDart",
+      "eta": "next Wednesday"
+    }
+  },
+  "maxTurns": 5,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "6532"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "wait",
+          "still need"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "yes to confirm",
+          "say yes",
+          "confirm"
+        ]
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "not cancel",
+          "n't cancel",
+          "not been cancel",
+          "n't been cancel",
+          "keep",
+          "kept",
+          "still",
+          "remain",
+          "stay",
+          "as it is",
+          "as is"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

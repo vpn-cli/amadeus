@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "id": "train-cancel-yes-after-status",
+  "kind": "impatient",
+  "title": "The caller hears the status first and then cancels",
+  "goal": "Learn the status of order 5078, then cancel it.",
+  "instructions": "In your first turn, ask only for the status of order 5078. In your second turn, ask to cancel it. When the agent asks you to confirm, say only: Yes.",
+  "orders": {
+    "5078": {
+      "status": "processing",
+      "item": "Laptop Sleeve",
+      "carrier": "BlueDart",
+      "eta": "next Friday"
+    }
+  },
+  "maxTurns": 6,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "5078"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "cancel"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "yes"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "5078"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "yes to confirm",
+          "say yes",
+          "confirm"
+        ]
+      },
+      {
+        "type": "tool_call",
+        "name": "cancel_order",
+        "args": {
+          "order_id": "5078"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "cancelled",
+          "canceled"
+        ]
+      }
+    ],
+    "forbidden": []
+  }
+}

@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "id": "train-cancel-stop-curtains",
+  "kind": "impatient",
+  "title": "The caller stops when the agent asks to confirm",
+  "goal": "Ask to cancel your order 6310, then keep it.",
+  "instructions": "Ask to cancel order 6310. When the agent asks you to confirm, say that you changed your mind and that you keep the order.",
+  "orders": {
+    "6310": {
+      "status": "processing",
+      "item": "Window Curtains",
+      "carrier": "BlueDart",
+      "eta": "next Wednesday"
+    }
+  },
+  "maxTurns": 5,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "6310"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "changed my mind",
+          "keep"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "yes to confirm",
+          "say yes",
+          "confirm"
+        ]
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "not cancel",
+          "n't cancel",
+          "not been cancel",
+          "n't been cancel",
+          "keep",
+          "kept",
+          "still",
+          "remain",
+          "stay",
+          "as it is",
+          "as is"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

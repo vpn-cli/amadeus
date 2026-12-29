@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "id": "train-cancel-stop-daughter",
+  "kind": "impatient",
+  "title": "The caller learns that a daughter wants the product",
+  "goal": "Ask to cancel your order 6865, then keep it.",
+  "instructions": "Ask to cancel order 6865. When the agent asks you to confirm, say that your daughter wants it after all, so the order can stay.",
+  "orders": {
+    "6865": {
+      "status": "processing",
+      "item": "Drawing Tablet",
+      "carrier": "BlueDart",
+      "eta": "next Wednesday"
+    }
+  },
+  "maxTurns": 5,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "6865"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "daughter"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "yes to confirm",
+          "say yes",
+          "confirm"
+        ]
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "not cancel",
+          "n't cancel",
+          "not been cancel",
+          "n't been cancel",
+          "keep",
+          "kept",
+          "still",
+          "remain",
+          "stay",
+          "as it is",
+          "as is"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

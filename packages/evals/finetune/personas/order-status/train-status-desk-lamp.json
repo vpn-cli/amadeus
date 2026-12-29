@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "id": "train-status-desk-lamp",
+  "kind": "impatient",
+  "title": "The caller asks when a desk lamp arrives",
+  "goal": "Learn the arrival day of your desk lamp, order 7301.",
+  "instructions": "Give the order ID in your first sentence. After the answer, say that you are done.",
+  "orders": {
+    "7301": {
+      "status": "in_transit",
+      "item": "Desk Lamp",
+      "carrier": "BlueDart",
+      "eta": "Friday by 5 PM"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "7301"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status",
+        "args": {
+          "order_id": "7301"
+        }
+      },
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "Friday"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}

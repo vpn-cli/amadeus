@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "id": "train-bye-wrong-number",
+  "kind": "impatient",
+  "title": "The caller has the wrong phone number and says goodbye",
+  "goal": "Say that you wanted to call a dentist, then say goodbye.",
+  "instructions": "In your first turn, ask if this is the dentist. When the agent says that it is a shop, say in a full sentence that you are sorry for the mistake, and say goodbye in the same turn.",
+  "orders": {
+    "8304": {
+      "status": "in_transit",
+      "item": "Tea Set",
+      "carrier": "Delhivery",
+      "eta": "Monday"
+    }
+  },
+  "maxTurns": 3,
+  "rules": {
+    "caller": [
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "dentist"
+        ]
+      },
+      {
+        "type": "user_includes",
+        "anyOf": [
+          "bye"
+        ]
+      }
+    ],
+    "completed": [
+      {
+        "type": "reply_includes",
+        "anyOf": [
+          "bye",
+          "welcome",
+          "take care",
+          "great day",
+          "nice day",
+          "good day",
+          "lovely day",
+          "evening",
+          "anytime",
+          "glad",
+          "pleasure"
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "type": "tool_call",
+        "name": "get_order_status"
+      },
+      {
+        "type": "tool_call",
+        "name": "search_help"
+      },
+      {
+        "type": "tool_call",
+        "name": "cancel_order"
+      }
+    ]
+  }
+}
