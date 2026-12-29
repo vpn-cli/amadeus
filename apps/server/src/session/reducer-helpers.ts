@@ -2,6 +2,7 @@ import { endsWithGoodbye, isGoodbyeOnly } from "../pipeline/closing-turn.js";
 import { isEchoText, isInEchoWindow } from "../pipeline/echo-text.js";
 import { computeHeardPrefix } from "./heard.js";
 import type {
+  AgentAudioText,
   ContinuedReply,
   Effect,
   EndReason,
@@ -344,6 +345,11 @@ export function startGoodbyeReply(
   };
 }
 
+/** The last agent audio with no rest of an interrupted reply ([PROPOSED G37]). */
+function withoutUnfinished(audio: AgentAudioText | null): AgentAudioText | null {
+  return audio === null ? null : { text: audio.text, endedAt: audio.endedAt };
+}
+
 /**
  * Promotes an open capture into a THINKING reply turn ([DECIDED R12, N3, N4]).
  * Shared by Row 13 (STT_FINAL), Row 27 (INTERRUPT with heldFinalText), and Row 28.
@@ -401,6 +407,7 @@ export function startTurn(
     sentence1AudioMs: null,
     replyAudioMsTotal: null,
     continues: null,
+    lastAgentAudio: withoutUnfinished(state.lastAgentAudio),
     closeAfterPlayback: closeEligible && endsWithGoodbye(text),
   };
 
@@ -528,7 +535,7 @@ export function endCaptureWithoutText(
 }
 
 /** Starts the turn that says the rest of a reply, with no LLM request and no user text ([PROPOSED G37]). */
-function startReplyContinuation(
+export function startReplyContinuation(
   state: SessionContext,
   unfinished: UnfinishedReply,
   effects: readonly Effect[],
@@ -747,6 +754,9 @@ export function buildEndedCleanup(state: SessionContext): {
   if (state.closeGracePending) {
     effects.push(cancelTimeoutEffect(state, "close_grace"));
   }
+  if (state.continueReplyPending) {
+    effects.push(cancelTimeoutEffect(state, "continue_reply"));
+  }
 
   const cleared = clearActiveTurnFields(clearCaptureFields(state));
   return {
@@ -759,6 +769,7 @@ export function buildEndedCleanup(state: SessionContext): {
       goodbyeEndReason: null,
       closeRequested: false,
       closeGracePending: false,
+      continueReplyPending: false,
     },
     effects,
   };

@@ -8,7 +8,7 @@ import {
   PolicyVadSegmenter,
   type TurnScoreSource,
 } from "../../vad/policy-segmenter.js";
-import { computePrerollStartSeq } from "../../vad/preroll.js";
+import { computePrerollStartSeq, type CachedMicFrame } from "../../vad/preroll.js";
 import { TurnDetectorController } from "../turn-detector-controller.js";
 import type {
   RuntimeExecutorContext,
@@ -23,7 +23,7 @@ import type {
 
 /** Makes the turn detector state of a call. */
 export function createTurnDetectorState(): TurnDetectorRuntimeState {
-  return { controller: null, closed: false, errorReported: false };
+  return { controller: null, closed: false, errorReported: false, lastFrame: null, turnId: null };
 }
 
 function errorMessage(error: unknown): string {
@@ -133,23 +133,43 @@ export async function openPolicyVadSegmenter(
 /**
  * Starts the detector turn (effect burst_stt_preroll). The detector gets the
  * same pre-roll frames as the STT session, also if no STT session is open.
+ *
+ * At a second speech start of the same turn, the session keeps the audio of the
+ * turn and gets only the frames that it does not have. This is only for a capture
+ * that started in LISTENING. The earlier audio of a playback capture can be the
+ * echo of the agent, so each speech start of such a capture starts new audio.
  */
 export function runStartTurnDetector(
   ctx: RuntimeExecutorContext,
   turnId: number,
 ): void {
-  const controller = ctx.turnDetectorState?.controller;
-  if (!controller) {
+  const state = ctx.turnDetectorState;
+  const controller = state?.controller;
+  if (!state || !controller) {
     return;
   }
-  let frames: Uint8Array[] = [];
+  const { lastFrame } = state;
+  const isResumed =
+    lastFrame?.turnId === turnId && ctx.getState().captureOrigin === "listening";
+  const newFrom = isResumed ? lastFrame.seq + 1 : 0;
+  let entries: readonly CachedMicFrame[] = [];
   try {
     const fromSeq = computePrerollStartSeq(ctx.getLastSpeechStartSeq());
-    frames = ctx.burstPrerollFrom(fromSeq).map((entry) => entry.frame);
+    entries = ctx.burstPrerollFrom(Math.max(fromSeq, newFrom));
   } catch {
-    frames = [];
+    entries = [];
   }
-  controller.startTurn(turnId, frames);
+  state.turnId = turnId;
+  const frames = entries.map((entry) => entry.frame);
+  if (isResumed) {
+    controller.resumeTurn(turnId, frames);
+  } else {
+    controller.startTurn(turnId, frames);
+  }
+  const last = entries.at(-1);
+  if (last !== undefined) {
+    state.lastFrame = { turnId, seq: last.seq };
+  }
 }
 
 /** Gives one mic frame of the turn to the detector (effect feed_stt). */
@@ -157,13 +177,13 @@ export function runFeedTurnDetector(
   ctx: RuntimeExecutorContext,
   micSeq: number,
 ): void {
-  const controller = ctx.turnDetectorState?.controller;
-  if (!controller) {
+  const state = ctx.turnDetectorState;
+  if (!state?.controller) {
     return;
   }
   const frame = ctx.getMicFrame(micSeq);
-  if (frame) {
-    controller.pushFrame(frame);
+  if (frame && state.controller.pushFrame(frame) && state.turnId !== null) {
+    state.lastFrame = { turnId: state.turnId, seq: micSeq };
   }
 }
 

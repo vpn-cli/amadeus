@@ -245,7 +245,7 @@ With no `SilenceEndDecider`, the segmenter gives the events of today. `apps/serv
 `TurnDetectorController` (`apps/server/src/runtime/turn-detector-controller.ts`) uses the detector session of the call:
 
 - The runtime calls `open()` at the start of a call and `close()` at the end of the call.
-- The controller calls `startTurn` at the start of a user turn.
+- The controller calls `startTurn` at the start of a user turn. It does not call it again when the user speaks after a pause in a turn that started in `LISTENING`.
 - It calls `push` for each mic frame of the turn only if `capabilities.audio` is true. The text-rule detector has `capabilities.audio` false.
 - At a silent window, it starts a score call only if no score call is open. Thus a turn has a maximum of 1 open score call.
 - Each score call gets the turn ID, the newest partial transcript and the silence time. The transcript is the finals of the turn, then the newest partial.

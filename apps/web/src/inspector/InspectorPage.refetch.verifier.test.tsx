@@ -95,7 +95,7 @@ describe("InspectorPage: a late summary (verifier, S3)", () => {
 
     await advance(60_000);
     expect(paths.filter((p) => p === "")).toHaveLength(2);
-    expect(paths.filter((p) => p === "/cost")).toHaveLength(1);
+    expect(paths.filter((p) => p === "/cost")).toHaveLength(2);
   });
 
   it.each<[string, () => Promise<SessionDataResponse>]>([

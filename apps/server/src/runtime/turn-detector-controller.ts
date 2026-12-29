@@ -103,7 +103,20 @@ export class TurnDetectorController implements TurnScoreSource {
       .join(" ");
   }
 
+  /** Starts the audio of a turn. The session clears the audio that it has. */
   startTurn(turnId: number, prerollFrames: readonly Uint8Array[]): void {
+    this.#startSpeech(turnId, prerollFrames, true);
+  }
+
+  /**
+   * A second speech start of the turn, after a pause. The session keeps the audio of the turn, so
+   * `newFrames` has only the frames that the session does not have.
+   */
+  resumeTurn(turnId: number, newFrames: readonly Uint8Array[]): void {
+    this.#startSpeech(turnId, newFrames, false);
+  }
+
+  #startSpeech(turnId: number, frames: readonly Uint8Array[], isNewAudio: boolean): void {
     if (this.#closed || this.#failed) {
       return;
     }
@@ -115,9 +128,11 @@ export class TurnDetectorController implements TurnScoreSource {
     }
     this.#activeTurnId = turnId;
     try {
-      this.#session.startTurn(turnId);
+      if (isNewAudio) {
+        this.#session.startTurn(turnId);
+      }
       if (this.#audio) {
-        for (const frame of prerollFrames) {
+        for (const frame of frames) {
           if (this.#failed) {
             return;
           }
@@ -129,14 +144,17 @@ export class TurnDetectorController implements TurnScoreSource {
     }
   }
 
-  pushFrame(frame: Uint8Array): void {
+  /** Gives the frame to the session. The result is false if the session did not get it, for example between 2 speech parts. */
+  pushFrame(frame: Uint8Array): boolean {
     if (!this.#audio || !this.#canCall()) {
-      return;
+      return false;
     }
     try {
       this.#session.push?.(frame);
+      return true;
     } catch (error) {
       this.#fail(error);
+      return false;
     }
   }
 

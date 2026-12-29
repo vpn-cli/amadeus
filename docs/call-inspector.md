@@ -51,7 +51,7 @@ The page sends no request to `GET /sessions/<id>/summary`.
 The server can store the summary after the load of the page. Thus, for a null summary, the page sends one second `GET /sessions/<id>` 3000 ms after the load.
 The delay is `SUMMARY_REFETCH_DELAY_MS` in `apps/web/src/call/session-data.ts`. The saved transcript view uses the same value.
 
-- If the second request gives a summary, the page shows it in the place of the short line. The turns, the cost and the audio replay stay.
+- If the second request gives a summary, the page shows it in the place of the short line. The turns and the audio replay stay. The page also loads the cost again one time, because the cost now includes the summary request. If this load gives no cost, the earlier result stays.
 - If the second request fails or gives null again, the page does not change and shows no alert.
 - After the second request, the page sends no more session requests. For a body with no key `summary`, it sends no second session request.
 - When the page closes, it stops the timer. If the second request is open, the page stops that request.
@@ -198,7 +198,7 @@ The position is not more than `end_ms` of the turn.
 - The cost uses the list prices of the price table. It is not a bill of a provider. See [call-cost.md](call-cost.md).
 - The cost includes the LLM request of the call summary. The page does not mark the row of this request. The request is in the LLM row of its adapter and model.
 - An LLM request that ends with no usage report adds no tokens, so the cost can be too low. The LLM row shows the count of these requests. See [call-cost.md](call-cost.md).
-- The page loads the cost one time. Thus the cost can lack the LLM request of a summary that the server stores later.
+- The page loads the cost again only when its second session request gives a summary. If the second cost request fails, the cost can lack the LLM request of the summary.
 - If the server stores the summary after the second session request, the page does not show it. Open the page again to see it.
 - README.md still says that the call inspector is not done. This task did not change README.md.
 
