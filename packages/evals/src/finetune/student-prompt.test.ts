@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveToolProfile } from "../runner/tool-profile.js";
-import { STUDENT_PROMPT_MAX_CHARS, STUDENT_SYSTEM_PROMPT, systemPromptChars } from "./student-prompt.js";
+import { STUDENT_PROMPT_MAX_CHARS, STUDENT_SYSTEM_PROMPT, studentSystemPrompt, systemPromptChars } from "./student-prompt.js";
 
 describe("the student prompt", () => {
   it("has a maximum of 800 characters and is ASCII", () => {
@@ -20,6 +20,13 @@ describe("the student prompt", () => {
       "Call cancel_order only if your last reply asked this and the user said yes.",
     );
     expect(STUDENT_SYSTEM_PROMPT).toContain("only when the tool result says so");
+  });
+
+  it("does not name an optional tool that the session does not have", () => {
+    const prompt = studentSystemPrompt({ helpSearch: false, actionTool: false });
+    expect(prompt).toContain("get_order_status");
+    expect(prompt).not.toMatch(/search_help|cancel_order/);
+    expect(studentSystemPrompt({ helpSearch: true, actionTool: false })).not.toContain("cancel_order");
   });
 
   it("names each tool of the voice-v4 profile", () => {

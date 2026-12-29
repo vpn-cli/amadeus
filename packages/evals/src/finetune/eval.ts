@@ -5,7 +5,7 @@ import { resolveToolProfile } from "../runner/tool-profile.js";
 import type { Scenario, ScenarioCheckType } from "../scenario.js";
 import { median, percentileNearestRank } from "../turn-taking/stats.js";
 import { TEACHER_PROMPT_VERSION, teacherSessionConfig, TRAINING_TOOLS } from "./generate.js";
-import { STUDENT_SYSTEM_PROMPT } from "./student-prompt.js";
+import { STUDENT_SYSTEM_PROMPT, studentSystemPrompt } from "./student-prompt.js";
 
 /**
  * The eval of a local model for `finetune eval`: the tool-call cases of an eval set, one time with the
@@ -157,8 +157,10 @@ export async function evalPrompt(options: LocalEvalOptions): Promise<PromptEvalR
       config: teacherSessionConfig(adapter.model),
       promptVersion: TEACHER_PROMPT_VERSION,
       pacing: options.pacing,
-      // The full prompt comes from the tool profile of the scenario, as in a real call.
-      ...(prompt === "student" ? { systemPrompt } : {}),
+      // Each prompt has the text only of the tools of the scenario. The runner makes the full prompt.
+      ...(prompt === "student"
+        ? { systemPrompt: studentSystemPrompt(scenario.tools ?? { helpSearch: false, actionTool: false }) }
+        : {}),
     });
     scenario.turns.forEach((turn, index) => {
       if (!isToolCase(turn)) {

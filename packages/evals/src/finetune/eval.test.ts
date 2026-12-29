@@ -1,5 +1,4 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { FakeLlmAdapter, type ScriptedLlmResponse } from "@amadeus/server/src/adapters/fakes/fake-llm.js";
 import type { LlmAdapter, LlmMessage } from "@amadeus/server/src/adapters/types.js";
 import { afterEach, describe, expect, it } from "vitest";
@@ -110,6 +109,24 @@ describe("evalPrompt", () => {
     expect(evalSystemPrompt("student")).toBe(STUDENT_SYSTEM_PROMPT);
   });
 
+  it("gives a scenario with no optional tools the student prompt with no text about them", async () => {
+    const adapter = scripted(agent);
+    const noTools: Scenario = { ...scenario };
+    delete noTools.tools;
+    await evalPrompt({
+      adapter,
+      scenarios: [noTools],
+      prompt: "student",
+      coldRuns: 0,
+      nonce: () => "n",
+      now: () => 0,
+      pacing: "virtual",
+    });
+    const call = adapter.recordedCalls[0];
+    expect(call?.tools.map(({ name }) => name)).toEqual(["get_order_status"]);
+    expect(call?.messages[0]?.content).not.toMatch(/search_help|cancel_order/);
+  });
+
   it("prints the pass rate, the times and the tokens with their n", () => {
     const values = { n: 4, median: 950, p90: 1000.25 };
     expect(
@@ -166,12 +183,14 @@ async function startServer(toolCalls: boolean): Promise<{ readonly url: string; 
     });
   });
   server = created;
-  // fetch refuses some ports. All of them are below 10081, so the test does not use such a port.
+  // fetch refuses some ports below 10081, and port 0 can give one of them. So the test selects a high port.
   let port = 0;
-  while (port <= 10_080) {
-    if (created.listening) await new Promise((resolve) => created.close(resolve));
-    await new Promise<void>((resolve) => created.listen(0, "127.0.0.1", resolve));
-    port = (created.address() as AddressInfo).port;
+  while (!created.listening) {
+    port = 20_000 + Math.floor(Math.random() * 20_000);
+    await new Promise<void>((resolve) => {
+      created.once("error", () => { resolve(); });
+      created.listen(port, "127.0.0.1", resolve);
+    });
   }
   return { url: `http://127.0.0.1:${port}/v1`, auth };
 }
