@@ -2,7 +2,14 @@
  * Replays recorded calls through the client code and measures the echo guard and the echo mask.
  *
  * Run (local only, no key and no network):
- *   pnpm -C apps/web echo:replay -- <record folder> <labels file> [session id ...]
+ *   pnpm -C apps/web echo:replay -- <record folder> <labels file> [session id ...] [option ...]
+ *
+ * Options:
+ *   --first-reply      each reply with an echo or a caller is the first reply of a new call. It shows
+ *                      how the client learns the delay of the echo.
+ *   --hint=<ms>        the browser has this echo delay of an earlier call.
+ *   --delay-shift=<ms> the echo comes this time later (or earlier, for a value below 0).
+ *   --noise=<dBFS>     adds a noise with this level to the mic, for example a loud room.
  *
  * The record folder holds the files of CALL_RECORD (docs/call-record.md). They stay on this
  * computer. The labels file says who spoke, for each session:
@@ -52,11 +59,38 @@ function readPcm(file: string): Int16Array {
   return new Int16Array(new Uint8Array(bytes.subarray(from, from + ((bytes.length - from) & ~1))).buffer);
 }
 
+/** A noise with more energy in the low frequencies, as the noise of a room (seeded). */
+function addNoise(mic: Int16Array, levelDbfs: number): Int16Array {
+  let state = 11;
+  let low = 0;
+  const noise = Float32Array.from(mic, () => {
+    state = (state * 48271) % 2147483647;
+    low += 0.2 * (state / 1073741823 - 1 - low);
+    return low;
+  });
+  const rms = Math.sqrt(noise.reduce((sum, s) => sum + s * s, 0) / noise.length);
+  const gain = (32768 * 10 ** (levelDbfs / 20)) / rms;
+  return mic.map((s, i) => Math.max(-32768, Math.min(32767, Math.round(s + gain * noise[i]!))));
+}
+
 const overlaps = (ranges: ReadonlyArray<readonly [number, number]>, from: number, to: number) =>
   ranges.some(([a, b]) => a < to && b > from);
 
 async function main(): Promise<void> {
-  const [folder, labelsFile, ...only] = process.argv.slice(2).filter((arg) => arg !== "--");
+  const args = process.argv.slice(2).filter((arg) => arg !== "--");
+  const [folder, labelsFile, ...only] = args.filter((arg) => !arg.startsWith("--"));
+  const option = (name: string): number | null => {
+    const arg = args.find((a) => a.startsWith(`--${name}=`));
+    const value = arg === undefined ? null : Number(arg.slice(name.length + 3));
+    if (value !== null && !Number.isFinite(value)) {
+      throw new Error(`--${name} must be a number`);
+    }
+    return value;
+  };
+  const isFirstReplyMode = args.includes("--first-reply");
+  const hintMs = option("hint");
+  const delayShiftMs = option("delay-shift") ?? 0;
+  const noiseDbfs = option("noise");
   if (folder === undefined || labelsFile === undefined) {
     throw new Error("usage: echo:replay -- <record folder> <labels file> [session id ...]");
   }
@@ -92,7 +126,8 @@ async function main(): Promise<void> {
       const record = JSON.parse(readFileSync(path.join(folder, `${id}.json`), "utf8")) as {
         turns: RecordTurn[];
       };
-      const mic = readPcm(path.join(folder, `${id}.mic.wav`));
+      const rawMic = readPcm(path.join(folder, `${id}.mic.wav`));
+      const mic = noiseDbfs === null ? rawMic : addNoise(rawMic, noiseDbfs);
       const agent = Float32Array.from(
         new BoxDecimator(24000 / ECHO_SAMPLE_RATE).process(readPcm(path.join(folder, `${id}.agent.wav`))),
         (s) => s / 32768,
@@ -103,7 +138,8 @@ async function main(): Promise<void> {
       }
       const heard = record.turns.filter((t) => t.agent !== null && t.agent_at_mic_ms !== null);
       const replies = heard.map((turn, i) => {
-        const startMs = turn.agent_at_mic_ms!;
+        // A sound that the agent played earlier has an echo with a longer delay.
+        const startMs = Math.max(0, turn.agent_at_mic_ms! - delayShiftMs);
         const from = Math.round(turn.agent!.start_ms * perMs);
         const length = Math.round((turn.played_ms ?? 0) * perMs);
         const at = Math.round(startMs * perMs);
@@ -122,6 +158,72 @@ async function main(): Promise<void> {
         };
       });
 
+      // A stop is false when the caller did not speak in the 700 ms before it.
+      const isFalse = (stop: { atMs: number }) =>
+        !overlaps(label.caller, stop.atMs - 700, stop.atMs);
+
+      if (isFirstReplyMode) {
+        const total = { runs: 0, falseStops: 0, kept: 0, real: 0, echoMs: 0, micEchoMs: 0 };
+        const lateMs: number[] = [];
+        for (const [i, reply] of replies.entries()) {
+          const nextMs = replies[i + 1]?.startMs ?? Infinity;
+          const lastMs = (replies[i - 1]?.playedEndMs ?? -ECHO_TAIL_MS) + ECHO_TAIL_MS;
+          const fromMs = 20 * Math.ceil(Math.min(reply.startMs, Math.max(0, lastMs, reply.startMs - 1000)) / 20);
+          const toMs = Math.min(nextMs, reply.playedEndMs + ECHO_TAIL_MS + 500, mic.length / 16);
+          const part = played.slice(fromMs * perMs, toMs * perMs);
+          part.fill(0, 0, Math.max(0, Math.round((reply.startMs - fromMs) * perMs)));
+          const partMic = mic.slice(fromMs * 16, toMs * 16);
+          const isReal = reply.interrupted && !label.falseStops.includes(reply.turnId);
+          const notes: string[] = [];
+          for (const offsetMs of OFFSETS_MS) {
+            const run = await replayCall({
+              mic: partMic.slice(offsetMs * 16),
+              played: part.subarray(offsetMs * perMs),
+              replies: [
+                {
+                  turnId: reply.turnId,
+                  startMs: reply.startMs - fromMs - offsetMs,
+                  endMs: reply.endMs - fromMs - offsetMs,
+                },
+              ],
+              vad: model.createVad(),
+              storedEchoDelayMs: hintMs,
+            });
+            const stop = run.stops[0];
+            const atMs = stop === undefined ? null : stop.atMs + fromMs + offsetMs;
+            const isFalseStop = atMs !== null && isFalse({ atMs });
+            const isKept = isReal && atMs !== null && !isFalseStop;
+            total.runs += 1;
+            total.real += isReal ? 1 : 0;
+            total.falseStops += isFalseStop ? 1 : 0;
+            total.kept += isKept ? 1 : 0;
+            if (isKept) {
+              lateMs.push(Math.round(atMs - reply.playedEndMs));
+            }
+            notes.push(atMs === null ? "-" : `${isFalseStop ? "FALSE" : "caller"}@+${Math.round(atMs - reply.startMs)}`);
+            if (offsetMs === 0) {
+              const micSpeech = await model.speechProbabilities(partMic);
+              const sentSpeech = await model.speechProbabilities(run.sent);
+              micSpeech.forEach((p, w) => {
+                const at = fromMs + w * VAD_FRAME_MS;
+                if (at >= reply.startMs && !overlaps(label.caller, at, at + VAD_FRAME_MS)) {
+                  total.micEchoMs += p >= SPEECH_PROBABILITY ? VAD_FRAME_MS : 0;
+                  total.echoMs += (sentSpeech[w] ?? 0) >= SPEECH_PROBABILITY ? VAD_FRAME_MS : 0;
+                }
+              });
+            }
+          }
+          console.log(`  T${reply.turnId}: ${notes.join(" | ")}`);
+        }
+        lateMs.sort((a, b) => a - b);
+        console.log(
+          `FIRST-REPLY ${id.slice(0, 8)}: false stops ${total.falseStops} in ${total.runs} runs (${replies.length} replies); ` +
+            `real interruptions kept ${total.kept} of ${total.real}, median ${lateMs[lateMs.length >> 1] ?? "-"} ms after the recorded stop; ` +
+            `echo sent as speech ${total.echoMs} ms (in the mic: ${total.micEchoMs} ms); ${((performance.now() - startedAt) / 1000).toFixed(1)} s`,
+        );
+        continue;
+      }
+
       const runs: CallReplay.ReplayResult[] = [];
       for (const offsetMs of OFFSETS_MS) {
         const run = await replayCall({
@@ -133,14 +235,12 @@ async function main(): Promise<void> {
             endMs: r.endMs - offsetMs,
           })),
           vad: model.createVad(),
+          storedEchoDelayMs: hintMs,
         });
         runs.push({ ...run, stops: run.stops.map((s) => ({ ...s, atMs: s.atMs + offsetMs })) });
       }
       const result = runs[0]!;
 
-      // A stop is false when the caller did not speak in the 700 ms before it.
-      const isFalse = (stop: { atMs: number }) =>
-        !overlaps(label.caller, stop.atMs - 700, stop.atMs);
       const real = replies.filter((r) => r.interrupted && !label.falseStops.includes(r.turnId));
       const stopsOf = runs.map((run) => {
         const kept = real.flatMap((r) => {
