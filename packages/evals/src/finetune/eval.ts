@@ -77,7 +77,7 @@ export interface RequestMeasure {
  * Measures each request of an adapter. The server adapter gives a tool call only when the call is
  * complete, so the time of a tool call is not a first-token time.
  */
-function measured(inner: LlmAdapter, now: () => number, measures: RequestMeasure[]): LlmAdapter {
+export function measuredAdapter(inner: LlmAdapter, now: () => number, measures: RequestMeasure[]): LlmAdapter {
   async function* stream(...args: Parameters<LlmStreamWithMeta>): AsyncGenerator<LlmStreamEvent> {
     const start = now();
     let first: { readonly ms: number; readonly text: boolean } | null = null;
@@ -138,7 +138,7 @@ export async function evalPrompt(options: LocalEvalOptions): Promise<PromptEvalR
   const { toolDefinitions } = resolveToolProfile(TRAINING_TOOLS, TEACHER_PROMPT_VERSION);
 
   const cold: RequestMeasure[] = [];
-  const coldAdapter = measured(adapter, now, cold);
+  const coldAdapter = measuredAdapter(adapter, now, cold);
   for (let run = 0; run < options.coldRuns; run += 1) {
     // A different start of the prompt removes the prompt cache of the server for the full request.
     const messages = requestMessages(`Call ${options.nonce()}.\n${systemPrompt}`, "Hello, can you hear me?");
@@ -148,7 +148,7 @@ export async function evalPrompt(options: LocalEvalOptions): Promise<PromptEvalR
   }
 
   const measures: RequestMeasure[] = [];
-  const evalAdapter = measured(adapter, now, measures);
+  const evalAdapter = measuredAdapter(adapter, now, measures);
   const failures: string[] = [];
   let cases = 0;
   for (const scenario of options.scenarios.filter(({ turns }) => turns.some(isToolCase))) {

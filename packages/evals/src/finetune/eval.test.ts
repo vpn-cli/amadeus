@@ -6,7 +6,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { reply } from "../report/testing.js";
 import type { Scenario } from "../scenario.js";
 import { runFinetuneCli } from "./cli.js";
-import { evalPrompt, evalSystemPrompt, formatPromptEval, probeToolCalls } from "./eval.js";
+import {
+  evalPrompt,
+  evalSystemPrompt,
+  formatPromptEval,
+  measuredAdapter,
+  probeToolCalls,
+  type RequestMeasure,
+} from "./eval.js";
 import type { FinetuneIo } from "./io.js";
 import { createDataRunAdapter } from "./live-adapters.js";
 import { STUDENT_SYSTEM_PROMPT } from "./student-prompt.js";
@@ -205,19 +212,17 @@ describe("finetune eval", () => {
       baseUrl: url,
     });
     expect(await probeToolCalls(adapter)).toBeNull();
-    const result = await evalPrompt({
-      adapter,
-      scenarios: [{ ...scenario, turns: scenario.turns.slice(0, 1) }],
-      prompt: "student",
-      coldRuns: 1,
-      nonce: () => "n1",
-      now: () => performance.now(),
-      pacing: "real",
-    });
-    // The mock gives order 5120, and the case needs order 7301.
-    expect(result).toMatchObject({ passed: 0, cases: 1, promptTokens: { n: 2, median: 321, p90: 321 } });
-    expect(result.coldFirstToken.n).toBe(1);
-    expect(auth).toEqual([undefined, undefined, undefined, undefined]);
+    const measures: RequestMeasure[] = [];
+    const measured = measuredAdapter(adapter, () => performance.now(), measures);
+    for (const content of ["Where is my order?", "Hello."]) {
+      const stream = measured.stream([{ role: "user", content }], [], new AbortController().signal);
+      for await (const event of stream) void event;
+    }
+    expect(measures).toEqual([
+      { firstTokenMs: null, promptTokens: 321 },
+      { firstTokenMs: expect.any(Number) as number, promptTokens: 321 },
+    ]);
+    expect(auth).toEqual([undefined, undefined, undefined]);
   });
 
   it("runs the agent-tools set with the 2 prompts", async () => {
