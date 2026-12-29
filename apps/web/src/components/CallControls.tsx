@@ -1,4 +1,6 @@
 import type { ConnectionStatus } from "../call/useVoiceCall.js";
+import type { RefusalView } from "../call/refusal.js";
+import { RefusalNotice } from "./RefusalNotice.js";
 import { buttonPrimary, buttonSecondary } from "./ui.js";
 
 export interface CallControlsProps {
@@ -6,6 +8,8 @@ export interface CallControlsProps {
   readonly connectionStatus: ConnectionStatus;
   readonly errorMessage: string | null;
   readonly errorRecoverable?: boolean;
+  /** Why the last start failed. It takes the place of the start button and of the error text. */
+  readonly refusal?: RefusalView | null;
   readonly onStartCall: () => void;
   readonly onEndCall: () => void;
   readonly onDismissError?: () => void;
@@ -16,6 +20,7 @@ export function CallControls({
   connectionStatus,
   errorMessage,
   errorRecoverable = false,
+  refusal = null,
   onStartCall,
   onEndCall,
   onDismissError,
@@ -36,6 +41,8 @@ export function CallControls({
         >
           End Call
         </button>
+      ) : refusal !== null ? (
+        <RefusalNotice view={refusal} onRetry={onStartCall} />
       ) : (
         <button
           type="button"
@@ -54,7 +61,7 @@ export function CallControls({
         </p>
       )}
 
-      {errorMessage && (
+      {errorMessage && refusal === null && (
         <div
           role={errorRecoverable ? "status" : "alert"}
           data-testid="error-banner"

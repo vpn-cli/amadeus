@@ -150,7 +150,7 @@ describe("useInspectorData: one second session request for a null summary (verif
     ["ok", OK_SUMMARY],
     ["failed", FAILED_SUMMARY],
     ["skipped", SKIPPED_SUMMARY],
-  ])("replaces the session state by the second body with a summary of status %s, and keeps the record and the cost", async (_status, summary) => {
+  ])("replaces the session state by the second body with a summary of status %s, keeps the record, and loads the cost again one time", async (_status, summary) => {
     const m = mockFetcher([() => session(null), () => session(summary)]);
     const { result, states } = await loadHook(m.fetcher);
     const before = result.current;
@@ -160,13 +160,14 @@ describe("useInspectorData: one second session request for a null summary (verif
     await settle();
     expect(result.current.session).toEqual({ kind: "loaded", data: { ...INSPECTOR_SESSION, summary } });
     expect(result.current.record).toBe(before.record);
-    expect(result.current.cost).toBe(before.cost);
+    expect(result.current.cost).toEqual(before.cost);
     // The page never goes back to the state loading.
     expect((states as Array<{ kind: string }>).slice(states.indexOf(before.session)).every((s) => s.kind === "loaded")).toBe(true);
 
     await advance(LONG_MS);
     expect(m.count("")).toBe(2);
-    expect(m.count("/cost")).toBe(1);
+    expect(m.count("/cost")).toBe(2);
+    expect(m.count("/record")).toBe(1);
   });
 
   it.each<[string, () => Answer]>([
@@ -193,6 +194,7 @@ describe("useInspectorData: one second session request for a null summary (verif
     expect(result.current.record).toBe(before.record);
     expect(result.current.cost).toBe(before.cost);
     expect(states).toHaveLength(renders);
+    expect(m.count("/cost")).toBe(1);
     for (const spy of spies) {
       expect(spy).not.toHaveBeenCalled();
     }
@@ -223,6 +225,82 @@ describe("useInspectorData: one second session request for a null summary (verif
     expect(result.current.session).toEqual({ kind: "loaded", data: { ...INSPECTOR_SESSION, summary: OK_SUMMARY } });
     expect(result.current.cost).toEqual({ kind: "pending" });
     expect(result.current.record).toEqual({ kind: "pending" });
+  });
+});
+
+describe("useInspectorData: the second cost request after a late summary", () => {
+  const FIRST = COST_KNOWN;
+  const SECOND = { ...COST_KNOWN, total_usd: 0.0031 };
+  const ready = (cost: unknown) => ({ kind: "ready", cost });
+  const lateSummary = [() => session(null), () => session(OK_SUMMARY)];
+
+  /** The answers of /cost in sequence. */
+  function costs(...answers: readonly (() => Answer)[]) {
+    let used = 0;
+    return { "/cost": () => answers[used++]!() };
+  }
+
+  it("shows the second cost in the place of the first, and never the state pending again", async () => {
+    const second = deferred();
+    const m = mockFetcher(lateSummary, costs(() => response(200, FIRST), () => second.promise));
+    const { result } = await loadHook(m.fetcher);
+    await advance(DELAY_MS);
+    await settle();
+    expect(result.current.session).toMatchObject({ data: { summary: OK_SUMMARY } });
+    expect(result.current.cost).toEqual(ready(FIRST));
+    second.resolve(response(200, SECOND));
+    await settle();
+    expect(result.current.cost).toEqual(ready(SECOND));
+  });
+
+  it.each<[string, () => Answer]>([
+    ["HTTP 500", () => response(500, { error: "internal" })],
+    ["HTTP 404", () => response(404, { error: "not_found" })],
+    ["a rejected request", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["a body that is no cost", () => response(200, { total: "x" })],
+  ])("keeps the first cost when the second cost request gives %s", async (_label, second) => {
+    const m = mockFetcher(lateSummary, costs(() => response(200, FIRST), second));
+    const { result } = await loadHook(m.fetcher);
+    const before = result.current.cost;
+    await advance(DELAY_MS);
+    await settle();
+    expect(m.count("/cost")).toBe(2);
+    expect(result.current.cost).toBe(before);
+  });
+
+  it("does not replace the second cost by a first cost that comes later", async () => {
+    const first = deferred();
+    const m = mockFetcher(lateSummary, costs(() => first.promise, () => response(200, SECOND)));
+    const { result } = await loadHook(m.fetcher);
+    await advance(DELAY_MS);
+    await settle();
+    expect(result.current.cost).toEqual(ready(SECOND));
+    first.resolve(response(200, FIRST));
+    await settle();
+    expect(result.current.cost).toEqual(ready(SECOND));
+  });
+
+  it("shows a first cost that comes after a second cost request that failed", async () => {
+    const first = deferred();
+    const m = mockFetcher(lateSummary, costs(() => first.promise, () => response(500)));
+    const { result } = await loadHook(m.fetcher);
+    await advance(DELAY_MS);
+    await settle();
+    expect(result.current.cost).toEqual({ kind: "pending" });
+    first.resolve(response(200, FIRST));
+    await settle();
+    expect(result.current.cost).toEqual(ready(FIRST));
+  });
+
+  it("aborts the open second cost request at unmount", async () => {
+    const m = mockFetcher(lateSummary, costs(() => response(200, FIRST), () => deferred().promise));
+    const { unmount } = await loadHook(m.fetcher);
+    await advance(DELAY_MS);
+    await settle();
+    const { signal } = m.calls.filter((call) => call.path === "/cost")[1]!;
+    expect(signal.aborted).toBe(false);
+    unmount();
+    expect(signal.aborted).toBe(true);
   });
 });
 

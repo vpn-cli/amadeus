@@ -21,6 +21,7 @@ function callResult(overrides: Partial<UseVoiceCallResult>): UseVoiceCallResult 
     endReason: null,
     errorMessage: null,
     errorRecoverable: false,
+    refusal: null,
     outputMuted: false,
     captions: [],
     activeTool: null,

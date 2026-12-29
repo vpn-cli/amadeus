@@ -291,7 +291,7 @@ The server stores the usage of the summary request with the call. Thus the secon
 - The transcript and the summary do not wait for the cost.
 - A new cost request, a new call or a close of the page stops an open cost request.
 
-The call inspector sends one cost request for each load of the page that gives the saved session. Its second session request for a null summary does not load the cost again.
+The call inspector sends one cost request for each load of the page that gives the saved session. If its second session request gives a summary, it sends one second cost request. If that request gives no cost, the earlier result stays.
 
 ### Session token in the URL
 
@@ -350,7 +350,7 @@ On 2026-12-29, `pnpm -C apps/web exec vitest run src/call src/components src/ins
 - `call-cost.test.ts`: the texts of the total and of the cost for each minute.
 - `SavedCallCost.test.tsx`: the 3 states of the call screen.
 - `CallCost.no-usage.verifier.test.tsx`: the count of the LLM requests with no usage.
-- `useInspectorData.refetch.verifier.test.ts`: one cost request and a maximum of 2 session requests for each load of the call inspector that gives the saved session.
+- `useInspectorData.refetch.verifier.test.ts`: a maximum of 2 session requests for each load of the call inspector that gives the saved session. A second cost request goes out only after a late summary.
 
 `apps/web/src/App.saved-cost.test.tsx` is not in this command. It proves that the panel comes after the transcript view and before the button 'Open call inspector'.
 
@@ -366,7 +366,7 @@ At 390 x 844, it requires that the box of the cost lines has no sideways scroll.
 ### Limits of the cost in the web client
 
 - If the server stores the summary after the second session request, the cost on the call screen can lack the summary request. Click 'View transcript' again to load the cost again.
-- The call inspector loads the cost one time. Open the page again to load the cost again.
+- The call inspector loads the cost again only after a late summary. If the summary comes after its second session request, open the page again.
 - The cost uses the list prices of the price table. It is not a bill of a provider.
 - The demo adapters and the fake adapters have no price in the price table. Thus the total of a call with these adapters is unknown.
 - The delay of 3000 ms is a design value. It is not measured.

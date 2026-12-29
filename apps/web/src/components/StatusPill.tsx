@@ -6,6 +6,8 @@ export interface StatusPillProps {
   readonly serverState: SessionState;
   readonly sessionId: string | null;
   readonly endReason: EndReason | null;
+  /** True if the last start of a call failed before the call began. */
+  readonly refused?: boolean;
 }
 
 const CONNECTION_LABELS: Record<ConnectionStatus, string> = {
@@ -52,6 +54,7 @@ export function StatusPill({
   serverState,
   sessionId,
   endReason,
+  refused = false,
 }: StatusPillProps) {
   const live = connectionStatus === "connected";
   return (
@@ -61,7 +64,9 @@ export function StatusPill({
         data-testid="status-headline"
         className="text-2xl font-semibold tracking-tight text-text"
       >
-        {statusHeadline(connectionStatus, serverState)}
+        {refused && connectionStatus === "disconnected"
+          ? "Call not started"
+          : statusHeadline(connectionStatus, serverState)}
       </p>
 
       <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-xs">

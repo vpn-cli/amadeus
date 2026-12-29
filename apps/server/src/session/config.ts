@@ -74,6 +74,13 @@ export const DEFAULT_LLM_MODELS: readonly LlmModelEntry[] = parseLlmModels([
   },
 ]);
 
+/**
+ * G37: the silence after an INTERRUPT that shows a false interruption. A capture belongs to the
+ * INTERRUPT if its speech starts in ECHO_TEXT_WINDOW_MS (1500 ms) after it, and the VAD confirms a
+ * speech 256 ms after its start. Thus 1756 ms is the minimum. The rest is a margin for slow frames.
+ */
+export const CONTINUE_REPLY_MS = 2000;
+
 export const DEFAULT_SESSION_CONFIG: SessionConfig = {
   sttFinalMs: 1000,
   llmFirstTokenMs: 2000,
@@ -84,6 +91,7 @@ export const DEFAULT_SESSION_CONFIG: SessionConfig = {
   ackEndGraceMs: 200,
   goodbyeCloseGraceMs: 1000,
   closeGraceMs: 1500, // G32: onsetConfirmMs (256 ms) plus the network delay must fit in the grace
+  continueReplyMs: CONTINUE_REPLY_MS,
   silenceMs: 120_000,
   maxCallMs: 600_000,
   micStallMs: 500,
@@ -138,6 +146,7 @@ export function createInitialContext(
       ack_end: 0,
       goodbye_close: 0,
       close_grace: 0,
+      continue_reply: 0,
       silence: 0,
       max_call: 0,
     },
@@ -167,5 +176,6 @@ export function createInitialContext(
     closeAfterPlayback: false,
     closeRequested: false,
     closeGracePending: false,
+    continueReplyPending: false,
   };
 }

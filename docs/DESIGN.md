@@ -371,6 +371,7 @@ export type TimeoutKey =
   | "ack_end" // [DECIDED N4]
   | "goodbye_close"
   | "close_grace" // [PROPOSED G32]
+  | "continue_reply" // [PROPOSED G37]
   | "silence"
   | "max_call";
 
@@ -393,6 +394,7 @@ export interface SessionConfig {
   readonly ackEndGraceMs: number;       // default 200 ([DECIDED N4])
   readonly goodbyeCloseGraceMs: number; // default 1000 (added to clips.goodbye.bytes / 48)
   readonly closeGraceMs: number;        // [PROPOSED G32] default 1500: onsetConfirmMs (256 ms) plus margin
+  readonly continueReplyMs: number;     // [PROPOSED G37] default 2000 (CONTINUE_REPLY_MS): echo window (1500 ms) plus onsetConfirmMs (256 ms) plus margin
   readonly silenceMs: number;           // default 120_000
   readonly maxCallMs: number;           // default 600_000
   readonly micStallMs: number;          // default 500
@@ -461,6 +463,7 @@ export interface SessionContext {
   readonly closeAfterPlayback: boolean;               // [PROPOSED G32] only a row 13 turn of a listening capture: goodbye-only clip, or reply of a text that ends with a goodbye and has no tool call
   readonly closeRequested: boolean;                   // [PROPOSED G32] the goodbye of the agent played; a new active turn clears it
   readonly closeGracePending: boolean;                // [PROPOSED G32] close_grace runs in LISTENING after the goodbye of the agent
+  readonly continueReplyPending: boolean;             // [PROPOSED G37] continue_reply runs in LISTENING after an INTERRUPT, with no capture
 }
 
 export type ReducerEvent =
@@ -618,7 +621,7 @@ export type ReducerEvent =
 - **Capture-scoped (`captureTurnId`):** `VAD_SPEECH_CONFIRM` (when `captureTurnId === null`, allocates `nextTurnId++` or reuses `activeTurnId` per `[DECIDED R3, N5]`; if `turnId` supplied, checks `event.turnId === captureTurnId`), `VAD_END`, `VOICED_AFTER_REF` (`event.captureTurnId === captureTurnId`), `STT_PARTIAL`, `STT_FINAL`, and `STAGE_ERROR` with `stage === "stt"` (when `turnId` supplied, `event.turnId === captureTurnId`; when `turnId` omitted, valid and G10 decides its scope).
 - **Playback-scoped (`activeTurnId`):** `PLAYBACK_DONE`, `INTERRUPT`, and `RESUME`.
 - **Request-scoped (`activeTurnId` + `reqGen`):** `LLM_FIRST_TOKEN`, `AGENT_SENTENCE`, `LLM_TOOL_CALL`, `TOOL_RESULT`, `TTS_FIRST_FLUSH`, `TTS_FLUSHED`, `LLM_DONE`, `FIRST_AUDIO`, `TTS_AUDIO_CHUNK`, `TTS_DONE`, and `STAGE_ERROR` with `stage` in `"llm" | "tool" | "tts"` (when `turnId` supplied, `event.turnId === activeTurnId`; when `reqGen` supplied, `event.reqGen === reqGen`; when both omitted, session-scoped for Row 38 fatal errors).
-- **Timers:** Turn-scoped timers carry `{ turnId, gen }` (`stt_final` has owner `capture`: `turnId === captureTurnId && timerGen.stt_final === gen`; `llm_first_token`, `llm_budget`, `tool`, `tts_first_audio`, `ack_end` have owner `request` and `tts_stall` has owner `playback`: `turnId === activeTurnId && timerGen[key] === gen`). Session-scoped timers (`silence`, `max_call`, `goodbye_close`) check `timerGen[key] === gen`. The reducer increments `timerGen[key]` on every schedule.
+- **Timers:** Turn-scoped timers carry `{ turnId, gen }` (`stt_final` has owner `capture`: `turnId === captureTurnId && timerGen.stt_final === gen`; `llm_first_token`, `llm_budget`, `tool`, `tts_first_audio`, `ack_end` have owner `request` and `tts_stall` has owner `playback`: `turnId === activeTurnId && timerGen[key] === gen`). Session-scoped timers (`silence`, `max_call`, `goodbye_close`, `close_grace`, `continue_reply`) check `timerGen[key] === gen`. The reducer increments `timerGen[key]` on every schedule.
 - **Session-scoped (no `turnId`):** `SESSION_START`, `PREWARM_DONE`, `PREWARM_FAILED`, `MIC_FRAME`, `TTS_FLUSH_WARNING`, `STT_DROP`, `TTS_DROP`, `END_CALL`, `WS_CLOSE`, and `STAGE_ERROR` with `stage` in `"vad" | "protocol" | "ws" | "session"` (if `turnId` or `reqGen` supplied, stale).
 - **Stale events (`[DECIDED R14, G15]`):** Any ID, `reqGen`, `timerGen`, or owner mismatch leaves state unchanged and emits at most one debug `log(stale_event)`.
 
@@ -634,7 +637,7 @@ export type ReducerEvent =
 | `TIMEOUT(stt_final)` | `capture` | `captureTurnId !== null && event.turnId === captureTurnId && event.gen === timerGen.stt_final` `[DECIDED R7]` |
 | `TIMEOUT(llm_first_token)`, `TIMEOUT(llm_budget)`, `TIMEOUT(tool)`, `TIMEOUT(tts_first_audio)`, `TIMEOUT(ack_end)` | `request` | `activeTurnId !== null && event.turnId === activeTurnId && event.gen === timerGen[key]` `[DECIDED R7, N4]` |
 | `TIMEOUT(tts_stall)` | `playback` | `activeTurnId !== null && event.turnId === activeTurnId && event.gen === timerGen.tts_stall` `[DECIDED R7]` |
-| `TIMEOUT(silence)`, `TIMEOUT(max_call)`, `TIMEOUT(goodbye_close)`, `TIMEOUT(close_grace)` | `session` | `event.gen === timerGen[key]` `[DECIDED R7]` |
+| `TIMEOUT(silence)`, `TIMEOUT(max_call)`, `TIMEOUT(goodbye_close)`, `TIMEOUT(close_grace)`, `TIMEOUT(continue_reply)` | `session` | `event.gen === timerGen[key]` `[DECIDED R7]` |
 | `SESSION_START`, `PREWARM_DONE`, `PREWARM_FAILED`, `MIC_FRAME`, `TTS_FLUSH_WARNING`, `STT_DROP`, `TTS_DROP`, `END_CALL`, `WS_CLOSE` | `session` | No `turnId` or `reqGen` |
 | `STAGE_ERROR` (`stage` in `"vad" \| "protocol" \| "ws" \| "session"`) | `session` | No `turnId` or `reqGen` |
 
@@ -688,6 +691,16 @@ Every cell below either transitions (`→ STATE` + effects) or is explicitly `ig
 | 44 | `TIMEOUT(ack_end)` | §7 #4 | `ignored (stale timer)` | `ignored (stale timer)` | **`[DECIDED N4]`** `THINKING`: if `ackPausedMs>0`, schedule `ack_end(ackPausedMs)` again, set `ackPausedMs=0` and keep `ackPlaying=true` (row 45). Else: `ackPlaying=false`; echo reference = `at`; if `captureOrigin==="playback"`: if `speechInProgress`, `echoSuspect=true`, `set_echo_reference(at)`; else discard capture (if `heldFinalText`, `log(held_final_discarded)`); else nothing | `ignored (stale timer)` | `ignored (session ended)` |
 | 45 | `RESUME` | — | `ignored (no active session)` | `ignored (stale_event; log stale_event)` | If `!ackSentForTurn`: `ignored (stale_event; log stale_event)`. Else: `THINKING`: the turn continues, with no `abort_turn`. `pausedMs=min(event.pausedMs, RESUME_PAUSED_MS_MAX)`. Emit info `log(false_interrupt, { playedMs, pausedMs, pausedMsCapped })`. If `ackPlaying`, `ackPausedMs=min(ackPausedMs+pausedMs, RESUME_PAUSED_MS_MAX)`, and row 44 moves `ack_end` later. If `captureOrigin==="playback"` and `!speechInProgress`, discard capture (if `heldFinalText`, `log(held_final_discarded)`). | If `activeTurnKind!=="reply"`: `ignored (clip turn)`. Else: `SPEAKING`: the turn continues, with no `abort_turn`. `pausedMs=min(event.pausedMs, RESUME_PAUSED_MS_MAX)`. Emit info `log(false_interrupt, { playedMs, pausedMs, pausedMsCapped })`. If `captureOrigin==="playback"` and `!speechInProgress`, discard capture (if `heldFinalText`, `log(held_final_discarded)`). | `ignored (session ended)` |
 | 46 | `TIMEOUT(close_grace)` `[PROPOSED G32]` | — | `ignored (stale timer)` | If `closeGracePending`: `log(closing_turn_end)`, clear `closeRequested`, `→ ENDED` through the `END_CALL` path (row 42). This path cancels the capture and session timers. It flushes an open capture turn with user text as `"aborted"`. It persists `user_end_call`, closes the providers, and emits `call_ended(user_end_call)` and `close_ws(1000)`. Else `ignored (stale timer)` | `ignored (stale timer)` | `ignored (stale timer)` | `ignored (session ended)` |
+| 47 | `TIMEOUT(continue_reply)` `[PROPOSED G37]` | — | `ignored (stale timer)` | If `continueReplyPending`: `log(reply_continued)`, clear `continueReplyPending`, `→ THINKING` with a new reply turn that says the rest of the interrupted reply (§7, item 6). No LLM request and no user turn. Else `ignored (stale timer)` | `ignored (stale timer)` | `ignored (stale timer)` | `ignored (session ended)` |
+
+**Derived continue-reply rule (`[PROPOSED G37]`, `applyContinueReply` in `reduce()`).** The rule runs after each transition:
+
+| Transition | Condition | Effect |
+| --- | --- | --- |
+| Row 27 (`INTERRUPT`), `SPEAKING → LISTENING` | The reply has a rest, and no capture is open | `continueReplyPending=true`, `schedule_timeout(continue_reply, config.continueReplyMs)` |
+| Row 8 (`VAD_SPEECH_CONFIRM`) in `LISTENING` | `continueReplyPending` | `continueReplyPending=false`, `cancel_timeout(continue_reply)` |
+| A capture ends with no turn, and the reply does not continue at once (its speech started more than `1500 ms` after the `INTERRUPT`) | The reply still has a rest | The same start as at row 27, with a new gen |
+| Each other transition to a new active turn or to `ENDED` | `continueReplyPending` | The same cancel. `startTurn` of a user turn also removes the rest of the reply |
 
 ---
 
@@ -969,6 +982,7 @@ export interface ToolExecutor {
 | `tts_stall` | `2000 ms` mid-utterance with no audio chunk | Catches `13–23 s` / `30 s` stalls seen on US host |
 | `goodbye_close` | `clip_ms + 1000 ms` | Drains goodbye clip if client `playback_done` does not arrive before closing WS |
 | `close_grace` | `1500 ms` (`closeGraceMs`) after `PLAYBACK_DONE` of the goodbye of the agent, again after a capture with no turn | `[PROPOSED G32]` A capture opens only `256 ms` (`onsetConfirmMs`) after the onset, plus the network delay. Thus speech that starts about `1 s` after the goodbye still cancels the close. The grace also keeps the socket open for `client_turn_metrics` of the last turn |
+| `continue_reply` | `2000 ms` (`CONTINUE_REPLY_MS`) after an `INTERRUPT` of a reply that has a rest, if no capture is open. Again after a capture with no turn | `[PROPOSED G37]` Speech belongs to the `INTERRUPT` if it starts a maximum of `1500 ms` after it, and the VAD confirms it `256 ms` later. Thus `1756 ms` is the minimum. The margin of `244 ms` is for slow frames |
 | `silence` | `120_000 ms` (`120 s`) | Spec §3 / §6 (`2 min` silence) |
 | `max_call` | `600_000 ms` (`600 s`, env-configurable) | Default 10-minute session cap |
 
@@ -1095,9 +1109,10 @@ export interface ToolExecutor {
    - An `INTERRUPT` can come from a sound that is not speech, or from an echo. Then the agent stopped, and no user text comes.
    - At an `INTERRUPT` of a reply in `SPEAKING`, the reducer keeps the rest of the reply in `lastAgentAudio.unfinished`. The rest starts at the first sentence that the caller did not hear in full.
    - The reducer keeps no rest if the LLM text is not complete (`speakableChars === 0`), or if the caller heard each sentence.
-   - The rest is said when all of these are true:
-     - The capture ends with an empty final, or the text guard (G36) drops its text.
-     - The speech of the capture started before the `INTERRUPT`, or a maximum of `1500 ms` after it.
+   - The rest is said in 2 cases:
+     1. The capture ends with an empty final, or the text guard (G36) drops its text. The speech of the capture started before the `INTERRUPT`, or a maximum of `1500 ms` after it.
+     2. The server VAD finds no speech in `2000 ms` after the `INTERRUPT`, and no capture is open (`continue_reply`, row 47).
+   - A confirmed speech cancels `continue_reply`. If its capture gives no turn, the timer starts again. A new user turn removes the rest, so the agent never says the old reply after it.
    - The reducer starts a new reply turn with a new turn ID (`startReplyContinuation` in `reducer-helpers.ts`). It sends no LLM request and stores no user turn. The log is `reply_continued`.
    - The effect `queue_reply_sentences` gives the sentences to the runtime. Then `stream_llm_tokens` and `flush_chunker` send them to the TTS.
    - A reply continues a maximum of 1 time. If the continuation is interrupted, no rest is kept.
@@ -1105,7 +1120,7 @@ export interface ToolExecutor {
    - The LLM history has one assistant message for the two parts. It is the heard text before the rest, and then the text of the continuation.
    - The latency values from `t0` are null for this turn, because it has no user speech.
    - Limits:
-     - If the server VAD finds no speech after the `INTERRUPT`, no final comes and the agent does not continue.
+     - If the speech of the caller is too short or too quiet for the server VAD, the server cannot know of it. Then the agent says the rest after `2000 ms`.
      - If the STT final has a timeout and no text came, the fallback clip plays, as before. An echo text at the timeout ends the capture as above.
      - A continued reply does not end the call (G32).
 

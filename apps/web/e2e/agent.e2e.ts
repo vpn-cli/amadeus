@@ -130,6 +130,16 @@ const SUMMARY_VIEW_TIMEOUT_MS = 15000;
 // The script does not import a server file, so these copies must agree.
 const FAKE_SUMMARY_INTENT = "Fake summary: the caller spoke with the agent.";
 const FAKE_SUMMARY_RESULT = "Fake summary: no real model wrote this text.";
+// With --refusal, the server permits 1 call in a UTC day (DAILY_CALL_LIMIT=1).
+// After the checks of the call, the run starts a second call on the same page
+// and checks the fallback view of the refused call. With no flag, the limit is off.
+const REFUSAL_MODE = process.argv.slice(2).includes("--refusal");
+// The page must send no request by itself in this time after the refusal.
+const REFUSAL_QUIET_MS = 2500;
+// The daily count starts again at 00:00 UTC. The 2 starts of a --refusal run must be in one UTC
+// day, so a run that starts in the last minutes of the day waits for the next day.
+const REFUSAL_RUN_MAX_MS = 180_000;
+const DAY_MS = 86_400_000;
 // The screenshot options of the waterfall image: the fixed page header is
 // hidden, and each animation shows its final state.
 const SHOT_OPTIONS = {
@@ -571,6 +581,11 @@ async function main(): Promise<void> {
       `--summary-shot needs a .png file name, got "${SUMMARY_SHOT}"`,
     );
   }
+  const msToNextUtcDay = DAY_MS - (Date.now() % DAY_MS);
+  if (REFUSAL_MODE && msToNextUtcDay < REFUSAL_RUN_MAX_MS) {
+    console.log(`Waiting ${msToNextUtcDay} ms for 00:00 UTC`);
+    await new Promise((r) => setTimeout(r, msToNextUtcDay + 1000));
+  }
   const startedAtMs = Date.now();
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "amadeus-agent-e2e-"));
   let serverProc: ChildProcess | null = null;
@@ -610,6 +625,7 @@ async function main(): Promise<void> {
         CALL_RECORD_DIR: callRecordDir,
         // An empty value gives the default (off), also when the shell has a value.
         CALL_SUMMARY: SUMMARY_MODE ? "on" : "",
+        DAILY_CALL_LIMIT: REFUSAL_MODE ? "1" : "",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -1677,6 +1693,53 @@ async function main(): Promise<void> {
         await link.page.close();
       }
 
+      // The second start of a call: the server refuses it at the daily limit.
+      let refusalText: string | null = null;
+      if (REFUSAL_MODE) {
+        const callStarts = (): number =>
+          pageRequests.filter(
+            (r) => r.method === "POST" && new URL(r.url).pathname === "/sessions",
+          ).length;
+        assert(callStarts() === 1, `Expected 1 POST /sessions before the second start, got ${callStarts()}`);
+        await clickWhenEnabled(page, "start-call-btn");
+        await page.waitForSelector('[data-testid="refusal-notice"][data-kind="daily_limit_reached"]', {
+          state: "visible",
+          timeout: 10000,
+        });
+        refusalText =
+          (await page.getByTestId("refusal-notice").getByRole("alert").textContent())?.trim() ?? "";
+        assert(
+          /The demo is at its daily call limit\. Try again after 00:00 UTC \(\d{2}:\d{2} your time\)\.$/.test(refusalText),
+          `Expected the text of the daily limit, got "${refusalText}"`,
+        );
+        const micOpenedAtMs = (): Promise<number | null> =>
+          page.evaluate(
+            () => (window as unknown as { __amadeusE2e?: E2eProbe }).__amadeusE2e?.micOpenedAtMs ?? null,
+          );
+        const micBefore = await micOpenedAtMs();
+        const requestsBefore = pageRequests.length;
+        await page.waitForTimeout(REFUSAL_QUIET_MS);
+        const retry = page.getByTestId("refusal-retry-btn");
+        assert(await retry.isDisabled(), "Expected the retry button to be disabled before 00:00 UTC");
+        assert(
+          /^Try again in \d/.test((await retry.textContent()) ?? ""),
+          "Expected the retry button to show the time that is left",
+        );
+        assert(callStarts() === 2, `Expected 2 POST /sessions, got ${callStarts()}`);
+        assert(
+          pageRequests.length === requestsBefore,
+          `Expected no request after the refusal, got ${JSON.stringify(pageRequests.slice(requestsBefore))}`,
+        );
+        assert(
+          (await micOpenedAtMs()) === micBefore,
+          "Expected that the page does not open the microphone again after the refusal",
+        );
+        const wsCount = await page.evaluate(
+          () => (window as unknown as { __amadeusE2e?: E2eProbe }).__amadeusE2e?.wsUrls.length ?? -1,
+        );
+        assert(wsCount === 1, `Expected no WebSocket for the refused call, got ${wsCount}`);
+      }
+
       // The image of the inspector with the fixed data of the component tests.
       if (INSPECTOR_SHOT !== null) {
         inspectorFixtureShot = inspectorFixtureShotPath(INSPECTOR_SHOT);
@@ -1753,6 +1816,9 @@ async function main(): Promise<void> {
           ? "Call summary:       on (status ok, the view shows the fake summary)"
           : "Call summary:       off (summary null, no summary in the view)",
       );
+      if (refusalText !== null) {
+        console.log(`Refused call:       "${refusalText}"`);
+      }
       console.log(`Saved call cost:    total "${savedCostTotal}"`);
       console.log(
         `Call inspector:     ${inspectorTurns.length} turns, audio record: mic ${manifest.mic.duration_ms} ms, agent ${manifest.agent.duration_ms} ms`,

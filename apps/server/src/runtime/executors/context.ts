@@ -110,6 +110,10 @@ export interface TurnDetectorRuntimeState {
   closed: boolean;
   /** True after the first turn_detector_error of the call. */
   errorReported: boolean;
+  /** The newest mic frame that the detector session got, and its turn. Null before the first frame. */
+  lastFrame: { readonly turnId: number; readonly seq: number } | null;
+  /** The turn of the last speech start, or null. */
+  turnId: number | null;
 }
 
 export interface SessionRuntimeOptions {

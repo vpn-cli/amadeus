@@ -26,6 +26,7 @@ export type TimeoutKey =
   | "ack_end"
   | "goodbye_close"
   | "close_grace"
+  | "continue_reply"
   | "silence"
   | "max_call";
 
@@ -86,6 +87,7 @@ export interface SessionConfig {
    * speech that starts about 1 s after the goodbye still keeps the call open.
    */
   readonly closeGraceMs: number;
+  readonly continueReplyMs: number;
   readonly silenceMs: number;
   readonly maxCallMs: number;
   readonly micStallMs: number;
@@ -198,6 +200,11 @@ export interface SessionContext {
    * or an echo-suspect capture.
    */
   readonly closeGracePending: boolean;
+  /**
+   * G37: true while the continue_reply timer runs: an interrupted reply has a rest, and the state is
+   * LISTENING with no capture.
+   */
+  readonly continueReplyPending: boolean;
 }
 
 export type ReducerEvent =
