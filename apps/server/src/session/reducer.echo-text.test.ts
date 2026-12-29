@@ -222,6 +222,40 @@ describe("reducer text guard for the echo of the agent", () => {
     expect(caller.state).toMatchObject({ state: "THINKING", activeTurnId: 3 });
   });
 
+  describe("with an answer word that the STT wrote for the first word of the echo", () => {
+    const SHIPS = "Your order ships from the warehouse within one working day.";
+    const afterReply = (state: ContextOverrides, text: string, confirmAt = 9_500) =>
+      run(speaking({ sentences: [{ idx: 0, text: SHIPS }], ...state }), [
+        ev.vadSpeechConfirm({ at: confirmAt }),
+        playbackDone(10_000),
+        ev.voicedAfterRef({ captureTurnId: 3, voicedAfterMs: 300, at: 10_300 }),
+        ev.vadEnd({ turnId: 3, at: 11_000 }),
+        ev.sttFinal({ turnId: 3, text, at: 11_100 }),
+      ]);
+    const HEARD = "No order sheets from the warehouse within 1";
+
+    it("drops it in a call with a known echo", () => {
+      for (const known of [{ hasEchoText: true }, { hasStopWithNoWords: true }]) {
+        const { state, effects } = afterReply(known, HEARD);
+        expect(state).toMatchObject({ state: "LISTENING", captureTurnId: null, hasEchoText: true });
+        expect(logs(effects)).toContain("echo_text_discarded");
+        expect(types(effects)).not.toContain("start_llm");
+      }
+    });
+
+    it("starts a turn for it in a call with no echo", () => {
+      const { state } = afterReply({}, HEARD);
+      expect(state).toMatchObject({ state: "THINKING", turnUserText: HEARD });
+    });
+
+    it("keeps a no of the caller in a call with a known echo", () => {
+      for (const text of ["No.", "No, 1042.", "No, do not cancel it."]) {
+        const { state } = afterReply({ hasEchoText: true, hasStopWithNoWords: true }, text);
+        expect(state, text).toMatchObject({ state: "THINKING", turnUserText: text });
+      }
+    });
+  });
+
   it("drops an echo text of the stt_final timeout", () => {
     const partial = run(speaking(), [
       playbackDone(10_000),

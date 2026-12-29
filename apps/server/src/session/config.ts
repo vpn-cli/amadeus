@@ -129,6 +129,7 @@ export function createInitialContext(
     turnUserText: "",
     turnMayBeEcho: false,
     hasEchoText: false,
+    hasStopWithNoWords: false,
     captureFinalText: "",
     heldFinalText: "",
     lastInterimText: "",

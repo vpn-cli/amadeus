@@ -48,6 +48,7 @@ import {
   type BargeInState,
 } from "./barge-in.js";
 import {
+  ECHO_DELAY_TOLERANCE_MS,
   ECHO_FOLLOW_STEP_MS,
   ECHO_MAX_DELAY_MS,
   ECHO_REFERENCE_SAMPLES,
@@ -58,7 +59,9 @@ import {
   hasPlayedSound,
   matchAtDelay,
 } from "./echo-guard.js";
+import { EchoFinder } from "./echo-finder.js";
 import { EchoMask } from "./echo-mask.js";
+import { clearEchoDelay, readEchoDelay, saveEchoDelay } from "./echo-memory.js";
 import { connectionFailedView, describeRefusal, type RefusalView } from "./refusal.js";
 import {
   SUMMARY_REFETCH_DELAY_MS,
@@ -207,6 +210,8 @@ export interface VoiceCallControllerOptions {
 const FRAME_MS = 20;
 const MIC_SAMPLE_RATE = 16000;
 const ECHO_FOLLOW_FRAMES = ECHO_FOLLOW_STEP_MS / FRAME_MS;
+/** After this time of agent audio with no echo, the delay of an earlier call is no longer true. */
+const ECHO_HINT_TRIAL_MS = 5000;
 const DRIFT_INTERVAL_MS = 1000;
 const END_CALL_CLOSE_TIMEOUT_MS = 300;
 /** A refusal body that stalls must not keep the microphone open. */
@@ -564,7 +569,13 @@ interface MutableRuntime {
   readonly micHistory: SampleHistory;
   readonly playedHistory: SampleHistory;
   echoSpeech: EchoSpeech | null;
+  /** Finds the delay of the first echo of the call, until the echo mask knows it. */
+  echoFinder: EchoFinder;
+  /** The time of a speech start that can be an echo or the caller, while the finder examines it. */
+  openSpeechStartAt: number | null;
   readonly echoMask: EchoMask<CapturedFrame>;
+  /** The delay that this call stored for the next call, or null. */
+  storedEchoDelayMs: number | null;
   sessionReady: boolean;
   userEnded: boolean;
   startClickPerfMs: number | null;
@@ -630,7 +641,10 @@ function createInitialRuntime(): MutableRuntime {
     micHistory: new SampleHistory(ECHO_WINDOW_SAMPLES),
     playedHistory: new SampleHistory(ECHO_REFERENCE_SAMPLES),
     echoSpeech: null,
+    echoFinder: new EchoFinder(),
+    openSpeechStartAt: null,
     echoMask: new EchoMask(),
+    storedEchoDelayMs: null,
     sessionReady: false,
     userEnded: false,
     startClickPerfMs: null,
@@ -750,10 +764,12 @@ export class VoiceCallController {
 
   mount(): void {
     this.#mounted = true;
+    globalThis.navigator?.mediaDevices?.addEventListener?.("devicechange", clearEchoDelay);
   }
 
   unmount(): void {
     this.#mounted = false;
+    globalThis.navigator?.mediaDevices?.removeEventListener?.("devicechange", clearEchoDelay);
     this.#clearSummaryRefetch();
     this.#abortCostRequest();
     this.#runtime.userEnded = true;
@@ -981,6 +997,8 @@ export class VoiceCallController {
       rt.outputDeviceType = type;
     });
     navigator.mediaDevices.addEventListener?.("devicechange", this.#onDeviceChange);
+    // The caller can change the output while the browser asks for the microphone, so read it now.
+    rt.echoFinder = new EchoFinder(readEchoDelay(Date.now()));
 
     // F6: Call resume() after getUserMedia; fail cleanly if a context stays suspended.
     try {
@@ -1205,6 +1223,7 @@ export class VoiceCallController {
             rt.micEchoDecimator.process(pcm16LeToFloat32(msg.pcm16Le)),
           );
           this.#followEchoSpeech();
+          this.#findEcho();
 
           // F5: Drop frames before session_ready and count them.
           if (!rt.sessionReady || ws.readyState !== WebSocket.OPEN) {
@@ -1216,6 +1235,7 @@ export class VoiceCallController {
           for (const next of rt.echoMask.push(captured, rt.micHistory, rt.playedHistory)) {
             this.#sendMicFrame(ws, next.frame, next.masked);
           }
+          this.#storeEchoDelay();
         }
       };
 
@@ -1709,26 +1729,42 @@ export class VoiceCallController {
   }
 
   #handleVadSpeechRealStart(): void {
+    const rt = this.#runtime;
     const detectedAt = performance.now();
-    if (!this.#isEchoAtSpeechStart()) {
+    rt.echoSpeech = null;
+    rt.openSpeechStartAt = null;
+    const start = this.#examineSpeechStart();
+    if (start === "caller") {
       this.#startBargeIn(detectedAt);
+    } else if (start === "open") {
+      rt.openSpeechStartAt = detectedAt;
+    } else {
+      this.#startEchoSpeech(start.delayMs);
     }
   }
 
   /** The caller connected or removed a device, for example headphones: the known echo can be gone. */
   readonly #onDeviceChange = (): void => {
     this.#runtime.echoMask.forgetEcho();
+    this.#runtime.echoFinder.forget();
+    this.#runtime.storedEchoDelayMs = null;
+    clearEchoDelay();
+    // With no known echo, a speech start that waits for a result is the caller.
+    const startedAt = this.#runtime.openSpeechStartAt;
+    if (startedAt !== null) {
+      this.#runtime.openSpeechStartAt = null;
+      this.#startBargeIn(startedAt);
+    }
   };
 
   /**
-   * The echo test at a speech start (see ./echo-guard.ts). For an echo, the playback goes on and
-   * the controller examines the rest of the speech in #followEchoSpeech.
+   * The echo test at a speech start (see ./echo-guard.ts). With no confirmed echo, one test can be
+   * too weak for a decision. Then the start is "open", and #findEcho gives the result.
    */
-  #isEchoAtSpeechStart(): boolean {
+  #examineSpeechStart(): { readonly delayMs: number } | "caller" | "open" {
     const rt = this.#runtime;
-    rt.echoSpeech = null;
     if (this.#snapshot.echoMode || rt.bargeInPause !== null) {
-      return false;
+      return "caller";
     }
     // The echo of the last words can start after the end of the reply. No reply can stop then, but
     // the mask and the hint must know of the echo.
@@ -1736,12 +1772,38 @@ export class VoiceCallController {
       this.#getArmedTurnId() === null &&
       !hasPlayedSound(rt.playedHistory, 0, ECHO_MAX_DELAY_MS)
     ) {
-      return false;
+      return "caller";
     }
-    const delayMs = this.#echoDelayAtSpeechStart();
-    if (delayMs === null) {
-      return false;
+    // With a confirmed echo, only a sound that is clearly the caller stops the agent at once. An
+    // unclear sound is the caller if the caller spoke directly before it.
+    const mic = rt.micHistory.tail(ECHO_WINDOW_SAMPLES);
+    const played = rt.playedHistory.tail(ECHO_REFERENCE_SAMPLES);
+    const knownDelayMs = rt.echoMask.delayMs;
+    if (knownDelayMs !== null) {
+      const kind = classifySound(mic, matchAtDelay(mic, played, knownDelayMs));
+      if (kind === "echo" || (kind === "unclear" && !rt.echoMask.hasCallerNow)) {
+        return { delayMs: knownDelayMs };
+      }
     }
+    if (rt.echoMask.hasCallerNow) {
+      return "caller";
+    }
+    const match = detectEcho(mic, played, rt.lastEchoDelayMs);
+    if (match.isEcho) {
+      return { delayMs: match.delayMs };
+    }
+    // In standby the echo is gone, so the caller does not wait.
+    const isOpen =
+      knownDelayMs === null &&
+      !rt.echoMask.isStandby &&
+      this.#getArmedTurnId() !== null &&
+      rt.echoFinder.openSpeechStart(match, rt.micHistory, rt.playedHistory);
+    return isOpen ? "open" : "caller";
+  }
+
+  /** The speech started as an echo: the playback goes on, and #followEchoSpeech examines the rest. */
+  #startEchoSpeech(delayMs: number): void {
+    const rt = this.#runtime;
     rt.echoMask.observeEcho(delayMs);
     rt.echoSpeech = {
       follower: new EchoFollower(delayMs),
@@ -1750,28 +1812,61 @@ export class VoiceCallController {
     rt.echoOnsetCount += 1;
     rt.lastEchoDelayMs = delayMs;
     this.#syncTelemetry();
-    return true;
   }
 
-  /** The delay of the echo that is in the last mic audio, or null if this sound is not an echo. */
-  #echoDelayAtSpeechStart(): number | null {
+  /** One mic frame came in a call with no confirmed echo, or while a speech start is open. */
+  #findEcho(): void {
     const rt = this.#runtime;
-    const mic = rt.micHistory.tail(ECHO_WINDOW_SAMPLES);
-    const played = rt.playedHistory.tail(ECHO_REFERENCE_SAMPLES);
-    // With a confirmed echo, only a sound that is clearly the caller stops the agent at once. An
-    // unclear sound is the caller if the caller spoke directly before it.
-    const knownDelayMs = rt.echoMask.delayMs;
-    if (knownDelayMs !== null) {
-      const kind = classifySound(mic, matchAtDelay(mic, played, knownDelayMs));
-      if (kind === "echo" || (kind === "unclear" && !rt.echoMask.hasCallerNow)) {
-        return knownDelayMs;
-      }
+    const isDelayKnown = rt.echoMask.delayMs !== null;
+    if (this.#snapshot.echoMode || (isDelayKnown && rt.openSpeechStartAt === null)) {
+      return;
     }
-    if (rt.echoMask.hasCallerNow) {
-      return null;
+    const result = rt.echoFinder.push(rt.micHistory, rt.playedHistory);
+    if (result === null) {
+      return;
     }
-    const match = detectEcho(mic, played, rt.lastEchoDelayMs);
-    return match.isEcho ? match.delayMs : null;
+    if (result.kind === "echo" && result.isConfirmed && !isDelayKnown) {
+      rt.echoMask.confirmEcho(result.delayMs);
+    }
+    const startedAt = rt.openSpeechStartAt;
+    if (startedAt === null) {
+      return;
+    }
+    rt.openSpeechStartAt = null;
+    if (result.kind === "echo") {
+      this.#startEchoSpeech(result.delayMs);
+    } else {
+      this.#startBargeIn(startedAt);
+    }
+  }
+
+  /** Stores the confirmed delay for the next call. */
+  #storeEchoDelay(): void {
+    const rt = this.#runtime;
+    const delayMs = rt.echoMask.delayMs;
+    const storedMs = rt.storedEchoDelayMs;
+    if (
+      delayMs !== null &&
+      (storedMs === null || Math.abs(delayMs - storedMs) > ECHO_DELAY_TOLERANCE_MS)
+    ) {
+      rt.storedEchoDelayMs = delayMs;
+      saveEchoDelay(delayMs, Date.now());
+    }
+  }
+
+  /** The end of a call: removes the delay of an earlier call if this call had no echo. */
+  #clearUnusedEchoHint(): void {
+    const rt = this.#runtime;
+    const playedMs = [...rt.playedSamplesByTurn.values()].reduce((sum, n) => sum + n, 0) / 24;
+    if (
+      !this.#snapshot.echoMode &&
+      rt.echoFinder.hintMs !== null &&
+      rt.storedEchoDelayMs === null &&
+      rt.echoOnsetCount === 0 &&
+      playedMs >= ECHO_HINT_TRIAL_MS
+    ) {
+      clearEchoDelay();
+    }
   }
 
   /** One mic frame came. If the caller speaks now in the speech that started as an echo, barge in. */
@@ -2274,6 +2369,7 @@ export class VoiceCallController {
 
   async #cleanupMediaAndAudio(): Promise<void> {
     const rt = this.#runtime;
+    this.#clearUnusedEchoHint();
 
     rt.micTap?.disconnect();
     rt.micTap = null;

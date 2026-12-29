@@ -16,6 +16,7 @@ import { ECHO_SAMPLE_RATE, type SampleHistory } from "../audio/echo-reference.js
 import {
   ECHO_DELAY_TOLERANCE_MS,
   ECHO_FOLLOW_STEP_MS,
+  ECHO_MAX_DELAY_MS,
   ECHO_MIN_SPEECH_DBFS,
   ECHO_REFERENCE_SAMPLES,
   ECHO_WINDOW_MS,
@@ -48,6 +49,8 @@ const QUIET_STEPS = 6;
 export const STANDBY_STEPS = 40;
 /** The room keeps the sound of the speaker for this time. */
 const ECHO_TAIL_MS = 200;
+/** After a barge-in, the caller speaks for this time, also if the mask starts in it. */
+const BARGE_IN_FRAMES = ECHO_MAX_DELAY_MS / FRAME_MS;
 /** The part of a new clear match that moves the known delay. */
 const DELAY_SMOOTHING = 0.1;
 
@@ -92,10 +95,16 @@ export class EchoMask<T> {
   #echoSteps = 0;
   #quietSteps = 0;
   #framesSinceTest = 0;
+  #framesSinceBargeIn = Infinity;
 
   /** The delay of the confirmed echo, or null. In standby it is null. */
   get delayMs(): number | null {
     return this.#delayMs;
+  }
+
+  /** True when the call had an echo that did not come for STANDBY_STEPS tests. */
+  get isStandby(): boolean {
+    return this.#standbyMs !== null;
   }
 
   /** True when the caller speaks now, in the time in which an echo can arrive. */
@@ -112,11 +121,17 @@ export class EchoMask<T> {
     }
   }
 
+  /** The echo of the call has this delay. The sound in the mic is this echo, and not the caller. */
+  confirmEcho(delayMs: number): void {
+    this.#start(delayMs);
+  }
+
   /**
    * The caller stopped the agent. The frames that wait and the next frames are the caller, also
    * when the speech is too quiet for the tests of the mask.
    */
   observeCaller(): void {
+    this.#framesSinceBargeIn = 0;
     if (!this.#isEchoTime) {
       return;
     }
@@ -141,6 +156,7 @@ export class EchoMask<T> {
    */
   push(frame: T, mic: SampleHistory, played: SampleHistory): MaskedFrame<T>[] {
     this.#framesSinceTest = (this.#framesSinceTest + 1) % STEP_FRAMES;
+    this.#framesSinceBargeIn += 1;
     const isTestFrame = this.#framesSinceTest === 0;
     if (isTestFrame && this.#candidate !== null) {
       this.#testCandidate(this.#candidate, mic, played);
@@ -148,7 +164,7 @@ export class EchoMask<T> {
     if (isTestFrame && this.#standbyMs !== null) {
       const { kind, match } = testSound(this.#standbyMs, mic, played);
       if (kind === "echo") {
-        this.#start(match.delayMs);
+        this.#restart(match.delayMs);
       }
     }
     const delayMs = this.#delayMs;
@@ -194,11 +210,22 @@ export class EchoMask<T> {
     }
   }
 
-  #start(delayMs: number): void {
+  /** One clear echo came in standby. One test is no proof, so a loud sound can be the caller. */
+  #restart(delayMs: number): void {
     this.#delayMs = delayMs;
     this.#standbyMs = null;
     this.#candidate = null;
     this.#stepsWithNoEcho = 0;
+  }
+
+  /** The tests confirmed the echo, so the loud sound in the mic is the echo and not the caller. */
+  #start(delayMs: number): void {
+    this.#restart(delayMs);
+    this.#isEchoTime = true;
+    // But the caller speaks on after a barge-in. Then only a clear echo ends the voice of the caller.
+    const isBargeIn = this.#framesSinceBargeIn <= BARGE_IN_FRAMES;
+    this.#setCaller(isBargeIn);
+    this.#isCallerSure = isBargeIn;
   }
 
   #release(waiting: WaitingFrame<T>): MaskedFrame<T> {

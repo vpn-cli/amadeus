@@ -99,6 +99,60 @@ describe("isEchoText", () => {
   });
 });
 
+describe("isEchoText in a call with a known echo", () => {
+  const SHIPS = "Your order ships from the warehouse within one working day.";
+  // The echo of the live call of 2026-12-29, 17:13. The STT wrote "No" for "Your".
+  const HEARD = "No order sheets from the warehouse within 1";
+
+  it.each([
+    [HEARD, SHIPS],
+    [`${HEARD}.`, `Thank you for the wait. ${SHIPS}`],
+    ["Okay order ships from the warehouse within one working day", SHIPS],
+  ])("%j after %j is an echo, and a user turn in a call with no echo", (user, agent) => {
+    expect(isEchoText(user, agent, true)).toBe(true);
+    expect(callerWords(user, agent, true)).toBe("");
+    expect(isEchoText(user, agent)).toBe(false);
+  });
+
+  it.each([
+    ["No.", SHIPS],
+    ["No, 1042.", "Do you mean order 1024?"],
+    ["No, order 1042.", "Do you mean order 1024?"],
+    ["No order 1042", "Do you mean order 1024?"],
+    ["Yes.", CONFIRM],
+    ["No, do not cancel order 451289.", CONFIRM],
+    ["Yes cancel order 451289", CONFIRM],
+    // The caller corrects the agent with the words of the agent: a comma or a stop after the answer.
+    ["No, order ships from the warehouse within 1 day", SHIPS],
+    ["No. Order ships from the warehouse within 1 day.", SHIPS],
+    // Another negation, a person, or a question is a sign of the caller, as before.
+    ["No order never ships from the warehouse within 1", SHIPS],
+    ["No my order ships from the warehouse within 1", SHIPS],
+    ["No order ships from the warehouse within 1?", SHIPS],
+    // Fewer than 6 shared words.
+    ["No delivery failed", "Delivery failed."],
+    ["Okay bye", "Goodbye."],
+    ["No order ships from the warehouse", SHIPS],
+    // The agent asked for an answer, and the STT wrote no comma after it.
+    [
+      "Yes cancel the order and refund the card",
+      "Should I cancel the order and refund the card?",
+    ],
+    [
+      "No change the delivery address to the office",
+      "I can change the delivery address to the office. Is that right?",
+    ],
+    [
+      "Yes cancel the order for the red shoes",
+      "Say yes to cancel the order for the red shoes.",
+    ],
+    // The caller says the number of the agent again.
+    ["No order 1042 is in transit with BlueDart", "Order 1024 is in transit with BlueDart."],
+  ])("%j after %j is a user turn", (user, agent) => {
+    expect(isEchoText(user, agent, true)).toBe(false);
+  });
+});
+
 describe("callerWords", () => {
   it.each([
     // The mixed final of the live call.

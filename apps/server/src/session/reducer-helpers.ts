@@ -516,7 +516,7 @@ function callerTextAfterEcho(state: SessionContext, text: string): string | null
   if (isGoodbyeOnly(text) && state.captureOrigin === "listening" && !state.closeRequested) {
     return null;
   }
-  return callerWords(text, audio.text);
+  return callerWords(text, audio.text, state.hasEchoText || state.hasStopWithNoWords);
 }
 
 /**
@@ -584,6 +584,7 @@ export function startReplyContinuation(
       reqGen,
       speakableChars: unfinished.sentences.join(" ").length,
       continues: { turnId: unfinished.turnId, heardText: unfinished.heardText },
+      hasStopWithNoWords: true,
       lastAgentAudio: null,
     },
     effects: [

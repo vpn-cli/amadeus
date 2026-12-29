@@ -430,6 +430,7 @@ export interface SessionContext {
   readonly turnUserText: string;                      // [DECIDED R5, R7] active turn's committed text (or N5 carry-over)
   readonly turnMayBeEcho: boolean;                    // [PROPOSED G38] the text can have words of the agent; it confirms no action
   readonly hasEchoText: boolean;                      // [PROPOSED G38] the text guard found an echo in this call
+  readonly hasStopWithNoWords: boolean;               // [PROPOSED G38] a sound with no words stopped a reply in this call (G37)
   readonly captureFinalText: string;                  // [DECIDED G7] segment finals accumulated in current capture
   readonly heldFinalText: string;                     // [DECIDED R5, R7] finalize STT_FINAL captured during playback awaiting INTERRUPT
   readonly lastInterimText: string;
@@ -1102,6 +1103,11 @@ export interface ToolExecutor {
      - The final has a person word ("I", "my", "you") that the agent text does not have.
      - Only one of the two texts has a negation.
      - The final is a question, and the agent text has no question.
+   - *Wrong answer word (`[PROPOSED G38]`):* The STT can write a wrong answer word at the start of an echo. In the live call of 2026-12-29, it wrote "No order sheets from the warehouse within 1". The agent said "Your order ships from the warehouse within one working day.".
+     - In a call with a known echo, the guard examines such a final again with no answer word. Then the rest must share 6 words or more with the agent text.
+     - The echo is known after an echo text in the call, or after a sound with no words stopped a reply (item 6).
+     - The rule never applies to an answer word with a comma or a stop after it, for example "No, 1042". A call with no known echo keeps the strict rule.
+     - The rule is off if the agent text has a question, a "yes" or a "no". Then the caller can answer with the words of the agent, and a lost answer is worse than an echo.
    - A plain "Bye", "Goodbye" or "Good bye" is an echo only when the agent text is only a goodbye. If that goodbye did not ask for the end of the call, a second goodbye after it is a user turn. Thus "Yes." after "Say yes to confirm." is a user turn.
    - The guard applies only to speech that starts during the agent audio, or a maximum of `1500 ms` after its end.
    - For an interrupted reply, the agent text is `heardCaptionText`. The guard does not know the words of the fallback clip.
@@ -1495,7 +1501,7 @@ amadeus/
   - *Limit:* If the caller speaks at the same time as an echo, the guard can find the caller late or not at all. The text guard of the server (§7, item 5) is the second protection.
 - **Echo mask (`[PROPOSED G38]`):** In a call with a confirmed echo, the client sends zero samples for a mic frame that has only the echo. The sequence, the size and the number of the frames do not change.
   - *Fault:* The echo guard stops only the `interrupt`. The server VAD and the STT still heard the echo. In the live call of 2026-12-29, 3 user turns were only echo and the agent answered each one (n = 1 call).
-  - *Start:* A speech start gives the possible delay (echo guard). After 4 tests with a clear echo at this delay, the echo is confirmed. Before that, the mask changes no frame.
+  - *Start:* A speech start gives the possible delay (echo guard). After 4 tests with a clear echo at this delay, the echo is confirmed. The echo finder (next item) also confirms a delay. Before that, the mask changes no frame.
   - *Echo time:* The mask works only while an echo can come: one echo delay after the played sound, and `200 ms` more. In all other times, each frame goes out unchanged and at once.
   - *Decision:* `EchoMask` in `echo-mask.ts` tests the last `240 ms` each `40 ms`, as the echo guard. After 2 tests in sequence with no echo, the sound is the caller, and the frames of the caller go out unchanged.
   - *Barge-in:* When the caller stops the agent, all waiting frames and the next frames are the caller, also if the speech is quiet. A clear echo ends this.
@@ -1515,7 +1521,7 @@ amadeus/
     In 8 more records with no echo, the mask changed 0 frames (n = 8 runs for each record).
   - *Not solved:*
     - `bdd663ac` had no false stop before the change. Thus it confirms only the smaller echo, not the fewer false stops. The standby limit of 40 tests also uses this record, and its result did not change.
-    - The first echo of a call goes to the server, because the echo is not confirmed yet. A call with only 1 short echo gets no mask.
+    - The start of the first echo of a call goes to the server, because the echo is not confirmed yet. See "Echo in the first reply".
     - Loud double talk stays hard. In a synthetic test, a caller spoke over an echo with 700 ms delay (n = 24 mixes for each level).
 
       | Level of the echo against the caller | Caller frames sent | Agent stopped | Median time to the stop |
@@ -1528,4 +1534,43 @@ amadeus/
     - In the record `683b4ba2`, one of the 5 real interruptions now stops the agent later: median 918 ms, before 416 ms (n = 8 runs). The mask also removes 11 loud frames (220 ms) of the caller in that record.
     - A very quiet caller (gain `0.05`) in the echo time stops the agent later, and the server gets at least 60% of the frames (n = 2 synthetic calls).
     - Headphones, or a speaker with no long delay, are the safe solution.
+- **Echo in the first reply (`[PROPOSED G38]`):** While the call has no confirmed echo, `EchoFinder` (`echo-finder.ts`) examines the mic to find its delay.
+  - *Fault 1:* In the live call `abbc6ae8`, the first echo stopped the first reply. One test of `240 ms` made the decision, and the first echo had a correlation of 0.38 to 0.68. The limit for an unknown delay is `0.6`.
+  - *Fault 2:* The mask learned a delay only at a speech start of the client VAD. In turn 3 of that call, 13 tests showed a clear echo at 645 ms to 685 ms, but the VAD gave no speech start. Thus the mask stayed off.
+  - *Search:* The finder needs no speech start. While the agent audio can sound in the mic, it tests the mic each `40 ms` and follows a maximum of 3 possible delays. An echo keeps its delay, and a chance match does not. 6 tests with a clear echo at one delay confirm it. The last test must have only new sound against the first test, because one loud vowel can agree by chance.
+  - *Open speech start:* If a speech start has a weak match with the agent audio, the decision waits a maximum of `200 ms`. The agent stops when the match is gone. It speaks on if the match stays. In standby of the mask, no speech start waits.
+  - *Delay of an earlier call:* The client keeps the confirmed delay in the local storage (`echo-memory.ts`). It stores only a number and a time.
+    - The next call uses it as a hint: 4 tests in sequence confirm the echo, if the hint is also the best of all delays. The hint alone masks no frame and stops no `interrupt`.
+    - The hint ends after 7 days and at a `devicechange` event. It also ends after a call with no echo and `5000 ms` or more of agent audio.
+    - If the storage is not available, the call works as a first call.
+  - *Cost:* A speech start with no match has no wait. In 9 records with no echo (n = 8 runs for each record), the stop times did not change and 0 frames were masked. In synthetic mixes of a caller over the agent (n = 1200), 25 speech starts waited. The median wait was `80 ms` and the maximum was `200 ms` (n = 23 waits that ended with a stop). The slowest mic frame of a record took `15 ms` (median, n = 7 records with a search). The maximum was `62 ms` while other programs used the laptop.
+  - *Result, recorded calls:* Each row is n = 8 runs of one record. The values are before → after the change.
+
+    | Record | False stops | Real interruptions kept | Echo sent as speech |
+    | --- | --- | --- | --- |
+    | `abbc6ae8` (this fault) | 14 → 0 | 8 of 16 → 8 of 16 | 576 ms → 512 ms |
+    | `683b4ba2` | 0 → 0 | 40 of 40 → 40 of 40 | 960 ms → 928 ms |
+    | `bdd663ac` | 0 → 0 | 32 of 32 → 32 of 32 | 288 ms → 0 ms |
+    | `4e8fc895` | 0 → 0 | none in the record | 128 ms → 128 ms |
+
+    The mic audio of `abbc6ae8` is already masked, so the replay cannot find one of its 2 interruptions, before and after the change.
+  - *Result, first reply:* `pnpm -C apps/web echo:replay` has the option `--first-reply`. Then each reply is the first reply of a new call. The rows with 232 runs use `683b4ba2`, `bdd663ac` and `4e8fc895`. The rows with 224 runs use the first 2 records.
+
+    | Case | Runs | False stops | Real interruptions kept | Echo sent as speech |
+    | --- | --- | --- | --- | --- |
+    | no hint | 232 | 52 → 6 | 60 of 72 → 70 of 72 | 13792 ms → 8032 ms |
+    | true hint (700 ms) | 232 | 52 → 0 | 60 of 72 → 72 of 72 | 13792 ms → 5280 ms |
+    | wrong hint (200 ms) | 232 | 52 → 6 | 60 of 72 → 70 of 72 | 13792 ms → 8032 ms |
+    | echo 300 ms later | 224 | 39 → 11 | 63 of 72 → 72 of 72 | 10720 ms → 6624 ms |
+    | echo 400 ms earlier | 224 | 45 → 0 | 63 of 72 → 72 of 72 | 12256 ms → 7232 ms |
+    | noise of -50 dBFS in the mic | 224 | 52 → 12 | 64 of 72 → 67 of 72 | 14208 ms → 7584 ms |
+    | noise of -40 dBFS in the mic | 224 | 78 → 63 | 58 of 72 → 59 of 72 | 15008 ms → 9760 ms |
+
+  - *Not solved:*
+    - In a loud room (noise of -40 dBFS), the first echo can still stop the first reply. The noise makes the correlation too low.
+    - An echo with a very weak match at the speech start can also stop the first reply (6 of 232 runs).
+    - The first part of the first echo goes to the server. The text guard of the server (§7, item 5) is the second protection.
+    - In 2 of the 1200 synthetic mixes, the finder confirmed a caller as an echo. With a hint and no echo, it was 8 of 1200. Then the mask can remove quiet parts of the caller until the standby.
+    - A speaker that connects after the last call removes the hint, because the browser sends `devicechange`.
+    - The rules use each of these records. No clean held-out record remains, so only a new call on the speaker is an independent test.
 - **Dev and preview proxy:** Proxy `/sessions` and `/ws` (`ws: true`) in `apps/web/vite.config.ts` (`server.proxy` and `preview.proxy`) to `http://127.0.0.1:8787` (or `VITE_API_TARGET`).

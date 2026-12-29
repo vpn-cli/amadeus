@@ -266,7 +266,8 @@ The web client shows the cost of a saved call in 2 places:
 - The call inspector, in the part "Summary and cost". See [call-inspector.md](call-inspector.md).
 - The call screen, in a panel below the saved transcript view. The code of the panel is in `apps/web/src/components/SavedCallCost.tsx`.
 
-The 2 places use the component `CallCost` of `apps/web/src/components/CallCost.tsx`. It shows the total cost, the cost for each minute and one row for each line of the body.
+The 2 places use the component `CallCost` of `apps/web/src/components/CallCost.tsx`. It shows the total cost, the cost for each minute and one row for each stage, adapter and model.
+If the body has 2 lines with the same stage, adapter and model, the row shows their sum. If one of the 2 costs is unknown, the cost of the row is unknown.
 The functions in `apps/web/src/components/call-cost.ts` examine the body and make the text of each value. The web client computes no price.
 The cost is text only. The 2 components do not use `dangerouslySetInnerHTML`.
 

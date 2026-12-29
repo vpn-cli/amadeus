@@ -276,6 +276,44 @@ describe("parseCallCostBody", () => {
     expect(view.perMinute).toBe("unknown");
   });
 
+  it("adds the lines with the same stage, adapter and model, and keeps the total", () => {
+    const tts = (patch: Partial<CallCostLine>) => makeLine({ stage: "tts", adapter: "x-tts", ...patch });
+    const view = describeCallCost(
+      makeBody({
+        total_usd: 0.05,
+        lines: [
+          tts({ tts_chars: 706, cost_usd: 0.02 }),
+          makeLine({ stage: "llm", adapter: "x-llm", model: "a", llm_requests: 1 }),
+          tts({ tts_chars: 169, cost_usd: 0.004 }),
+          makeLine({ stage: "llm", adapter: "x-llm", model: "b", llm_requests: 2 }),
+          makeLine({ stage: "llm", adapter: "x-llm", model: "a", llm_requests: 4, llm_requests_without_usage: 1 }),
+        ],
+      }),
+    );
+    expect(view.total).toBe("0.050000 USD");
+    expect(view.lines.map((l) => [l.name, l.quantity, l.cost])).toEqual([
+      ["x-tts", "875 characters", "0.024000 USD"],
+      ["x-llm a", "0 prompt tokens, 0 completion tokens, 5 requests, 1 with no usage", "0.002000 USD"],
+      ["x-llm b", "0 prompt tokens, 0 completion tokens, 2 requests", "0.001000 USD"],
+    ]);
+  });
+
+  it("keeps the reason of an unknown cost when it adds 2 lines", () => {
+    const known = makeLine({ cost_usd: 0.001, stt_audio_ms: 1000 });
+    const unknown = makeLine({ cost_usd: null, unknown_reason: "price_not_confirmed", stt_audio_ms: 500 });
+    for (const lines of [[known, unknown], [unknown, known]]) {
+      expect(describeCallCost(makeBody({ total_usd: null, lines })).lines).toEqual([
+        {
+          stage: "STT",
+          name: "x-stt",
+          quantity: "1.500 s of audio",
+          cost: "unknown: the price is not confirmed",
+          known: false,
+        },
+      ]);
+    }
+  });
+
   const BAD_BODIES: ReadonlyArray<readonly [string, unknown]> = [
     ["null", null],
     ["a string", "0.002229"],

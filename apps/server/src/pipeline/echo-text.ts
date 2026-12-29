@@ -14,6 +14,9 @@ const MIN_AGENT_SHARE = 0.6;
 /** The same limit when the user final has a number: the caller often repeats an ID or a time. */
 const MIN_AGENT_SHARE_WITH_NUMBER = 0.8;
 
+/** With this number of shared words, a wrong first word ("No order sheets...") is an error of the STT. */
+const MIN_SHARED_WORDS_WITH_WRONG_ANSWER = 6;
+
 /** A goodbye with no other word. "Okay bye" and "thanks bye" are not in the list: the agent does not say them. */
 const PLAIN_GOODBYES: ReadonlySet<string> = new Set(["bye", "goodbye", "good bye"]);
 
@@ -134,8 +137,36 @@ function isShortSentenceOf(user: readonly string[], agentText: string): boolean 
  * It compares the user final with each run of consecutive sentences of the agent text.
  * If the final can also be an answer of the caller, it is no echo: a lost answer is worse.
  * The caller of this function examines the time (isInEchoWindow).
+ *
+ * In a call with a known echo, an answer word at the start can be an error of the STT: "No order
+ * sheets from the warehouse within 1" for "Your order ships from the warehouse within one working
+ * day." Then the rule examines the final with no answer word, and it needs more shared words. The
+ * STT writes a stop or a comma after a real answer ("No, 1042"), and that is never such an error.
+ * It does not always write the comma, so the rule is off when the agent text asks for an answer.
  */
-export function isEchoText(userText: string, agentText: string): boolean {
+export function isEchoText(userText: string, agentText: string, hasKnownEcho = false): boolean {
+  if (isEchoOfAgent(userText, agentText, MIN_SHARED_WORDS)) {
+    return true;
+  }
+  const [, answer, rest] = /^\s*(\p{L}+)\s+(\p{L}.*)$/su.exec(userText) ?? [];
+  return (
+    hasKnownEcho &&
+    answer !== undefined &&
+    rest !== undefined &&
+    ANSWERS.has(answer.toLowerCase()) &&
+    !asksForAnswer(agentText) &&
+    // A short full sentence of the agent is no proof here: "No delivery failed" after "Delivery failed.".
+    words(rest).length >= MIN_SHARED_WORDS_WITH_WRONG_ANSWER &&
+    isEchoOfAgent(rest, agentText, MIN_SHARED_WORDS_WITH_WRONG_ANSWER)
+  );
+}
+
+/** True for a text with a question, or with a "yes" or "no" as in "Say yes to confirm.". */
+function asksForAnswer(agentText: string): boolean {
+  return agentText.includes("?") || words(agentText).some((word) => word === "yes" || word === "no");
+}
+
+function isEchoOfAgent(userText: string, agentText: string, minSharedWords: number): boolean {
   const user = words(userText);
   if (PLAIN_GOODBYES.has(user.join(" "))) {
     return isGoodbyeOnly(agentText);
@@ -156,7 +187,7 @@ export function isEchoText(userText: string, agentText: string): boolean {
     const agent = words(part);
     const shared = sharedWords(user, agent);
     return (
-      shared >= MIN_SHARED_WORDS &&
+      shared >= minSharedWords &&
       shared >= MIN_USER_SHARE * user.length &&
       shared >= minAgentShare * agent.length &&
       numbers.every((word) => agent.includes(word)) &&
@@ -189,15 +220,17 @@ function sentenceStarts(text: string, agentText: string): number[] {
 }
 
 /** The final with no echo sentences at its start, or null if it does not start with an echo. */
-function textAfterEcho(userText: string, agentText: string): string | null {
+function textAfterEcho(userText: string, agentText: string, hasKnownEcho: boolean): string | null {
   const start = sentenceStarts(userText, agentText).find((at) =>
-    isEchoText(userText.slice(0, at), agentText),
+    isEchoText(userText.slice(0, at), agentText, hasKnownEcho),
   );
   if (start === undefined) {
     return null;
   }
   const rest = userText.slice(start).trim();
-  return isEchoText(rest, agentText) ? "" : (textAfterEcho(rest, agentText) ?? rest);
+  return isEchoText(rest, agentText, hasKnownEcho)
+    ? ""
+    : (textAfterEcho(rest, agentText, hasKnownEcho) ?? rest);
 }
 
 /**
@@ -207,10 +240,15 @@ function textAfterEcho(userText: string, agentText: string): string | null {
  * voices as 2 sentences.
  *
  * The result is no proof of a confirmation: an echo with errors can also give these words.
+ * `hasKnownEcho` says that the call had an echo before (isEchoText).
  */
-export function callerWords(userText: string, agentText: string): string | null {
-  const rest = textAfterEcho(userText, agentText);
-  if (!isEchoText(userText, agentText)) {
+export function callerWords(
+  userText: string,
+  agentText: string,
+  hasKnownEcho = false,
+): string | null {
+  const rest = textAfterEcho(userText, agentText, hasKnownEcho);
+  if (!isEchoText(userText, agentText, hasKnownEcho)) {
     return rest;
   }
   // The full final agrees with the agent. Then the rest is an echo with errors, or a short answer.
