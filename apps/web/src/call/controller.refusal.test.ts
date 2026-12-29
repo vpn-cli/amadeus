@@ -126,8 +126,8 @@ describe("VoiceCallController (refused call)", () => {
     const snap = ctrl.getSnapshot();
     expect(snap.refusal).toEqual({
       kind: "rate_limited",
-      title: "Too many calls in a short time",
-      sentence: "Too many calls were started in the last minute. Wait 45 seconds, then try again.",
+      title: "Too many calls just now",
+      sentence: "The demo permits only a few calls each minute. Wait 45 seconds, then try again.",
       retryAtMs: NOW + 45_000,
     });
     expect(snap.errorMessage).toBeNull();

@@ -9,6 +9,10 @@ export interface RefusalNoticeProps {
 
 const TICK_MS = 1000;
 
+/** The button shows the time that is left, so its text keeps the full contrast of muted on raised. */
+const buttonWaiting =
+  "inline-flex cursor-not-allowed items-center justify-center rounded-pill border border-line bg-raised px-7 py-3.5 text-base font-semibold text-muted tabular-nums";
+
 /** The text of the button for the time that is left. */
 export function retryLabel(waitMs: number): string {
   if (waitMs <= 0) {
@@ -50,7 +54,7 @@ export function RefusalNotice({ view, onRetry }: RefusalNoticeProps) {
       className={`${panel} flex w-full max-w-md flex-col items-center gap-6 p-6 text-center`}
     >
       <div role="alert">
-        <h2 className="text-lg font-semibold text-text">{view.title}</h2>
+        <h2 className="text-lg font-semibold text-balance text-text">{view.title}</h2>
         <p className="mt-2 text-base text-balance text-muted">{view.sentence}</p>
       </div>
       <button
@@ -58,7 +62,7 @@ export function RefusalNotice({ view, onRetry }: RefusalNoticeProps) {
         data-testid="refusal-retry-btn"
         disabled={isWaiting}
         onClick={onRetry}
-        className={`${buttonPrimary} tabular-nums`}
+        className={isWaiting ? buttonWaiting : buttonPrimary}
       >
         {retryLabel(waitMs)}
       </button>

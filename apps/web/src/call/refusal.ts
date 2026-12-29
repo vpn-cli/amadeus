@@ -67,8 +67,8 @@ const TEXTS: ReadonlyMap<string, RefusalText> = new Map<ServerRefusalCode, Refus
   [
     "rate_limited",
     {
-      title: "Too many calls in a short time",
-      reason: "Too many calls were started in the last minute.",
+      title: "Too many calls just now",
+      reason: "The demo permits only a few calls each minute.",
       advice: TRY_LATER,
       canWait: true,
     },
@@ -77,7 +77,7 @@ const TEXTS: ReadonlyMap<string, RefusalText> = new Map<ServerRefusalCode, Refus
     "too_many_sessions",
     {
       title: "The demo is busy",
-      reason: "Each call slot is in use right now.",
+      reason: "Every call line is in use right now.",
       advice: "Try again in a few minutes.",
       canWait: true,
     },
@@ -160,10 +160,10 @@ function clockText(atMs: number, timeZone: string): string {
   }).format(atMs);
 }
 
-/** The time of day to show: 00:00 UTC if the retry time is near it, else the next full minute. */
-function shownTime(retryAtMs: number): number {
+/** The time of day to show: 00:00 UTC for a daily limit that ends near it, else the next full minute. */
+function shownTime(kind: RefusalKind, retryAtMs: number): number {
   const midnight = Math.round(retryAtMs / DAY_MS) * DAY_MS;
-  return Math.abs(retryAtMs - midnight) <= MIDNIGHT_TOLERANCE_MS
+  return kind === "daily_limit_reached" && Math.abs(retryAtMs - midnight) <= MIDNIGHT_TOLERANCE_MS
     ? midnight
     : Math.ceil(retryAtMs / MINUTE_MS) * MINUTE_MS;
 }
@@ -172,7 +172,7 @@ function retryText(kind: RefusalKind, seconds: number, input: RefusalInput): str
   if (kind !== "daily_limit_reached" && seconds <= MAX_WAIT_IN_SECONDS_TEXT) {
     return `Wait ${seconds} ${seconds === 1 ? "second" : "seconds"}, then try again.`;
   }
-  const at = shownTime(input.nowMs + seconds * 1000);
+  const at = shownTime(kind, input.nowMs + seconds * 1000);
   return `Try again after ${clockText(at, "UTC")} UTC (${clockText(at, input.timeZone)} your time).`;
 }
 

@@ -46,24 +46,24 @@ const ROWS: readonly Row[] = [
     name: "rate_limited with retry-after",
     given: { status: 429, body: { error: "rate_limited", message: "x" }, retryAfter: "45" },
     kind: "rate_limited",
-    title: "Too many calls in a short time",
-    sentence: "Too many calls were started in the last minute. Wait 45 seconds, then try again.",
+    title: "Too many calls just now",
+    sentence: "The demo permits only a few calls each minute. Wait 45 seconds, then try again.",
     retryAtMs: NOW + 45_000,
   },
   {
     name: "rate_limited with 1 second",
     given: { status: 429, body: { error: "rate_limited", message: "x" }, retryAfter: "1" },
     kind: "rate_limited",
-    title: "Too many calls in a short time",
-    sentence: "Too many calls were started in the last minute. Wait 1 second, then try again.",
+    title: "Too many calls just now",
+    sentence: "The demo permits only a few calls each minute. Wait 1 second, then try again.",
     retryAtMs: NOW + 1_000,
   },
   {
     name: "rate_limited with no retry-after",
     given: { status: 429, body: { error: "rate_limited", message: "x" } },
     kind: "rate_limited",
-    title: "Too many calls in a short time",
-    sentence: "Too many calls were started in the last minute. Try again later.",
+    title: "Too many calls just now",
+    sentence: "The demo permits only a few calls each minute. Try again later.",
     retryAtMs: null,
   },
   {
@@ -71,7 +71,7 @@ const ROWS: readonly Row[] = [
     given: { body: { error: "too_many_sessions", message: "x" } },
     kind: "too_many_sessions",
     title: "The demo is busy",
-    sentence: "Each call slot is in use right now. Try again in a few minutes.",
+    sentence: "Every call line is in use right now. Try again in a few minutes.",
     retryAtMs: null,
   },
   {
@@ -184,6 +184,15 @@ const ROWS: readonly Row[] = [
     sentence:
       "The server has a problem and can't start a call. Try again after 18:40 UTC (00:10 your time).",
     retryAtMs: NOW + 600_000,
+  },
+  {
+    name: "a 5xx of a proxy with a retry time near 00:00 UTC (no change to 00:00)",
+    given: { status: 503, retryAfter: "900", nowMs: MIDNIGHT - 300_000 },
+    kind: "server_error",
+    title: "The call can't start",
+    sentence:
+      "The server has a problem and can't start a call. Try again after 00:10 UTC (05:40 your time).",
+    retryAtMs: MIDNIGHT + 600_000,
   },
   {
     name: "a network failure of fetch",
