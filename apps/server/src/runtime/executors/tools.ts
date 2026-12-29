@@ -12,8 +12,8 @@ import {
 } from "./context.js";
 
 /**
- * The 2 inputs of the spoken-confirmation guard, read on the runtime side:
- * the last agent reply of the LLM history and the user text of this turn.
+ * The inputs of the spoken-confirmation guard, read on the runtime side: the last agent reply of
+ * the LLM history, the user text of this turn, and if this text can be an echo.
  */
 export function readTurnConfirmationInputs(
   ctx: RuntimeExecutorContext,
@@ -21,6 +21,7 @@ export function readTurnConfirmationInputs(
   return {
     previousAgentReply: previousAgentReplyOf(ctx.turnStore.getLlmHistory()),
     userText: ctx.getState().turnUserText,
+    ...(ctx.getState().turnMayBeEcho ? { mayBeEcho: true } : {}),
   };
 }
 

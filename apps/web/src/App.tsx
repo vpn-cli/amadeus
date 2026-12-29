@@ -4,6 +4,7 @@ import { createSessionDataFetcher, type SessionDataFetcher } from "./call/sessio
 import { useVoiceCall } from "./call/useVoiceCall.js";
 import { CallControls } from "./components/CallControls.js";
 import { Captions } from "./components/Captions.js";
+import { EchoHint } from "./components/EchoHint.js";
 import { Header } from "./components/Header.js";
 import { LatencyWaterfall } from "./components/LatencyWaterfall.js";
 import { SavedCallCost } from "./components/SavedCallCost.js";
@@ -205,6 +206,10 @@ export function App({ mode, echoMode, initialView }: AppProps) {
                 onEndCall={call.endCall}
                 onDismissError={call.dismissError}
               />
+
+              {!call.echoMode && call.connectionStatus === "connected" && (
+                <EchoHint key={call.sessionId} echoCount={call.telemetry.echoOnsetCount} />
+              )}
 
               {!call.echoMode && (
                 <Captions captions={call.captions} activeTool={call.activeTool} />

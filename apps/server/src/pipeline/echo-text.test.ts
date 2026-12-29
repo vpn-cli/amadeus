@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { ECHO_TEXT_WINDOW_MS, isEchoText, isInEchoWindow } from "./echo-text.js";
+import {
+  callerWords,
+  canBeEchoOfWord,
+  ECHO_TEXT_WINDOW_MS,
+  isEchoText,
+  isInEchoWindow,
+} from "./echo-text.js";
 
 const ORDER = "Order 1042 is in transit with BlueDart. It should arrive tomorrow by 6 PM.";
 const LONG_NO_QUESTION =
   "Your order 451289 has shipped. It is with BlueDart. It should arrive tomorrow by 6 PM.";
 const LONG = `${LONG_NO_QUESTION} Do you need more help?`;
 const CONFIRM = "You want to cancel order 451289. Say yes to confirm.";
+const RETURN_HEARD = "One moment. You can return a product within 10...";
 
 describe("isEchoText", () => {
   it.each([
@@ -28,6 +35,10 @@ describe("isEchoText", () => {
     ["Your order 451 289 has shipped.", LONG],
     ["It should arrive tomorrow by 6:00 PM.", LONG],
     ["Goodbye!", "Bye!"],
+    // The echoes of the second live call of 2026-12-29: a short reply, and a number word.
+    ["Understood.", "Understood."],
+    ["Understood", "Understood. Order 1042 is in transit."],
+    ["1 moment. You can return a call.", RETURN_HEARD],
   ])("%j after %j is an echo", (user, agent) => {
     expect(isEchoText(user, agent)).toBe(true);
   });
@@ -65,8 +76,82 @@ describe("isEchoText", () => {
     ["Thanks, bye.", "Goodbye."],
     ["", "Goodbye."],
     ["Bye.", ""],
+    // Short answers of the caller. "Yes." is no echo, also when the agent says only "Yes.".
+    ["Stop.", "Understood."],
+    ["Yes.", "Yes."],
+    ["Okay.", "Okay. Order 1042 is in transit."],
+    ["Has it.", ORDER],
+    ["1042.", "1042."],
+    ["Understood.", ORDER],
+    ["In transit.", ORDER],
+    ["Correct.", "Order 451289. Correct?"],
+    ["Go ahead.", "To cancel it, say: Go ahead. Go ahead."],
+    ["I confirm.", "Please say it. I confirm."],
+    ["That's right.", "Order 451289. That's right."],
+    ["Return it.", "Do you want to keep it? Return it?"],
+    // The caller repeats a time or a number to examine it.
+    ["Arrive tomorrow by 6 PM.", "It should arrive tomorrow by 6 PM."],
+    ["Return a product within 10 days.", "You can return a product within 10 days."],
+    // Limit: no text rule can find this echo of "...the next working day.".
+    ["Thursdays", "An order before 2 PM leaves the next working day."],
   ])("%j after %j is a user turn", (user, agent) => {
     expect(isEchoText(user, agent)).toBe(false);
+  });
+});
+
+describe("callerWords", () => {
+  it.each([
+    // The mixed final of the live call.
+    ["Say yes to the Yes.", CONFIRM, "Yes."],
+    ["Say yes to confirm. Yes.", CONFIRM, "Yes."],
+    ["You want to cancel order 451289 Say yes to the Yes.", CONFIRM, "Yes."],
+    ["Say yes to confirm. No, do not cancel it.", CONFIRM, "No, do not cancel it."],
+    ["It should arrive tomorrow by 6 PM. Which courier has it?", ORDER, "Which courier has it?"],
+    ["Say yes to confirm. I want a refund.", CONFIRM, "I want a refund."],
+    ["Order 1042 is in transit with. Tomorrow by 6 PM.", ORDER, "Tomorrow by 6 PM."],
+    // The full final is an echo, also when its last sentence has an error.
+    ["You want to cancel order 451289. Say yes to confirm.", CONFIRM, ""],
+    ["Your order 451289 has shipped. It is with BlueDart. It should arrive by 6.", LONG_NO_QUESTION, ""],
+  ])("%j after %j gives %j", (user, agent, expected) => {
+    expect(callerWords(user, agent)).toBe(expected);
+  });
+
+  it.each([
+    ["Yes.", CONFIRM],
+    ["Yes. Cancel it.", CONFIRM],
+    ["Yes, I want to cancel order 451289.", CONFIRM],
+    ["Which courier has it? Tell me.", ORDER],
+    ["Stop. It should arrive tomorrow by 6 PM.", ORDER],
+    // A name of the agent and "I" start no new sentence.
+    ["Order 1042 is in transit with BlueDart today", ORDER],
+    // The words of the caller have no sign of a new sentence.
+    ["Say yes to the yes.", CONFIRM],
+    ["", CONFIRM],
+  ])("%j after %j starts with no echo", (user, agent) => {
+    expect(callerWords(user, agent)).toBeNull();
+  });
+});
+
+describe("canBeEchoOfWord", () => {
+  // "yes to confirm." has 15 characters of 50 ms. The echo of "yes" starts at the latest 1280 - 750 ms
+  // after the end, or 1780 - 750 ms in a call with an echo.
+  it.each([
+    ["Yes.", CONFIRM, 530, false, true],
+    ["Yes.", CONFIRM, 531, false, false],
+    ["Yes.", CONFIRM, 1030, true, true],
+    ["Yes.", CONFIRM, 1031, true, false],
+    ["Yeah.", CONFIRM, 530, false, true],
+    ["Oh, yes.", CONFIRM, 530, false, true],
+    ["Confirm.", CONFIRM, 880, false, true],
+    ["Yes.", "To cancel order 451289, say yes.", 1080, false, true],
+    ["Yes.", "To cancel order 451289, say yes.", 1081, false, false],
+    // The question of the refusal: the echo of "yes" is over before the caller can answer.
+    ["Yes.", "Say yes if you want to cancel order 451289.", 0, true, false],
+    ["Definitely.", CONFIRM, 0, true, false],
+    ["Um.", CONFIRM, 0, true, false],
+    ["", CONFIRM, 0, true, false],
+  ])("%j after %j at %i ms, echo in the call %s: %s", (user, agent, startedAfterMs, hasEcho, expected) => {
+    expect(canBeEchoOfWord(user, agent, startedAfterMs, hasEcho)).toBe(expected);
   });
 });
 

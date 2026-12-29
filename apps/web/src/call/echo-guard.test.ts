@@ -177,6 +177,21 @@ describe("the delay of the last echo", () => {
   });
 });
 
+describe("a gap in the mic audio", () => {
+  it("does not count in the correlation, also when a very quiet echo is in it", () => {
+    const played = playedAudio(fixture(AGENTS[0]!));
+    const quietEcho = echoOf(played, 700, -70);
+    for (let ms = LEAD_MS + 1000; ms < LEAD_MS + 3000; ms += 100) {
+      const mic = quietEcho.slice();
+      const from = (ms - 120) * PER_MS;
+      // The caller speaks in the last 120 ms of the window.
+      mic.set(CALLER.subarray(2000 * PER_MS, 2120 * PER_MS), from);
+      const match = testAt(mic, played, ms);
+      expect(match.correlation, `${ms}`).toBeLessThanOrEqual(1.001);
+    }
+  });
+});
+
 describe("EchoFollower", () => {
   const agent = fixture("bench-20turns/line-04.wav");
   const played = playedAudio(agent);

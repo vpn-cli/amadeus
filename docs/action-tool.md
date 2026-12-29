@@ -33,19 +33,21 @@ In the same call, `get_order_status` then gives the status `cancelled` for 45128
 The guard is the pure function `checkSpokenConfirmation` in `apps/server/src/tools/confirmation.ts`.
 It has no I/O, no timer, no clock, no random value and no environment value.
 
-The guard has 3 inputs:
+The guard has 4 inputs:
 
 - `orderId`: the order ID of the tool call.
 - `previousAgentReply`: the agent reply of the turn before, or null.
 - `userText`: the user text of this turn.
+- `mayBeEcho`: true when the user text can have words of the agent. The default is false.
 
 The guard does the checks in this fixed sequence. The first check that fails gives the reason of the refusal.
 
 1. The reply must ask for a confirmation. It must have a word that starts with "cancel" and the word "yes". If not, the reason is `no_question`. A null reply or a reply of only spaces also gives `no_question`.
 2. The reply must name the order ID as a full token. If not, the reason is `order_id_not_in_question`.
-3. The user text must be a yes. If not, the reason is `not_yes`.
+3. The user text must be a yes. If not, the reason is `not_yes`. If `mayBeEcho` is true and the text has the word "yes" and no negation, the reason is `echo_in_answer`.
+4. `mayBeEcho` must not be true. If it is true, the reason is `echo_in_answer`.
 
-If the 3 checks pass, the decision is `{ allowed: true }`. Else the decision is `{ allowed: false, reason }`.
+If the 4 checks pass, the decision is `{ allowed: true }`. Else the decision is `{ allowed: false, reason }`.
 
 The guard compares the order ID in a clean form (`confirmationOrderId`).
 It removes the spaces at the start and the end, then 1 `#` at the start, then each space, hyphen and dash.
@@ -90,12 +92,19 @@ The tool result is an object with the keys `cancelled`, `order_id`, `status` and
 | `not_cancellable` | false | `order_status` | The guard permits the action, but the order has the status `in_transit` or `delivered`. |
 | `already_cancelled` | false | none | The guard permits the action, but the order has the status `cancelled`. |
 
-The `reason` of `confirmation_required` is `no_question`, `order_id_not_in_question` or `not_yes`.
-The `message` tells the LLM to ask for the confirmation. It has 2 texts. These are the texts for order 451289.
+The `reason` of `confirmation_required` is `no_question`, `order_id_not_in_question`, `not_yes` or `echo_in_answer`.
+The `message` tells the LLM to ask for the confirmation. It has 3 texts. These are the texts for order 451289.
 
 For the reason `not_yes`:
 
 > Order 451289 is not cancelled, because the user did not say yes. Tell the user that the order is not cancelled. If the user wants to cancel it, say the order ID 451289 again and ask the user to say yes.
+
+For the reason `echo_in_answer`:
+
+> Order 451289 is not cancelled yet, because you did not hear the answer of the user clearly. Do not say that the order stays. Say that you did not hear the answer clearly, then ask again in this form: "Say yes if you want to cancel order 451289."
+
+A loudspeaker can give the word "yes" of the question back to the microphone. Thus the guard refuses each yes that can be an echo (rule G38 in [DESIGN.md](DESIGN.md#7-barge-in-history--spoken-form-normalization)).
+The next yes with no echo confirms the action.
 
 For the reasons `no_question` and `order_id_not_in_question`:
 
@@ -114,10 +123,10 @@ The runtime gets the guard inputs. `ToolContext` does not change: it has `sessio
 The function `runTools` in `apps/server/src/runtime/executors/tools.ts` does these steps:
 
 1. It examines the tool executor. A confirming tool executor has the methods `requiresConfirmation` and `executeWithConfirmation`.
-2. If a tool call of the turn needs a confirmation, it reads the 2 texts of the turn 1 time.
+2. If a tool call of the turn needs a confirmation, it reads the 2 texts of the turn and `turnMayBeEcho` 1 time.
 3. The agent reply is the last message of `ctx.turnStore.getLlmHistory()`. It counts only if it is an assistant message with text and with no tool calls. If an interrupted reply stops in a sentence, this message has the cut words only if the heard text passes `replyAsksToCancel` (rule G35 in [DESIGN.md](DESIGN.md#9-provider-connection-lifecycle-decided)). If the heard text does not pass, the guard refuses with `no_question`, as before that rule.
 4. The user text is `turnUserText` of the session state.
-5. For a call of `cancel_order`, it calls `executeWithConfirmation` with the tool context and the 2 texts.
+5. For a call of `cancel_order`, it calls `executeWithConfirmation` with the tool context, the 2 texts and `mayBeEcho`.
 6. For a call of `search_help`, it calls `executeWithUserText` with the tool context and the user text. See [help-search.md](help-search.md).
 7. For each other tool call, it calls `execute`, as on main.
 

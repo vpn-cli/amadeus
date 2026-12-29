@@ -264,6 +264,39 @@ describe("isConfirmingToolExecutor", () => {
   });
 });
 
+describe("checkSpokenConfirmation with a text that can be an echo", () => {
+  it.each([
+    ["Yes.", Q, "echo_in_answer"],
+    ["Yes, confirm.", Q, "echo_in_answer"],
+    ["Go ahead.", Q, "echo_in_answer"],
+    ["Say yes to the yes.", Q, "echo_in_answer"],
+    // A no of the caller stays a no.
+    ["No.", Q, "not_yes"],
+    ["Say yes to the no.", Q, "not_yes"],
+    ["I don't say yes.", Q, "not_yes"],
+    ["What?", Q, "not_yes"],
+    // The first 2 checks do not change.
+    ["Yes.", STATUS, "no_question"],
+    ["Yes.", Q_1042, "order_id_not_in_question"],
+  ] as const)("%j after %j is refused with %s", (userText, previousAgentReply, reason) => {
+    expect(
+      checkSpokenConfirmation({ orderId: "451289", previousAgentReply, userText, mayBeEcho: true }),
+    ).toEqual({ allowed: false, reason });
+  });
+
+  it("never permits the action", () => {
+    fc.assert(
+      fc.property(
+        fc.oneof(fc.string(), fc.constantFrom("Yes.", "Yes, cancel it.", "Confirm.", "That's right.")),
+        (userText) => {
+          const input = { orderId: "451289", previousAgentReply: Q, userText, mayBeEcho: true };
+          expect(checkSpokenConfirmation(input).allowed).toBe(false);
+        },
+      ),
+    );
+  });
+});
+
 describe("checkSpokenConfirmation is pure", () => {
   it("gives equal results for 2 calls with the same frozen input", () => {
     const input: SpokenConfirmationInput = Object.freeze({ orderId: "451289", previousAgentReply: Q, userText: "Yes." });

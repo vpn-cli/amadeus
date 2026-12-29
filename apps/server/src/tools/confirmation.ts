@@ -10,9 +10,15 @@ export interface SpokenConfirmationInput {
   readonly orderId: string;
   readonly previousAgentReply: string | null;
   readonly userText: string;
+  /** True when the user text can have words of the agent (SessionContext.turnMayBeEcho). */
+  readonly mayBeEcho?: boolean;
 }
 
-export type SpokenConfirmationRefusal = "no_question" | "order_id_not_in_question" | "not_yes";
+export type SpokenConfirmationRefusal =
+  | "no_question"
+  | "order_id_not_in_question"
+  | "not_yes"
+  | "echo_in_answer";
 
 export type SpokenConfirmationDecision =
   | { readonly allowed: true }
@@ -22,6 +28,7 @@ export type SpokenConfirmationDecision =
 export interface TurnConfirmationInputs {
   readonly previousAgentReply: string | null;
   readonly userText: string;
+  readonly mayBeEcho?: boolean;
 }
 
 /** A tool executor that has tools that need a spoken confirmation before they run. */
@@ -152,7 +159,15 @@ export function isSpokenYes(userText: string, orderId: string): boolean {
   return true;
 }
 
-/** The guard. The sequence of the checks is fixed: question, order ID, yes. */
+function hasYesWithoutNo(userText: string): boolean {
+  const tokens = yesTokens(userText);
+  return (
+    tokens.includes("yes") &&
+    !tokens.some((token) => ["no", "not", "never", "stop", "wait"].includes(token) || token.endsWith("n't"))
+  );
+}
+
+/** The guard. The sequence of the checks is fixed: question, order ID, yes, echo. */
 export function checkSpokenConfirmation(input: SpokenConfirmationInput): SpokenConfirmationDecision {
   const reply = input.previousAgentReply;
   if (reply === null || reply.trim() === "" || !replyAsksToCancel(reply)) {
@@ -162,7 +177,12 @@ export function checkSpokenConfirmation(input: SpokenConfirmationInput): SpokenC
     return { allowed: false, reason: "order_id_not_in_question" };
   }
   if (!isSpokenYes(input.userText, input.orderId)) {
-    return { allowed: false, reason: "not_yes" };
+    // "Say yes to the yes." can be an echo and the yes of the caller. Then the agent asks again.
+    const isUnclear = input.mayBeEcho === true && hasYesWithoutNo(input.userText);
+    return { allowed: false, reason: isUnclear ? "echo_in_answer" : "not_yes" };
+  }
+  if (input.mayBeEcho === true) {
+    return { allowed: false, reason: "echo_in_answer" };
   }
   return { allowed: true };
 }
