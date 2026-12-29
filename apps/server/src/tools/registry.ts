@@ -313,6 +313,7 @@ export class AppToolExecutor implements ConfirmingToolExecutor, UserTextToolExec
         orderId,
         previousAgentReply: turn.previousAgentReply,
         userText: turn.userText,
+        ...(turn.mayBeEcho !== undefined ? { mayBeEcho: turn.mayBeEcho } : {}),
       });
       if (!decision.allowed) {
         return cancelOrderConfirmationRequired(confirmationOrderId(orderId), decision.reason);

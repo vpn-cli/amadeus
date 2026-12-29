@@ -107,6 +107,15 @@ export function cancelOrderConfirmationRequired(
   orderId: string,
   reason: SpokenConfirmationRefusal,
 ): CancelOrderConfirmationRequiredResult {
+  if (reason === "echo_in_answer") {
+    return {
+      cancelled: false,
+      order_id: orderId,
+      status: "confirmation_required",
+      reason,
+      message: `Order ${orderId} is not cancelled yet, because you did not hear the answer of the user clearly. Do not say that the order stays. Say that you did not hear the answer clearly, then ask again in this form: "You want to cancel order ${orderId}. Say yes to confirm."`,
+    };
+  }
   const message =
     reason === "not_yes"
       ? `Order ${orderId} is not cancelled, because the user did not say yes. Tell the user that the order is not cancelled. If the user wants to cancel it, say the order ID ${orderId} again and ask the user to say yes.`
