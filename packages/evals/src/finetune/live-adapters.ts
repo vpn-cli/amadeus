@@ -14,6 +14,8 @@ export interface LiveAdapterOptions {
   readonly provider: TeacherProvider;
   readonly model: string;
   readonly temperature: number;
+  /** Default: `CALLER_MAX_TOKENS`, which has room for reasoning tokens. */
+  readonly maxTokens?: number;
   /** The key of groq or the token of cloudflare. "" for local. */
   readonly apiKey: string;
   /** The Cloudflare account. "" for the other providers. */
@@ -23,8 +25,7 @@ export interface LiveAdapterOptions {
 }
 
 export function createDataRunAdapter(options: LiveAdapterOptions): LlmAdapter {
-  const { model, temperature } = options;
-  const maxTokens = CALLER_MAX_TOKENS;
+  const { model, temperature, maxTokens = CALLER_MAX_TOKENS } = options;
   switch (options.provider) {
     case "groq":
       return new GroqLlmAdapter({

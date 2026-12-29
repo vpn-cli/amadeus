@@ -1,4 +1,5 @@
 import { runBuild } from "./cli-build.js";
+import { runLocalEvalCommand } from "./cli-eval.js";
 import { runGenerate } from "./cli-generate.js";
 import { runValidate } from "./cli-validate.js";
 import { FINETUNE_EXIT_FAILED, FINETUNE_EXIT_USAGE, type FinetuneIo, FinetuneUsageError } from "./io.js";
@@ -13,12 +14,15 @@ export const FINETUNE_USAGE = [
   "build      Makes train.jsonl, validation.jsonl and dataset-card.md from the records that pass the graders.",
   "           Options: --in --out --personas --seed --judge --judge-provider --judge-model --key-env --interval-ms",
   "validate   Checks each line of a dataset file: finetune validate <file>. Exit code 1 for a fault.",
+  "eval       Runs the tool-call cases on the local server of LOCAL_LLM_BASE_URL, with the full prompt and with",
+  "           the student prompt. Options: --model --set --cold-runs",
 ].join("\n");
 
 const COMMANDS: Readonly<Record<string, (argv: readonly string[], io: FinetuneIo) => Promise<number>>> = {
   generate: runGenerate,
   build: runBuild,
   validate: runValidate,
+  eval: runLocalEvalCommand,
 };
 
 function isArgumentError(err: unknown): err is Error {
