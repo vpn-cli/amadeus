@@ -24,7 +24,7 @@ const ANSWERS: ReadonlySet<string> = new Set(
 /** The words of a yes in the confirmation guard, for example "correct". */
 const YES_WORDS: ReadonlySet<string> = new Set([
   ...ANSWERS,
-  ...YES_STARTS.flat().map((word) => word.replace("'", "")),
+  ...YES_STARTS.flat().map((word) => word.replaceAll("'", "")),
 ]);
 /** The words that say who speaks. The caller changes them: "You want" gives "I want". */
 const PERSONS: ReadonlySet<string> = new Set(
