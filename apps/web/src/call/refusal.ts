@@ -20,8 +20,10 @@ export type RefusalKind =
   | "server_error"
   /** fetch got no answer. */
   | "network_error"
-  /** The WebSocket failed before session_ready. The page cannot read the reason. */
-  | "connection_failed";
+  /** The WebSocket failed before session_ready, with no reason that the page knows. */
+  | "connection_failed"
+  /** The server refused the protocol version of the page, so only a reload helps. */
+  | "page_outdated";
 
 export interface RefusalView {
   readonly kind: RefusalKind;
@@ -53,6 +55,13 @@ interface RefusalText {
 }
 
 const TRY_LATER = "Try again later.";
+
+const SERVER_DRAINING: RefusalText = {
+  title: "The demo is restarting",
+  reason: "The server takes no new calls while it restarts.",
+  advice: TRY_LATER,
+  canWait: true,
+};
 
 const TEXTS: ReadonlyMap<string, RefusalText> = new Map<ServerRefusalCode, RefusalText>([
   [
@@ -100,15 +109,7 @@ const TEXTS: ReadonlyMap<string, RefusalText> = new Map<ServerRefusalCode, Refus
       canWait: false,
     },
   ],
-  [
-    "server_draining",
-    {
-      title: "The demo is restarting",
-      reason: "The server takes no new calls while it restarts.",
-      advice: TRY_LATER,
-      canWait: true,
-    },
-  ],
+  ["server_draining", SERVER_DRAINING],
 ]);
 
 const UNKNOWN: RefusalText = {
@@ -129,6 +130,20 @@ const NETWORK_ERROR: RefusalText = {
   title: "No connection to the server",
   reason: "The server did not answer.",
   advice: "Check your internet connection, then try again.",
+  canWait: false,
+};
+
+const PAGE_OUTDATED: RefusalText = {
+  title: "This page is out of date",
+  reason: "The server has a different version of the demo.",
+  advice: "Reload the page, then try again.",
+  canWait: false,
+};
+
+const CONNECTION_FAILED: RefusalText = {
+  title: "Couldn't connect",
+  reason: "The call could not connect.",
+  advice: "You can try again later.",
   canWait: false,
 };
 
@@ -201,15 +216,25 @@ export function describeRefusal(input: RefusalInput): RefusalView {
   };
 }
 
+/** The reasons that the server can state on an open WebSocket before session_ready. */
+function selectConnectionText(errorCode: string | null): readonly [RefusalKind, RefusalText] {
+  switch (errorCode) {
+    // The code of the error event in a drain: apps/server/src/lifecycle/drain.ts.
+    case "server_shutdown":
+      return ["server_draining", SERVER_DRAINING];
+    case "protocol_mismatch":
+      return ["page_outdated", PAGE_OUTDATED];
+    default:
+      return ["connection_failed", CONNECTION_FAILED];
+  }
+}
+
 /**
- * The view for a /ws/voice connection that failed before session_ready. A browser does not show
- * the status of a refused upgrade to the page, so the text names no cause.
+ * The view for a /ws/voice connection that failed before session_ready. errorCode is the code of
+ * the error event of the server, or null if none came. A browser does not show the status of a
+ * refused upgrade to the page, so without an event the text names no cause.
  */
-export function connectionFailedView(): RefusalView {
-  return {
-    kind: "connection_failed",
-    title: "Couldn't connect",
-    sentence: "The call could not connect. You can try again later.",
-    retryAtMs: null,
-  };
+export function connectionFailedView(errorCode: string | null): RefusalView {
+  const [kind, text] = selectConnectionText(errorCode);
+  return { kind, title: text.title, sentence: `${text.reason} ${text.advice}`, retryAtMs: null };
 }

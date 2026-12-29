@@ -318,9 +318,11 @@ The client reads the status, the JSON body and the `retry-after` header of `POST
 | Another code or no JSON body, status below 500 | The call can't start | The server did not accept the call. | Try again later. |
 | Another code or no JSON body, status 500 or higher | The call can't start | The server has a problem and can't start a call. | Try again later. |
 | No answer to `fetch` | No connection to the server | The server did not answer. | Check your internet connection, then try again. |
-| `/ws/voice` fails before `session_ready` | Couldn't connect | The call could not connect. | You can try again later. |
+| `/ws/voice` fails before `session_ready`, with no reason below | Couldn't connect | The call could not connect. | You can try again later. |
+| Error event `server_shutdown` before `session_ready` | The demo is restarting | The server takes no new calls while it restarts. | Try again later. |
+| Error event `protocol_mismatch` before `session_ready` | This page is out of date | The server has a different version of the demo. | Reload the page, then try again. |
 
-A browser does not show the status of a refused upgrade to the page. Thus the text of the last row names no cause.
+A browser does not show the status of a refused upgrade to the page. Thus the text "The call could not connect." names no cause. On an open WebSocket, the server can state a reason in an error event. The last 2 rows use that reason.
 
 ### Retry rule
 

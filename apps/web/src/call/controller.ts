@@ -880,6 +880,8 @@ export class VoiceCallController {
             ? `AudioContext initialization failed: ${err.message}`
             : "AudioContext initialization failed.",
         errorRecoverable: false,
+        // The view of an earlier refusal would hide this error.
+        refusal: null,
       });
       return;
     }
@@ -1122,6 +1124,8 @@ export class VoiceCallController {
       // F7: Force ArrayBuffer binary frames.
       ws.binaryType = "arraybuffer";
       rt.ws = ws;
+      // The last error event before session_ready: the reason of the server for a failed start.
+      let startErrorCode: string | null = null;
 
       captureNode.port.onmessage = (
         event: MessageEvent<CaptureWorkletOutboundMessage>,
@@ -1508,6 +1512,9 @@ export class VoiceCallController {
             return;
           }
           case "error": {
+            if (!rt.sessionReady) {
+              startErrorCode = msg.code;
+            }
             if (this.#mounted) {
               this.#setSnapshot({
                 errorMessage: `${msg.code}: ${msg.message}`,
@@ -1524,7 +1531,7 @@ export class VoiceCallController {
           this.#setSnapshot(
             rt.sessionReady
               ? { errorMessage: "WebSocket error occurred.", errorRecoverable: false }
-              : { refusal: connectionFailedView() },
+              : { refusal: connectionFailedView(startErrorCode) },
           );
         }
       };
@@ -1545,7 +1552,7 @@ export class VoiceCallController {
                 connectionStatus: "disconnected",
                 serverState: "ENDED",
                 activeTool: null,
-                ...(failedToConnect ? { refusal: connectionFailedView() } : {}),
+                ...(failedToConnect ? { refusal: connectionFailedView(startErrorCode) } : {}),
                 ...(rt.userEnded && this.#snapshot.endReason === null
                   ? { endReason: "user_end_call" as const }
                   : {}),

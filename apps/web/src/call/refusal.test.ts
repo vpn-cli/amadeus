@@ -249,10 +249,30 @@ describe("parseRetryAfterSeconds", () => {
 
 describe("connectionFailedView", () => {
   it("says that the call could not connect and gives no code and no time", () => {
-    expect(connectionFailedView()).toEqual({
-      kind: "connection_failed",
-      title: "Couldn't connect",
-      sentence: "The call could not connect. You can try again later.",
+    for (const code of [null, "internal_error", "unknown_session"]) {
+      expect(connectionFailedView(code)).toEqual({
+        kind: "connection_failed",
+        title: "Couldn't connect",
+        sentence: "The call could not connect. You can try again later.",
+        retryAtMs: null,
+      });
+    }
+  });
+
+  it("says that the demo restarts when the server stated server_shutdown", () => {
+    expect(connectionFailedView("server_shutdown")).toEqual({
+      kind: "server_draining",
+      title: "The demo is restarting",
+      sentence: "The server takes no new calls while it restarts. Try again later.",
+      retryAtMs: null,
+    });
+  });
+
+  it("asks for a reload when the server stated protocol_mismatch", () => {
+    expect(connectionFailedView("protocol_mismatch")).toEqual({
+      kind: "page_outdated",
+      title: "This page is out of date",
+      sentence: "The server has a different version of the demo. Reload the page, then try again.",
       retryAtMs: null,
     });
   });

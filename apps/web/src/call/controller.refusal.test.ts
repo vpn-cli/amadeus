@@ -250,6 +250,41 @@ describe("VoiceCallController (refused call)", () => {
     ctrl.unmount();
   });
 
+  it.each([
+    ["server_shutdown", "server_draining"],
+    ["protocol_mismatch", "page_outdated"],
+    ["internal_error", "connection_failed"],
+  ])("keeps the reason %s that the server states before session_ready", async (code, kind) => {
+    const h = setup();
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    const ws = h.sockets[0]!;
+    ws.readyState = FakeWebSocket.OPEN;
+    ws.receive({ type: "error", code, stage: "session", message: "x", recoverable: false });
+    ws.drop();
+    expect(ctrl.getSnapshot().refusal?.kind).toBe(kind);
+    ctrl.unmount();
+  });
+
+  it("removes the view when the next start fails before it opens the microphone", async () => {
+    const h = setup();
+    refuse(h, 503, JSON.stringify({ error: "too_many_sessions" }));
+    const ctrl = new VoiceCallController();
+    await ctrl.startCall();
+    vi.stubGlobal(
+      "AudioContext",
+      class {
+        constructor() {
+          throw new Error("no device");
+        }
+      },
+    );
+    await ctrl.startCall();
+    expect(ctrl.getSnapshot().refusal).toBeNull();
+    expect(ctrl.getSnapshot().errorMessage).toBe("AudioContext initialization failed: no device");
+    ctrl.unmount();
+  });
+
   it("shows no connection view when the user ends the call before session_ready", async () => {
     const h = setup();
     const ctrl = new VoiceCallController();
