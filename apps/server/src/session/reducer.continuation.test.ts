@@ -298,6 +298,24 @@ describe("reducer continuation of a reply after a false interruption", () => {
       expect(ofType(answered.effects, "queue_reply_sentences")).toEqual([]);
     });
 
+    it("starts the timer again after a sound with no text that started too late for an immediate continuation", () => {
+      const stopped = run(speaking(), [interrupt(1500)]);
+      // The sound starts 1600 ms after the INTERRUPT, and the VAD confirms it before the timeout.
+      const { state, effects } = run(stopped.state, speech(11_856, 3, ""));
+      expect(state).toMatchObject({ state: "LISTENING", captureTurnId: null, continueReplyPending: true });
+      expect(timers(effects)).toEqual([
+        { type: "cancel_timeout", key: "continue_reply", gen: 1 },
+        { type: "schedule_timeout", key: "continue_reply", delayMs: CONTINUE_REPLY_MS, gen: 2 },
+      ]);
+      const continued = run(state, [fire(state, 14_856)]);
+      expect(continued.state).toMatchObject({ state: "THINKING", continues: { turnId: 2 } });
+    });
+
+    it("removes the rest of the old reply at a new user turn", () => {
+      const { state } = run(speaking(), [interrupt(1500), ...speech(10_160, 3, "What about my refund?")]);
+      expect(state.lastAgentAudio).toEqual({ text: SENTENCES[0] + " It...", endedAt: 10_000 });
+    });
+
     it("does not start the timer while a capture is open", () => {
       const { effects } = run(speaking(), [ev.vadSpeechConfirm({ at: 9_900 }), interrupt(1500)]);
       expect(timers(effects)).toEqual([]);

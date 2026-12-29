@@ -698,8 +698,9 @@ Every cell below either transitions (`→ STATE` + effects) or is explicitly `ig
 | Transition | Condition | Effect |
 | --- | --- | --- |
 | Row 27 (`INTERRUPT`), `SPEAKING → LISTENING` | The reply has a rest, and no capture is open | `continueReplyPending=true`, `schedule_timeout(continue_reply, config.continueReplyMs)` |
-| Row 8 (`VAD_SPEECH_CONFIRM`) in `LISTENING` | `continueReplyPending` | `continueReplyPending=false`, `cancel_timeout(continue_reply)`. The timer does not start again |
-| Each other transition to a new active turn or to `ENDED` | `continueReplyPending` | The same cancel |
+| Row 8 (`VAD_SPEECH_CONFIRM`) in `LISTENING` | `continueReplyPending` | `continueReplyPending=false`, `cancel_timeout(continue_reply)` |
+| A capture ends with no turn, and the reply does not continue at once (its speech started more than `1500 ms` after the `INTERRUPT`) | The reply still has a rest | The same start as at row 27, with a new gen |
+| Each other transition to a new active turn or to `ENDED` | `continueReplyPending` | The same cancel. `startTurn` of a user turn also removes the rest of the reply |
 
 ---
 
@@ -981,7 +982,7 @@ export interface ToolExecutor {
 | `tts_stall` | `2000 ms` mid-utterance with no audio chunk | Catches `13–23 s` / `30 s` stalls seen on US host |
 | `goodbye_close` | `clip_ms + 1000 ms` | Drains goodbye clip if client `playback_done` does not arrive before closing WS |
 | `close_grace` | `1500 ms` (`closeGraceMs`) after `PLAYBACK_DONE` of the goodbye of the agent, again after a capture with no turn | `[PROPOSED G32]` A capture opens only `256 ms` (`onsetConfirmMs`) after the onset, plus the network delay. Thus speech that starts about `1 s` after the goodbye still cancels the close. The grace also keeps the socket open for `client_turn_metrics` of the last turn |
-| `continue_reply` | `2000 ms` (`CONTINUE_REPLY_MS`) after an `INTERRUPT` of a reply that has a rest, if no capture is open | `[PROPOSED G37]` Speech belongs to the `INTERRUPT` if it starts a maximum of `1500 ms` after it, and the VAD confirms it `256 ms` later. Thus `1756 ms` is the minimum. The margin of `244 ms` is for slow frames |
+| `continue_reply` | `2000 ms` (`CONTINUE_REPLY_MS`) after an `INTERRUPT` of a reply that has a rest, if no capture is open. Again after a capture with no turn | `[PROPOSED G37]` Speech belongs to the `INTERRUPT` if it starts a maximum of `1500 ms` after it, and the VAD confirms it `256 ms` later. Thus `1756 ms` is the minimum. The margin of `244 ms` is for slow frames |
 | `silence` | `120_000 ms` (`120 s`) | Spec §3 / §6 (`2 min` silence) |
 | `max_call` | `600_000 ms` (`600 s`, env-configurable) | Default 10-minute session cap |
 
@@ -1111,7 +1112,7 @@ export interface ToolExecutor {
    - The rest is said in 2 cases:
      1. The capture ends with an empty final, or the text guard (G36) drops its text. The speech of the capture started before the `INTERRUPT`, or a maximum of `1500 ms` after it.
      2. The server VAD finds no speech in `2000 ms` after the `INTERRUPT`, and no capture is open (`continue_reply`, row 47).
-   - A confirmed speech cancels `continue_reply`. After a new user turn, the agent never says the rest of the old reply.
+   - A confirmed speech cancels `continue_reply`. If its capture gives no turn, the timer starts again. A new user turn removes the rest, so the agent never says the old reply after it.
    - The reducer starts a new reply turn with a new turn ID (`startReplyContinuation` in `reducer-helpers.ts`). It sends no LLM request and stores no user turn. The log is `reply_continued`.
    - The effect `queue_reply_sentences` gives the sentences to the runtime. Then `stream_llm_tokens` and `flush_chunker` send them to the TTS.
    - A reply continues a maximum of 1 time. If the continuation is interrupted, no rest is kept.

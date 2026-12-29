@@ -1378,14 +1378,14 @@ describe("session reducer — property invariants (G9)", () => {
             if (res1.effects.some((e) => e.type === "log" && e.event === "close_grace_cancelled")) {
               branchCounts.closeGraceCancelled += 1;
             }
-            // Invariant 22 (G37): continue_reply starts only at an INTERRUPT and runs only in LISTENING with no
-            // capture. While it runs, only its own timeout continues the reply.
+            // Invariant 22 (G37): continue_reply starts only at an INTERRUPT or after a capture, and runs only in
+            // LISTENING with no capture. While it runs, only its own timeout continues the reply.
             if (res1.state.continueReplyPending) {
               expect(res1.state.state).toBe("LISTENING");
               expect(res1.state.captureTurnId).toBeNull();
               expect(res1.state.lastAgentAudio?.unfinished).toBeDefined();
               if (!prevState.continueReplyPending) {
-                expect(event.type).toBe("INTERRUPT");
+                expect(event.type === "INTERRUPT" || prevState.captureTurnId !== null).toBe(true);
                 branchCounts.continueReplyStarted += 1;
               }
             } else if (prevState.continueReplyPending) {

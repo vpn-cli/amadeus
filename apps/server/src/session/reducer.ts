@@ -3085,13 +3085,12 @@ function applyCloseGrace(result: ReduceResult, config: SessionConfig): ReduceRes
 
 /**
  * [PROPOSED G37] The derived continue-reply rule. It runs after each transition:
- * - continue_reply starts only at an INTERRUPT that leaves the rest of a reply and no open capture.
- * - A capture, a new active turn or the end of the call cancels it, and it does not start again.
- *   Thus speech of the caller always wins. If the capture gives no text, endCaptureWithoutText
- *   continues the reply.
+ * - continue_reply runs only while an interrupted reply has a rest and the state is LISTENING with
+ *   no capture. It starts at the INTERRUPT, and again after a capture that gave no turn.
+ * - A capture, a new active turn or the end of the call cancels it. A new user turn also removes the
+ *   rest (startTurn), so the agent never says the old reply after it.
  */
 function applyContinueReply(
-  event: ReducerEvent,
   result: ReduceResult,
   config: SessionConfig,
 ): ReduceResult {
@@ -3106,7 +3105,7 @@ function applyContinueReply(
           effects: [...result.effects, cancelTimeoutEffect(next, "continue_reply")],
         };
   }
-  if (event.type !== "INTERRUPT" || !isWaiting || next.lastAgentAudio?.unfinished === undefined) {
+  if (!isWaiting || next.lastAgentAudio?.unfinished === undefined) {
     return result;
   }
   const timer = scheduleTimeout(
@@ -3204,7 +3203,6 @@ export function reduce(
 
   const result = reduceCore(state, event, config);
   return applyContinueReply(
-    event,
     applyCloseGrace(applyDerivedSilence(state, event, result, config), config),
     config,
   );

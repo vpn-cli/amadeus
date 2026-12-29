@@ -201,8 +201,8 @@ export interface SessionContext {
    */
   readonly closeGracePending: boolean;
   /**
-   * G37: true while the continue_reply timer runs: an INTERRUPT stopped a reply that has a rest,
-   * and no capture opened after it.
+   * G37: true while the continue_reply timer runs: an interrupted reply has a rest, and the state is
+   * LISTENING with no capture.
    */
   readonly continueReplyPending: boolean;
 }
