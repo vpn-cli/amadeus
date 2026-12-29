@@ -154,6 +154,8 @@ export interface SessionContext {
   readonly turnMayBeEcho: boolean;
   /** True after the text guard found an echo in this call. */
   readonly hasEchoText: boolean;
+  /** True after a sound with no words stopped a reply (G37). The echo of the agent can be this sound. */
+  readonly hasStopWithNoWords: boolean;
   readonly captureFinalText: string;
   readonly heldFinalText: string;
   readonly lastInterimText: string;

@@ -72,6 +72,7 @@ describe("reducer continuation of a reply after a false interruption", () => {
       nextTurnId: 5,
       captureTurnId: null,
       continues: { turnId: 2, heardText: SENTENCES[0] },
+      hasStopWithNoWords: true,
     });
     const next = { turnId: 4, reqGen: state.reqGen };
     expect(effects.slice(effects.findIndex((e) => e.type === "create_turn_abort"))).toEqual([
