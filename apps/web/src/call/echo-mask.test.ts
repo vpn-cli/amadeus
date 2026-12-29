@@ -88,6 +88,24 @@ describe("EchoMask", () => {
     expect(chance.maskedBetween(0, 120)).toBe(0);
   });
 
+  it("masks a confirmed echo at once, but not a caller after a barge-in", () => {
+    const echo = new Line();
+    echo.run(60, "echo");
+    echo.mask.confirmEcho(700);
+    expect(echo.mask.hasCallerNow).toBe(false);
+    const from = echo.run(40, "echo");
+    expect(echo.maskedBetween(from, from + 40 - HOLD_FRAMES)).toBe(40 - HOLD_FRAMES);
+
+    const bargeIn = new Line();
+    bargeIn.run(60, "caller");
+    bargeIn.mask.observeCaller();
+    bargeIn.run(10, "caller");
+    bargeIn.mask.confirmEcho(700);
+    expect(bargeIn.mask.hasCallerNow).toBe(true);
+    bargeIn.run(60, "caller");
+    expect(bargeIn.maskedBetween(0, 130)).toBe(0);
+  });
+
   it("keeps the known delay when a speech start agrees with a different delay by chance", () => {
     const line = Line.withEcho();
     line.mask.observeEcho(1300);

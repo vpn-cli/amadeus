@@ -570,7 +570,7 @@ interface MutableRuntime {
   readonly playedHistory: SampleHistory;
   echoSpeech: EchoSpeech | null;
   /** Finds the delay of the first echo of the call, until the echo mask knows it. */
-  readonly echoFinder: EchoFinder;
+  echoFinder: EchoFinder;
   /** The time of a speech start that can be an echo or the caller, while the finder examines it. */
   openSpeechStartAt: number | null;
   readonly echoMask: EchoMask<CapturedFrame>;
@@ -609,7 +609,7 @@ interface MutableRuntime {
   outputDeviceType: OutputDeviceType | null;
 }
 
-function createInitialRuntime(echoHintMs: number | null = null): MutableRuntime {
+function createInitialRuntime(): MutableRuntime {
   return {
     ws: null,
     captureCtx: null,
@@ -641,7 +641,7 @@ function createInitialRuntime(echoHintMs: number | null = null): MutableRuntime 
     micHistory: new SampleHistory(ECHO_WINDOW_SAMPLES),
     playedHistory: new SampleHistory(ECHO_REFERENCE_SAMPLES),
     echoSpeech: null,
-    echoFinder: new EchoFinder(echoHintMs),
+    echoFinder: new EchoFinder(),
     openSpeechStartAt: null,
     echoMask: new EchoMask(),
     storedEchoDelayMs: null,
@@ -935,7 +935,7 @@ export class VoiceCallController {
       return;
     }
 
-    const rt = createInitialRuntime(readEchoDelay(Date.now()));
+    const rt = createInitialRuntime();
     rt.captureCtx = captureCtx;
     rt.playbackCtx = playbackCtx;
     rt.startClickPerfMs = performance.now();
@@ -997,6 +997,8 @@ export class VoiceCallController {
       rt.outputDeviceType = type;
     });
     navigator.mediaDevices.addEventListener?.("devicechange", this.#onDeviceChange);
+    // The caller can change the output while the browser asks for the microphone, so read it now.
+    rt.echoFinder = new EchoFinder(readEchoDelay(Date.now()));
 
     // F6: Call resume() after getUserMedia; fail cleanly if a context stays suspended.
     try {
@@ -1747,6 +1749,12 @@ export class VoiceCallController {
     this.#runtime.echoFinder.forget();
     this.#runtime.storedEchoDelayMs = null;
     clearEchoDelay();
+    // With no known echo, a speech start that waits for a result is the caller.
+    const startedAt = this.#runtime.openSpeechStartAt;
+    if (startedAt !== null) {
+      this.#runtime.openSpeechStartAt = null;
+      this.#startBargeIn(startedAt);
+    }
   };
 
   /**
@@ -1780,7 +1788,7 @@ export class VoiceCallController {
     if (rt.echoMask.hasCallerNow) {
       return "caller";
     }
-    const match = detectEcho(mic, played, rt.lastEchoDelayMs ?? rt.echoFinder.hintMs);
+    const match = detectEcho(mic, played, rt.lastEchoDelayMs);
     if (match.isEcho) {
       return { delayMs: match.delayMs };
     }

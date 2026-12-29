@@ -45,6 +45,7 @@ const MAX_MISSES = 2;
 const MAX_CANDIDATES = 3;
 /** Below this correlation, a followed delay has no match. */
 const KEEP_CORRELATION = 0.4;
+const HINT_HEAD_START = FIND_STEPS - FIND_STEPS_WITH_HINT;
 /** A speech start waits a maximum of this number of tests (200 ms) for the result. */
 export const MAX_WAIT_STEPS = 5;
 /** A delay that kept its match in all these tests is an echo, if it has this number of clear tests. */
@@ -58,7 +59,7 @@ interface Candidate {
   delayMs: number;
   /** The number of tests. */
   steps: number;
-  /** The number of clear tests. */
+  /** The number of clear tests. The delay of an earlier call starts with HINT_HEAD_START. */
   hits: number;
   misses: number;
   /** The number of tests with no match since the last match, clear or weak. */
@@ -97,8 +98,9 @@ export class EchoFinder {
     return this.#hintMs;
   }
 
-  /** The audio output changed, so no known delay is true. */
+  /** The audio output changed, so no known delay is true. An open speech start gets no result. */
   forget(): void {
+    this.#open = null;
     this.#hintMs = null;
     this.#hint = null;
     this.#candidates = [];
@@ -152,7 +154,7 @@ export class EchoFinder {
         : {
             delayMs: this.#hintMs,
             steps: 0,
-            hits: FIND_STEPS - FIND_STEPS_WITH_HINT,
+            hits: HINT_HEAD_START,
             misses: 0,
             lost: 1,
           };
@@ -175,7 +177,7 @@ export class EchoFinder {
           return c;
         }
       } else if (c === this.#hint) {
-        c.hits = FIND_STEPS - FIND_STEPS_WITH_HINT;
+        c.hits = HINT_HEAD_START;
         c.delayMs = this.#hintMs!;
       } else if (c.lost > 0) {
         c.misses += 1;
@@ -217,7 +219,8 @@ export class EchoFinder {
 
   /**
    * The caller spoke if each possible echo of the speech start lost its match. One test with no match
-   * is sufficient, but not for a delay that had more clear tests than a chance match has.
+   * is sufficient, but not for a delay that had more clear tests than a chance match has. A delay
+   * that the finder does not follow any more is a chance match.
    */
   #examineOpenStart(): FinderResult | null {
     const open = this.#open;
@@ -226,13 +229,20 @@ export class EchoFinder {
     }
     open.steps += 1;
     open.candidates = open.candidates.filter(
-      (c) => c.lost === 0 || (c.lost === 1 && c !== this.#hint && c.hits >= SURE_STEPS),
+      (c) =>
+        c === this.#hint
+          ? c.lost === 0
+          : this.#candidates.includes(c) &&
+            (c.lost === 0 || (c.lost === 1 && c.hits >= SURE_STEPS)),
     );
     if (open.candidates.length > 0 && open.steps < MAX_WAIT_STEPS) {
       return null;
     }
     this.#open = null;
-    const echo = open.candidates.find((c) => c.lost === 0 && c.hits >= MIN_CLEAR_STEPS);
+    const echo = open.candidates.find(
+      (c) =>
+        c.lost === 0 && c.hits >= MIN_CLEAR_STEPS + (c === this.#hint ? HINT_HEAD_START : 0),
+    );
     return echo === undefined
       ? { kind: "caller" }
       : { kind: "echo", delayMs: echo.delayMs, isConfirmed: false };

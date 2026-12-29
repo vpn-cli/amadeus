@@ -139,9 +139,27 @@ describe("EchoFinder", () => {
       expect(line.openSpeechStart()).toBe(false);
     });
 
+    it("gives the caller when the hint has only weak matches", () => {
+      for (const hintMs of [null, 660]) {
+        const line = lineAfterSilence(hintMs);
+        line.run(12, { echo: 0.21, caller: 0.4 });
+        const isOpen = line.openSpeechStart();
+        const found = isOpen ? line.run(2 * MAX_WAIT_STEPS + 1, { echo: 0.21, caller: 0.4 }) : null;
+        expect(found?.result.kind ?? "caller", `${hintMs}`).toBe("caller");
+      }
+    });
+
     it("finds the true delay when the hint is wrong", () => {
       const found = lineAfterSilence(200).run(50, { echo: 0.4 });
       expect((found!.result as { delayMs: number }).delayMs).toBeCloseTo(660, 0);
+    });
+
+    it("gives no result for an open speech start after a change of the output", () => {
+      const line = lineAfterSilence();
+      line.run(8, { echo: 0.4, caller: 0.45 });
+      expect(line.openSpeechStart()).toBe(true);
+      line.finder.forget();
+      expect(line.run(2 * MAX_WAIT_STEPS, {})).toBeNull();
     });
 
     it("forgets the hint after a change of the output", () => {
