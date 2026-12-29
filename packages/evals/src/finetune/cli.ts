@@ -1,4 +1,6 @@
+import { runBuild } from "./cli-build.js";
 import { runGenerate } from "./cli-generate.js";
+import { runValidate } from "./cli-validate.js";
 import { FINETUNE_EXIT_FAILED, FINETUNE_EXIT_USAGE, type FinetuneIo, FinetuneUsageError } from "./io.js";
 
 export const FINETUNE_USAGE = [
@@ -8,10 +10,15 @@ export const FINETUNE_USAGE = [
   "           Without --live it prints the plan only. Options: --live --teacher-provider --teacher-model",
   "           --teacher-licence --caller-provider --caller-model --caller-licence --samples --limit",
   "           --interval-ms --out --personas --key-env",
+  "build      Makes train.jsonl, validation.jsonl and dataset-card.md from the records that pass the graders.",
+  "           Options: --in --out --personas --seed --judge --judge-provider --judge-model --key-env --interval-ms",
+  "validate   Checks each line of a dataset file: finetune validate <file>. Exit code 1 for a fault.",
 ].join("\n");
 
 const COMMANDS: Readonly<Record<string, (argv: readonly string[], io: FinetuneIo) => Promise<number>>> = {
   generate: runGenerate,
+  build: runBuild,
+  validate: runValidate,
 };
 
 function isArgumentError(err: unknown): err is Error {

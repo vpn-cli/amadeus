@@ -30,7 +30,7 @@ const TEACHER_TEMPERATURE = 0.3;
 /** A temperature of more than 0 gives different user texts for 2 samples of one persona. */
 const CALLER_TEMPERATURE = 0.7;
 
-interface RoleModel {
+export interface RoleModel {
   readonly provider: TeacherProvider;
   readonly model: string;
   readonly licence: TeacherLicence;
@@ -56,9 +56,9 @@ function required(env: FinetuneIo["env"], name: string): string {
   return value;
 }
 
-async function createRoleAdapter(
+export async function createRoleAdapter(
   io: FinetuneIo,
-  { provider, model }: RoleModel,
+  { provider, model }: Pick<RoleModel, "provider" | "model">,
   temperature: number,
   keyEnv: string,
 ): Promise<{ readonly adapter: LlmAdapter; readonly secrets: readonly string[] }> {
