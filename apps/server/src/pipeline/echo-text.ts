@@ -10,7 +10,7 @@ const MIN_SHARED_WORDS = 3;
 const MIN_USER_SHARE = 0.75;
 /** The shared words are at least this part of the words of the agent sentence. */
 const MIN_AGENT_SHARE = 0.6;
-/** The same limit when the user final has a number (an order ID): the caller often repeats an ID. */
+/** The same limit when the user final has an order ID: the caller often repeats an ID. */
 const MIN_AGENT_SHARE_WITH_NUMBER = 0.8;
 
 /** A goodbye with no other word. "Okay bye" and "thanks bye" are not in the list: the agent does not say them. */
@@ -18,7 +18,7 @@ const PLAIN_GOODBYES: ReadonlySet<string> = new Set(["bye", "goodbye", "good bye
 
 /** The first word of an answer to the agent. */
 const ANSWERS: ReadonlySet<string> = new Set(
-  "yes yeah yep no nope okay ok sure please".split(" "),
+  "yes yeah yep yup no nope okay ok sure please".split(" "),
 );
 /** The words that say who speaks. The caller changes them: "You want" gives "I want". */
 const PERSONS: ReadonlySet<string> = new Set(
@@ -31,6 +31,15 @@ const NEGATIONS: ReadonlySet<string> = new Set(
   ).split(" "),
 );
 
+/** The STT can write "1 moment" for "One moment". */
+const SMALL_NUMBERS: ReadonlyMap<string, string> = new Map(
+  "zero one two three four five six seven eight nine ten"
+    .split(" ")
+    .map((word, value) => [word, String(value)]),
+);
+/** A number with this number of digits or more can be an order ID. */
+const ID_DIGITS = /\d{3}/u;
+
 /** The words in lower case. A number in groups of digits ("451 289", "4 5 1, 2 8 9") is one word. */
 function words(text: string): string[] {
   return text
@@ -39,7 +48,8 @@ function words(text: string): string[] {
     .replace(/(\d):00\b/gu, "$1")
     .replace(/(?<=\d)[\s,-]+(?=\d)/gu, "")
     .split(/[^\p{L}\p{N}]+/u)
-    .filter((word) => word !== "");
+    .filter((word) => word !== "")
+    .map((word) => SMALL_NUMBERS.get(word) ?? word);
 }
 
 /** The number of words that both lists have in the same sequence (longest common subsequence). */
@@ -95,6 +105,23 @@ function isAnswer(user: readonly string[], agent: readonly string[]): boolean {
 }
 
 /**
+ * True when 1 or 2 words are a full sentence of the agent, for example "Understood.". A word that
+ * can answer a question ("Yes.") and an order ID are never such an echo.
+ */
+function isShortSentenceOf(user: readonly string[], agentText: string): boolean {
+  if (
+    user.length === 0 ||
+    user.length >= MIN_SHARED_WORDS ||
+    user.some((word) => ANSWERS.has(word) || /\p{N}/u.test(word))
+  ) {
+    return false;
+  }
+  return agentText
+    .split(/(?<=[.!?])\s+/u)
+    .some((sentence) => words(sentence).join(" ") === user.join(" "));
+}
+
+/**
  * Pure rule: is the user final nearly the text that the agent said directly before?
  * It compares the user final with each run of consecutive sentences of the agent text.
  * If the final can also be an answer of the caller, it is no echo: a lost answer is worse.
@@ -106,9 +133,13 @@ export function isEchoText(userText: string, agentText: string): boolean {
     return isGoodbyeOnly(agentText);
   }
   const numbers = user.filter((word) => /\p{N}/u.test(word));
-  const minAgentShare = numbers.length > 0 ? MIN_AGENT_SHARE_WITH_NUMBER : MIN_AGENT_SHARE;
+  const hasId = numbers.some((word) => ID_DIGITS.test(word));
+  const minAgentShare = hasId ? MIN_AGENT_SHARE_WITH_NUMBER : MIN_AGENT_SHARE;
   if (userText.trimEnd().endsWith("?") && !agentText.includes("?")) {
     return false;
+  }
+  if (isShortSentenceOf(user, agentText)) {
+    return true;
   }
   return sentenceRuns(agentText).some((part) => {
     const agent = words(part);
@@ -130,4 +161,65 @@ export const ECHO_TEXT_WINDOW_MS = 1500;
 /** True when the speech started before the agent audio ended, or in ECHO_TEXT_WINDOW_MS after it. */
 export function isInEchoWindow(speechStartedAt: number, agentAudioEndedAt: number): boolean {
   return speechStartedAt <= agentAudioEndedAt + ECHO_TEXT_WINDOW_MS;
+}
+
+/**
+ * The places in the final at which a new sentence can start: after ".", "!" or "?", or at a capital
+ * letter. "I" and a name that the agent said ("BlueDart") also have a capital letter there.
+ */
+function sentenceStarts(text: string, agentText: string): number[] {
+  const agentNames = new Set(agentText.match(/\p{Lu}[\p{L}\p{N}]*/gu));
+  return [...text.matchAll(/(?<=([.!?])\s+|\s)[\p{L}\p{N}]+/gu)]
+    .filter(
+      ([word, stop]) =>
+        stop !== undefined || (/^\p{Lu}/u.test(word) && word !== "I" && !agentNames.has(word)),
+    )
+    .map((match) => match.index);
+}
+
+/**
+ * The words of the caller in a final that starts with the echo of the agent, or null if the final
+ * does not start with an echo. "Say yes to the Yes." after "Say yes to confirm." gives "Yes.".
+ * The words of the caller start at a new sentence, because the STT writes 2 voices as 2 sentences.
+ * An empty text says that all sentences are an echo.
+ *
+ * The result is no proof of a confirmation: an echo with errors can also give these words.
+ */
+export function textAfterEcho(userText: string, agentText: string): string | null {
+  const start = sentenceStarts(userText, agentText).find((at) =>
+    isEchoText(userText.slice(0, at), agentText),
+  );
+  if (start === undefined) {
+    return null;
+  }
+  const rest = userText.slice(start).trim();
+  return isEchoText(rest, agentText) ? "" : (textAfterEcho(rest, agentText) ?? rest);
+}
+
+/** The largest delay of an echo that this rule accepts. In the live calls it was 605 ms to 730 ms. */
+const MAX_ECHO_DELAY_MS = 1000;
+/** A fast TTS voice says 1 character in this time. The rule must not give a time that is too early. */
+const MIN_MS_PER_CHAR = 50;
+
+/**
+ * Can the first word of the user final be the echo of the same word of the agent? `startedAfterMs` is
+ * the start of the speech after the end of the agent audio. The time that the agent needed for the
+ * text after the word makes the echo of the word earlier. An answer word is the same as each other
+ * answer word, because the STT can write "Yeah." for the echo of "yes".
+ */
+export function canBeEchoOfWord(
+  userText: string,
+  agentText: string,
+  startedAfterMs: number,
+): boolean {
+  const first = words(userText)[0];
+  const last = [...agentText.matchAll(/[\p{L}\p{N}'\u2019]+/gu)].findLast(([raw]) => {
+    const [word] = words(raw);
+    return word === first || (ANSWERS.has(word!) && ANSWERS.has(first!));
+  });
+  if (first === undefined || last === undefined) {
+    return false;
+  }
+  const charsAfter = agentText.length - last.index - last[0].length;
+  return startedAfterMs <= MAX_ECHO_DELAY_MS - charsAfter * MIN_MS_PER_CHAR;
 }
