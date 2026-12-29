@@ -192,6 +192,7 @@ export function App({ mode, echoMode, initialView }: AppProps) {
                 serverState={call.serverState}
                 sessionId={call.sessionId}
                 endReason={call.endReason}
+                refused={call.refusal !== null}
               />
 
               <CallControls
@@ -199,6 +200,7 @@ export function App({ mode, echoMode, initialView }: AppProps) {
                 connectionStatus={call.connectionStatus}
                 errorMessage={call.errorMessage}
                 errorRecoverable={call.errorRecoverable}
+                refusal={call.refusal}
                 onStartCall={() => void call.startCall()}
                 onEndCall={call.endCall}
                 onDismissError={call.dismissError}

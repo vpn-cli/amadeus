@@ -54,6 +54,7 @@ import {
   EchoFollower,
   detectEcho,
 } from "./echo-guard.js";
+import { connectionFailedView, describeRefusal, type RefusalView } from "./refusal.js";
 import {
   SUMMARY_REFETCH_DELAY_MS,
   createSessionDataFetcher,
@@ -170,6 +171,8 @@ export interface VoiceCallSnapshot {
   readonly endReason: EndReason | null;
   readonly errorMessage: string | null;
   readonly errorRecoverable: boolean;
+  /** Why the last start of a call failed, in plain words, or null. */
+  readonly refusal: RefusalView | null;
   readonly outputMuted: boolean;
   readonly captions: readonly CaptionItem[];
   readonly activeTool: ActiveToolStatus | null;
@@ -297,6 +300,45 @@ function readAudioContextLatency(ctx: AudioContext | null): {
     return { latencyMs: baseLatency * 1000, source: "baseLatency" };
   }
   return { latencyMs: 0, source: "none" };
+}
+
+/** A start that POST /sessions refused, with the text for the visitor. */
+class CallRefusedError extends Error {
+  readonly view: RefusalView;
+
+  constructor(view: RefusalView) {
+    super(view.sentence);
+    this.name = "CallRefusedError";
+    this.view = view;
+  }
+}
+
+/** Sends POST /sessions. Throws CallRefusedError if there is no answer or the status is not ok. */
+async function postSession(mode: SessionMode): Promise<Response> {
+  let res: Response | null = null;
+  try {
+    res = await fetch("/sessions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode }),
+    });
+  } catch {
+    // No answer: the view of a network failure below.
+  }
+  if (res?.ok) {
+    return res;
+  }
+  const nowMs = Date.now();
+  const body: unknown = res === null ? null : await res.json().catch(() => null);
+  throw new CallRefusedError(
+    describeRefusal({
+      status: res?.status ?? null,
+      body,
+      retryAfter: res?.headers.get("retry-after") ?? null,
+      nowMs,
+      timeZone: resolveClientTimezone(),
+    }),
+  );
 }
 
 /** The URL of GET /sessions/:id, with the session token in the query when the server gave one. */
@@ -644,6 +686,7 @@ export class VoiceCallController {
       endReason: null,
       errorMessage: null,
       errorRecoverable: false,
+      refusal: null,
       outputMuted: echoMode,
       captions: [],
       activeTool: null,
@@ -857,6 +900,7 @@ export class VoiceCallController {
     this.#syncTelemetry({
       errorMessage: null,
       errorRecoverable: false,
+      refusal: null,
       endReason: null,
       sessionId: null,
       captions: [],
@@ -940,14 +984,7 @@ export class VoiceCallController {
         playbackCtx.audioWorklet.addModule(playbackWorkletUrl),
       ]);
 
-      const sessionRes = await fetch("/sessions", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ mode: callMode }),
-      });
-      if (!sessionRes.ok) {
-        throw new Error(`POST /sessions failed (${sessionRes.status})`);
-      }
+      const sessionRes = await postSession(callMode);
       const sessionJson: unknown = await sessionRes.json();
       const created = CreateSessionResponseSchema.safeParse(sessionJson);
       if (!created.success) {
@@ -1484,14 +1521,17 @@ export class VoiceCallController {
 
       ws.onerror = () => {
         if (this.#mounted && !rt.userEnded) {
-          this.#setSnapshot({
-            errorMessage: "WebSocket error occurred.",
-            errorRecoverable: false,
-          });
+          this.#setSnapshot(
+            rt.sessionReady
+              ? { errorMessage: "WebSocket error occurred.", errorRecoverable: false }
+              : { refusal: connectionFailedView() },
+          );
         }
       };
 
       ws.onclose = () => {
+        // A close before session_ready can come with no error event.
+        const failedToConnect = !rt.sessionReady && !rt.userEnded;
         rt.sessionReady = false;
         if (rt.closeTimeoutId !== null) {
           clearTimeout(rt.closeTimeoutId);
@@ -1505,6 +1545,7 @@ export class VoiceCallController {
                 connectionStatus: "disconnected",
                 serverState: "ENDED",
                 activeTool: null,
+                ...(failedToConnect ? { refusal: connectionFailedView() } : {}),
                 ...(rt.userEnded && this.#snapshot.endReason === null
                   ? { endReason: "user_end_call" as const }
                   : {}),
@@ -1513,19 +1554,23 @@ export class VoiceCallController {
         );
       };
     } catch (err) {
+      if (this.#runtime !== rt) {
+        // The user ended this start and started a new call. The late failure is not of the new call.
+        return;
+      }
       this.#closeSocketNow(1000, "setup_failed");
       await this.#cleanupMediaAndAudio();
+      let failure: Partial<VoiceCallSnapshot>;
+      if (err instanceof CallRefusedError) {
+        failure = rt.userEnded ? {} : { refusal: err.view };
+      } else {
+        failure = {
+          errorMessage: err instanceof Error ? err.message : "Failed to start voice call.",
+          errorRecoverable: false,
+        };
+      }
       this.#syncTelemetry(
-        this.#mounted
-          ? {
-              connectionStatus: "disconnected",
-              errorMessage:
-                err instanceof Error
-                  ? err.message
-                  : "Failed to start voice call.",
-              errorRecoverable: false,
-            }
-          : undefined,
+        this.#mounted ? { connectionStatus: "disconnected", ...failure } : undefined,
       );
     }
   };
