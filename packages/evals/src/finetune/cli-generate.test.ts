@@ -203,6 +203,16 @@ describe("finetune generate", () => {
     expect(await recordFiles()).toEqual(["order-status/train-two-s1.json"]);
   });
 
+  it("runs a dialog that was not complete after the other dialogs in the next run", async () => {
+    const bad = reply("not JSON");
+    await run(["--live", "--interval-ms=0", "--limit=1"], [], [bad]);
+    const next = await run(["--live", "--interval-ms=0"], [TOOL, ANSWER], [ASK, DONE, bad]);
+    expect(next.out).toMatch(/written train-two-s1\nincomplete train-one-s1/);
+    const last = await run(["--live"], [TOOL, ANSWER], [ASK, DONE]);
+    expect(last.code).toBe(0);
+    expect(await recordFiles()).toHaveLength(2);
+  });
+
   it("keeps the reply to a goodbye sentence", async () => {
     const result = await run(
       ["--live", "--limit=1"],

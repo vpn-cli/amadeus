@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { AdapterError, type LlmAdapter, type LlmStreamEvent } from "@amadeus/server/src/adapters/types.js";
 import { isGoodbyeOnly } from "@amadeus/server/src/pipeline/closing-turn.js";
@@ -61,15 +61,26 @@ export function dialogFileFor(outDir: string, behavior: string, id: string): str
   return path.join(outDir, behavior, `${id}.json`);
 }
 
-async function hasRecord(file: string, id: string): Promise<boolean> {
-  let text: string;
+/** The list of the dialogs that were not complete, one ID in each line. It is not a record file. */
+function incompleteFileFor(outDir: string): string {
+  return path.join(outDir, "incomplete.txt");
+}
+
+async function readIfPresent(file: string): Promise<string | null> {
   try {
-    text = await readFile(file, "utf8");
+    return await readFile(file, "utf8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      return false;
+      return null;
     }
     throw err;
+  }
+}
+
+async function hasRecord(file: string, id: string): Promise<boolean> {
+  const text = await readIfPresent(file);
+  if (text === null) {
+    return false;
   }
   try {
     const parsed = parseDialogRecord(JSON.parse(text));
@@ -81,7 +92,8 @@ async function hasRecord(file: string, id: string): Promise<boolean> {
 
 /**
  * Lists the dialogs that have no valid record. Sample 1 of each persona comes before sample 2, so a
- * run that stops early has all behaviors. `limit` is the maximum number of jobs.
+ * run that stops early has all behaviors. The dialogs that were not complete in an earlier run come
+ * last: thus the same bad dialogs cannot stop each new run at its start. `limit` is the maximum number of jobs.
  */
 export async function planDialogs(options: {
   readonly personas: readonly TrainingPersona[];
@@ -89,7 +101,9 @@ export async function planDialogs(options: {
   readonly outDir: string;
   readonly limit?: number | undefined;
 }): Promise<DialogPlan> {
-  const jobs: DialogJob[] = [];
+  const failedIds = new Set((await readIfPresent(incompleteFileFor(options.outDir)))?.split(/\r?\n/) ?? []);
+  const fresh: DialogJob[] = [];
+  const failed: DialogJob[] = [];
   let done = 0;
   for (let sample = 1; sample <= options.samples; sample += 1) {
     for (const training of options.personas) {
@@ -98,10 +112,11 @@ export async function planDialogs(options: {
       if (await hasRecord(file, id)) {
         done += 1;
       } else {
-        jobs.push({ training, sample, id, file });
+        (failedIds.has(id) ? failed : fresh).push({ training, sample, id, file });
       }
     }
   }
+  const jobs = [...fresh, ...failed];
   return { done, jobs: options.limit === undefined ? jobs : jobs.slice(0, options.limit) };
 }
 
@@ -180,6 +195,7 @@ export interface GenerateResult {
 }
 
 export interface GenerateOptions {
+  readonly outDir: string;
   readonly jobs: readonly DialogJob[];
   readonly teacher: LlmAdapter;
   readonly caller: LlmAdapter;
@@ -299,6 +315,11 @@ export async function generateDialogs(options: GenerateOptions): Promise<Generat
       consecutive = 0;
       options.onDialog?.({ id: job.id, status: "written", problems: [] });
       continue;
+    }
+    if (guard.message === null) {
+      // A daily limit is not a problem of the dialog, so the dialog keeps its place in the plan.
+      await mkdir(options.outDir, { recursive: true });
+      await appendFile(incompleteFileFor(options.outDir), `${job.id}\n`, "utf8");
     }
     incomplete += 1;
     consecutive += 1;

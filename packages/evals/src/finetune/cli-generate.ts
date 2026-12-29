@@ -148,6 +148,7 @@ export async function runGenerate(argv: readonly string[], io: FinetuneIo): Prom
     [...teacherParts.secrets, ...callerParts.secrets].reduce((result, secret) => withoutKey(result, secret), text);
 
   const result = await generateDialogs({
+    outDir,
     jobs: plan.jobs,
     teacher: teacherParts.adapter,
     caller: callerParts.adapter,
