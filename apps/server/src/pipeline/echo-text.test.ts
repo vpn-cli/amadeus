@@ -130,6 +130,8 @@ describe("isEchoText in a call with a known echo", () => {
     ["No my order ships from the warehouse within 1", SHIPS],
     ["No order ships from the warehouse within 1?", SHIPS],
     // Fewer than 6 shared words.
+    ["No delivery failed", "Delivery failed."],
+    ["Okay bye", "Goodbye."],
     ["No order ships from the warehouse", SHIPS],
     // The agent asked for an answer, and the STT wrote no comma after it.
     [

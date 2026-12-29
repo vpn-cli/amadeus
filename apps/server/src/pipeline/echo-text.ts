@@ -155,6 +155,8 @@ export function isEchoText(userText: string, agentText: string, hasKnownEcho = f
     rest !== undefined &&
     ANSWERS.has(answer.toLowerCase()) &&
     !asksForAnswer(agentText) &&
+    // A short full sentence of the agent is no proof here: "No delivery failed" after "Delivery failed.".
+    words(rest).length >= MIN_SHARED_WORDS_WITH_WRONG_ANSWER &&
     isEchoOfAgent(rest, agentText, MIN_SHARED_WORDS_WITH_WRONG_ANSWER)
   );
 }
