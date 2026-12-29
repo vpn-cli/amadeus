@@ -1107,6 +1107,7 @@ export interface ToolExecutor {
      - In a call with a known echo, the guard examines such a final again with no answer word. Then the rest must share 6 words or more with the agent text.
      - The echo is known after an echo text in the call, or after a sound with no words stopped a reply (item 6).
      - The rule never applies to an answer word with a comma or a stop after it, for example "No, 1042". A call with no known echo keeps the strict rule.
+     - The rule is off if the agent text has a question, a "yes" or a "no". Then the caller can answer with the words of the agent, and a lost answer is worse than an echo.
    - A plain "Bye", "Goodbye" or "Good bye" is an echo only when the agent text is only a goodbye. If that goodbye did not ask for the end of the call, a second goodbye after it is a user turn. Thus "Yes." after "Say yes to confirm." is a user turn.
    - The guard applies only to speech that starts during the agent audio, or a maximum of `1500 ms` after its end.
    - For an interrupted reply, the agent text is `heardCaptionText`. The guard does not know the words of the fallback clip.
@@ -1560,9 +1561,9 @@ amadeus/
     | no hint | 232 | 52 → 6 | 60 of 72 → 70 of 72 | 13792 ms → 8032 ms |
     | true hint (700 ms) | 232 | 52 → 0 | 60 of 72 → 72 of 72 | 13792 ms → 5280 ms |
     | wrong hint (200 ms) | 232 | 52 → 6 | 60 of 72 → 70 of 72 | 13792 ms → 8032 ms |
-    | echo 300 ms later | 224 | 39 → 11 | 63 of 72 → 72 of 72 | 10720 ms → 6528 ms |
+    | echo 300 ms later | 224 | 39 → 11 | 63 of 72 → 72 of 72 | 10720 ms → 6624 ms |
     | echo 400 ms earlier | 224 | 45 → 0 | 63 of 72 → 72 of 72 | 12256 ms → 7232 ms |
-    | noise of -50 dBFS in the mic | 224 | 52 → 9 | 64 of 72 → 67 of 72 | 14208 ms → 7616 ms |
+    | noise of -50 dBFS in the mic | 224 | 52 → 12 | 64 of 72 → 67 of 72 | 14208 ms → 7584 ms |
     | noise of -40 dBFS in the mic | 224 | 78 → 62 | 58 of 72 → 59 of 72 | 15008 ms → 9696 ms |
 
   - *Not solved:*
