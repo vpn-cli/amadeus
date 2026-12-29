@@ -98,6 +98,9 @@ async function main(): Promise<void> {
         (s) => s / 32768,
       );
       const played = new Float32Array(Math.ceil((mic.length / 16) * perMs));
+      if (record.turns.some((t) => t.agent !== null && t.agent_at_mic_ms === undefined)) {
+        throw new Error(`Record ${id} has no agent_at_mic_ms. The replay cannot use it.`);
+      }
       const heard = record.turns.filter((t) => t.agent !== null && t.agent_at_mic_ms !== null);
       const replies = heard.map((turn, i) => {
         const startMs = turn.agent_at_mic_ms!;
