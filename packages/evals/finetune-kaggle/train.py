@@ -70,8 +70,12 @@ def check_label_mask(trainer, tokenizer, row):
     last_reply = row["messages"][-1]["content"]
     if last_reply not in trained:
         sys.exit("The label mask does not have the last assistant reply. Training did not start.")
+    # A short user text such as "Yes" can be in a reply, so the user check reads the role marker.
+    for marker in ("<|im_start|>system", "<|im_start|>user", "<tool_response>"):
+        if marker in trained:
+            sys.exit(f"The label mask has the marker {marker}. Training did not start.")
     for message in row["messages"]:
-        if message["role"] in ("system", "user", "tool") and message["content"] in trained:
+        if message["role"] in ("system", "tool") and message["content"] in trained:
             sys.exit(f"The label mask has a {message['role']} message. Training did not start.")
     print(f"Label mask: {sum(label != -100 for label in labels)} of {len(labels)} tokens are assistant text.")
 
