@@ -153,6 +153,7 @@ async function main(): Promise<void> {
         replies.some((r) => ms >= r.startMs && ms < r.playedEndMs + ECHO_TAIL_MS);
       const micSpeech = await model.speechProbabilities(mic);
       const sentSpeech = await model.speechProbabilities(result.sent);
+      const echoSentAtMs: number[] = [];
       let echoBefore = 0;
       let callerBefore = 0;
       for (let w = 0; w < micSpeech.length; w += 1) {
@@ -165,20 +166,29 @@ async function main(): Promise<void> {
         }
         if ((sentSpeech[w] ?? 0) >= SPEECH_PROBABILITY) {
           echoMs[isEcho ? "echo" : isCaller ? "caller" : "quiet"] += VAD_FRAME_MS;
+          if (isEcho) {
+            echoSentAtMs.push(from);
+          }
         }
       }
       let changedFrames = 0;
       let changedCallerFrames = 0;
+      const maskedCallerMs: number[] = [];
       for (let f = 0; f < result.holdMs.length; f += 1) {
         const a = mic.subarray(f * 320, (f + 1) * 320);
         const b = result.sent.subarray(f * 320, (f + 1) * 320);
         if (a.some((s, i) => s !== b[i])) {
           changedFrames += 1;
           const isLoud = Math.sqrt(a.reduce((sum, s) => sum + s * s, 0) / a.length) > 184; // -45 dBFS
-          changedCallerFrames += isLoud && overlaps(label.caller, f * 20, f * 20 + 20) ? 1 : 0;
+          if (isLoud && overlaps(label.caller, f * 20, f * 20 + 20)) {
+            changedCallerFrames += 1;
+            maskedCallerMs.push(f * 20);
+          }
         }
       }
       const held = result.holdMs.filter((ms) => ms > 0);
+      // The latency that the caller gets: the wait of the last frame of each part of the caller.
+      const endWaitMs = label.caller.map(([, to]) => result.holdMs[Math.floor(to / 20) - 1] ?? 0);
       const cost = [...result.frameCostMs].sort((a, b) => a - b);
       console.log(`RECORD ${id.slice(0, 8)} mic ${Math.round(mic.length / 16)} ms, ${replies.length} replies`);
       console.log(
@@ -191,8 +201,11 @@ async function main(): Promise<void> {
         `  echo sent as speech: ${echoMs.echo} ms (in the mic: ${echoBefore} ms); caller in the echo time sent as speech: ${echoMs.caller} ms (in the mic: ${callerBefore} ms)`,
       );
       console.log(
-        `  masked frames: ${changedFrames} of ${result.holdMs.length}, with a loud caller label: ${changedCallerFrames}; ` +
+        `  masked frames: ${changedFrames} of ${result.holdMs.length}, with a loud caller label: ${changedCallerFrames} ${JSON.stringify(maskedCallerMs)}; ` +
           `frames sent late: ${held.length}, maximum ${Math.max(0, ...held)} ms; frames not sent: ${Math.floor(mic.length / 320) - result.holdMs.length}`,
+      );
+      console.log(
+        `  echo sent as speech at (ms): ${JSON.stringify(echoSentAtMs)}; wait at the end of each caller part (ms): ${JSON.stringify(endWaitMs)}`,
       );
       console.log(
         `  echo starts: ${result.telemetry.echoOnsetCount}, last delay ${result.telemetry.lastEchoDelayMs} ms; ` +
