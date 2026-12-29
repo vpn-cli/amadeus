@@ -144,7 +144,9 @@ async function main(): Promise<void> {
         const length = Math.round((turn.played_ms ?? 0) * perMs);
         const at = Math.round(startMs * perMs);
         const part = agent.subarray(from, from + length);
-        played.set(part.subarray(0, Math.max(0, played.length - at)), at);
+        if (at < played.length) {
+          played.set(part.subarray(0, played.length - at), at);
+        }
         const playedEndMs = startMs + (turn.played_ms ?? 0);
         return {
           turnId: turn.turn_id,
@@ -154,9 +156,11 @@ async function main(): Promise<void> {
             heard[i + 1]?.agent_at_mic_ms ?? Infinity,
           ),
           playedEndMs,
+          // The times of the mic audio and of the labels do not move with the delay shift.
+          recordedEndMs: turn.agent_at_mic_ms! + (turn.played_ms ?? 0),
           interrupted: turn.interrupted,
         };
-      });
+      }).filter((reply) => reply.startMs < mic.length / 16);
 
       // A stop is false when the caller did not speak in the 700 ms before it.
       const isFalse = (stop: { atMs: number }) =>
@@ -198,7 +202,7 @@ async function main(): Promise<void> {
             total.falseStops += isFalseStop ? 1 : 0;
             total.kept += isKept ? 1 : 0;
             if (isKept) {
-              lateMs.push(Math.round(atMs - reply.playedEndMs));
+              lateMs.push(Math.round(atMs - reply.recordedEndMs));
             }
             notes.push(atMs === null ? "-" : `${isFalseStop ? "FALSE" : "caller"}@+${Math.round(atMs - reply.startMs)}`);
             if (offsetMs === 0) {
