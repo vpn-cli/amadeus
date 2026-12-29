@@ -27,6 +27,7 @@ import {
   scheduleTimeout,
   stale,
   startGoodbyeClip,
+  startReplyContinuation,
   startTurn,
   startTurnUnlessEcho,
   unfinishedReplyOf,
@@ -189,7 +190,7 @@ function checkScopeGuard(
         }
         return null;
       }
-      // Session-scoped timer: silence, max_call, goodbye_close, close_grace
+      // Session-scoped timer: silence, max_call, goodbye_close, close_grace, continue_reply
       if (event.gen !== state.timerGen[event.key]) {
         return stale(state, event.type);
       }
@@ -2171,6 +2172,15 @@ function handleTimeout(
       );
     }
 
+    case "continue_reply": {
+      // [PROPOSED G37] The VAD found no speech after the INTERRUPT, so the interruption was false.
+      const unfinished = state.lastAgentAudio?.unfinished;
+      if (!state.continueReplyPending || unfinished === undefined) {
+        return stale(state, event.type);
+      }
+      return startReplyContinuation({ ...state, continueReplyPending: false }, unfinished, []);
+    }
+
     case "silence": {
       if (state.state !== "LISTENING") {
         return ignored(state);
@@ -3073,6 +3083,40 @@ function applyCloseGrace(result: ReduceResult, config: SessionConfig): ReduceRes
   };
 }
 
+/**
+ * [PROPOSED G37] The derived continue-reply rule. It runs after each transition:
+ * - continue_reply starts only at an INTERRUPT that leaves the rest of a reply and no open capture.
+ * - A capture, a new active turn or the end of the call cancels it, and it does not start again.
+ *   Thus speech of the caller always wins. If the capture gives no text, endCaptureWithoutText
+ *   continues the reply.
+ */
+function applyContinueReply(
+  event: ReducerEvent,
+  result: ReduceResult,
+  config: SessionConfig,
+): ReduceResult {
+  const next = result.state;
+  const isWaiting = next.state === "LISTENING" && next.captureTurnId === null;
+  if (next.continueReplyPending) {
+    return isWaiting
+      ? result
+      : {
+          ...result,
+          state: { ...next, continueReplyPending: false },
+          effects: [...result.effects, cancelTimeoutEffect(next, "continue_reply")],
+        };
+  }
+  if (event.type !== "INTERRUPT" || !isWaiting || next.lastAgentAudio?.unfinished === undefined) {
+    return result;
+  }
+  const timer = scheduleTimeout(
+    { ...next, continueReplyPending: true },
+    "continue_reply",
+    config.continueReplyMs,
+  );
+  return { ...result, state: timer.state, effects: [...result.effects, timer.effect] };
+}
+
 function reduceCore(
   state: SessionContext,
   event: ReducerEvent,
@@ -3159,8 +3203,9 @@ export function reduce(
   }
 
   const result = reduceCore(state, event, config);
-  return applyCloseGrace(
-    applyDerivedSilence(state, event, result, config),
+  return applyContinueReply(
+    event,
+    applyCloseGrace(applyDerivedSilence(state, event, result, config), config),
     config,
   );
 }

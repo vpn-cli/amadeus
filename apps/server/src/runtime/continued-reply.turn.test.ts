@@ -68,4 +68,29 @@ describe("continuation of a reply in SessionRuntime (G37)", () => {
     expect(call.turnStore.errors).toEqual([]);
     expect(call.liveTimers()).toBe(0);
   });
+
+  it("says the rest when the server VAD finds no speech after the interruption", async () => {
+    const call = await startScriptedCall({
+      users: ["Where is order 451289?"],
+      llms: [
+        [
+          scriptedToolCall("get_order_status", "c1", { order_id: "451289" }),
+          scriptedReply(REPLY),
+        ],
+      ],
+      toolExecutor: new AppToolExecutor(),
+    });
+    await call.speak();
+    await call.listen({ interruptAtMs: 850 });
+    // The caller says nothing. Only the continue_reply timer can start the next agent audio.
+    await call.listen();
+    call.runtime.close();
+    expect(agentTurns(call)).toMatchObject([
+      { text: "Your order 451289...", interrupted: true },
+      { text: REPLY, interrupted: false },
+    ]);
+    expect(call.logs.filter((entry) => entry.msg === "reply_continued")).toHaveLength(1);
+    expect(call.llms[0]!.recordedCalls).toHaveLength(2);
+    expect(call.liveTimers()).toBe(0);
+  });
 });

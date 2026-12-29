@@ -236,6 +236,8 @@ function materializeEvent(
       // G32: while close_grace runs, about 30% of the steps fire it and most others are speech that cancels it.
       if (c < 300 && liveTimers.has("close_grace")) {
         event = pickTimeout("close_grace");
+      } else if (c < 300 && liveTimers.has("continue_reply")) {
+        event = pickTimeout("continue_reply");
       } else if (c < 80) {
         event = {
           type: "MIC_FRAME",
@@ -968,6 +970,8 @@ function classifyRow(prev: SessionContext, event: ReducerEvent): number {
           return 44;
         case "close_grace":
           return 46;
+        case "continue_reply":
+          return 47;
       }
       break;
     case "STAGE_ERROR":
@@ -1037,6 +1041,7 @@ const TIMER_SCOPE_CHECK: Readonly<
   tts_stall: isReplyPlaybackOpen,
   goodbye_close: isGoodbyeScopeOpen,
   close_grace: (state) => state.closeGracePending,
+  continue_reply: (state) => state.continueReplyPending,
   max_call: isSessionScopeOpen,
   silence: (state) => state.state !== "ENDED" && isListeningIdle(state),
 };
@@ -1066,6 +1071,9 @@ describe("session reducer — property invariants (G9)", () => {
     closeGraceFired: 0,
     closeGraceCancelled: 0,
     closeGraceRestarted: 0,
+    continueReplyStarted: 0,
+    continueReplyFired: 0,
+    continueReplyCancelled: 0,
     sttFinalTimeoutInClose: 0,
     closeFallbackClipCleared: 0,
     closeKeptOpen: 0,
@@ -1107,7 +1115,7 @@ describe("session reducer — property invariants (G9)", () => {
     console.log(`[property-resume] ${JSON.stringify(resumeCounts)}`);
   });
 
-  it("holds all 21 reducer invariants across state-aware random runs", () => {
+  it("holds all 22 reducer invariants across state-aware random runs", () => {
     fc.assert(
       fc.property(
         fc.array(stepSpecArb, { minLength: 20, maxLength: 60 }),
@@ -1369,6 +1377,24 @@ describe("session reducer — property invariants (G9)", () => {
             }
             if (res1.effects.some((e) => e.type === "log" && e.event === "close_grace_cancelled")) {
               branchCounts.closeGraceCancelled += 1;
+            }
+            // Invariant 22 (G37): continue_reply starts only at an INTERRUPT and runs only in LISTENING with no
+            // capture. While it runs, only its own timeout continues the reply.
+            if (res1.state.continueReplyPending) {
+              expect(res1.state.state).toBe("LISTENING");
+              expect(res1.state.captureTurnId).toBeNull();
+              expect(res1.state.lastAgentAudio?.unfinished).toBeDefined();
+              if (!prevState.continueReplyPending) {
+                expect(event.type).toBe("INTERRUPT");
+                branchCounts.continueReplyStarted += 1;
+              }
+            } else if (prevState.continueReplyPending) {
+              if (res1.effects.some((e) => e.type === "queue_reply_sentences")) {
+                expect(event).toMatchObject({ type: "TIMEOUT", key: "continue_reply" });
+                branchCounts.continueReplyFired += 1;
+              } else {
+                branchCounts.continueReplyCancelled += 1;
+              }
             }
             // Invariant 21 (G32): a live TIMEOUT(stt_final) in LISTENING finds a confirmed capture that is
             // not an echo suspect, and it clears a close request; a fallback clip clears it;
