@@ -1564,7 +1564,7 @@ amadeus/
     | echo 300 ms later | 224 | 39 → 11 | 63 of 72 → 72 of 72 | 10720 ms → 6624 ms |
     | echo 400 ms earlier | 224 | 45 → 0 | 63 of 72 → 72 of 72 | 12256 ms → 7232 ms |
     | noise of -50 dBFS in the mic | 224 | 52 → 12 | 64 of 72 → 67 of 72 | 14208 ms → 7584 ms |
-    | noise of -40 dBFS in the mic | 224 | 78 → 62 | 58 of 72 → 59 of 72 | 15008 ms → 9696 ms |
+    | noise of -40 dBFS in the mic | 224 | 78 → 63 | 58 of 72 → 59 of 72 | 15008 ms → 9760 ms |
 
   - *Not solved:*
     - In a loud room (noise of -40 dBFS), the first echo can still stop the first reply. The noise makes the correlation too low.
