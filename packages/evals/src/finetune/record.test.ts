@@ -30,9 +30,10 @@ describe("sourceProblem", () => {
   });
 
   it("refuses a fixture and names the reason", () => {
-    expect(sourceProblem({ ...testRecord(), source: "fixture" })).toBe(
-      "The source is fixture: the terms of coding assistants limit the use of their output to train models.",
-    );
+    expect(sourceProblem({ ...testRecord(), source: "fixture" })).toEqual({
+      cause: "fixture",
+      reason: "The source is fixture: the terms of coding assistants limit the use of their output to train models.",
+    });
   });
 
   it.each([
@@ -41,16 +42,20 @@ describe("sourceProblem", () => {
     ["no licence", { ...TEST_SOURCE, teacherLicence: "" }],
     ["no date", { ...TEST_SOURCE, date: undefined }],
   ])("refuses a record with %s", (_name, source) => {
-    expect(sourceProblem({ ...testRecord(), source })).toBe(
-      "The record has no complete source fields, so its licence is not known.",
-    );
+    expect(sourceProblem({ ...testRecord(), source })).toEqual({
+      cause: "no_source",
+      reason: "The record has no complete source fields, so its licence is not known.",
+    });
   });
 
   it("refuses a teacher and a caller that are not in the allow-list", () => {
-    expect(sourceProblem({ source: { ...TEST_SOURCE, teacherProvider: "gemini", teacherModel: "gemini-3" } })).toContain(
-      "Gemini API terms",
+    expect(sourceProblem({ source: { ...TEST_SOURCE, teacherProvider: "gemini", teacherModel: "gemini-3" } })).toEqual({
+      cause: "model_refused",
+      reason: expect.stringContaining("Gemini API terms") as string,
+    });
+    expect(sourceProblem({ source: { ...TEST_SOURCE, callerModel: "llama-3.2-3b" } })?.reason).toContain(
+      "The caller model",
     );
-    expect(sourceProblem({ source: { ...TEST_SOURCE, callerModel: "llama-3.2-3b" } })).toContain("The caller model");
   });
 });
 

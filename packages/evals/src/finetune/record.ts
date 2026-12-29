@@ -94,18 +94,27 @@ export function parseDialogRecord(input: unknown): DialogParseResult {
   };
 }
 
+export interface SourceProblem {
+  readonly cause: "fixture" | "no_source" | "model_refused";
+  /** One line that names the rule. */
+  readonly reason: string;
+}
+
 /**
  * Applies the source rules to raw record data, before the format check. Gives `null` if the dialog can
- * be training data. Else gives one line that names the rule.
+ * be training data.
  */
-export function sourceProblem(input: unknown): string | null {
+export function sourceProblem(input: unknown): SourceProblem | null {
   const source = typeof input === "object" && input !== null ? (input as { source?: unknown }).source : undefined;
   if (source === FIXTURE_SOURCE) {
-    return "The source is fixture: the terms of coding assistants limit the use of their output to train models.";
+    return {
+      cause: "fixture",
+      reason: "The source is fixture: the terms of coding assistants limit the use of their output to train models.",
+    };
   }
   const parsed = ModelSourceSchema.safeParse(source);
   if (!parsed.success) {
-    return "The record has no complete source fields, so its licence is not known.";
+    return { cause: "no_source", reason: "The record has no complete source fields, so its licence is not known." };
   }
   const { data } = parsed;
   const teacher = checkTeacher({
@@ -114,10 +123,12 @@ export function sourceProblem(input: unknown): string | null {
     licence: data.teacherLicence,
   });
   if (!teacher.allowed) {
-    return teacher.reason;
+    return { cause: "model_refused", reason: teacher.reason };
   }
   const caller = checkTeacher({ provider: data.callerProvider, model: data.callerModel, licence: data.callerLicence });
-  return caller.allowed ? null : `The caller model writes the user text. ${caller.reason}`;
+  return caller.allowed
+    ? null
+    : { cause: "model_refused", reason: `The caller model writes the user text. ${caller.reason}` };
 }
 
 export type AssembleResult =
