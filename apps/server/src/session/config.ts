@@ -127,6 +127,7 @@ export function createInitialContext(
     finalizeAt: null,
     nextTurnId: 1,
     turnUserText: "",
+    turnMayBeEcho: false,
     captureFinalText: "",
     heldFinalText: "",
     lastInterimText: "",

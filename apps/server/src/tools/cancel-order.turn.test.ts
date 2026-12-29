@@ -292,6 +292,37 @@ describe("cancel_order turns with the spoken confirmation", () => {
     expect(SEEDED_ORDERS["451289"]!.status).toBe("processing");
   });
 
+  it("asks again when the yes comes after an echo of the question, and does 1 action after a clear yes", async () => {
+    const executor = new AppToolExecutor({ actionTool: true, orders: ORDERS });
+    const responses = [
+      reply(Q),
+      cancel("451289", "c1"),
+      reply(`I did not hear you clearly. ${Q}`),
+      cancel("451289", "c2"),
+      reply("Done. Order 451289 is cancelled."),
+    ];
+    // The mixed final of the live call of 2026-12-29.
+    const run = await runTurns(
+      ["Please cancel order 451289.", "Say yes to the Yes.", "Yes."],
+      responses,
+      executor,
+    );
+    expectCleanTurns(run, 3, responses.length);
+
+    const rows = cancelRows(run.turnStore);
+    const refused = JSON.parse(rows[0]!.resultJson) as Record<string, unknown>;
+    expect(refused).toMatchObject({
+      cancelled: false,
+      status: "confirmation_required",
+      reason: "echo_in_answer",
+    });
+    expect(refused.message).toContain(`"${Q}"`);
+    expect(refused.message).not.toContain("did not say yes");
+    expect(rows[1]!.resultJson).toBe(CANCELLED_JSON);
+    expect(run.actionsAfterTurn).toEqual([0, 0, 1]);
+    expect(run.llm.recordedCalls[1]!.messages.at(-1)).toEqual({ role: "user", content: "Yes." });
+  });
+
   it("does 0 actions when the user says no to the confirmation question", async () => {
     const executor = new AppToolExecutor({ actionTool: true, orders: ORDERS });
     const responses = [reply(Q), cancel("451289", "c1"), reply("Okay. Order 451289 is not cancelled.")];

@@ -150,6 +150,8 @@ export interface SessionContext {
   readonly finalizeAt: number | null;
   readonly nextTurnId: number;
   readonly turnUserText: string;
+  /** True when the user text of the turn can have words of the agent. It confirms no action. */
+  readonly turnMayBeEcho: boolean;
   readonly captureFinalText: string;
   readonly heldFinalText: string;
   readonly lastInterimText: string;

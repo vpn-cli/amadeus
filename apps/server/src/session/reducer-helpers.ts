@@ -1,5 +1,10 @@
 import { endsWithGoodbye, isGoodbyeOnly } from "../pipeline/closing-turn.js";
-import { isEchoText, isInEchoWindow } from "../pipeline/echo-text.js";
+import {
+  canBeEchoOfWord,
+  isEchoText,
+  isInEchoWindow,
+  textAfterEcho,
+} from "../pipeline/echo-text.js";
 import { computeHeardPrefix } from "./heard.js";
 import type {
   AgentAudioText,
@@ -284,6 +289,8 @@ export interface StartTurnOptions {
    * that an aborted turn carried (row 13). Each other caller leaves it out, so it is false.
    */
   readonly closeEligible?: boolean;
+  /** True when the text guard removed the echo of the agent from the text. */
+  readonly hasEchoRemoved?: boolean;
 }
 
 /** The words of the goodbye clip. */
@@ -380,6 +387,7 @@ export function startTurn(
     captureOrigin: null,
     finalizeAt: null,
     turnUserText: text,
+    turnMayBeEcho: options.hasEchoRemoved === true || mayBeEcho(state, text),
     captureFinalText: "",
     heldFinalText: "",
     lastInterimText: "",
@@ -474,6 +482,27 @@ function isCaptureAtAgentAudio(state: SessionContext): boolean {
   );
 }
 
+/**
+ * True when the text of the open capture can have words of the agent: the speech started during the
+ * agent audio, or at a time at which the echo of its first word can come. A text that an aborted
+ * turn carried keeps its value.
+ */
+function mayBeEcho(state: SessionContext, text: string): boolean {
+  if (state.captureOrigin === "playback") {
+    return true;
+  }
+  if (state.turnUserText !== "") {
+    return state.turnMayBeEcho;
+  }
+  const audio = state.lastAgentAudio;
+  return (
+    audio !== null &&
+    audio.endedAt !== null &&
+    state.captureStartedAt !== null &&
+    canBeEchoOfWord(text, audio.text, state.captureStartedAt - audio.endedAt)
+  );
+}
+
 /** True when the text of the open capture is the echo of the last agent audio. */
 function isAgentEcho(state: SessionContext, text: string): boolean {
   const audio = state.lastAgentAudio;
@@ -485,6 +514,12 @@ function isAgentEcho(state: SessionContext, text: string): boolean {
     return false;
   }
   return isEchoText(text, audio.text);
+}
+
+/** The words of the caller in a final that starts with the echo of the last agent audio, or null. */
+function callerTextAfterEcho(state: SessionContext, text: string): string | null {
+  const audio = state.lastAgentAudio;
+  return audio !== null && isCaptureAtAgentAudio(state) ? textAfterEcho(text, audio.text) : null;
 }
 
 /**
@@ -585,6 +620,7 @@ export function continuesField(state: SessionContext): { readonly continues?: Co
 /**
  * startTurn for a text of the STT. The echo of the agent gives no user turn: the client removes
  * its partial text, and the capture ends as a capture with no text (endCaptureWithoutText).
+ * If the caller spoke after the echo, the turn has only the words of the caller.
  */
 export function startTurnUnlessEcho(
   state: SessionContext,
@@ -594,10 +630,22 @@ export function startTurnUnlessEcho(
   preEffects: readonly Effect[] = [],
   options: StartTurnOptions = {},
 ): ReduceResult {
-  if (!isAgentEcho(state, text)) {
+  const turnId = state.captureTurnId!;
+  const callerText = isAgentEcho(state, text) ? "" : callerTextAfterEcho(state, text);
+  if (callerText === null) {
     return startTurn(state, text, at, config, preEffects, options);
   }
-  const turnId = state.captureTurnId!;
+  if (callerText !== "") {
+    return startTurn(
+      state,
+      callerText,
+      at,
+      config,
+      [...preEffects, { type: "log", level: "info", event: "echo_text_removed", turnId }],
+      // [PROPOSED G32] A text with an echo is no clear proof of the end of the call.
+      { closeEligible: false, hasEchoRemoved: true },
+    );
+  }
   return endCaptureWithoutText(state, [
     ...preEffects,
     { type: "send_transcript_partial", turnId, text: "" },

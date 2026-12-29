@@ -99,6 +99,71 @@ describe("reducer text guard for the echo of the agent", () => {
     }
   });
 
+  describe("after a question for a confirmation", () => {
+    const QUESTION = "You want to cancel order 451289. Say yes to confirm.";
+    const asked = () => speaking({ sentences: [{ idx: 0, text: QUESTION }] });
+
+    it("gives the words of the caller after an echo, and marks them as no proof of a yes", () => {
+      const { state, effects } = run(asked(), [
+        playbackDone(10_000),
+        ...speech(10_400, 3, "Say yes to the Yes."),
+      ]);
+      expect(state).toMatchObject({ state: "THINKING", turnUserText: "Yes.", turnMayBeEcho: true });
+      expect(logs(effects)).toContain("echo_text_removed");
+      expect(effects).toContainEqual({ type: "upsert_user_turn", turnId: 3, text: "Yes." });
+    });
+
+    it("marks a yes that starts at the time of the echo of the word, and no later yes", () => {
+      // 256 ms of the speech are before the confirm: a confirm at 10_656 is a start at 10_400.
+      for (const [confirmAt, expected] of [
+        [10_656, true],
+        [10_657, false],
+      ] as const) {
+        const { state } = run(asked(), [playbackDone(10_000), ...speech(confirmAt, 3, "Yes.")]);
+        expect(state, `${confirmAt}`).toMatchObject({
+          state: "THINKING",
+          turnUserText: "Yes.",
+          turnMayBeEcho: expected,
+        });
+      }
+    });
+
+    it("marks a yes that starts during the agent audio", () => {
+      const { state } = run(asked(), [
+        ev.vadSpeechConfirm({ at: 9_500 }),
+        playbackDone(10_000),
+        ev.voicedAfterRef({ captureTurnId: 3, voicedAfterMs: 300, at: 10_300 }),
+        ev.vadEnd({ turnId: 3, at: 11_000 }),
+        ev.sttFinal({ turnId: 3, text: "Yes.", at: 11_100 }),
+      ]);
+      expect(state).toMatchObject({ state: "THINKING", turnUserText: "Yes.", turnMayBeEcho: true });
+    });
+
+    it("keeps the mark when the caller speaks again in THINKING, and removes it for the next turn", () => {
+      const first = run(asked(), [playbackDone(10_000), ...speech(10_300, 3, "Yes.")]);
+      const merged = run(first.state, speech(11_600, 3, "Please."));
+      expect(merged.state).toMatchObject({ turnUserText: "Yes. Please.", turnMayBeEcho: true });
+
+      const next = run(
+        makeContext({ state: "LISTENING", nextTurnId: 5, turnMayBeEcho: true }),
+        speech(20_000, 5, "Yes."),
+      );
+      expect(next.state).toMatchObject({ turnUserText: "Yes.", turnMayBeEcho: false });
+    });
+  });
+
+  it("keeps a short answer of the caller, and drops the echo of a short reply", () => {
+    const after = (reply: string, at: number, text: string) =>
+      run(speaking({ sentences: [{ idx: 0, text: reply }] }), [
+        playbackDone(10_000),
+        ...speech(at, 3, text),
+      ]).state.state;
+    expect(after("Understood.", 10_900, "Understood.")).toBe("LISTENING");
+    expect(after("Understood.", 12_000, "Understood.")).toBe("THINKING");
+    expect(after("Understood.", 10_400, "Stop.")).toBe("THINKING");
+    expect(after("Order 1042 is in transit with BlueDart.", 10_400, "Has it.")).toBe("THINKING");
+  });
+
   it("starts a turn for different words directly after the reply", () => {
     const { state, effects } = run(speaking(), [
       playbackDone(10_000),
